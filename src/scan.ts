@@ -398,6 +398,44 @@ export function meshFootprintCenter(positions: Float32Array): Vec3 {
 }
 
 /**
+ * The scan as the scene shows it: each mesh with a furniture placement turned
+ * by rotY about its footprint centre and moved by (dx, dz), exactly as
+ * location.ts applyPlacements draws it (and import_setview.py apply_furniture
+ * imports it). Unplaced meshes are shared, not copied; the input is untouched.
+ */
+export function applyFurniturePlacements(
+  scan: LocationScan,
+  furniture: readonly FurniturePlacement[] | undefined,
+): LocationScan {
+  if (!furniture || furniture.length === 0) return scan;
+  const byIndex = new Map<number, FurniturePlacement>();
+  for (const p of furniture) {
+    if (Number.isInteger(p.meshIndex) && p.meshIndex >= 0 && p.meshIndex < scan.meshes.length) byIndex.set(p.meshIndex, p);
+  }
+  if (byIndex.size === 0) return scan;
+  const meshes = scan.meshes.map((m, i) => {
+    const p = byIndex.get(i);
+    if (!p) return m;
+    const c = meshFootprintCenter(m.positions);
+    const rot = Number.isFinite(p.rotY) ? p.rotY : 0;
+    const dx = Number.isFinite(p.dx) ? p.dx : 0;
+    const dz = Number.isFinite(p.dz) ? p.dz : 0;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const out = new Float32Array(m.positions.length);
+    for (let k = 0; k + 2 < m.positions.length; k += 3) {
+      const x = m.positions[k] - c.x;
+      const z = m.positions[k + 2] - c.z;
+      out[k] = x * cos + z * sin + c.x + dx;
+      out[k + 1] = m.positions[k + 1];
+      out[k + 2] = -x * sin + z * cos + c.z + dz;
+    }
+    return { ...m, positions: out };
+  });
+  return { ...scan, meshes };
+}
+
+/**
  * Bakes a rigid move (turn about world up, then translate) into a scan: every
  * position moves, the result gets a new id (the blob store never rewrites a
  * blob under its id, so undo can return to the old one), and furniture
@@ -675,3 +713,54 @@ export function decodeScan(b64: string): LocationScan | null {
     return null;
   }
 }
+
+// --- detected planes as snap surfaces (R10) ----------------------------------
+
+/** A horizontal surface the snap stack can rest pieces on (spatialInteraction SnapSurface). */
+export interface PlaneSurfaceRect {
+  y: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/** A plane piece flatter than this (meters, top to bottom) counts as horizontal. */
+export const PLANE_SURFACE_MAX_TILT_M = 0.03;
+/** Smaller planes than this (square meters of bounding box) are not snapped to. */
+export const PLANE_SURFACE_MIN_AREA_M2 = 0.04;
+
+/**
+ * The scan's horizontal detected planes (P1.8 'plane:' pieces: tables, desks,
+ * counters, platforms) as snap surfaces, largest first. Floor planes are left
+ * out: the floor is already a candidate. Computed once per loaded scan, not
+ * per frame.
+ */
+export function horizontalPlaneSurfaces(scan: LocationScan): PlaneSurfaceRect[] {
+  const out: (PlaneSurfaceRect & { area: number })[] = [];
+  for (const m of scan.meshes) {
+    if (!isPlaneLabel(m.label) || baseScanLabel(m.label) === 'floor') continue;
+    const p = m.positions;
+    if (p.length < 9) continue;
+    let minX = p[0];
+    let maxX = p[0];
+    let minY = p[1];
+    let maxY = p[1];
+    let minZ = p[2];
+    let maxZ = p[2];
+    for (let i = 3; i < p.length; i += 3) {
+      if (p[i] < minX) minX = p[i];
+      if (p[i] > maxX) maxX = p[i];
+      if (p[i + 1] < minY) minY = p[i + 1];
+      if (p[i + 1] > maxY) maxY = p[i + 1];
+      if (p[i + 2] < minZ) minZ = p[i + 2];
+      if (p[i + 2] > maxZ) maxZ = p[i + 2];
+    }
+    const area = (maxX - minX) * (maxZ - minZ);
+    if (maxY - minY > PLANE_SURFACE_MAX_TILT_M || area < PLANE_SURFACE_MIN_AREA_M2) continue;
+    out.push({ y: (minY + maxY) / 2, minX, maxX, minZ, maxZ, area });
+  }
+  out.sort((a, b) => b.area - a.area);
+  return out.map(({ y, minX, maxX, minZ, maxZ }) => ({ y, minX, maxX, minZ, maxZ }));
+}
+

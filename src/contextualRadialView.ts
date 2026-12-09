@@ -10,6 +10,7 @@ import {
   type ContextQuickAction,
 } from './spatialInteraction.ts';
 import { globalSpatialFeedback } from './spatialFeedback.ts';
+import type { RadialEntityType } from './controllers/contextActions.ts';
 
 export interface RadialActionCallback {
   (action: ContextQuickAction, entityId: string, entityType: string): void;
@@ -54,7 +55,7 @@ export class ContextualRadialView {
    * Displays the contextual radial arc menu for the selected entity at its world position.
    */
   public show(
-    entityType: 'camera' | 'actor' | 'light' | 'prop' | 'wall' | 'splat',
+    entityType: RadialEntityType,
     entityId: string,
     worldPosition: THREE.Vector3,
     metadata?: Record<string, unknown>,

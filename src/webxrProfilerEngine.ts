@@ -4,6 +4,12 @@
 // Suitable for direct execution in Node.js unit tests and headless runtimes.
 // ---------------------------------------------------------------------------
 
+import { escapeHtml } from './escape.ts';
+import type { VRPerformanceThresholds } from './profilerConfig.ts';
+export { normalizeVRProfilerConfig, createDefaultVRThresholds, createVRProfilerConfig, isVRProfilerConfig } from './profilerConfig.ts';
+export type { VRPerformanceThresholds, VRProfilerConfig } from './profilerConfig.ts';
+
+
 export type MockXRHandedness = 'left' | 'right' | 'none';
 
 export interface MockXRButtonState {
@@ -68,16 +74,6 @@ export interface FrameTelemetrySample {
   instantFps: number;
 }
 
-export interface VRPerformanceThresholds {
-  targetFps: 72 | 90 | 120;
-  maxAllowableFrameTimeMs: number;
-  maxDrawCallsPerFrame: number;
-  maxTrianglesPerFrame: number;
-  maxHeapAllocationsBytesPerFrame: number;
-  maxP95FrameTimeMs: number;
-  maxDroppedFramesRatio: number;
-}
-
 export interface VRBenchmarkReport {
   totalFramesAudited: number;
   testDurationSec: number;
@@ -115,15 +111,6 @@ export interface SyntheticVRScenario {
   description: string;
   durationSec: number;
   keyframeActions: SyntheticVRKeyframeAction[];
-}
-
-export interface VRProfilerConfig {
-  enabled: boolean;
-  targetFps: 72 | 90 | 120;
-  thresholds: VRPerformanceThresholds;
-  showDiagnosticHud: boolean;
-  recordTelemetry: boolean;
-  activeScenarioId?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -478,107 +465,12 @@ export function createMockXRSessionState(
   };
 }
 
-export function createDefaultVRThresholds(targetFps: 72 | 90 | 120 = 72): VRPerformanceThresholds {
-  const frameBudgetMs = targetFps === 120 ? 8.33 : (targetFps === 90 ? 11.11 : 13.88);
-  const p95LimitMs = targetFps === 120 ? 8.0 : (targetFps === 90 ? 10.8 : 13.5);
-  const maxDrawCalls = targetFps === 120 ? 100 : (targetFps === 90 ? 125 : 150);
-  const maxTriangles = targetFps === 120 ? 450000 : (targetFps === 90 ? 600000 : 750000);
-
-  return {
-    targetFps,
-    maxAllowableFrameTimeMs: frameBudgetMs,
-    maxDrawCallsPerFrame: maxDrawCalls,
-    maxTrianglesPerFrame: maxTriangles,
-    maxHeapAllocationsBytesPerFrame: 0,
-    maxP95FrameTimeMs: p95LimitMs,
-    maxDroppedFramesRatio: 0.01,
-  };
-}
-
 export function createSyntheticVRScenario(presetId: string): SyntheticVRScenario {
   const scenario = SYNTHETIC_VR_SCENARIOS[presetId];
   if (scenario) {
     return JSON.parse(JSON.stringify(scenario));
   }
   return JSON.parse(JSON.stringify(SYNTHETIC_VR_SCENARIOS.walkthrough_soundstage));
-}
-
-export function createVRProfilerConfig(
-  targetFps: 72 | 90 | 120 = 72,
-  overrides?: Partial<VRProfilerConfig>,
-): VRProfilerConfig {
-  const thresholds = createDefaultVRThresholds(targetFps);
-  const base: VRProfilerConfig = {
-    enabled: true,
-    targetFps,
-    thresholds,
-    showDiagnosticHud: false,
-    recordTelemetry: false,
-    activeScenarioId: 'walkthrough_soundstage',
-  };
-
-  if (!overrides) return base;
-  return normalizeVRProfilerConfig({ ...base, ...overrides });
-}
-
-export function isVRProfilerConfig(obj: unknown): obj is VRProfilerConfig {
-  if (!obj || typeof obj !== 'object') return false;
-  const c = obj as Partial<VRProfilerConfig>;
-
-  const validEnabled = typeof c.enabled === 'boolean';
-  const validFps = c.targetFps === 72 || c.targetFps === 90 || c.targetFps === 120;
-  const validHud = typeof c.showDiagnosticHud === 'boolean';
-  const validTelemetry = typeof c.recordTelemetry === 'boolean';
-  const validThresholds = typeof c.thresholds === 'object' && c.thresholds !== null;
-
-  return validEnabled && validFps && validHud && validTelemetry && validThresholds;
-}
-
-export function normalizeVRProfilerConfig(raw: unknown): VRProfilerConfig {
-  if (!raw || typeof raw !== 'object') {
-    return createVRProfilerConfig(72);
-  }
-
-  const c = raw as Partial<VRProfilerConfig>;
-  let targetFps: 72 | 90 | 120 = 72;
-  if (c.targetFps === 120) targetFps = 120;
-  else if (c.targetFps === 90) targetFps = 90;
-
-  const defaultThresholds = createDefaultVRThresholds(targetFps);
-  const t = c.thresholds || defaultThresholds;
-
-  const thresholds: VRPerformanceThresholds = {
-    targetFps,
-    maxAllowableFrameTimeMs: typeof t.maxAllowableFrameTimeMs === 'number' && t.maxAllowableFrameTimeMs > 1.0
-      ? t.maxAllowableFrameTimeMs
-      : defaultThresholds.maxAllowableFrameTimeMs,
-    maxDrawCallsPerFrame: typeof t.maxDrawCallsPerFrame === 'number' && t.maxDrawCallsPerFrame > 10
-      ? Math.floor(t.maxDrawCallsPerFrame)
-      : defaultThresholds.maxDrawCallsPerFrame,
-    maxTrianglesPerFrame: typeof t.maxTrianglesPerFrame === 'number' && t.maxTrianglesPerFrame > 1000
-      ? Math.floor(t.maxTrianglesPerFrame)
-      : defaultThresholds.maxTrianglesPerFrame,
-    maxHeapAllocationsBytesPerFrame: typeof t.maxHeapAllocationsBytesPerFrame === 'number' && t.maxHeapAllocationsBytesPerFrame >= 0
-      ? Math.floor(t.maxHeapAllocationsBytesPerFrame)
-      : 0,
-    maxP95FrameTimeMs: typeof t.maxP95FrameTimeMs === 'number' && t.maxP95FrameTimeMs > 1.0
-      ? t.maxP95FrameTimeMs
-      : defaultThresholds.maxP95FrameTimeMs,
-    maxDroppedFramesRatio: typeof t.maxDroppedFramesRatio === 'number' && t.maxDroppedFramesRatio >= 0.0 && t.maxDroppedFramesRatio <= 1.0
-      ? t.maxDroppedFramesRatio
-      : defaultThresholds.maxDroppedFramesRatio,
-  };
-
-  return {
-    enabled: typeof c.enabled === 'boolean' ? c.enabled : true,
-    targetFps,
-    thresholds,
-    showDiagnosticHud: typeof c.showDiagnosticHud === 'boolean' ? c.showDiagnosticHud : false,
-    recordTelemetry: typeof c.recordTelemetry === 'boolean' ? c.recordTelemetry : false,
-    activeScenarioId: typeof c.activeScenarioId === 'string' && c.activeScenarioId.length > 0
-      ? c.activeScenarioId
-      : 'walkthrough_soundstage',
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -815,7 +707,7 @@ export function calculateBenchmarkSummary(
       'Active heap memory allocations detected during frame update loop (zero-allocation budget violated).',
     );
     recommendations.push(
-      'Utilize StaticObjectPool / MemorySentinel for THREE.Vector3 and THREE.Quaternion in animation and physics updates.',
+      'Hoist THREE.Vector3, Quaternion and Matrix4 scratch objects to module scope (or pass out-parameters) in animation and physics updates.',
     );
   }
 
@@ -959,11 +851,11 @@ export function generatePerformanceReportHtml(
   const budgetY = (svgHeight - ((1000 / report.targetFps) / maxTime) * svgHeight).toFixed(1);
 
   const failureItemsHtml = report.failureReasons.length > 0
-    ? report.failureReasons.map((r) => `<li class="failure-item">${r}</li>`).join('\n')
+    ? report.failureReasons.map((r) => `<li class="failure-item">${escapeHtml(r)}</li>`).join('\n')
     : '<li class="success-item">All hardware performance metrics satisfied Meta Quest 3 standalone budgets.</li>';
 
   const recommendationItemsHtml = report.recommendations
-    .map((r) => `<li class="rec-item">${r}</li>`)
+    .map((r) => `<li class="rec-item">${escapeHtml(r)}</li>`)
     .join('\n');
 
   // Preview table rows
@@ -983,7 +875,7 @@ export function generatePerformanceReportHtml(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SetView WebXR Frame Performance Audit: ${sceneName}</title>
+  <title>SetView WebXR Frame Performance Audit: ${escapeHtml(sceneName)}</title>
   <style>
     :root {
       --bg: #090d16;
@@ -1171,7 +1063,7 @@ export function generatePerformanceReportHtml(
     <div class="header-card">
       <div class="title-area">
         <h1>WebXR Performance Audit Report</h1>
-        <p>Scene: <strong>${sceneName}</strong> | Standalone Meta Quest 3 Quality Assurance</p>
+        <p>Scene: <strong>${escapeHtml(sceneName)}</strong> | Standalone Meta Quest 3 Quality Assurance</p>
       </div>
       <div class="status-badge">${statusBadge}</div>
     </div>

@@ -14,13 +14,13 @@ struct FSetViewPlaneAnchor
 	FString AnchorId;
 
 	UPROPERTY(BlueprintReadWrite, Category = "SetView|Scan")
-	FVector Center;
+	FVector Center = FVector::ZeroVector;
 
 	UPROPERTY(BlueprintReadWrite, Category = "SetView|Scan")
-	FVector Normal;
+	FVector Normal = FVector::UpVector;
 
 	UPROPERTY(BlueprintReadWrite, Category = "SetView|Scan")
-	FVector2D Extents;
+	FVector2D Extents = FVector2D::ZeroVector;
 
 	UPROPERTY(BlueprintReadWrite, Category = "SetView|Scan")
 	FString Label; // Floor, Ceiling, Wall, Door, Window
@@ -35,10 +35,10 @@ public:
 	ASetViewRoomScanner();
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SetView|Scan")
-	UProceduralMeshComponent* ProceduralMesh;
+	TObjectPtr<UProceduralMeshComponent> ProceduralMesh;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SetView|Scan")
-	UMaterialInterface* ScanMaterial;
+	TObjectPtr<UMaterialInterface> ScanMaterial;
 
 	UPROPERTY(BlueprintReadOnly, Category = "SetView|Scan")
 	TArray<FSetViewPlaneAnchor> DetectedPlanes;

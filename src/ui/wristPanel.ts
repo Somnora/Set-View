@@ -1,0 +1,335 @@
+import * as THREE from 'three';
+
+// --- wrist panel --------------------------------------------------------------
+
+interface PanelItem {
+  id: string;
+  label: string;
+  flex?: number;
+  slider?: boolean;
+}
+
+interface HitRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  item: PanelItem;
+}
+
+const PANEL_W = 480;
+const ROW_H = 56;
+const GAP = 10;
+const PAD = 14;
+
+export class UIPanel {
+  readonly group: THREE.Group;
+  onPress: (id: string) => void = () => {};
+  onSlider: (id: string, v: number) => void = () => {};
+
+  private mesh: THREE.Mesh;
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private texture: THREE.CanvasTexture;
+  private rows: PanelItem[][];
+  private regions: HitRegion[] = [];
+  private toggles = new Map<string, boolean>();
+  private labels = new Map<string, string>();
+  private sliders = new Map<string, number>();
+  private hover: string | null = null;
+  private sliderDrag: string | null = null;
+  private status = '';
+  private debugLines: string[] = [];
+  private dirty = true;
+  private raycastHits: THREE.Intersection[] = [];
+
+  constructor(rows: PanelItem[][]) {
+    this.rows = rows;
+    for (const row of rows)
+      for (const item of row) {
+        this.labels.set(item.id, item.label);
+        if (item.slider) this.sliders.set(item.id, 0);
+      }
+    const height = PAD + 40 + rows.length * (ROW_H + GAP) + 26 + 3 * 22 + PAD;
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = PANEL_W;
+    this.canvas.height = height;
+    this.ctx = this.canvas.getContext('2d')!;
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    const worldW = 0.17;
+    const worldH = (worldW * height) / PANEL_W;
+    this.mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(worldW, worldH),
+      new THREE.MeshBasicMaterial({
+        map: this.texture,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide, // readable at any wrist angle
+      }),
+    );
+    this.mesh.renderOrder = 30;
+    this.group = new THREE.Group();
+    this.group.add(this.mesh);
+    this.draw();
+  }
+
+  setToggle(id: string, on: boolean): void {
+    if (this.toggles.get(id) !== on) {
+      this.toggles.set(id, on);
+      this.dirty = true;
+    }
+  }
+
+  setLabel(id: string, label: string): void {
+    if (this.labels.get(id) !== label) {
+      this.labels.set(id, label);
+      this.dirty = true;
+    }
+  }
+
+  setSlider(id: string, v: number): void {
+    const c = Math.min(1, Math.max(0, v));
+    if (Math.abs((this.sliders.get(id) ?? 0) - c) > 0.002) {
+      this.sliders.set(id, c);
+      this.dirty = true;
+    }
+  }
+
+  setStatus(s: string): void {
+    if (this.status !== s) {
+      this.status = s;
+      this.dirty = true;
+    }
+  }
+
+  setDebug(lines: string[]): void {
+    const next = lines.slice(-3);
+    if (next.join('|') !== this.debugLines.join('|')) {
+      this.debugLines = next;
+      this.dirty = true;
+    }
+  }
+
+  /**
+   * Per-frame pointer processing. Returns true when the pointer is engaged
+   * with the panel (hovering or slider-dragging) so callers suppress world
+   * interactions behind it.
+   */
+  update(ray: THREE.Raycaster | null, triggerHeld: boolean): boolean {
+    let onPanel = false;
+    let newHover: string | null = null;
+    if (ray && this.group.visible) {
+      this.raycastHits.length = 0;
+      const hit = ray.intersectObject(this.mesh, false, this.raycastHits)[0];
+      if (hit?.uv) {
+        onPanel = true;
+        const px = hit.uv.x * this.canvas.width;
+        const py = (1 - hit.uv.y) * this.canvas.height;
+        const region = this.regionAt(px, py);
+        newHover = region?.item.id ?? null;
+        if (this.sliderDrag && triggerHeld) {
+          const r = this.regions.find((q) => q.item.id === this.sliderDrag);
+          if (r) {
+            const v = (px - r.x - 14) / (r.w - 28);
+            this.setSlider(this.sliderDrag, v);
+            this.onSlider(this.sliderDrag, Math.min(1, Math.max(0, v)));
+          }
+        }
+      }
+    }
+    if (!triggerHeld) this.sliderDrag = null;
+    if (newHover !== this.hover) {
+      this.hover = newHover;
+      this.dirty = true;
+    }
+    if (this.dirty) this.draw();
+    return onPanel || this.sliderDrag !== null;
+  }
+
+  /** Route a trigger-down here first; returns true if the panel consumed it. */
+  handleTriggerDown(): boolean {
+    if (!this.hover || !this.group.visible) return false;
+    const region = this.regions.find((r) => r.item.id === this.hover);
+    if (!region) return false;
+    if (region.item.slider) {
+      this.sliderDrag = region.item.id;
+    } else {
+      this.onPress(region.item.id);
+    }
+    return true;
+  }
+
+  private regionAt(px: number, py: number): HitRegion | null {
+    for (const r of this.regions) {
+      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) return r;
+    }
+    return null;
+  }
+
+  private draw(): void {
+    this.dirty = false;
+    const { ctx, canvas } = this;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(13, 16, 22, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(0, 0, canvas.width, canvas.height, 22);
+    ctx.fill();
+
+    ctx.fillStyle = '#8ab4ff';
+    ctx.font = '700 26px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SETVIEW', PAD, PAD + 16);
+    ctx.fillStyle = '#9aa3b2';
+    ctx.font = '500 19px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(this.status, canvas.width - PAD, PAD + 16);
+
+    this.regions = [];
+    let y = PAD + 40;
+    for (const row of this.rows) {
+      const totalFlex = row.reduce((s, item) => s + (item.flex ?? 1), 0);
+      const avail = canvas.width - PAD * 2 - GAP * (row.length - 1);
+      let x = PAD;
+      for (const item of row) {
+        const w = (avail * (item.flex ?? 1)) / totalFlex;
+        this.regions.push({ x, y, w, h: ROW_H, item });
+        if (item.slider) this.drawSlider(x, y, w, item);
+        else this.drawButton(x, y, w, item);
+        x += w + GAP;
+      }
+      y += ROW_H + GAP;
+    }
+
+    ctx.fillStyle = '#6b7484';
+    ctx.font = '400 17px ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    this.debugLines.forEach((l, i) => {
+      ctx.fillText(l.slice(0, 46), PAD, y + 14 + i * 22);
+    });
+  }
+
+  private drawButton(x: number, y: number, w: number, item: PanelItem): void {
+    const { ctx } = this;
+    const on = this.toggles.get(item.id) === true;
+    const hovered = this.hover === item.id;
+    ctx.fillStyle = on ? '#2e5bd7' : hovered ? '#3a4356' : '#232936';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, ROW_H, 12);
+    ctx.fill();
+    if (hovered) {
+      ctx.strokeStyle = '#8ab4ff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    ctx.fillStyle = on ? '#ffffff' : '#d7dce4';
+    ctx.font = '600 21px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(this.labels.get(item.id) ?? item.label, x + w / 2, y + ROW_H / 2);
+  }
+
+  private drawSlider(x: number, y: number, w: number, item: PanelItem): void {
+    const { ctx } = this;
+    const v = this.sliders.get(item.id) ?? 0;
+    const trackY = y + ROW_H / 2;
+    ctx.fillStyle = '#232936';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, ROW_H, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#4a5468';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + 14, trackY);
+    ctx.lineTo(x + w - 14, trackY);
+    ctx.stroke();
+    const tx = x + 14 + (w - 28) * v;
+    ctx.strokeStyle = '#2e5bd7';
+    ctx.beginPath();
+    ctx.moveTo(x + 14, trackY);
+    ctx.lineTo(tx, trackY);
+    ctx.stroke();
+    ctx.fillStyle = this.hover === item.id ? '#8ab4ff' : '#d7dce4';
+    ctx.beginPath();
+    ctx.arc(tx, trackY, 14, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** The standard SetView wrist menu layout. */
+export function buildWristPanel(): UIPanel {
+  return new UIPanel([
+    [{ id: 'wheel-toggle', label: 'Menu / Tool Wheel', flex: 2 }],
+    [
+      { id: 'mode-actor', label: 'Place: Actor' },
+      { id: 'mode-camera', label: 'Place: Cam' },
+    ],
+    [
+      { id: 'view-full', label: 'Full' },
+      { id: 'view-mini', label: 'Mini' },
+      { id: 'view-camera', label: 'Cam View' },
+    ],
+    [
+      { id: 'scan', label: 'Scan Room', flex: 1.2 },
+      { id: 'space-setup', label: 'Space Setup', flex: 1.2 },
+      { id: 'location', label: 'Loc: Hidden', flex: 1.4 },
+    ],
+    [
+      { id: 'framelines', label: 'Frame Lines', flex: 1.3 },
+      { id: 'aspect', label: '2.39:1' },
+      { id: 'format', label: 'S35' },
+      { id: 'tstop', label: 'T2.8' },
+    ],
+    [
+      { id: 'play', label: '▶ Play' },
+      { id: 'stop', label: '⏹ Stop' },
+      { id: 'clearkf', label: 'Clear KF' },
+    ],
+    [{ id: 'scrub', label: '', slider: true }],
+    [
+      { id: 'pace-slow', label: 'Pace −' },
+      { id: 'pace', label: '1.4 m/s' },
+      { id: 'pace-fast', label: 'Pace +' },
+    ],
+    [
+      { id: 'undo', label: '↶ Undo' },
+      { id: 'redo', label: '↷ Redo' },
+      { id: 'dup', label: '⧉ Dup' },
+    ],
+    [
+      { id: 'stance', label: 'Stance ▸', flex: 1.1 },
+      { id: 'actor-studio', label: '🎭 Rig', flex: 1.1 },
+      { id: 'grip-rig', label: '🎥 Grip', flex: 1.1 },
+      { id: 'screenplay-studio', label: '📜 Script', flex: 1.1 },
+      { id: 'icvfx-studio', label: '🎬 ICVFX', flex: 1.1 },
+      { id: 'acoustics-studio', label: '🎙️ Audio', flex: 1.1 },
+      { id: 'solar-studio', label: '☀️ Sun', flex: 1.1 },
+      { id: 'dmx-bridge', label: '💡 DMX', flex: 1.1 },
+      { id: 'splat-studio', label: '✨ 3DGS', flex: 1.1 },
+      { id: 'dailies-studio', label: '🎬 Dailies', flex: 1.1 },
+      { id: 'perf-settings', label: '⚡ Perf', flex: 1.1 },
+      { id: 'comfort-studio', label: '🛡️ Comfort', flex: 1.1 },
+      { id: 'set-dressing-studio', label: '🎲 Dressing', flex: 1.1 },
+      { id: 'dof', label: 'DOF' },
+    ],
+
+    [
+      { id: 'addnote', label: '+ Note' },
+      { id: 'notes', label: 'Notes' },
+    ],
+    [
+      { id: 'delete', label: 'Delete' },
+      { id: 'drift', label: 'Drift' },
+      { id: 'resetview', label: 'Re-align' },
+    ],
+    [
+      { id: 'capture', label: '📷 Capture', flex: 1.2 },
+      { id: 'record', label: '⏺ Rec' },
+      { id: 'aianalysis', label: '🤖 AI' },
+      { id: 'help', label: '?' },
+      { id: 'exit', label: 'Exit AR' },
+    ],
+  ]);
+}

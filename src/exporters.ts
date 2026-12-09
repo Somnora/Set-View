@@ -3,24 +3,26 @@
 // list. Drawing/DOM only — all projection & text come from the pure plan.ts.
 // ---------------------------------------------------------------------------
 
-import { sensorFormat, type SceneData } from './model.ts';
+import { isWallWildAnywhere } from './architecture.ts';
+import { sensorFormat, type FurniturePlacement, type SceneData } from './model.ts';
 import { poseFor } from './pose.ts';
 import {
   buildShotList,
-  cameraHalfFovRad,
+  cameraWedgePx,
   cameraYaw,
   floorplanLayout,
   nearestActorDistance,
+  planLightAim,
+  planPropFootprint,
+  planWallRuns,
+  type PlanLayout,
 } from './plan.ts';
 import { depthOfFieldFor, frameSizeAtDistance, hFovDeg, vFovDeg } from './lens.ts';
 import { moveStats } from './timeline.ts';
+import { escapeHtml, sanitizeCssColor } from './escape.ts';
 
 function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'scene';
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 function download(filename: string, blob: Blob): void {
@@ -30,6 +32,60 @@ function download(filename: string, blob: Blob): void {
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// Set geometry on the plan, as page-space primitives both renderers draw.
+const WALL_COLOR = '#8a93a6';
+/** A wild wall (pulled for some or every camera) is drawn dashed on the plan. */
+export const WILD_WALL_DASH: readonly number[] = [12, 8];
+const DOOR_COLOR = '#d4a84b';
+const WINDOW_COLOR = '#7fb3d5';
+const PROP_FILL = 'rgba(148,163,184,0.22)';
+const PROP_STROKE = 'rgba(148,163,184,0.75)';
+const LIGHT_COLOR = '#ffd166';
+
+interface PlanSetLayer {
+  lines: { x0: number; y0: number; x1: number; y1: number; color: string; width: number; dash?: number[] }[];
+  polys: { points: { x: number; y: number }[]; fill: string; stroke: string }[];
+  lights: { x: number; y: number; ax: number; ay: number; aims: boolean; label: string }[];
+}
+
+function planSetLayer(scene: SceneData, layout: PlanLayout): PlanSetLayer {
+  const out: PlanSetLayer = { lines: [], polys: [], lights: [] };
+  for (const wall of scene.architecture?.walls ?? []) {
+    const runs = planWallRuns(wall);
+    const width = Math.max(3, (wall.thicknessM || 0.1) * layout.scale);
+    const line = (seg: { x0: number; z0: number; x1: number; z1: number }, color: string, w: number, dash?: number[]) => {
+      const a = layout.toPx(seg.x0, seg.z0);
+      const b = layout.toPx(seg.x1, seg.z1);
+      out.lines.push({ x0: a.x, y0: a.y, x1: b.x, y1: b.y, color, width: w, dash });
+    };
+    // Wild walls (P2.4) are dashed: they are on the set, but out of some shots.
+    const wallDash = isWallWildAnywhere(wall) ? [...WILD_WALL_DASH] : undefined;
+    for (const seg of runs.solid) line(seg, WALL_COLOR, width, wallDash);
+    for (const seg of runs.windows) line(seg, WINDOW_COLOR, Math.max(2, width * 0.35));
+    for (const seg of runs.doors) line(seg, DOOR_COLOR, 2, [6, 5]);
+  }
+  for (const prop of scene.props ?? []) {
+    const fp = planPropFootprint(prop);
+    out.polys.push({ points: fp.corners.map((c) => layout.toPx(c.x, c.z)), fill: PROP_FILL, stroke: PROP_STROKE });
+    const mid = layout.toPx(prop.position.x, prop.position.z);
+    const front = layout.toPx(fp.front.x, fp.front.z);
+    out.lines.push({ x0: mid.x, y0: mid.y, x1: front.x, y1: front.y, color: PROP_STROKE, width: 2 });
+  }
+  for (const light of scene.lights ?? []) {
+    const p = layout.toPx(light.position[0], light.position[2]);
+    const aim = planLightAim(light);
+    out.lights.push({
+      x: p.x,
+      y: p.y,
+      ax: p.x + aim.x * 34,
+      ay: p.y + aim.z * 34,
+      aims: aim.horizontal > 0.05 && light.type !== 'point',
+      label: `${light.name} ${Math.round(light.colorKelvin)}K`,
+    });
+  }
+  return out;
 }
 
 /** Renders a printable top-down blocking diagram as a standalone SVG string. */
@@ -58,6 +114,22 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
     elements.push(`<line x1="0" y1="${p.toFixed(1)}" x2="${sizePx}" y2="${p.toFixed(1)}" stroke="#1b2230" stroke-width="1" />`);
   }
 
+  // Walls (doors and windows as openings), props, lights.
+  const set = planSetLayer(scene, layout);
+  const n = (v: number) => v.toFixed(1);
+  for (const poly of set.polys) {
+    elements.push(`<polygon points="${poly.points.map((q) => `${n(q.x)},${n(q.y)}`).join(' ')}" fill="${poly.fill}" stroke="${poly.stroke}" stroke-width="2" />`);
+  }
+  for (const ln of set.lines) {
+    const dash = ln.dash ? ` stroke-dasharray="${ln.dash.join(',')}"` : '';
+    elements.push(`<line x1="${n(ln.x0)}" y1="${n(ln.y0)}" x2="${n(ln.x1)}" y2="${n(ln.y1)}" stroke="${ln.color}" stroke-width="${n(ln.width)}" stroke-linecap="butt"${dash} />`);
+  }
+  for (const lt of set.lights) {
+    if (lt.aims) elements.push(`<line x1="${n(lt.x)}" y1="${n(lt.y)}" x2="${n(lt.ax)}" y2="${n(lt.ay)}" stroke="${LIGHT_COLOR}" stroke-width="3" />`);
+    elements.push(`<circle cx="${n(lt.x)}" cy="${n(lt.y)}" r="9" fill="${LIGHT_COLOR}" stroke="#0d1016" stroke-width="2" />`);
+    elements.push(`<text x="${n(lt.x + 13)}" y="${n(lt.y + 20)}" fill="${LIGHT_COLOR}" font-family="monospace" font-size="14" font-weight="600">${escapeHtml(lt.label)}</text>`);
+  }
+
   // Keyframe paths + numbered marks per actor.
   for (const a of scene.actors) {
     if (a.keyframes.length >= 2) {
@@ -68,19 +140,19 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
         })
         .join(' ');
       elements.push(
-        `<polyline points="${points}" fill="none" stroke="${a.color}" stroke-width="3" stroke-dasharray="10,8" opacity="0.8" />`,
+        `<polyline points="${points}" fill="none" stroke="${sanitizeCssColor(a.color)}" stroke-width="3" stroke-dasharray="10,8" opacity="0.8" />`,
       );
     }
     a.keyframes.forEach((k, i) => {
       const p = layout.toPx(k.position.x, k.position.z);
-      elements.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12" fill="${a.color}" opacity="0.35" />`);
+      elements.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12" fill="${sanitizeCssColor(a.color)}" opacity="0.35" />`);
       elements.push(
         `<text x="${p.x.toFixed(1)}" y="${p.y.toFixed(1)}" fill="#0d1016" font-family="monospace" font-size="16" font-weight="700" text-anchor="middle" dominant-baseline="central">${i + 1}</text>`,
       );
       if (k.stance && k.stance !== 'standing') {
         const poseLabel = poseFor(k.stance).short;
         elements.push(
-          `<text x="${p.x.toFixed(1)}" y="${(p.y + 22).toFixed(1)}" fill="${a.color}" font-family="monospace" font-size="13" font-weight="600" text-anchor="middle">${escapeHtml(poseLabel)}</text>`,
+          `<text x="${p.x.toFixed(1)}" y="${(p.y + 22).toFixed(1)}" fill="${sanitizeCssColor(a.color)}" font-family="monospace" font-size="13" font-weight="600" text-anchor="middle">${escapeHtml(poseLabel)}</text>`,
         );
       }
     });
@@ -93,9 +165,9 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
     const dz = Math.cos(a.rotationY);
     const tx = p.x + dx * 30;
     const ty = p.y + dz * 30;
-    elements.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="16" fill="${a.color}" />`);
+    elements.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="16" fill="${sanitizeCssColor(a.color)}" />`);
     elements.push(
-      `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="${a.color}" stroke-width="5" />`,
+      `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="${sanitizeCssColor(a.color)}" stroke-width="5" />`,
     );
     elements.push(
       `<text x="${(p.x + 22).toFixed(1)}" y="${(p.y - 12).toFixed(1)}" fill="#e8ecf3" font-family="sans-serif" font-size="20" font-weight="600">${escapeHtml(a.name)}</text>`,
@@ -105,18 +177,8 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
   // Cameras: FOV wedge + body + label.
   for (const c of scene.cameras) {
     const p = layout.toPx(c.position.x, c.position.z);
-    const yaw = cameraYaw(c.rotation);
-    const half = cameraHalfFovRad(c);
-    const dist = nearestActorDistance(c, scene);
-    const reachM = dist !== null ? Math.max(dist, 1) : 3;
-    const reachPx = reachM * layout.scale;
-    const lx = p.x + Math.sin(yaw - half) * reachPx;
-    const ly = p.y + Math.cos(yaw - half) * reachPx;
-    const rx = p.x + Math.sin(yaw + half) * reachPx;
-    const ry = p.y + Math.cos(yaw + half) * reachPx;
-
-    const pathD = `M ${p.x.toFixed(1)} ${p.y.toFixed(1)} L ${lx.toFixed(1)} ${ly.toFixed(1)} A ${reachPx.toFixed(1)} ${reachPx.toFixed(1)} 0 0 1 ${rx.toFixed(1)} ${ry.toFixed(1)} Z`;
-    elements.push(`<path d="${pathD}" fill="rgba(102,204,255,0.14)" stroke="rgba(102,204,255,0.6)" stroke-width="2" />`);
+    const wedge = cameraWedgePx(c, scene, layout);
+    elements.push(`<path d="${wedge.svgPath}" fill="rgba(102,204,255,0.14)" stroke="rgba(102,204,255,0.6)" stroke-width="2" />`);
     elements.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="10" fill="#66ccff" />`);
     const fmt = sensorFormat(c.formatId);
     elements.push(
@@ -297,6 +359,51 @@ export function renderFloorplanCanvas(scene: SceneData, sizePx = 1400): HTMLCanv
   }
   ctx.stroke();
 
+  // Walls (doors and windows as openings), props, lights.
+  const set = planSetLayer(scene, layout);
+  for (const poly of set.polys) {
+    ctx.fillStyle = poly.fill;
+    ctx.strokeStyle = poly.stroke;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    poly.points.forEach((q, i) => (i === 0 ? ctx.moveTo(q.x, q.y) : ctx.lineTo(q.x, q.y)));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+  for (const ln of set.lines) {
+    ctx.strokeStyle = ln.color;
+    ctx.lineWidth = ln.width;
+    ctx.setLineDash(ln.dash ?? []);
+    ctx.beginPath();
+    ctx.moveTo(ln.x0, ln.y0);
+    ctx.lineTo(ln.x1, ln.y1);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  for (const lt of set.lights) {
+    if (lt.aims) {
+      ctx.strokeStyle = LIGHT_COLOR;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(lt.x, lt.y);
+      ctx.lineTo(lt.ax, lt.ay);
+      ctx.stroke();
+    }
+    ctx.fillStyle = LIGHT_COLOR;
+    ctx.strokeStyle = '#0d1016';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(lt.x, lt.y, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '600 15px ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lt.label, lt.x + 13, lt.y + 18);
+  }
+
   // Keyframe paths + numbered marks per actor.
   for (const a of scene.actors) {
     const col = a.color;
@@ -364,21 +471,14 @@ export function renderFloorplanCanvas(scene: SceneData, sizePx = 1400): HTMLCanv
   // Cameras: FOV wedge + body + label.
   for (const c of scene.cameras) {
     const p = layout.toPx(c.position.x, c.position.z);
-    const yaw = cameraYaw(c.rotation);
-    const half = cameraHalfFovRad(c);
-    const dist = nearestActorDistance(c, scene);
-    const reachM = dist !== null ? Math.max(dist, 1) : 3;
-    const reachPx = reachM * layout.scale;
-    const dir = (a: number) => ({ x: Math.sin(a), y: Math.cos(a) });
-    const l = dir(yaw - half);
-    const r = dir(yaw + half);
+    const w = cameraWedgePx(c, scene, layout);
     ctx.fillStyle = 'rgba(102,204,255,0.14)';
     ctx.strokeStyle = 'rgba(102,204,255,0.6)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(p.x, p.y);
-    ctx.lineTo(p.x + l.x * reachPx, p.y + l.y * reachPx);
-    ctx.arc(p.x, p.y, reachPx, Math.atan2(l.y, l.x), Math.atan2(r.y, r.x));
+    ctx.moveTo(w.apex.x, w.apex.y);
+    ctx.lineTo(w.left.x, w.left.y);
+    ctx.arc(w.apex.x, w.apex.y, w.reachPx, w.startAngle, w.endAngle, w.anticlockwise);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -486,7 +586,7 @@ import {
   generateScriptBreakdownFromScene,
   generateStoryboard,
   simulateAiContinuityBreakdown,
-} from './continuity.ts';
+} from './continuityReports.ts';
 
 /** Exports standalone printable Storyboard HTML file. */
 export function exportStoryboardHtml(scene: SceneData): void {
@@ -633,18 +733,23 @@ export function downloadAvidMarkerList(scene: SceneData, options?: NleExportOpti
 }
 
 /** Downloads Wavefront OBJ + MTL 3D scan mesh files. */
-export function downloadScanObj(scan: LocationScan, baseName = 'location_scan'): void {
+export function downloadScanObj(scan: LocationScan, baseName = 'location_scan', furniture?: readonly FurniturePlacement[]): void {
   const safeBase = slug(baseName);
   const mtlFilename = `${safeBase}.mtl`;
-  const res = exportScanAsObj(scan, mtlFilename);
+  const res = exportScanAsObj(scan, mtlFilename, furniture);
   download(`${safeBase}.obj`, new Blob([res.obj], { type: 'text/plain;charset=utf-8' }));
   download(mtlFilename, new Blob([res.mtl], { type: 'text/plain;charset=utf-8' }));
 }
 
 /** Downloads Stanford PLY 3D mesh (ASCII or binary). */
-export function downloadScanPly(scan: LocationScan, baseName = 'location_scan', binary = false): void {
+export function downloadScanPly(
+  scan: LocationScan,
+  baseName = 'location_scan',
+  binary = false,
+  furniture?: readonly FurniturePlacement[],
+): void {
   const safeBase = slug(baseName);
-  const data = exportScanAsPly(scan, binary);
+  const data = exportScanAsPly(scan, binary, furniture);
   if (typeof data === 'string') {
     download(`${safeBase}.ply`, new Blob([data], { type: 'text/plain;charset=utf-8' }));
   } else {
@@ -653,25 +758,29 @@ export function downloadScanPly(scan: LocationScan, baseName = 'location_scan', 
 }
 
 /** Downloads USDA OpenUSD 3D mesh file for Unreal Engine 5, Maya, or Blender. */
-export function downloadScanUsd(scan: LocationScan, baseName = 'location_scan'): void {
+export function downloadScanUsd(scan: LocationScan, baseName = 'location_scan', furniture?: readonly FurniturePlacement[]): void {
   const safeBase = slug(baseName);
-  const usd = exportScanAsUsd(scan);
+  const usd = exportScanAsUsd(scan, furniture);
   download(`${safeBase}.usda`, new Blob([usd], { type: 'text/plain;charset=utf-8' }));
 }
 
 /** Downloads 2D architectural room footprint and furniture boundary polygon GeoJSON. */
-export function downloadScanGeoJson(scan: LocationScan, baseName = 'location_scan'): void {
+export function downloadScanGeoJson(scan: LocationScan, baseName = 'location_scan', furniture?: readonly FurniturePlacement[]): void {
   const safeBase = slug(baseName);
-  const geojson = exportScanAsGeoJson(scan);
+  const geojson = exportScanAsGeoJson(scan, furniture);
   download(`${safeBase}.geojson`, new Blob([geojson], { type: 'application/geo+json;charset=utf-8' }));
 }
 
 /** Downloads all 3D scan formats as a comprehensive location scouting deliverable set. */
-export function downloadLocationScanPackage(scan: LocationScan, baseName = 'location_scan'): void {
-  downloadScanObj(scan, baseName);
-  downloadScanPly(scan, baseName);
-  downloadScanUsd(scan, baseName);
-  downloadScanGeoJson(scan, baseName);
+export function downloadLocationScanPackage(
+  scan: LocationScan,
+  baseName = 'location_scan',
+  furniture?: readonly FurniturePlacement[],
+): void {
+  downloadScanObj(scan, baseName, furniture);
+  downloadScanPly(scan, baseName, false, furniture);
+  downloadScanUsd(scan, baseName, furniture);
+  downloadScanGeoJson(scan, baseName, furniture);
 }
 
 /** Downloads the Unreal Engine 5 Bridge package for the requested format. */

@@ -50,7 +50,7 @@ Consequences of the handedness flip, all of which the importer handles:
 The single source of truth is `sv_direction_to_ue()` in `Content/Python/import_setview.py`
 and `src/ueCoords.ts` on the TypeScript side; `src/ue5Bridge.ts`, `src/livelink.ts` and
 `src/icvfxEngine.ts` all route through the latter. Regression coverage lives in
-`test/import-test.py` (`run_coordinate_tests`) and `test/domain.test.ts` (`ueCoords: ...`).
+`test/import-test.py` (`run_coordinate_tests`) and `test/unit/exporters.test.ts` (`ueCoords: ...`).
 
 ---
 

@@ -1,0 +1,305 @@
+#!/usr/bin/env node
+// Domain-boundary check, run by `npm test` and CI.
+//
+// The pure domain modules below are the tested surface and the intended
+// verbatim Unity-port core (CLAUDE.md). Each must:
+//   1. import nothing from three (not even types), directly or through the
+//      relative modules it loads at runtime;
+//   2. load at runtime only other pure modules (type-only imports of anything
+//      are allowed: they are erased);
+//   3. touch no browser global (window, document, localStorage, navigator,
+//      AudioContext, MediaRecorder) unless the reference is guarded: inside a
+//      try block, or behind a `typeof X` test (an if, a ternary, an && / ||
+//      chain, or an earlier early-return `if` in the same block).
+//
+// Parses with the TypeScript compiler API (a devDependency), so comments,
+// strings, property names (`wall.window`), object keys and type positions are
+// never mistaken for references. Exits 1 and lists every violation.
+//
+// Usage: node scripts/check-boundaries.mjs [--list]
+
+import { readFileSync, existsSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SRC = resolve(ROOT, 'src');
+
+/** Renderer-free modules (paths under src/, without .ts). Add a module here when it joins the core. */
+export const PURE_MODULES = [
+  // Core model and math
+  'model',
+  'lens',
+  'pose',
+  'actorPose',
+  'timeline',
+  'history',
+  'plan',
+  'locomotion',
+  'scan',
+  'recording',
+  'ueCoords',
+  'bridgeUrl',
+  'color',
+  'timecode',
+  'types/primitives',
+  'gizmoMath',
+  'spatialInteraction',
+  'architecture',
+  'setKit',
+  'props',
+  'collab',
+  'units',
+  'keypad',
+  'dimensions',
+  'guide',
+  'wheel',
+  'floor',
+  'registration',
+  'scanFlow',
+  'continuity',
+  'continuityCore',
+  'continuityReports',
+  'appState',
+  'uniforms',
+  'escape',
+  'audioCues',
+  'generated/importSetviewPy',
+  // Engine configuration (what the scene model needs without the engines)
+  'dmxConfig',
+  'icvfxConfig',
+  'acousticsConfig',
+  'solarConfig',
+  'screenplayConfig',
+  'profilerConfig',
+  'livelinkConfig',
+  'geminiKeyMigration',
+  'cameraGripConfig',
+  // Engines
+  'dmxEngine',
+  'icvfxEngine',
+  'icvfxExports',
+  'acousticsEngine',
+  'acousticsReports',
+  'boomIncursion',
+  'solarEngine',
+  'solarReports',
+  'screenplayEngine',
+  'screenplayStudio',
+  'webxrProfilerEngine',
+  'comfortEngine',
+  'comfortAudit',
+  'setDressingEngine',
+  'setDressingConfig',
+  'setDressingAi',
+  'atmosphere',
+  'cameraGrip',
+  'gaussianSplat',
+  'gaussianSplatTools',
+  'dailiesEngine',
+  'performanceGovernor',
+  'nleExport',
+  'characterRig',
+  'characterRigBvh',
+  'livelink',
+  'livelinkStudio',
+  'ue5Bridge',
+  'scanExporters',
+  // Action tables (three.js and DOM sit behind their host interfaces)
+  'controllers/menuActions',
+  'controllers/contextActions',
+];
+
+const DOM_GLOBALS = new Set(['window', 'document', 'localStorage', 'navigator', 'AudioContext', 'MediaRecorder']);
+const isThree = (spec) => spec === 'three' || spec.startsWith('three/');
+
+const fileOf = (mod) => resolve(SRC, `${mod}.ts`);
+const sources = new Map();
+function parse(file) {
+  if (!sources.has(file)) {
+    const text = readFileSync(file, 'utf8');
+    sources.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS));
+  }
+  return sources.get(file);
+}
+
+/** Imports and re-exports of a file: { spec, typeOnly, line }. Dynamic import() counts as runtime. */
+function importsOf(sf) {
+  const out = [];
+  const line = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const visit = (n) => {
+    if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier)) {
+      const c = n.importClause;
+      let typeOnly = !!c?.isTypeOnly;
+      // `import { type A, type B } from` is type-only too.
+      if (!typeOnly && c && !c.name && c.namedBindings && ts.isNamedImports(c.namedBindings)) {
+        typeOnly = c.namedBindings.elements.length > 0 && c.namedBindings.elements.every((e) => e.isTypeOnly);
+      }
+      out.push({ spec: n.moduleSpecifier.text, typeOnly, line: line(n) });
+    } else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
+      out.push({ spec: n.moduleSpecifier.text, typeOnly: n.isTypeOnly, line: line(n) });
+    } else if (
+      ts.isCallExpression(n) &&
+      n.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      n.arguments[0] &&
+      ts.isStringLiteral(n.arguments[0])
+    ) {
+      out.push({ spec: n.arguments[0].text, typeOnly: false, line: line(n) });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** True when `node` is (or contains) `typeof NAME`. */
+function mentionsTypeof(node, name) {
+  let found = false;
+  const visit = (n) => {
+    if (found) return;
+    if (ts.isTypeOfExpression(n)) {
+      const e = n.expression;
+      if (ts.isIdentifier(e) && e.text === name) found = true;
+      // typeof globalThis.NAME
+      if (ts.isPropertyAccessExpression(e) && e.name.text === name) found = true;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return found;
+}
+
+const within = (node, outer) => !!outer && node.getStart() >= outer.getStart() && node.getEnd() <= outer.getEnd();
+
+/** Is this identifier a value reference to the global (not a key, member, declaration or type)? */
+function isGlobalReference(id) {
+  const p = id.parent;
+  if (!p) return false;
+  if (ts.isPropertyAccessExpression(p) && p.name === id) return false; // obj.window
+  if ((ts.isPropertyAssignment(p) || ts.isPropertySignature(p) || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p)) && p.name === id) return false;
+  if (ts.isShorthandPropertyAssignment(p)) return true; // { window } reads it
+  if ((ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isFunctionDeclaration(p) || ts.isClassDeclaration(p) || ts.isBindingElement(p)) && p.name === id) return false;
+  if (ts.isTypeOfExpression(p)) return false; // the guard itself
+  if (ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || ts.isQualifiedName(p)) return false;
+  if (ts.isLabeledStatement(p) || ts.isEnumMember(p)) return false;
+  // Type positions (Window, typeof window in a type query, etc.)
+  for (let a = p; a; a = a.parent) {
+    if (ts.isTypeNode(a) && !ts.isExpressionWithTypeArguments(a)) return false;
+    if (ts.isStatement(a) || ts.isSourceFile(a)) break;
+  }
+  return true;
+}
+
+/** Names a binding pattern or name declares. */
+function boundNames(name, out = []) {
+  if (ts.isIdentifier(name)) out.push(name.text);
+  else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const el of name.elements) if (ts.isBindingElement(el)) boundNames(el.name, out);
+  }
+  return out;
+}
+
+/** True when NAME at `id` is a local binding (a parameter or a declaration in an enclosing scope), not the global. */
+function isShadowed(id, name) {
+  for (let a = id.parent; a; a = a.parent) {
+    if (ts.isFunctionLike(a) && a.parameters?.some((p) => boundNames(p.name).includes(name))) return true;
+    if (ts.isCatchClause(a) && a.variableDeclaration && boundNames(a.variableDeclaration.name).includes(name)) return true;
+    if ((ts.isForStatement(a) || ts.isForOfStatement(a) || ts.isForInStatement(a)) && a.initializer && ts.isVariableDeclarationList(a.initializer)) {
+      if (a.initializer.declarations.some((d) => boundNames(d.name).includes(name))) return true;
+    }
+    if (ts.isBlock(a) || ts.isSourceFile(a) || ts.isModuleBlock(a)) {
+      for (const st of a.statements) {
+        if (ts.isVariableStatement(st) && st.declarationList.declarations.some((d) => boundNames(d.name).includes(name))) return true;
+        if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name?.text === name) return true;
+        if (ts.isImportDeclaration(st) && st.importClause) {
+          const c = st.importClause;
+          if (c.name?.text === name) return true;
+          if (c.namedBindings && ts.isNamedImports(c.namedBindings) && c.namedBindings.elements.some((e) => e.name.text === name)) return true;
+          if (c.namedBindings && ts.isNamespaceImport(c.namedBindings) && c.namedBindings.name.text === name) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** Is the reference behind a guard (try block or a typeof test)? */
+function isGuarded(id, name) {
+  for (let n = id, a = id.parent; a; n = a, a = a.parent) {
+    if (ts.isTryStatement(a) && within(id, a.tryBlock)) return true;
+    if (ts.isIfStatement(a) && n !== a.expression && mentionsTypeof(a.expression, name)) return true;
+    if (ts.isConditionalExpression(a) && n !== a.condition && mentionsTypeof(a.condition, name)) return true;
+    if (
+      ts.isBinaryExpression(a) &&
+      n === a.right &&
+      [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(a.operatorToken.kind) &&
+      mentionsTypeof(a.left, name)
+    ) {
+      return true;
+    }
+    // An earlier `if (typeof NAME ...)` statement in an enclosing block (an early return).
+    if (ts.isBlock(a) || ts.isSourceFile(a)) {
+      for (const st of a.statements) {
+        if (st.getStart() >= n.getStart()) break;
+        if (ts.isIfStatement(st) && mentionsTypeof(st.expression, name)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function domReferences(sf) {
+  const out = [];
+  const visit = (n) => {
+    if (ts.isIdentifier(n) && DOM_GLOBALS.has(n.text) && isGlobalReference(n) && !isShadowed(n, n.text) && !isGuarded(n, n.text)) {
+      out.push({ name: n.text, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+const pureFiles = new Set(PURE_MODULES.map(fileOf));
+const violations = [];
+const rel = (f) => relative(ROOT, f);
+
+for (const mod of PURE_MODULES) {
+  const file = fileOf(mod);
+  if (!existsSync(file)) {
+    violations.push(`${rel(file)}: listed in PURE_MODULES but missing`);
+    continue;
+  }
+  const sf = parse(file);
+  for (const imp of importsOf(sf)) {
+    if (isThree(imp.spec)) {
+      violations.push(`${rel(file)}:${imp.line}: imports '${imp.spec}'${imp.typeOnly ? ' (type-only imports count too)' : ''}`);
+      continue;
+    }
+    if (imp.typeOnly || !imp.spec.startsWith('.')) {
+      if (!imp.typeOnly && !imp.spec.startsWith('node:') && !imp.spec.startsWith('.')) {
+        violations.push(`${rel(file)}:${imp.line}: loads package '${imp.spec}' at runtime (pure modules use no packages)`);
+      }
+      continue;
+    }
+    const target = resolve(dirname(file), imp.spec);
+    if (!pureFiles.has(target)) {
+      violations.push(`${rel(file)}:${imp.line}: loads '${imp.spec}' at runtime, which is not a pure module (use \`import type\`, or add it to PURE_MODULES if it is pure)`);
+    }
+  }
+  for (const ref of domReferences(sf)) {
+    violations.push(`${rel(file)}:${ref.line}: unguarded '${ref.name}' (wrap in try, or test \`typeof ${ref.name}\` first)`);
+  }
+}
+
+if (process.argv.includes('--list')) {
+  for (const m of PURE_MODULES) console.log(`src/${m}.ts`);
+}
+
+if (violations.length) {
+  console.error(`check-boundaries: ${violations.length} violation(s) in the pure domain modules:`);
+  for (const v of violations) console.error(`  ${v}`);
+  process.exit(1);
+}
+console.log(`check-boundaries: ${PURE_MODULES.length} pure modules, no three imports, no impure runtime imports, no unguarded DOM globals`);

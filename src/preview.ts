@@ -9,14 +9,20 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { aspectValue, computeFocusDistance, computeVillageLayout, createAtmosphereConfig, type SceneData } from './model.ts';
+import {
+  aspectValue,
+  computeFocusDistance,
+  type SceneData,
+} from './model.ts';
+import { computeVillageLayout } from './plan.ts';
+import { createAtmosphereConfig } from './atmosphere.ts';
 import type { LocationDisplayMode } from './model.ts';
 import { classifyShotSize, vFovDeg } from './lens.ts';
 import { buildCameraTimeline, buildTimeline, sampleCameraTimeline, sampleTimeline } from './timeline.ts';
 import type { KeyframeSystem } from './keyframes.ts';
 import { generateDawStemManifest } from './audioCues.ts';
-import { openAiAnalysisModal, openDailiesVideoStudioModal, STUDIO_MODAL_ROOT_CLASSES } from './ui.ts';
-import { AnimaticVideoRenderer } from './animaticVideoRenderer.ts';
+import { STUDIO_MODAL_ROOT_CLASSES } from './ui/modalShell.ts';
+import { studioModals } from './ui/lazyModals.ts';
 import { VolumetricManager } from './volumetrics.ts';
 
 /** Matches any open studio, library or exporter modal (they mount on body here). */
@@ -48,6 +54,14 @@ export class DesktopPreview {
   private contentRoot: THREE.Group;
   private keyframes: KeyframeSystem;
   private volumetrics: VolumetricManager | null = null;
+  /**
+   * The app's own VolumetricManager (main.ts already put one in scene3). The
+   * preview ticks it while it owns the loop instead of adding a second set of
+   * beams and dust motes to the same scene, and never disposes it.
+   */
+  private sharedVolumetrics: VolumetricManager | null;
+  /** Renderer clear state saved around the Video Village pass. */
+  private readonly savedClearColor = new THREE.Color();
   /** Objects that live in the scene for AR but must not show on desktop. */
   private hideInPreview: THREE.Object3D[];
 
@@ -85,7 +99,9 @@ export class DesktopPreview {
     contentRoot: THREE.Group,
     keyframes: KeyframeSystem,
     hideInPreview: THREE.Object3D[],
+    sharedVolumetrics: VolumetricManager | null = null,
   ) {
+    this.sharedVolumetrics = sharedVolumetrics;
     this.renderer = renderer;
     this.scene3 = scene3;
     this.contentRoot = contentRoot;
@@ -116,7 +132,7 @@ export class DesktopPreview {
     this.grid = new THREE.GridHelper(20, 20, 0x3c4a63, 0x232a36);
     this.scene3.add(this.grid);
 
-    this.volumetrics = new VolumetricManager(this.scene3);
+    this.volumetrics = this.sharedVolumetrics ?? new VolumetricManager(this.scene3);
     this.volumetrics.update(
       scene.atmosphere ?? createAtmosphereConfig('clear'),
       scene.lights ?? [],
@@ -151,7 +167,7 @@ export class DesktopPreview {
     this.keyframes.stop();
     window.removeEventListener('keydown', this.keyHandler);
 
-    this.volumetrics?.dispose();
+    if (this.volumetrics && this.volumetrics !== this.sharedVolumetrics) this.volumetrics.dispose();
     this.volumetrics = null;
 
     this.controls?.dispose();
@@ -221,59 +237,67 @@ export class DesktopPreview {
     const layout = computeVillageLayout(s.cameras, 'grid-4', aspect);
 
     const prevScissorTest = this.renderer.getScissorTest();
-    this.renderer.setScissorTest(true);
-    this.renderer.setClearColor(0x0a0d14, 1);
-    this.renderer.clear();
+    // The village clears opaque. That state outlives the preview (the
+    // renderer is shared with AR), and an opaque clear alpha turns AR
+    // passthrough black, so it is put back exactly as found.
+    this.renderer.getClearColor(this.savedClearColor);
+    const prevClearAlpha = this.renderer.getClearAlpha();
+    try {
+      this.renderer.setScissorTest(true);
+      this.renderer.setClearColor(0x0a0d14, 1);
+      this.renderer.clear();
 
-    for (const slot of layout.activeSlots) {
-      const d = s.cameras.find((c) => c.id === slot.cameraId);
-      if (!d) continue;
+      for (const slot of layout.activeSlots) {
+        const d = s.cameras.find((c) => c.id === slot.cameraId);
+        if (!d) continue;
 
-      let pos = d.position;
-      let rot = d.rotation;
-      let focal = d.lensFocalLength;
-      if (d.keyframes && d.keyframes.length >= 2) {
-        const tl = buildCameraTimeline(d.keyframes);
-        let lookPos: { x: number; y: number; z: number } | undefined;
-        if (d.lookAtTargetActorId) {
-          const target = s.actors.find((a) => a.id === d.lookAtTargetActorId);
-          if (target) {
-            if (target.keyframes && target.keyframes.length >= 2) {
-              const atl = buildTimeline(target.keyframes, s.walkSpeed);
-              const asamp = sampleTimeline(target.keyframes, atl, this.keyframes.t);
-              if (asamp) lookPos = { x: asamp.position.x, y: asamp.position.y + 1.4, z: asamp.position.z };
-            } else {
-              lookPos = { x: target.position.x, y: target.position.y + 1.4, z: target.position.z };
+        let pos = d.position;
+        let rot = d.rotation;
+        let focal = d.lensFocalLength;
+        if (d.keyframes && d.keyframes.length >= 2) {
+          const tl = buildCameraTimeline(d.keyframes);
+          let lookPos: { x: number; y: number; z: number } | undefined;
+          if (d.lookAtTargetActorId) {
+            const target = s.actors.find((a) => a.id === d.lookAtTargetActorId);
+            if (target) {
+              if (target.keyframes && target.keyframes.length >= 2) {
+                const atl = buildTimeline(target.keyframes, s.walkSpeed);
+                const asamp = sampleTimeline(target.keyframes, atl, this.keyframes.t);
+                if (asamp) lookPos = { x: asamp.position.x, y: asamp.position.y + 1.4, z: asamp.position.z };
+              } else {
+                lookPos = { x: target.position.x, y: target.position.y + 1.4, z: target.position.z };
+              }
             }
           }
+          const sample = sampleCameraTimeline(d.keyframes, tl, this.keyframes.t, lookPos);
+          if (sample) {
+            pos = sample.position;
+            rot = sample.rotation;
+            focal = sample.lensFocalLength;
+          }
         }
-        const sample = sampleCameraTimeline(d.keyframes, tl, this.keyframes.t, lookPos);
-        if (sample) {
-          pos = sample.position;
-          rot = sample.rotation;
-          focal = sample.lensFocalLength;
-        }
+
+        this.camera.fov = vFovDeg(focal, d.aspect, d.formatId);
+        this.camera.aspect = aspectValue(d.aspect);
+        this.camera.updateProjectionMatrix();
+        this.camera.position.set(pos.x, pos.y, pos.z);
+        this.camera.quaternion.set(rot.x, rot.y, rot.z, rot.w);
+
+        const vx = Math.round(slot.frameRect.x * w);
+        const vy = Math.round((1 - slot.frameRect.y - slot.frameRect.height) * h);
+        const vw = Math.max(1, Math.round(slot.frameRect.width * w));
+        const vh = Math.max(1, Math.round(slot.frameRect.height * h));
+
+        this.renderer.setViewport(vx, vy, vw, vh);
+        this.renderer.setScissor(vx, vy, vw, vh);
+        this.renderer.render(this.scene3, this.camera);
       }
-
-      this.camera.fov = vFovDeg(focal, d.aspect, d.formatId);
-      this.camera.aspect = aspectValue(d.aspect);
-      this.camera.updateProjectionMatrix();
-      this.camera.position.set(pos.x, pos.y, pos.z);
-      this.camera.quaternion.set(rot.x, rot.y, rot.z, rot.w);
-
-      const vx = Math.round(slot.frameRect.x * w);
-      const vy = Math.round((1 - slot.frameRect.y - slot.frameRect.height) * h);
-      const vw = Math.max(1, Math.round(slot.frameRect.width * w));
-      const vh = Math.max(1, Math.round(slot.frameRect.height * h));
-
-      this.renderer.setViewport(vx, vy, vw, vh);
-      this.renderer.setScissor(vx, vy, vw, vh);
-      this.renderer.render(this.scene3, this.camera);
+    } finally {
+      this.renderer.setScissorTest(prevScissorTest);
+      this.renderer.setViewport(0, 0, w, h);
+      this.renderer.setScissor(0, 0, w, h);
+      this.renderer.setClearColor(this.savedClearColor, prevClearAlpha);
     }
-
-    this.renderer.setScissorTest(prevScissorTest);
-    this.renderer.setViewport(0, 0, w, h);
-    this.renderer.setScissor(0, 0, w, h);
   }
 
   /**
@@ -382,11 +406,12 @@ export class DesktopPreview {
     }
 
     if (this.sceneData) {
-      btn('🎬 Storyboards & Continuity', () => openAiAnalysisModal(this.sceneData!));
+      btn('🎬 Storyboards & Continuity', () => void studioModals.openAiAnalysisModal(this.sceneData!));
       btn('🎬 Dailies Video Reel', () => {
-        openDailiesVideoStudioModal(
+        void studioModals.openDailiesVideoStudioModal(
           this.sceneData!,
-          async (options, onProgress) => {
+          async (options, onProgress, signal) => {
+            const { AnimaticVideoRenderer } = await import('./animaticVideoRenderer.ts');
             const renderer = new AnimaticVideoRenderer();
             return await renderer.renderAnimaticVideo(
               this.sceneData!,
@@ -395,6 +420,7 @@ export class DesktopPreview {
               onProgress,
               this.scene3,
               this.contentRoot,
+              signal,
             );
           },
           document.body,

@@ -10,7 +10,7 @@ Fed by the SDXL / Hunyuan3D asset pipeline or standard GLB/FBX downloads.
 import os
 import sys
 import argparse
-from typing import Optional, List
+from typing import Any, Optional, List
 
 try:
     import unreal # type: ignore

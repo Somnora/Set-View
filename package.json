@@ -7,9 +7,18 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types test/domain.test.ts",
+    "test": "node scripts/check-boundaries.mjs && node scripts/run-unit-tests.mjs",
+    "test:unit": "node scripts/run-unit-tests.mjs",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "lint": "eslint .",
+    "test:bridge": "node --experimental-strip-types test/bridge.test.ts",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "bridge": "node scripts/bridge.mjs",
+    "embed:python": "node scripts/embed-python.mjs",
+    "test:bridges": "python3 test/bridges-test.py",
+    "check:python": "python3 -m py_compile Content/Python/*.py && python3 test/import-test.py && python3 Content/Python/setview_solar_bridge.py --verify",
+    "smoke:headless": "node scripts/smoke-headless.mjs"
   },
   "dependencies": {
     "three": "^0.180.0"
@@ -19,7 +28,9 @@
     "@types/three": "^0.180.0",
     "@types/webxr": "^0.5.24",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "eslint": "^10.16.0",
     "typescript": "^5.9.3",
+    "typescript-eslint": "^8.75.0",
     "vite": "^6.4.3"
   }
 }

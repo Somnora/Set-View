@@ -29,7 +29,11 @@ Available scripts:
 | Command | What it does |
 |---|---|
 | `npm run dev` | Starts the Vite **HTTPS** dev server on the LAN (headset + desktop). |
-| `npm test` | Runs the pure domain unit tests (lens/DOF math, timeline, history, model, exports). No browser, no headset. |
+| `npm test` | The domain-boundary check, then the unit suite (`test/unit/*.test.ts`, one file per subsystem, files in parallel on `node --test`). No browser, no headset. |
+| `npm run test:unit -- dmx icvfx` | Only those files; `-- --test-name-pattern="Art-Net"` filters by test name; `-- --list` lists the files. |
+| `npm run lint` | ESLint: unused variables, `any`, and HTML sinks fed unescaped strings. |
+| `npm run check:python` | Byte-compiles `Content/Python`, runs the Unreal importer's coordinate oracle and the solar bridge self-check. |
+| `npm run smoke:headless` | The browser smoke pages that pass in headless Chrome (optional; `-- --headed` for the rest). |
 | `npm run typecheck` | `tsc --noEmit` — full type check. |
 | `npm run build` | Type-checks **and** produces a production bundle in `dist/`. |
 | `npm run preview` | Serves the built `dist/` bundle over HTTPS (to test the production build). |
@@ -45,7 +49,7 @@ logic and the entire 2D "prep" surface before the Quest is ever involved.
 
 ```bash
 npm run typecheck    # must print nothing (clean)
-npm test             # must end with "N tests passed"
+npm test             # boundaries OK, then "ℹ fail 0"
 npm run build        # type-checks + bundles; must end with "built in …"
 ```
 
@@ -67,8 +71,41 @@ What the 44 tests cover (all pure, headset-free):
 - **Exports** — floorplan projection math and shot-list text (incl. empty
   scene, single mark, notes, ∞ DOF, no-NaN).
 
-To run a single area, the test file is `test/domain.test.ts` (plain Node, edit
-and re-run `npm test`).
+The tests live in `test/unit/<area>.test.ts` (one file per subsystem; shared
+fixtures in `test/helpers/`). To run one area: `npm run test:unit -- <area>`
+(`--list` prints the names). Each file is a separate process, so a test that
+swaps a global (localStorage, window) cannot leak into another file.
+
+### Headset-free gate (what CI runs)
+
+`.github/workflows/ci.yml` runs these on every push and pull request; run them
+locally in the same order before pushing:
+
+```bash
+node scripts/check-boundaries.mjs   # pure modules: no three, no impure imports, no unguarded DOM globals
+npm run test:unit                   # the unit suite, then the allocation checks
+npm run lint                        # ESLint
+npm run build                       # tsc --noEmit + vite build
+python3 -m py_compile Content/Python/*.py
+python3 test/import-test.py         # Unreal importer coordinate oracle
+python3 Content/Python/setview_solar_bridge.py --verify
+npm run embed:python -- --check     # src/generated/importSetviewPy.ts matches the .py
+npm run test:bridge                 # scripts/bridge.mjs end to end over loopback
+npm run test:bridges                # Python bridges against the TypeScript engines
+```
+
+The zero-allocation checks (`test/alloc/`) run after the unit files, in one
+process with V8 single-threaded (`--single-threaded --v8-pool-size=0`):
+background compilation installs optimized code on the heap, and in a busy
+parallel run that landed inside measured loops. Run them alone with
+`npm run test:unit -- allocations`. A per-frame path that must not allocate
+gets a test there (`heapDelta` in `test/helpers/heap.ts`).
+
+The pure modules are listed in `scripts/check-boundaries.mjs` (`PURE_MODULES`);
+a module joins the core by being added there. The drop-box server tests, the
+bridge tests and the Python LiveLink check skip (and say why) where loopback
+sockets are refused, on bind or on connect; an offline middleware
+test drives the same handler with in-memory requests either way.
 
 ## A2. Desktop browser smoke test (the app actually boots)
 
@@ -265,7 +302,7 @@ iteration.
 ## C1. The 30-second desktop loop (no headset)
 
 ```bash
-npm run typecheck && npm test && npm run build
+npm run typecheck && npm test && npm run lint && npm run build
 ```
 
 Green on all three = the pure logic, types, and bundle are sound. Do this after
@@ -302,4 +339,5 @@ many headset sessions.
 | **TEST-SETUP.md** | This document — how to stand up testing with/without a headset. |
 | **TESTING.md** | The per-phase on-headset checklist (what to actually verify in AR). |
 | **README.md** | Product overview, controls cheat-sheet, known limitations, Unity-port notes. |
-| `test/domain.test.ts` | The pure unit tests run by `npm test`. |
+| `test/unit/*.test.ts` | The unit tests run by `npm test` (one file per subsystem; helpers in `test/helpers/`). |
+| `scripts/check-boundaries.mjs` | The domain-boundary check `npm test` and CI run first. |

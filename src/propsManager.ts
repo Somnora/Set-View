@@ -8,11 +8,12 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { PropData, SceneData, Vec3 } from './model.ts';
+import type { SceneData, Vec3 } from './model.ts';
+import type { PropData } from './props.ts';
 import { calculatePropAABB, createPropData, duplicatePropData, getBuiltinPropDefinition } from './props.ts';
 import { globalPropRenderer } from './propRenderer.ts';
 import type { SessionManager } from './session.ts';
-import { makeLabel, type Label } from './ui.ts';
+import { makeLabel, type Label } from './ui/spatialPrimitives.ts';
 
 export interface PropObject {
   data: PropData;
@@ -29,6 +30,10 @@ export class PropsManager {
   readonly group = new THREE.Group();
 
   private objects = new Map<string, PropObject>();
+
+  /** Cached list() view; null after any add / remove. */
+
+  private listCache: PropObject[] | null = null;
   readonly session: SessionManager;
   private scene: SceneData;
   private selectedId: string | null = null;
@@ -81,12 +86,28 @@ export class PropsManager {
       globalPropRenderer.disposeProp(obj.root);
     }
     this.objects.clear();
+    this.listCache = null;
     this.selectedId = null;
     if (had) this.onObjectsChanged?.();
   }
 
   all(): PropObject[] {
     return Array.from(this.objects.values());
+  }
+
+  /**
+   * The same objects as all(), as a cached read-only array rebuilt only when
+   * one is added or removed. For per-frame loops: all() copies the map into a
+   * fresh array on every call. Do not hold it across frames or mutate it.
+   */
+  list(): readonly PropObject[] {
+    if (!this.listCache) this.listCache = Array.from(this.objects.values());
+    return this.listCache;
+  }
+
+  /** How many objects there are (no array copy). */
+  get count(): number {
+    return this.objects.size;
   }
 
   get(id: string): PropObject | undefined {
@@ -183,6 +204,7 @@ export class PropsManager {
     obj.root.removeFromParent();
     globalPropRenderer.disposeProp(obj.root);
     this.objects.delete(id);
+    this.listCache = null;
 
     if (this.scene.props) {
       const idx = this.scene.props.findIndex((p) => p.id === id);
@@ -203,8 +225,8 @@ export class PropsManager {
     if (updates.position) {
       obj.root.position.set(obj.data.position.x, obj.data.position.y, obj.data.position.z);
     }
-    if (updates.rotationY !== undefined) {
-      obj.root.rotation.y = obj.data.rotationY;
+    if (updates.rotationY !== undefined || updates.rotationX !== undefined || updates.rotationZ !== undefined) {
+      obj.root.rotation.set(obj.data.rotationX ?? 0, obj.data.rotationY, obj.data.rotationZ ?? 0, 'YXZ');
     }
     if (updates.scale) {
       obj.root.scale.set(obj.data.scale.x, obj.data.scale.y, obj.data.scale.z);
@@ -256,7 +278,9 @@ export class PropsManager {
     root.name = `prop_root_${data.id}`;
     root.userData.propId = data.id;
     root.position.set(data.position.x, data.position.y, data.position.z);
-    root.rotation.y = data.rotationY;
+    // The transform gizmo can tilt a prop (Euler YXZ, stored as rotationX/Z):
+    // rebuilding from heading alone dropped the tilt on every reload.
+    root.rotation.set(data.rotationX ?? 0, data.rotationY, data.rotationZ ?? 0, 'YXZ');
     root.scale.set(data.scale.x, data.scale.y, data.scale.z);
 
     const gen = this.generation;
@@ -313,6 +337,7 @@ export class PropsManager {
     };
 
     this.objects.set(data.id, obj);
+    this.listCache = null;
     this.group.add(root);
     this.onObjectsChanged?.();
     return obj;

@@ -13,58 +13,120 @@
 
 import * as THREE from 'three';
 import {
-  type SolarEnvironmentConfig,
   type SolarEphemerisResult,
+  type SunState,
   calculateSolarEphemeris,
+  calculateSunStateInto,
+  createSunState,
   generateSolarPathPoints,
-  normalizeSolarEnvironmentConfig,
 } from './solarEngine.ts';
+import { type SolarEnvironmentConfig, normalizeSolarEnvironmentConfig } from './solarConfig.ts';
+import { FloatUniform } from './uniforms.ts';
 
-// Helper for sky gradient colors
-export function calculateRaymieSkyColors(
-  elevationDeg: number,
-  turbidity: number,
-  groundAlbedo: number,
-): {
+/** Sky gradient colours for one sun elevation (calculateRaymieSkyColors). */
+export interface SkyColors {
   zenithColor: THREE.Color;
   horizonColor: THREE.Color;
   groundColor: THREE.Color;
   sunColor: THREE.Color;
-} {
-  const zenith = new THREE.Color();
-  const horizon = new THREE.Color();
-  const ground = new THREE.Color();
-  const sun = new THREE.Color();
+}
+
+export function createSkyColors(): SkyColors {
+  return { zenithColor: new THREE.Color(), horizonColor: new THREE.Color(), groundColor: new THREE.Color(), sunColor: new THREE.Color() };
+}
+
+/** Sky gradient colours for a sun elevation, written into `out` (a fresh set when omitted). */
+export function calculateRaymieSkyColors(
+  elevationDeg: number,
+  turbidity: number,
+  groundAlbedo: number,
+  out: SkyColors = createSkyColors(),
+): SkyColors {
+  return skyColorsInto({ elevationDeg }, { skyTurbidity: turbidity, groundAlbedo }, out);
+}
+
+/**
+ * calculateRaymieSkyColors reading its inputs from objects the renderer already
+ * holds (its sun state and config), so a timelapse frame passes no doubles as
+ * call arguments (those are boxed when the call is not inlined) and allocates
+ * nothing.
+ */
+function skyColorsInto(
+  sunState: { elevationDeg: number },
+  atmosphere: { skyTurbidity: number; groundAlbedo: number },
+  out: SkyColors,
+): SkyColors {
+  const elevationDeg = sunState.elevationDeg;
+  const turbidity = atmosphere.skyTurbidity;
+  const groundAlbedo = atmosphere.groundAlbedo;
+  // Fields are written directly rather than through setRGB: the values are
+  // already in the working colour space (setRGB's default, so no conversion),
+  // and passing computed doubles into a call that is not inlined boxes them,
+  // which allocated every frame of a timelapse.
+  const zenith = out.zenithColor;
+  const horizon = out.horizonColor;
+  const ground = out.groundColor;
+  const sun = out.sunColor;
 
   if (elevationDeg > 20) {
     // Bright Daylight
     const t = Math.min(1.0, (elevationDeg - 20) / 40);
-    zenith.setRGB(0.18 + t * 0.08, 0.42 + t * 0.15, 0.85 + t * 0.1);
-    horizon.setRGB(0.65 + t * 0.1, 0.78 + t * 0.1, 0.9 + t * 0.05);
-    sun.setRGB(1.0, 0.98, 0.92);
+    zenith.r = 0.18 + t * 0.08;
+    zenith.g = 0.42 + t * 0.15;
+    zenith.b = 0.85 + t * 0.1;
+    horizon.r = 0.65 + t * 0.1;
+    horizon.g = 0.78 + t * 0.1;
+    horizon.b = 0.9 + t * 0.05;
+    sun.r = 1.0;
+    sun.g = 0.98;
+    sun.b = 0.92;
   } else if (elevationDeg > 0) {
     // Golden Hour Sunset / Sunrise
     const t = elevationDeg / 20;
-    zenith.setRGB(0.12 + t * 0.06, 0.25 + t * 0.17, 0.6 + t * 0.25);
-    horizon.setRGB(0.95 - t * 0.3, 0.45 + t * 0.33, 0.2 + t * 0.7);
-    sun.setRGB(1.0, 0.65 + t * 0.33, 0.3 + t * 0.62);
+    zenith.r = 0.12 + t * 0.06;
+    zenith.g = 0.25 + t * 0.17;
+    zenith.b = 0.6 + t * 0.25;
+    horizon.r = 0.95 - t * 0.3;
+    horizon.g = 0.45 + t * 0.33;
+    horizon.b = 0.2 + t * 0.7;
+    sun.r = 1.0;
+    sun.g = 0.65 + t * 0.33;
+    sun.b = 0.3 + t * 0.62;
   } else if (elevationDeg > -6) {
     // Blue Hour / Civil Twilight
     const t = (elevationDeg + 6) / 6;
-    zenith.setRGB(0.04 + t * 0.08, 0.08 + t * 0.17, 0.28 + t * 0.32);
-    horizon.setRGB(0.45 * t, 0.22 * t, 0.35 * t + 0.15);
-    sun.setRGB(0.6 * t, 0.3 * t, 0.1 * t);
+    zenith.r = 0.04 + t * 0.08;
+    zenith.g = 0.08 + t * 0.17;
+    zenith.b = 0.28 + t * 0.32;
+    horizon.r = 0.45 * t;
+    horizon.g = 0.22 * t;
+    horizon.b = 0.35 * t + 0.15;
+    sun.r = 0.6 * t;
+    sun.g = 0.3 * t;
+    sun.b = 0.1 * t;
   } else if (elevationDeg > -18) {
     // Nautical / Astronomical Twilight
     const t = (elevationDeg + 18) / 12;
-    zenith.setRGB(0.01 + t * 0.03, 0.02 + t * 0.06, 0.08 + t * 0.2);
-    horizon.setRGB(0.02 + t * 0.1, 0.03 + t * 0.1, 0.08 + t * 0.15);
-    sun.setRGB(0.05, 0.05, 0.1);
+    zenith.r = 0.01 + t * 0.03;
+    zenith.g = 0.02 + t * 0.06;
+    zenith.b = 0.08 + t * 0.2;
+    horizon.r = 0.02 + t * 0.1;
+    horizon.g = 0.03 + t * 0.1;
+    horizon.b = 0.08 + t * 0.15;
+    sun.r = 0.05;
+    sun.g = 0.05;
+    sun.b = 0.1;
   } else {
     // Deep Night
-    zenith.setRGB(0.005, 0.008, 0.02);
-    horizon.setRGB(0.01, 0.015, 0.035);
-    sun.setRGB(0.1, 0.12, 0.2); // Faint lunar tint
+    zenith.r = 0.005;
+    zenith.g = 0.008;
+    zenith.b = 0.02;
+    horizon.r = 0.01;
+    horizon.g = 0.015;
+    horizon.b = 0.035;
+    sun.r = 0.1;
+    sun.g = 0.12;
+    sun.b = 0.2;
   }
 
   // Adjust for turbidity haze
@@ -76,7 +138,7 @@ export function calculateRaymieSkyColors(
   // Ground bounce is modulated by ground albedo
   ground.copy(horizon).multiplyScalar(groundAlbedo * 0.85);
 
-  return { zenithColor: zenith, horizonColor: horizon, groundColor: ground, sunColor: sun };
+  return out;
 }
 
 /** Vertex shader for physical sky dome. */
@@ -213,7 +275,11 @@ function getOrCreateCompassTexture(): THREE.CanvasTexture {
 export class SolarEnvironmentRenderer {
   public group: THREE.Group;
   private config: SolarEnvironmentConfig;
-  private currentEphemeris: SolarEphemerisResult;
+  /** Full ephemeris (with its sunrise and golden-hour text), built when asked for. */
+  private currentEphemeris: SolarEphemerisResult | null = null;
+  /** What a frame needs: position, direction, illuminance (calculateSunStateInto). */
+  private readonly sunState: SunState = createSunState();
+  private readonly skyColors: SkyColors = createSkyColors();
 
   // 3D Objects
   private skyDomeMesh: THREE.Mesh;
@@ -231,9 +297,20 @@ export class SolarEnvironmentRenderer {
   // Zero-allocation scratch vectors & colors
   private scratchSunPos = new THREE.Vector3();
 
+  /**
+   * An immersive-ar (passthrough) session is live. The scene already has its
+   * own hemisphere + directional light (main.ts), and a 450 m opaque sky dome
+   * would paint over the real room, so in passthrough the solar environment
+   * stays OFF unless the user explicitly turned it on there
+   * (setShowInPassthrough), and even then shows only its overlays (sun path,
+   * hour markers, sun disc, compass): never the dome or the extra lights.
+   */
+  private passthroughActive = false;
+  private passthroughOptIn = false;
+
   constructor(initialConfig?: Partial<SolarEnvironmentConfig>) {
     this.config = normalizeSolarEnvironmentConfig(initialConfig);
-    this.currentEphemeris = calculateSolarEphemeris(this.config);
+    calculateSunStateInto(this.config, this.sunState);
     this.group = new THREE.Group();
     this.group.name = 'SetView_SolarEnvironment';
 
@@ -248,9 +325,9 @@ export class SolarEnvironmentRenderer {
         uHorizonColor: { value: new THREE.Color(0x93c5fd) },
         uGroundColor: { value: new THREE.Color(0x1e293b) },
         uSunDiscColor: { value: new THREE.Color(0xffffff) },
-        uSunElevation: { value: 45.0 },
-        uTurbidity: { value: 2.5 },
-        uSunSize: { value: 1.0 },
+        uSunElevation: new FloatUniform(45.0),
+        uTurbidity: new FloatUniform(2.5),
+        uSunSize: new FloatUniform(1.0),
       },
       side: THREE.BackSide,
       depthWrite: false,
@@ -341,13 +418,42 @@ export class SolarEnvironmentRenderer {
     this.applyConfigInternal();
   }
 
+  /** Called by main.ts when a passthrough AR session starts (true) or ends (false). */
+  public setPassthroughActive(active: boolean): void {
+    this.passthroughActive = active;
+    if (!active) this.passthroughOptIn = false; // the opt-in is per session
+    this.applyVisibility();
+  }
+
+  /** Explicit user request to see the sun study over passthrough (Solar Studio, sun_* actions). */
+  public setShowInPassthrough(show: boolean): void {
+    this.passthroughOptIn = show;
+    this.applyVisibility();
+  }
+
+  /** Whether anything solar is drawn (and ticked) right now. */
+  public isEffectivelyVisible(): boolean {
+    return this.config.enabled && (!this.passthroughActive || this.passthroughOptIn);
+  }
+
+  private applyVisibility(): void {
+    const on = this.isEffectivelyVisible();
+    this.group.visible = on;
+    // Over passthrough: no backdrop and no second set of scene lights.
+    const backdrop = !this.passthroughActive;
+    this.skyDomeMesh.visible = backdrop;
+    this.sunLight.visible = backdrop;
+    this.hemiLight.visible = backdrop;
+  }
+
   /** Gets the current configuration. */
   public getConfig(): SolarEnvironmentConfig {
     return this.config;
   }
 
-  /** Gets the active ephemeris calculation results. */
+  /** Gets the active ephemeris calculation results (computed on demand, then kept until the time changes). */
   public getEphemeris(): SolarEphemerisResult {
+    this.currentEphemeris ??= calculateSolarEphemeris(this.config);
     return this.currentEphemeris;
   }
 
@@ -360,7 +466,8 @@ export class SolarEnvironmentRenderer {
     const oldHeading = this.config.northHeadingDeg;
 
     this.config = normalizeSolarEnvironmentConfig({ ...this.config, ...newConfig });
-    this.currentEphemeris = calculateSolarEphemeris(this.config);
+    this.currentEphemeris = null;
+    calculateSunStateInto(this.config, this.sunState);
 
     // If location, date, or North heading changed, regenerate trajectory arc
     const newDate = `${this.config.date.year}-${this.config.date.month}-${this.config.date.day}`;
@@ -374,7 +481,7 @@ export class SolarEnvironmentRenderer {
     }
 
     if (wasEnabled !== this.config.enabled) {
-      this.group.visible = this.config.enabled;
+      this.applyVisibility();
     }
 
     this.applyConfigInternal();
@@ -386,16 +493,19 @@ export class SolarEnvironmentRenderer {
    */
   public setTimeOfDay(decimalHours: number): void {
     this.config.timeOfDayHours = Math.max(0, Math.min(24, decimalHours));
-    this.currentEphemeris = calculateSolarEphemeris(this.config);
+    this.currentEphemeris = null;
+    calculateSunStateInto(this.config, this.sunState);
     this.applyConfigInternal();
   }
 
   /**
    * Frame update tick advancing continuous time if playback speed is active.
-   * Guaranteed zero garbage-collection allocations per frame.
+   * No allocation per frame: the sun state, sky colours and scratch vectors
+   * are reused, and the full ephemeris (text fields) is only rebuilt when
+   * getEphemeris asks for it.
    */
   public update(deltaSeconds: number): void {
-    if (!this.config.enabled || this.config.timePlaybackSpeed === 0) return;
+    if (!this.isEffectivelyVisible() || this.config.timePlaybackSpeed === 0) return;
 
     // Advance timeOfDayHours: speed 1.0 = 1 sec/sec, speed 60 = 1 min/sec (3600 = 1 hr/sec)
     const hoursDelta = (deltaSeconds * this.config.timePlaybackSpeed) / 3600;
@@ -403,7 +513,8 @@ export class SolarEnvironmentRenderer {
     if (newTime < 0) newTime += 24;
     this.config.timeOfDayHours = newTime;
 
-    this.currentEphemeris = calculateSolarEphemeris(this.config);
+    this.currentEphemeris = null;
+    calculateSunStateInto(this.config, this.sunState);
     this.applyConfigInternal();
   }
 
@@ -461,18 +572,11 @@ export class SolarEnvironmentRenderer {
 
   /** Synchronizes lights, materials, and matrices to current ephemeris. */
   private applyConfigInternal(): void {
-    if (!this.config.enabled) {
-      this.group.visible = false;
-      return;
-    }
-    this.group.visible = true;
+    this.applyVisibility();
+    if (!this.config.enabled) return;
 
-    const eph = this.currentEphemeris;
-    const skyColors = calculateRaymieSkyColors(
-      eph.elevationDeg,
-      this.config.skyTurbidity,
-      this.config.groundAlbedo,
-    );
+    const eph = this.sunState;
+    const skyColors = skyColorsInto(eph, this.config, this.skyColors);
 
     // 1. Update Sky Dome Shader Uniforms
     const u = this.skyShaderMaterial.uniforms;

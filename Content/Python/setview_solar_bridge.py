@@ -23,9 +23,10 @@ Usage via Command Line / Standalone Mode:
 import os
 import sys
 import math
+import datetime
 import json
 import argparse
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 try:
     import unreal  # type: ignore
@@ -63,6 +64,32 @@ def calculate_julian_day(year: int, month: int, day: int, utc_hours: float) -> f
     return jd_int + (utc_hours / 24.0)
 
 
+def local_to_utc(year: int, month: int, day: int, local_hours: float, tz_offset_hours: float) -> Tuple[int, int, int, float]:
+    """(year, month, day, decimal hour) in UTC for a local date and time, rolling the date over midnight."""
+    base = datetime.date(int(year), int(month), int(day))
+    utc = float(local_hours) - float(tz_offset_hours)
+    shift = math.floor(utc / 24.0)
+    d = base + datetime.timedelta(days=shift)
+    return d.year, d.month, d.day, utc - shift * 24.0
+
+
+def sun_light_rotator(azimuth_deg: float, elevation_deg: float, north_heading_deg: float = 0.0) -> Dict[str, float]:
+    """
+    Rotator of an Unreal DirectionalLight (it shines along its +X) for the sun
+    SetView draws: src/solarEngine.ts calculateSolarVector points AT the sun,
+    at scene heading h = azimuth + northHeading, (cosE sin h, sinE, -cosE cos h).
+    Through the SetView -> Unreal map (x, y, z) -> (-z, x, y) that is
+    (cosE cos h, cosE sin h, sinE): yaw h, pitch E. The light travels the other
+    way: yaw h + 180, pitch -E. (The bridge used yaw h, lighting the set from
+    the side opposite the sun.)
+    """
+    return {
+        'pitch': -float(elevation_deg),
+        'yaw': normalize_angle_360(float(azimuth_deg) + float(north_heading_deg) + 180.0),
+        'roll': 0.0,
+    }
+
+
 def calculate_noaa_solar_ephemeris(
     latitude: float,
     longitude: float,
@@ -78,13 +105,12 @@ def calculate_noaa_solar_ephemeris(
     Computes NOAA Solar Position (Azimuth, Elevation, Declination, Hour Angle, EqTime,
     Color Temp Kelvin, Direct Sun Lux, and 3D Rotation Angles for Unreal Engine).
     """
-    utc_hours = time_of_day_hours - timezone_offset_hours
-    if utc_hours < 0.0:
-        utc_hours += 24.0
-    elif utc_hours >= 24.0:
-        utc_hours -= 24.0
+    # Local date and time -> UTC date and time. The old code wrapped the hour
+    # into 0-24 but kept the local date, so an evening in Los Angeles (after
+    # 16:00, UTC-8) was computed for the morning of the SAME day: a day off.
+    utc_year, utc_month, utc_day, utc_hours = local_to_utc(year, month, day, time_of_day_hours, timezone_offset_hours)
 
-    jd = calculate_julian_day(year, month, day, utc_hours)
+    jd = calculate_julian_day(utc_year, utc_month, utc_day, utc_hours)
     t = (jd - 2451545.0) / 36525.0
 
     # Geometric mean longitude of the Sun (deg)
@@ -215,7 +241,9 @@ def calculate_noaa_solar_ephemeris(
     # Air Mass and Illuminance (Lux)
     if elev_deg <= 0.0:
         direct_lux = 0.0
-        diffuse_lux = max(0.1, ((elev_deg + 18.0) / 18.0) ** 3.5 * 450.0)
+        # Twilight fades to zero at -18 deg (astronomical night). A negative base
+        # raised to 3.5 is a complex number in Python: max() then raised TypeError.
+        diffuse_lux = max(0.1, max(0.0, (elev_deg + 18.0) / 18.0) ** 3.5 * 450.0)
     else:
         sin_el = math.sin(max(0.5, elev_deg) * DEG2RAD)
         air_mass = 1.0 / (sin_el + 0.50572 * max(0.01, elev_deg + 6.07995) ** -1.6364)
@@ -230,9 +258,8 @@ def calculate_noaa_solar_ephemeris(
     # Pitch = -elevationDeg (pointing down towards ground)
     # Yaw = (azimuthDeg + northHeadingDeg) % 360
     # Roll = 0
-    ue_pitch = -elev_deg
-    ue_yaw = normalize_angle_360(azimuth_deg + north_heading_deg)
-    ue_roll = 0.0
+    sun_rot = sun_light_rotator(azimuth_deg, elev_deg, north_heading_deg)
+    ue_pitch, ue_yaw, ue_roll = sun_rot['pitch'], sun_rot['yaw'], sun_rot['roll']
 
     return {
         'azimuthDeg': round(azimuth_deg, 2),
@@ -290,61 +317,59 @@ def import_solar_from_json(json_path: str) -> bool:
     return True
 
 
+def _level_actors_of_class(editor_actor_subsystem: Any, cls: Any) -> List[Any]:
+    """EditorActorSubsystem has no get_all_level_actors_of_class: filter the level's actors."""
+    return [a for a in editor_actor_subsystem.get_all_level_actors() if isinstance(a, cls)]
+
+
 def apply_solar_to_unreal_world(solar_config: Dict[str, Any], ephemeris: Dict[str, Any]) -> None:
-    """Configures Unreal Engine 5 DirectionalLight, SkyAtmosphere, and ExponentialHeightFog."""
+    """Points the level's DirectionalLight at the SetView sun; adds a SkyAtmosphere and SkyLight if missing."""
     if not IN_UNREAL or unreal is None:
         return
 
     editor_actor_subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    world = editor_actor_subsystem.get_world()
+    rot = ephemeris['ueRotation']
+    # unreal.Rotator's positional order is (roll, pitch, yaw): always keywords.
+    sun_rotation = unreal.Rotator(roll=rot['roll'], pitch=rot['pitch'], yaw=rot['yaw'])
 
-    # Find or spawn DirectionalLight (Sun Light)
-    sun_actors = editor_actor_subsystem.get_all_level_actors_of_class(unreal.DirectionalLight)
-    sun_actor = sun_actors[0] if len(sun_actors) > 0 else None
-
+    sun_actors = _level_actors_of_class(editor_actor_subsystem, unreal.DirectionalLight)
+    sun_actor = sun_actors[0] if sun_actors else None
     if not sun_actor:
-        sun_actor = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.DirectionalLight,
-            unreal.Vector(0, 0, 500),
-            unreal.Rotator(ephemeris['ueRotation']['pitch'], ephemeris['ueRotation']['yaw'], 0),
-        )
+        sun_actor = editor_actor_subsystem.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 500), sun_rotation)
         sun_actor.set_actor_label("SetView_SunLight")
     else:
-        sun_actor.set_actor_rotation(
-            unreal.Rotator(ephemeris['ueRotation']['pitch'], ephemeris['ueRotation']['yaw'], 0),
-            True,
-        )
+        sun_actor.set_actor_rotation(sun_rotation, True)
 
-    # Set light parameters
     light_comp = sun_actor.get_component_by_class(unreal.DirectionalLightComponent)
     if light_comp:
-        light_comp.set_intensity(ephemeris['directSunIlluminanceLux'] * 0.01) # Normalized intensity
+        light_comp.set_intensity(ephemeris['directSunIlluminanceLux'] * 0.01)  # previz scale, lux / 100
         light_comp.set_use_temperature(True)
         light_comp.set_temperature(float(ephemeris['colorTemperatureKelvin']))
-        light_comp.set_cast_shadows(solar_config.get('castShadows', True))
-        light_comp.set_atmosphere_sun_light(True)
-        light_comp.set_atmosphere_sun_light_index(0)
+        light_comp.set_cast_shadows(bool(solar_config.get('castShadows', True)))
+        for setter, value in (('set_atmosphere_sun_light', True), ('set_atmosphere_sun_light_index', 0)):
+            try:
+                getattr(light_comp, setter)(value)
+            except Exception as e:
+                unreal.log_warning(f"[SetView Solar] {setter} unavailable: {e}")
 
-    # Find or spawn SkyAtmosphere
-    sky_actors = editor_actor_subsystem.get_all_level_actors_of_class(unreal.SkyAtmosphere)
-    if len(sky_actors) == 0:
-        sky_actor = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.SkyAtmosphere, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0)
-        )
+    no_rotation = unreal.Rotator(roll=0.0, pitch=0.0, yaw=0.0)
+    if not _level_actors_of_class(editor_actor_subsystem, unreal.SkyAtmosphere):
+        sky_actor = editor_actor_subsystem.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0, 0, 0), no_rotation)
         sky_actor.set_actor_label("SetView_SkyAtmosphere")
 
-    # Find or spawn SkyLight
-    skylight_actors = editor_actor_subsystem.get_all_level_actors_of_class(unreal.SkyLight)
-    if len(skylight_actors) == 0:
-        skylight_actor = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.SkyLight, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0)
-        )
+    if not _level_actors_of_class(editor_actor_subsystem, unreal.SkyLight):
+        skylight_actor = editor_actor_subsystem.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0, 0, 0), no_rotation)
         skylight_actor.set_actor_label("SetView_SkyLight")
         sl_comp = skylight_actor.get_component_by_class(unreal.SkyLightComponent)
         if sl_comp:
-            sl_comp.set_real_time_capture(True)
+            try:
+                sl_comp.set_editor_property('real_time_capture', True)
+            except Exception as e:
+                unreal.log_warning(f"[SetView Solar] real-time sky capture not set: {e}")
 
-    print("[SetView Solar] Successfully applied Solar Environment to Unreal Engine world.")
+    unreal.log_warning(
+        f"[SetView Solar] Sun at azimuth {ephemeris['azimuthDeg']}, elevation {ephemeris['elevationDeg']}: "
+        f"light pitch {rot['pitch']:.2f}, yaw {rot['yaw']:.2f}.")
 
 
 def verify_solar_ephemeris_bridge() -> bool:
@@ -385,6 +410,27 @@ def verify_solar_ephemeris_bridge() -> bool:
         time_of_day_hours=12.0,
     )
     assert 70.0 <= sydney_noon['elevationDeg'] <= 85.0, f"Sydney Summer Solstice noon elevation unexpected: {sydney_noon['elevationDeg']}"
+
+    # Night below astronomical twilight must not crash (complex power before the clamp).
+    night = calculate_noaa_solar_ephemeris(
+        latitude=34.0928, longitude=-118.3287, timezone_offset_hours=-8,
+        year=2026, month=6, day=21, time_of_day_hours=0.5,
+    )
+    assert night['elevationDeg'] < -18.0, f"expected deep night, got {night['elevationDeg']}"
+    assert isinstance(night['diffuseSkyIlluminanceLux'], float) and night['diffuseSkyIlluminanceLux'] >= 0.1
+
+    # 20:00 on Dec 31 in Los Angeles is 04:00 on Jan 1 UTC: same sun either way.
+    assert local_to_utc(2026, 12, 31, 20.0, -8) == (2027, 1, 1, 4.0)
+    assert local_to_utc(2026, 1, 1, 2.0, 10) == (2025, 12, 31, 16.0)
+    la_evening = calculate_noaa_solar_ephemeris(34.0928, -118.3287, -8, 2026, 12, 31, 20.0)
+    as_utc = calculate_noaa_solar_ephemeris(34.0928, -118.3287, 0, 2027, 1, 1, 4.0)
+    assert la_evening['declinationDeg'] == as_utc['declinationDeg'] and la_evening['azimuthDeg'] == as_utc['azimuthDeg']
+
+    # The light shines AWAY from the sun: due-south noon sun (azimuth 180) with
+    # north on SetView -Z means light travelling toward -Z_sv = Unreal +X: yaw 0.
+    rot = sun_light_rotator(180.0, 60.0, 0.0)
+    assert abs(rot['yaw']) < 1e-9 or abs(rot['yaw'] - 360.0) < 1e-9, rot
+    assert rot['pitch'] == -60.0
 
     print("[SetView Solar Bridge] Verification passed: NOAA ephemeris calculations are valid.")
     return True

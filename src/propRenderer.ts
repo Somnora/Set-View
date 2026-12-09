@@ -7,33 +7,24 @@
 //   - Selection bounding box gizmo, floor projection, and 3D transform manipulators
 // ---------------------------------------------------------------------------
 
+import { findKitPiece, isPropKitPiece, stepCountForHeight } from './setKit.ts';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { clone as cloneModel } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   getBuiltinPropDefinition,
   resolvePropSourceType,
   type PropData,
 } from './props.ts';
-import { globalPropStore, type CustomPropAsset } from './propStore.ts';
+import { globalPropStore, type CustomPropAssetMeta } from './propStore.ts';
+import { disposeOwnedMaterial, markSharedMaterial, sharedLambert } from './sharedMaterials.ts';
 
-// Shared reusable materials & geometries to keep WebXR draw calls minimal
-const _matCache = new Map<string, THREE.Material>();
-
-function getOrCreateMaterial(colorHex: string, roughness = 0.5, metalness = 0.1): THREE.MeshStandardMaterial {
-  const key = `${colorHex}_${roughness}_${metalness}`;
-  let mat = _matCache.get(key) as THREE.MeshStandardMaterial;
-  if (!mat) {
-    mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(colorHex),
-      roughness,
-      metalness,
-      flatShading: true,
-    });
-    _matCache.set(key, mat);
-  }
-  return mat;
+// Shared reusable materials to keep WebXR draw calls and shader programs
+// minimal. Flat Lambert per the Quest 3 budget (CLAUDE.md): roughness and
+// metalness are kept in the signature for call-site readability only. Every
+// one of these is registered as shared (sharedMaterials.ts), so disposing a
+// single prop never frees a material other props are still drawing with.
+function getOrCreateMaterial(colorHex: string, _roughness = 0.5, _metalness = 0.1): THREE.MeshLambertMaterial {
+  return sharedLambert({ color: colorHex, flatShading: true });
 }
 
 const WOOD_MAT = getOrCreateMaterial('#854d0e', 0.8, 0.0);
@@ -41,7 +32,7 @@ const CHROME_MAT = getOrCreateMaterial('#94a3b8', 0.2, 0.85);
 const BLACK_MAT = getOrCreateMaterial('#0f172a', 0.7, 0.2);
 const FABRIC_MAT = getOrCreateMaterial('#1e293b', 0.9, 0.0);
 const GREEN_CHROMA_MAT = getOrCreateMaterial('#22c55e', 0.9, 0.0);
-const EMISSIVE_WARM_MAT = new THREE.MeshBasicMaterial({ color: 0xffedd5 });
+const EMISSIVE_WARM_MAT = markSharedMaterial(new THREE.MeshBasicMaterial({ color: 0xffedd5 }));
 
 /** Texture slots carried over when an uploaded model's materials become Lambert. */
 type LambertSource = THREE.Material & {
@@ -132,9 +123,10 @@ export function flattenModelForBudget(root: THREE.Object3D): number {
 
 /**
  * Frees a prop subtree: geometry, skeletons, materials and EVERY texture slot
- * on them. ui.ts disposeTree frees only `map`, which would leak the emissive
- * and alpha maps flattenModelForBudget keeps. Sprite geometry is three's
- * shared quad, so a label sprite keeps it (its material and texture go).
+ * on them (the emissive and alpha maps flattenModelForBudget keeps included).
+ * Sprite geometry is three's shared quad, so a label sprite keeps it (its
+ * material and texture go). Shared cached materials (the procedural prop
+ * palette) are skipped: other live props are still drawing with them.
  */
 export function disposeModelTree(root: THREE.Object3D): void {
   root.traverse((o) => {
@@ -142,10 +134,7 @@ export function disposeModelTree(root: THREE.Object3D): void {
     if (mesh.geometry && !(o as THREE.Sprite).isSprite) mesh.geometry.dispose();
     if ((o as THREE.SkinnedMesh).isSkinnedMesh) (o as THREE.SkinnedMesh).skeleton.dispose();
     const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
-    for (const m of mats) {
-      for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture) (v as THREE.Texture).dispose();
-      m.dispose();
-    }
+    for (const m of mats) disposeOwnedMaterial(m);
   });
 }
 
@@ -178,7 +167,7 @@ function skipSubtreeRaycast(): boolean {
 }
 
 /** Identifies the stored asset a cached model was parsed from. */
-function assetStamp(asset: CustomPropAsset | null): string {
+function assetStamp(asset: CustomPropAssetMeta | null): string {
   return asset ? `${asset.fileType}:${asset.sizeBytes}:${asset.uploadedAt}` : '';
 }
 
@@ -205,9 +194,30 @@ export interface PropRenderInstance {
   isSelected: boolean;
 }
 
+type GltfLoader = import('three/examples/jsm/loaders/GLTFLoader.js').GLTFLoader;
+type ObjLoader = import('three/examples/jsm/loaders/OBJLoader.js').OBJLoader;
+
 export class PropRenderer {
-  private gltfLoader = new GLTFLoader();
-  private objLoader = new OBJLoader();
+  // Created on the first custom (uploaded) model: built-in props never need
+  // them, so the loaders are not part of the boot bundle.
+  private gltfLoader: GltfLoader | null = null;
+  private objLoader: ObjLoader | null = null;
+
+  private async objParser(): Promise<ObjLoader> {
+    if (!this.objLoader) {
+      const { OBJLoader } = await import('three/examples/jsm/loaders/OBJLoader.js');
+      this.objLoader ??= new OBJLoader();
+    }
+    return this.objLoader;
+  }
+
+  private async gltfParser(): Promise<GltfLoader> {
+    if (!this.gltfLoader) {
+      const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+      this.gltfLoader ??= new GLTFLoader();
+    }
+    return this.gltfLoader;
+  }
 
   /**
    * Parsed uploads by customModelKey. props.setScene (undo, redo, remote
@@ -269,7 +279,8 @@ export class PropRenderer {
       this.release(entry);
       return null;
     }
-    if (recheck && assetStamp(await globalPropStore.getAsset(customKey)) !== entry.stamp) {
+    // Metadata only: the stamp check must not read the model's bytes back each time.
+    if (recheck && assetStamp(await globalPropStore.getAssetMeta(customKey)) !== entry.stamp) {
       // Deleted or replaced in the library since it was parsed: load what is stored now.
       if (this.models.get(customKey) === entry) this.models.delete(customKey);
       this.release(entry);
@@ -333,12 +344,12 @@ export class PropRenderer {
       let declaredTextures = 0;
       try {
         if (asset.fileType === 'obj') {
-          root.add(this.objLoader.parse(new TextDecoder().decode(asset.buffer)));
+          root.add((await this.objParser()).parse(new TextDecoder().decode(asset.buffer)));
         } else {
           // Empty base path: a .gltf whose buffers or textures are separate files
           // cannot resolve them and fails here (reported); embedded data URIs
           // work. Draco / meshopt / KTX2 compressed files fail too (no decoders).
-          const gltf = await this.gltfLoader.parseAsync(asset.buffer, '');
+          const gltf = await (await this.gltfParser()).parseAsync(asset.buffer, '');
           declaredTextures = (gltf.parser.json as { textures?: unknown[] }).textures?.length ?? 0;
           root.add(gltf.scene);
         }
@@ -393,6 +404,30 @@ export class PropRenderer {
     const colorHex = prop.colorHex || '#475569';
     const primaryMat = getOrCreateMaterial(colorHex, 0.6, 0.1);
 
+    // Set kit pieces (setKit.ts): apple boxes and platforms are boxes at their
+    // exact size, steps a flight of 8 in risers. Flat Lambert, one draw each.
+    const kit = findKitPiece(prop.assetId);
+    if (kit && isPropKitPiece(kit)) {
+      const mat = kit.kind === 'apple_box' ? WOOD_MAT : primaryMat;
+      if (kit.kind === 'steps') {
+        const count = stepCountForHeight(kit.heightM);
+        const rise = kit.heightM / count;
+        const run = kit.depthM / count;
+        for (let i = 0; i < count; i++) {
+          // Step i is a block from the floor to its tread, (i + 1) risers tall.
+          const h = rise * (i + 1);
+          const step = new THREE.Mesh(new THREE.BoxGeometry(kit.widthM, h, run), mat);
+          step.position.set(0, h / 2, kit.depthM / 2 - run * (i + 0.5));
+          root.add(step);
+        }
+      } else {
+        const box = new THREE.Mesh(new THREE.BoxGeometry(kit.widthM, kit.heightM, kit.depthM), mat);
+        box.position.y = kit.heightM / 2;
+        root.add(box);
+      }
+      return root;
+    }
+
     switch (prop.assetId) {
       case 'directors_chair': {
         // Scissor legs
@@ -425,30 +460,6 @@ export class PropRenderer {
         const armR = new THREE.Mesh(armGeo, legMat);
         armR.position.set(0.25, 0.88, 0);
         root.add(armL, armR);
-        break;
-      }
-
-      case 'apple_box_full': {
-        const boxGeo = new THREE.BoxGeometry(0.3, 0.2, 0.5);
-        const box = new THREE.Mesh(boxGeo, WOOD_MAT);
-        box.position.y = 0.1;
-        root.add(box);
-        break;
-      }
-
-      case 'apple_box_half': {
-        const boxGeo = new THREE.BoxGeometry(0.3, 0.1, 0.5);
-        const box = new THREE.Mesh(boxGeo, WOOD_MAT);
-        box.position.y = 0.05;
-        root.add(box);
-        break;
-      }
-
-      case 'apple_box_quarter': {
-        const boxGeo = new THREE.BoxGeometry(0.3, 0.05, 0.5);
-        const box = new THREE.Mesh(boxGeo, WOOD_MAT);
-        box.position.y = 0.025;
-        root.add(box);
         break;
       }
 
@@ -568,10 +579,7 @@ export class PropRenderer {
 
       case 'window_frame_double': {
         const frameGeo = new THREE.BoxGeometry(1.4, 1.6, 0.1);
-        const frameMat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(colorHex),
-          wireframe: true,
-        });
+        const frameMat = sharedLambert({ color: colorHex, wireframe: true });
         const frame = new THREE.Mesh(frameGeo, frameMat);
         frame.position.y = 1.2;
         root.add(frame);

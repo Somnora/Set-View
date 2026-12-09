@@ -57,7 +57,13 @@ export class SpatialFeedbackManager {
   private audioCtx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
-  private xrInputSources: readonly XRInputSource[] = [];
+  /**
+   * The session's live input-source list. XRInputSourceArray is itself
+   * array-like and kept current by the browser, so it is held by reference:
+   * main.ts hands it over every frame, and copying it (Array.from) was a
+   * fresh array per frame.
+   */
+  private xrInputSources: ArrayLike<XRInputSource> = [];
 
   constructor() {
     // AudioContext is initialized lazily upon first interaction
@@ -67,7 +73,12 @@ export class SpatialFeedbackManager {
    * Updates reference to active XRInputSources for dual-gamepad haptics routing.
    */
   public setXRInputSources(sources: readonly XRInputSource[] | XRInputSourceArray | Iterable<XRInputSource>): void {
-    this.xrInputSources = Array.isArray(sources) ? sources : Array.from(sources);
+    if (sources === this.xrInputSources) return;
+    const arrayLike = sources as Partial<ArrayLike<XRInputSource>>;
+    // Array-like (an array or the live XRInputSourceArray): keep the reference.
+    // Only a bare iterable has to be copied.
+    this.xrInputSources =
+      typeof arrayLike.length === 'number' ? (sources as ArrayLike<XRInputSource>) : Array.from(sources as Iterable<XRInputSource>);
   }
 
   /**

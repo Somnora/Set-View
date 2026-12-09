@@ -5,11 +5,7 @@
 
 import * as THREE from 'three';
 import type { SceneData } from './model.ts';
-import type {
-  ScatterRegion,
-  SettledPropItem,
-  SetDressingConfig,
-} from './setDressingEngine.ts';
+import type { ScatterRegion, SettledPropItem, SetDressingConfig } from './setDressingConfig.ts';
 
 // Scratch objects to ensure zero per-frame garbage collection
 const _c1 = new THREE.Color();

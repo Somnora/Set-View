@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Multi-User Collaboration & WebRTC Session Domain Engine
+// Multi-User Collaboration Session Domain Engine (transport: network.ts, same-device tab sync)
 //
 // Pure domain module for real-time multi-user VR/AR session synchronization:
 //   - Room code generation and validation (SET-XXX)
@@ -15,56 +15,68 @@
 
 import {
   type ActorData,
-  type ArchitecturalSet,
   type AspectName,
-  type AtmosphereConfig,
-  type AudioCueData,
   type CameraKeyframe,
   type CameraSetupData,
-  createArchitecturalSet,
-  type DmxBridgeConfig,
-  type DmxPatchEntry,
+  isCameraKeyframe,
+  MAX_CAMERA_KEYFRAMES,
+  MAX_KEYFRAMES,
+  type TransformKeyframe,
   type FocalLength,
-  type GaussianCloudData,
-  type LedVolumeConfig,
-  type LedVolumeWall,
   type LightData,
-  createLedVolumeConfig,
-  normalizeArchitecturalSet,
-  normalizeAtmosphereConfig,
-  normalizeDmxBridgeConfig,
-  normalizeDmxPatchEntry,
-  normalizeGaussianCloud,
-  normalizeLedVolumeConfig,
-  normalizeLedVolumeWall,
-  normalizeWallData,
-  type PropData,
   type Quat,
   type SceneData,
   type Vec3,
+} from './model.ts';
+import {
+  type ArchitecturalSet,
+  createArchitecturalSet,
+  normalizeArchitecturalSet,
+  normalizeWallData,
   type WallData,
+} from './architecture.ts';
+import { type AtmosphereConfig, normalizeAtmosphereConfig } from './atmosphere.ts';
+import type { AudioCueData } from './audioCues.ts';
+import {
+  type DmxBridgeConfig,
+  type DmxPatchEntry,
+  normalizeDmxBridgeConfig,
+  normalizeDmxPatchEntry,
+} from './dmxConfig.ts';
+import { type GaussianCloudData, normalizeGaussianCloud } from './gaussianSplat.ts';
+import {
+  type LedVolumeConfig,
+  type LedVolumeWall,
+  createLedVolumeConfig,
+  normalizeLedVolumeConfig,
+  normalizeLedVolumeWall,
+} from './icvfxConfig.ts';
+import type { PropData } from './props.ts';
+import {
   type AcousticsConfig,
   type BoomMicEntity,
   type LavalierMicEntity,
-  type SolarEnvironmentConfig,
-  type WeatherConditions,
-  type ScreenplayConfig,
-  type ShotCoverageRecommendation,
-  type VRProfilerConfig,
-  type VRComfortConfig,
   createAcousticsConfig,
-  createSolarEnvironmentConfig,
-  createScreenplayConfig,
-  createVRProfilerConfig,
-  createVRComfortConfig,
   normalizeAcousticsConfig,
   normalizeBoomMicEntity,
   normalizeLavalierMicEntity,
+} from './acousticsConfig.ts';
+import {
+  type SolarEnvironmentConfig,
+  type WeatherConditions,
+  createSolarEnvironmentConfig,
   normalizeSolarEnvironmentConfig,
+} from './solarConfig.ts';
+import type { ShotCoverageRecommendation } from './screenplayEngine.ts';
+import {
+  type ScreenplayConfig,
+  createScreenplayConfig,
   normalizeScreenplayConfig,
-  normalizeVRProfilerConfig,
-  normalizeVRComfortConfig,
   parseFountainScript,
+} from './screenplayConfig.ts';
+import { type VRProfilerConfig, createVRProfilerConfig, normalizeVRProfilerConfig } from './profilerConfig.ts';
+import { type VRComfortConfig, createVRComfortConfig, normalizeVRComfortConfig } from './comfortEngine.ts';
+import {
   type SetDressingConfig,
   type ScatterTheme,
   type ScatterDensity,
@@ -72,12 +84,10 @@ import {
   type SettledPropItem,
   createSetDressingConfig,
   normalizeSetDressingConfig,
-  generateThemeScatter,
-  detectSemanticRegions,
-  applyAiMutationsToScene,
-} from './model.ts';
+} from './setDressingConfig.ts';
+import type { applyAiMutationsToScene, detectSemanticRegions, generateThemeScatter } from './setDressingEngine.ts';
 
-import type { StanceId } from './pose.ts';
+import { isStanceId, type StanceId } from './pose.ts';
 
 /** Supported multi-user production roles on a virtual set. */
 export type CollabRole = 'director' | 'dp' | 'gaffer' | 'actor' | 'observer';
@@ -232,6 +242,18 @@ export type CollabScenePatch =
       keyframe: CameraKeyframe;
     }
   | {
+      /** An actor's whole mark list: covers adding, moving and deleting marks. */
+      type: 'actor_keyframes_set';
+      actorId: string;
+      keyframes: TransformKeyframe[];
+    }
+  | {
+      /** A camera's whole keyframe list. */
+      type: 'camera_keyframes_set';
+      cameraId: string;
+      keyframes: CameraKeyframe[];
+    }
+  | {
       type: 'light_update';
       lightId: string;
       position: Vec3;
@@ -303,6 +325,10 @@ export type CollabScenePatch =
       type: 'architecture_patch';
       wall?: WallData;
       wallIdToRemove?: string;
+      /** Several walls added or replaced at once (a traced run, a room box). */
+      walls?: WallData[];
+      /** Several walls removed at once. */
+      wallIdsToRemove?: string[];
     }
   | {
       type: 'splat_cloud_add';
@@ -598,24 +624,239 @@ export function createPeerPresence(
   };
 }
 
+function isFiniteVec3(v: unknown): v is Vec3 {
+  const p = v as Vec3;
+  return !!p && typeof p === 'object' && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z);
+}
+
+function isFiniteQuat(v: unknown): v is { x: number; y: number; z: number; w: number } {
+  const q = v as { x: number; y: number; z: number; w: number };
+  return isFiniteVec3(q) && Number.isFinite(q.w);
+}
+
+function isTransformKeyframe(v: unknown): v is TransformKeyframe {
+  const k = v as TransformKeyframe;
+  return !!k && typeof k === 'object' && isFiniteVec3(k.position) && Number.isFinite(k.rotationY) && (k.stance === undefined || isStanceId(k.stance));
+}
+
+// --- Blocking sync: what changed since the last broadcast ----------------------
+
+/** The last broadcast state of each actor and camera, as comparable strings. */
+export interface BlockingBaseline {
+  actors: Map<string, { pose: string; stance: string; keyframes: string }>;
+  cameras: Map<string, { pose: string; keyframes: string }>;
+}
+
+const actorSig = (a: ActorData) => ({
+  pose: JSON.stringify([a.position.x, a.position.y, a.position.z, a.rotationY]),
+  stance: a.stance ?? '',
+  keyframes: JSON.stringify(a.keyframes ?? []),
+});
+
+const cameraSig = (c: CameraSetupData) => ({
+  pose: JSON.stringify([
+    c.position,
+    c.rotation,
+    c.lensFocalLength,
+    c.tStop ?? null,
+    c.formatId ?? null,
+    c.aspect,
+    c.focusDistanceM ?? null,
+    c.focusTargetActorId ?? null,
+  ]),
+  keyframes: JSON.stringify(c.keyframes ?? []),
+});
+
+/** The baseline of a scene as it is now. Pure. */
+export function blockingBaseline(scene: SceneData): BlockingBaseline {
+  return {
+    actors: new Map(scene.actors.map((a) => [a.id, actorSig(a)])),
+    cameras: new Map(scene.cameras.map((c) => [c.id, cameraSig(c)])),
+  };
+}
+
+/**
+ * The patches that bring a peer from `prev` to `scene` for blocking: actors
+ * and cameras added or removed, moved (position, heading, stance; camera pose
+ * and lens), and their whole mark lists. Main calls it from markDirty, the one
+ * path every blocking edit takes, so drags, stance picks, mark edits and undo
+ * all reach the other tabs (none of them used to: only adds and removes were
+ * ever sent). Pure; returns the new baseline.
+ */
+export function diffBlocking(prev: BlockingBaseline, scene: SceneData): { patches: CollabScenePatch[]; next: BlockingBaseline } {
+  const next = blockingBaseline(scene);
+  const patches: CollabScenePatch[] = [];
+  for (const a of scene.actors) {
+    const was = prev.actors.get(a.id);
+    const now = next.actors.get(a.id)!;
+    if (!was) {
+      patches.push({ type: 'actor_add', actor: safeClone(a) });
+      continue;
+    }
+    if (was.pose !== now.pose) {
+      patches.push({
+        type: 'actor_move',
+        actorId: a.id,
+        position: { x: a.position.x, y: a.position.y, z: a.position.z },
+        rotationY: a.rotationY,
+        ...(a.stance ? { stance: a.stance } : {}),
+      });
+    } else if (was.stance !== now.stance && a.stance) {
+      patches.push({ type: 'actor_stance', actorId: a.id, stance: a.stance });
+    }
+    if (was.keyframes !== now.keyframes) {
+      patches.push({ type: 'actor_keyframes_set', actorId: a.id, keyframes: safeClone(a.keyframes ?? []) });
+    }
+  }
+  for (const id of prev.actors.keys()) if (!next.actors.has(id)) patches.push({ type: 'actor_remove', actorId: id });
+  for (const c of scene.cameras) {
+    const was = prev.cameras.get(c.id);
+    const now = next.cameras.get(c.id)!;
+    if (!was) {
+      patches.push({ type: 'camera_add', camera: safeClone(c) });
+      continue;
+    }
+    if (was.pose !== now.pose) {
+      patches.push({
+        type: 'camera_move',
+        cameraId: c.id,
+        position: { x: c.position.x, y: c.position.y, z: c.position.z },
+        rotation: { x: c.rotation.x, y: c.rotation.y, z: c.rotation.z, w: c.rotation.w },
+        lensFocalLength: c.lensFocalLength,
+        ...(c.tStop !== undefined ? { tStop: c.tStop } : {}),
+        ...(c.formatId !== undefined ? { formatId: c.formatId } : {}),
+        aspect: c.aspect,
+        ...(c.focusDistanceM !== undefined ? { focusDistanceM: c.focusDistanceM } : {}),
+        focusTargetActorId: c.focusTargetActorId ?? null,
+      });
+    }
+    if (was.keyframes !== now.keyframes) {
+      patches.push({ type: 'camera_keyframes_set', cameraId: c.id, keyframes: safeClone(c.keyframes ?? []) });
+    }
+  }
+  for (const id of prev.cameras.keys()) if (!next.cameras.has(id)) patches.push({ type: 'camera_remove', cameraId: id });
+  return { patches, next };
+}
+
+/**
+ * Moves the baseline of just the entities a received patch touched to their
+ * state now, so they are not sent back, while an edit the local user has in
+ * progress elsewhere is still sent when it ends. Pure; edits `baseline`.
+ */
+export function refreshBaselineFor(baseline: BlockingBaseline, scene: SceneData, patch: CollabScenePatch): void {
+  const p = patch as { actorId?: unknown; cameraId?: unknown; actor?: { id?: unknown }; camera?: { id?: unknown } };
+  const actorId = typeof p.actorId === 'string' ? p.actorId : typeof p.actor?.id === 'string' ? p.actor.id : null;
+  const cameraId = typeof p.cameraId === 'string' ? p.cameraId : typeof p.camera?.id === 'string' ? p.camera.id : null;
+  if (actorId !== null) {
+    const a = scene.actors.find((x) => x.id === actorId);
+    if (a) baseline.actors.set(actorId, actorSig(a));
+    else baseline.actors.delete(actorId);
+  }
+  if (cameraId !== null) {
+    const c = scene.cameras.find((x) => x.id === cameraId);
+    if (c) baseline.cameras.set(cameraId, cameraSig(c));
+    else baseline.cameras.delete(cameraId);
+  }
+  if (patch.type === 'screenplay_apply_coverage') {
+    for (const c of scene.cameras) baseline.cameras.set(c.id, cameraSig(c));
+  }
+}
+
+/** Keys that reach an object's prototype when assigned or merged. */
+const DANGEROUS_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+/** Deeper than any real patch; a deeper value is treated as hostile. */
+const MAX_PATCH_DEPTH = 32;
+
+/**
+ * True when a value holds __proto__, constructor or prototype as an own key at
+ * any depth (or nests deeper than MAX_PATCH_DEPTH). Pure.
+ */
+export function hasDangerousKey(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value !== 'object') return false;
+  if (depth > MAX_PATCH_DEPTH) return true;
+  for (const key of Object.keys(value)) {
+    if (DANGEROUS_KEYS.has(key)) return true;
+    if (hasDangerousKey((value as Record<string, unknown>)[key], depth + 1)) return true;
+  }
+  // Object.keys skips a JSON-made own "__proto__" only when it is not
+  // enumerable, which JSON.parse never makes; checked directly all the same.
+  return Object.prototype.hasOwnProperty.call(value, '__proto__');
+}
+
+/** A JSON deep copy with the dangerous keys dropped at every depth. Pure. */
+export function safeClone<T>(value: T): T {
+  if (value === undefined) return value;
+  return JSON.parse(JSON.stringify(value), (key, v) => (DANGEROUS_KEYS.has(key) ? undefined : v)) as T;
+}
+
+/**
+ * Copies a patch's fields onto an entity: own keys only, never a dangerous
+ * key, and never the entity's identity key (an update that renamed an id left
+ * two entities answering to one id, or none to the old one). Pure.
+ */
+export function assignPatch<T extends object>(target: T, updates: unknown, idKey: string): void {
+  if (!updates || typeof updates !== 'object' || Array.isArray(updates)) return;
+  const clean = safeClone(updates) as Record<string, unknown>;
+  const out = target as Record<string, unknown>;
+  for (const key of Object.keys(clean)) {
+    if (key === idKey || DANGEROUS_KEYS.has(key)) continue;
+    out[key] = clean[key];
+  }
+}
+
 /**
  * Applies a CollabScenePatch to a SceneData object in-place.
  * Returns true if the patch was applied, false if target was missing.
  * Pure.
  */
+/**
+ * The set-dressing engine's operations two patch types need (a scatter with no
+ * items, an AI mutation). The engine registers them when it loads
+ * (setDressingEngine.ts, last line), so the scene model and this module load
+ * without it. Until it has loaded those two patches are refused (false):
+ * callers that may see one load the engine first (patchNeedsSetDressingEngine;
+ * CollabController queues a peer's patches meanwhile).
+ */
+export interface SetDressingPatchOps {
+  detectSemanticRegions: typeof detectSemanticRegions;
+  generateThemeScatter: typeof generateThemeScatter;
+  applyAiMutationsToScene: typeof applyAiMutationsToScene;
+}
+let setDressingOps: SetDressingPatchOps | null = null;
+
+export function registerSetDressingPatchOps(ops: SetDressingPatchOps): void {
+  setDressingOps = ops;
+}
+
+/** True when applying `patch` runs the set-dressing engine. */
+export function patchNeedsSetDressingEngine(patch: CollabScenePatch): boolean {
+  return (patch.type === 'set_dressing_scatter' && !patch.items) || patch.type === 'set_dressing_ai_mutate';
+}
+
+/** True once the set-dressing engine has registered its patch operations. */
+export function setDressingPatchOpsReady(): boolean {
+  return setDressingOps !== null;
+}
+
 export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): boolean {
+  // Patches come from other peers. One carrying __proto__, constructor or
+  // prototype anywhere is refused whole: assigned into a scene object, such a
+  // key replaced that object's prototype (Object.assign runs the __proto__
+  // setter), so a peer could plant inherited fields on props, walls or mics.
+  if (!patch || typeof patch !== 'object' || hasDangerousKey(patch)) return false;
   switch (patch.type) {
     case 'actor_move': {
       const actor = scene.actors.find((a) => a.id === patch.actorId);
-      if (!actor) return false;
-      actor.position = { ...patch.position };
+      if (!actor || !isFiniteVec3(patch.position) || !Number.isFinite(patch.rotationY)) return false;
+      if (patch.stance !== undefined && !isStanceId(patch.stance)) return false;
+      actor.position = { x: patch.position.x, y: patch.position.y, z: patch.position.z };
       actor.rotationY = patch.rotationY;
       if (patch.stance) actor.stance = patch.stance;
       return true;
     }
     case 'actor_add': {
       if (!scene.actors.some((a) => a.id === patch.actor.id)) {
-        scene.actors.push(JSON.parse(JSON.stringify(patch.actor)));
+        scene.actors.push(safeClone((patch.actor)));
       }
       return true;
     }
@@ -627,8 +868,26 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
     }
     case 'actor_stance': {
       const actor = scene.actors.find((a) => a.id === patch.actorId);
-      if (!actor) return false;
+      if (!actor || !isStanceId(patch.stance)) return false;
       actor.stance = patch.stance;
+      return true;
+    }
+    case 'actor_keyframes_set': {
+      const actor = scene.actors.find((a) => a.id === patch.actorId);
+      if (!actor || !Array.isArray(patch.keyframes) || patch.keyframes.length > MAX_KEYFRAMES) return false;
+      if (!patch.keyframes.every(isTransformKeyframe)) return false;
+      actor.keyframes = patch.keyframes.map((k) => ({
+        position: { x: k.position.x, y: k.position.y, z: k.position.z },
+        rotationY: k.rotationY,
+        ...(k.stance ? { stance: k.stance } : {}),
+      }));
+      return true;
+    }
+    case 'camera_keyframes_set': {
+      const cam = scene.cameras.find((c) => c.id === patch.cameraId);
+      if (!cam || !Array.isArray(patch.keyframes) || patch.keyframes.length > MAX_CAMERA_KEYFRAMES) return false;
+      if (!patch.keyframes.every(isCameraKeyframe)) return false;
+      cam.keyframes = safeClone(patch.keyframes);
       return true;
     }
     case 'actor_keyframe_add': {
@@ -644,9 +903,9 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
     }
     case 'camera_move': {
       const cam = scene.cameras.find((c) => c.id === patch.cameraId);
-      if (!cam) return false;
-      cam.position = { ...patch.position };
-      cam.rotation = { ...patch.rotation };
+      if (!cam || !isFiniteVec3(patch.position) || !isFiniteQuat(patch.rotation)) return false;
+      cam.position = { x: patch.position.x, y: patch.position.y, z: patch.position.z };
+      cam.rotation = { x: patch.rotation.x, y: patch.rotation.y, z: patch.rotation.z, w: patch.rotation.w };
       if (patch.lensFocalLength !== undefined) cam.lensFocalLength = patch.lensFocalLength;
       if (patch.tStop !== undefined) cam.tStop = patch.tStop;
       if (patch.formatId !== undefined) cam.formatId = patch.formatId;
@@ -657,7 +916,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
     }
     case 'camera_add': {
       if (!scene.cameras.some((c) => c.id === patch.camera.id)) {
-        scene.cameras.push(JSON.parse(JSON.stringify(patch.camera)));
+        scene.cameras.push(safeClone((patch.camera)));
       }
       return true;
     }
@@ -671,7 +930,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       const cam = scene.cameras.find((c) => c.id === patch.cameraId);
       if (!cam) return false;
       if (!cam.keyframes) cam.keyframes = [];
-      cam.keyframes[patch.markIndex] = JSON.parse(JSON.stringify(patch.keyframe));
+      cam.keyframes[patch.markIndex] = safeClone((patch.keyframe));
       return true;
     }
     case 'light_update': {
@@ -694,7 +953,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
     case 'light_add': {
       if (!scene.lights) scene.lights = [];
       if (!scene.lights.some((l) => l.id === patch.light.id)) {
-        scene.lights.push(JSON.parse(JSON.stringify(patch.light)));
+        scene.lights.push(safeClone((patch.light)));
       }
       return true;
     }
@@ -709,9 +968,9 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (!scene.audioCues) scene.audioCues = [];
       const idx = scene.audioCues.findIndex((c) => c.id === patch.cue.id);
       if (idx >= 0) {
-        scene.audioCues[idx] = JSON.parse(JSON.stringify(patch.cue));
+        scene.audioCues[idx] = safeClone((patch.cue));
       } else {
-        scene.audioCues.push(JSON.parse(JSON.stringify(patch.cue)));
+        scene.audioCues.push(safeClone((patch.cue)));
       }
       return true;
     }
@@ -725,7 +984,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
     case 'prop_add': {
       if (!scene.props) scene.props = [];
       if (!scene.props.some((p) => p.id === patch.prop.id)) {
-        scene.props.push(JSON.parse(JSON.stringify(patch.prop)));
+        scene.props.push(safeClone((patch.prop)));
       }
       return true;
     }
@@ -744,7 +1003,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (!scene.props) return false;
       const prop = scene.props.find((p) => p.id === patch.propId);
       if (!prop) return false;
-      Object.assign(prop, JSON.parse(JSON.stringify(patch.updates)));
+      assignPatch(prop, patch.updates, 'id');
       return true;
     }
     case 'prop_remove': {
@@ -775,17 +1034,22 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (!scene.architecture) {
         scene.architecture = createArchitecturalSet(scene.name ? `${scene.name} Architecture` : 'Set Architecture');
       }
-      if (patch.wallIdToRemove) {
-        const idx = scene.architecture.walls.findIndex((w) => w.id === patch.wallIdToRemove);
-        if (idx !== -1) {
-          scene.architecture.walls.splice(idx, 1);
-        }
+      const arch = scene.architecture;
+      const removeIds = [
+        ...(typeof patch.wallIdToRemove === 'string' ? [patch.wallIdToRemove] : []),
+        ...(Array.isArray(patch.wallIdsToRemove) ? patch.wallIdsToRemove.filter((id) => typeof id === 'string') : []),
+      ];
+      for (const id of removeIds) {
+        const idx = arch.walls.findIndex((w) => w.id === id);
+        if (idx !== -1) arch.walls.splice(idx, 1);
       }
-      if (patch.wall) {
-        const normWall = normalizeWallData(patch.wall);
-        const idx = scene.architecture.walls.findIndex((w) => w.id === normWall.id);
+      const upserts = [...(patch.wall ? [patch.wall] : []), ...(Array.isArray(patch.walls) ? patch.walls : [])];
+      for (const raw of upserts) {
+        if (!raw || typeof raw !== 'object') continue;
+        const normWall = normalizeWallData(raw);
+        const idx = arch.walls.findIndex((w) => w.id === normWall.id);
         if (idx >= 0) {
-          scene.architecture.walls[idx] = normWall;
+          arch.walls[idx] = normWall;
         } else {
           scene.architecture.walls.push(normWall);
         }
@@ -810,7 +1074,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (!scene.gaussianClouds) return false;
       const cloud = scene.gaussianClouds.find((c) => c.id === patch.cloudId);
       if (!cloud) return false;
-      Object.assign(cloud, JSON.parse(JSON.stringify(patch.updates)));
+      assignPatch(cloud, patch.updates, 'id');
       return true;
     }
     case 'splat_cloud_remove': {
@@ -856,9 +1120,9 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       const existing = scene.dmxPatches.find((p) => p.patchId === targetId);
       if (!existing) return false;
       if (patch.patch) {
-        Object.assign(existing, JSON.parse(JSON.stringify(patch.patch)));
+        assignPatch(existing, patch.patch, 'patchId');
       } else if (patch.updates) {
-        Object.assign(existing, JSON.parse(JSON.stringify(patch.updates)));
+        assignPatch(existing, patch.updates, 'patchId');
       }
       return true;
     }
@@ -891,7 +1155,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (!scene.icvfx) return false;
       const wall = scene.icvfx.walls.find((w) => w.id === patch.wallId);
       if (!wall) return false;
-      Object.assign(wall, JSON.parse(JSON.stringify(patch.updates)));
+      assignPatch(wall, patch.updates, 'id');
       return true;
     }
     case 'acoustics_update': {
@@ -920,7 +1184,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (!scene.acoustics) return false;
       const boom = scene.acoustics.boomMics.find((b) => b.id === patch.micId);
       if (!boom) return false;
-      Object.assign(boom, JSON.parse(JSON.stringify(patch.updates)));
+      assignPatch(boom, patch.updates, 'id');
       return true;
     }
     case 'acoustics_lav_add': {
@@ -952,7 +1216,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
     }
     case 'solar_weather_update': {
       if (!scene.solar) scene.solar = createSolarEnvironmentConfig();
-      scene.solar.weather = { ...scene.solar.weather, ...patch.weather };
+      scene.solar.weather = { ...scene.solar.weather, ...safeClone(patch.weather) };
       scene.solar = normalizeSolarEnvironmentConfig(scene.solar);
       return true;
     }
@@ -1017,6 +1281,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       return true;
     }
     case 'set_dressing_scatter': {
+      if (!patch.items && !setDressingOps) return false; // engine not loaded: see SetDressingPatchOps
       if (!scene.setDressing) scene.setDressing = createSetDressingConfig();
       scene.setDressing.activeTheme = patch.theme;
       scene.setDressing.scatterConfig.theme = patch.theme;
@@ -1026,11 +1291,11 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       } else {
         const regions = patch.regionId
           ? scene.setDressing.regions.filter((r) => r.id === patch.regionId)
-          : detectSemanticRegions(scene);
+          : setDressingOps!.detectSemanticRegions(scene);
         scene.setDressing.regions = regions;
         const newItems: SettledPropItem[] = [];
         for (const region of regions) {
-          newItems.push(...generateThemeScatter(patch.theme, region, scene.setDressing.scatterConfig));
+          newItems.push(...setDressingOps!.generateThemeScatter(patch.theme, region, scene.setDressing.scatterConfig));
         }
         scene.setDressing.settledItems = newItems;
       }
@@ -1038,8 +1303,9 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
     }
 
     case 'set_dressing_ai_mutate': {
+      if (!setDressingOps) return false; // engine not loaded: see SetDressingPatchOps
       if (!scene.setDressing) scene.setDressing = createSetDressingConfig();
-      applyAiMutationsToScene(scene, patch.mutations);
+      setDressingOps.applyAiMutationsToScene(scene, patch.mutations);
       return true;
     }
     case 'set_dressing_clear': {
@@ -1328,7 +1594,7 @@ export class PeerRoster {
 
 /**
  * Calculates 3D Spatial Audio distance attenuation, stereo pan [-1, +1],
- * and angle metrics for WebRTC spatial voice.
+ * and angle metrics. Not used: SetView has no voice transport (see network.ts).
  * Pure vector math.
  */
 export function computeSpatialAudioGainAndPan(

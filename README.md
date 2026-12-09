@@ -22,7 +22,7 @@ Vite starts an **HTTPS** dev server (self-signed cert via `@vitejs/plugin-basic-
 ➜  Network: https://192.168.x.x:5173/     ← this is the one the headset uses
 ```
 
-Other scripts: `npm run typecheck`, `npm test` (domain-logic tests: lens math, timelines, model, lighting, focus pull), `npm run build`.
+Other scripts: `npm run typecheck`, `npm test` (the domain-boundary check, then the unit tests in `test/unit/`), `npm run lint`, `npm run build`. TEST-SETUP.md lists the rest and the full CI gate.
 
 ## Running on the Quest 3
 
@@ -150,7 +150,8 @@ src/
   exporters.ts    Floorplan, Lighting Plan PNG + Markdown shot-list exporters
   persistence.ts  localStorage autosave, scene list, JSON export/import
   main.ts         Wiring + per-frame loop + input routing
-test/domain.test.ts  Node-runnable tests for all pure domain modules
+test/unit/           Node-runnable unit tests, one file per subsystem (node --test)
+test/helpers/        Shared test fixtures and fakes
 Content/Python/
   import_setview.py   Unreal Engine 5.8 scene importer script
   import_people.py    Unreal Engine 5.8 character & furniture asset importer

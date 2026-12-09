@@ -10,7 +10,10 @@
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --window-size=1000,560 \
          --virtual-time-budget=8000 --screenshot=wheel.png --dump-dom \
-         https://localhost:5173/test/wheel-smoke.html -->
+         http://localhost:5174/test/wheel-smoke.html
+     Serve: npm run smoke:headless -- wheel (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/wheel-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>palm wheel smoke</title></head>
   <body style="margin:0;background:#000">

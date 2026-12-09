@@ -19,7 +19,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { ArchitecturalSet, DoorData, WallData, WindowData } from './architecture.ts';
+import { isWallHiddenForCamera, type ArchitecturalSet, type DoorData, type WallData, type WindowData } from './architecture.ts';
 
 interface OpeningSpan {
   kind: 'window' | 'door';
@@ -81,6 +81,10 @@ export class ArchitectureRenderer {
   private materials = new Map<string, THREE.MeshLambertMaterial>();
   /** The walls last shown by setArchitecture, as JSON; '' forces a rebuild. */
   private shownSignature = '';
+  /** The wall data on display (the camera pass reads wild flags from it). */
+  private shownWalls: readonly WallData[] = [];
+  /** Wall groups hidden by beginCameraPass, put back by endCameraPass. Reused. */
+  private readonly hiddenForPass: THREE.Group[] = [];
 
   constructor() {
     this.group.name = 'architecture';
@@ -103,6 +107,38 @@ export class ArchitectureRenderer {
     this.clearWalls();
     for (const wall of walls) this.group.add(this.createWallMesh(wall));
     this.shownSignature = signature;
+    this.shownWalls = walls;
+  }
+
+  /**
+   * Wild walls (P2.4): hides the walls that are wild for this camera before
+   * the virtual camera renders. The headset view is untouched. Always pair
+   * with endCameraPass in a finally. No allocation.
+   */
+  beginCameraPass(cameraId: string | null): void {
+    this.endCameraPass();
+    const walls = this.shownWalls;
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (!isWallHiddenForCamera(w, cameraId)) continue;
+      const g = this.wallGroups.get(w.id);
+      if (g && g.visible) {
+        g.visible = false;
+        this.hiddenForPass.push(g);
+      }
+    }
+  }
+
+  /** Shows the walls beginCameraPass hid. Safe to call when nothing is hidden. */
+  endCameraPass(): void {
+    const hidden = this.hiddenForPass;
+    for (let i = 0; i < hidden.length; i++) hidden[i].visible = true;
+    hidden.length = 0;
+  }
+
+  /** What the Dress hover ray tests for walls (meshes carry userData.wallId). */
+  raycastTargets(): THREE.Object3D[] {
+    return [this.group];
   }
 
   /** Replaces what is shown with a whole set and returns the group holding it. */

@@ -1,11 +1,20 @@
-# Enforces the headset-free gate on every push/PR: 90 domain tests,
-# typecheck, and a production build. On-headset QA stays in TESTING.md.
+# The headset-free gate on every push and pull request: the domain-boundary
+# check, the unit and allocation tests, lint, typecheck plus the production
+# build, the Unreal bridge's Python checks, the embedded importer's sync, and
+# the loopback bridge tests (which skip, saying so, where sockets are
+# refused). Every step runs the same way locally (TEST-SETUP.md, "Headset-free
+# gate"). On-headset QA stays in TESTING.md.
+#
+# The browser smoke pages run in the separate `smoke` job, only when started
+# by hand (Actions > CI > Run workflow): headless Chrome on a shared runner
+# is too timing-sensitive to gate every push on.
 name: CI
 
 on:
   push:
     branches: ['**']
   pull_request:
+  workflow_dispatch:
 
 jobs:
   gate:
@@ -16,6 +25,43 @@ jobs:
         with:
           node-version: 24 # matches dev (Node type-stripping test runner)
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: npm ci
-      - run: npm test
-      - run: npm run build # tsc --noEmit + vite build
+      - name: Domain boundaries (pure modules import no three and touch no unguarded DOM)
+        run: node scripts/check-boundaries.mjs
+      - name: Unit tests (test/unit in parallel), then allocation checks (test/alloc, single-threaded V8)
+        run: npm run test:unit
+      - name: Lint (unused variables, any, unescaped HTML sinks)
+        run: npm run lint
+      - name: Typecheck and production build
+        run: npm run build # tsc --noEmit + vite build
+      - name: Python byte-compile (Content/Python)
+        run: python3 -m py_compile Content/Python/*.py
+      - name: Unreal importer coordinate oracle
+        run: python3 test/import-test.py
+      - name: Solar bridge self-check
+        run: python3 Content/Python/setview_solar_bridge.py --verify
+      - name: Embedded importer in sync (src/generated/importSetviewPy.ts = Content/Python/import_setview.py)
+        run: npm run embed:python -- --check
+      - name: Browser bridge end to end (scripts/bridge.mjs over loopback)
+        run: npm run test:bridge
+      - name: Python bridges against the TypeScript engines
+        run: npm run test:bridges
+
+  smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The pages that pass in headless Chrome (no IndexedDB, no rAF-driven
+      # session): scripts/smoke-headless.mjs --list. Uses the runner's Chrome
+      # over CDP; Playwright is used instead when it is installed.
+      - name: Headless smoke pages
+        run: npm run smoke:headless

@@ -13,7 +13,15 @@ import {
 
 interface ActiveVoice {
   cueId: string;
+  /** Output node the voice's graph ends in (connected to gain). */
   sourceNode: AudioNode;
+  /**
+   * The node that actually produces sound and has stop(): the buffer source,
+   * or the synth's OscillatorNode. A procedural synth's output is its
+   * envelope GainNode, which has no stop(), so stopVoice() used to leave the
+   * oscillator running (silenced only by disconnecting) until its scheduled end.
+   */
+  scheduledSource: AudioScheduledSourceNode | null;
   pannerNode: PannerNode | null;
   gainNode: GainNode;
   startedAtContextTime: number;
@@ -29,6 +37,10 @@ export class SpatialSoundEngine {
   private audioBufferCache = new Map<string, AudioBuffer>();
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
+  /** performance.now() when the current scratch take began. */
+  private scratchStartedAtMs = 0;
+  /** A scratch start is waiting on the mic prompt; stop() during it cancels. */
+  private scratchStart: { cancelled: boolean } | null = null;
 
   constructor() {
     // AudioContext will be initialized on first user interaction or explicit start
@@ -52,11 +64,14 @@ export class SpatialSoundEngine {
   }
 
   /**
-   * Updates listener pose (director's head/camera in scene-space meters).
+   * Updates the listener pose (the viewer's head, in scene-space meters, the
+   * space the cue sources are placed in). Called every frame during playback,
+   * so it never creates or resumes the AudioContext itself: until a cue has
+   * started one there is nothing to hear, and nothing is done.
    */
-  public updateListenerPose(position: Vec3, forward: Vec3 = { x: 0, y: 0, z: -1 }, up: Vec3 = { x: 0, y: 1, z: 0 }): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+  public updateListenerPose(position: Vec3, forward: Vec3, up: Vec3): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
     const listener = ctx.listener;
     if (listener.positionX) {
       listener.positionX.setValueAtTime(position.x, ctx.currentTime);
@@ -186,14 +201,16 @@ export class SpatialSoundEngine {
       gain.gain.setValueAtTime(Math.max(0, Math.min(1, cue.volume)), ctx.currentTime);
       gain.connect(targetNode);
 
-      const sourceNode = this.createAudioSource(cue, offsetS, playbackRate);
-      if (!sourceNode) return;
+      const created = this.createAudioSource(cue, offsetS, playbackRate);
+      if (!created) return;
+      const sourceNode = created.output;
 
       sourceNode.connect(gain);
 
       const voice: ActiveVoice = {
         cueId: cue.id,
         sourceNode,
+        scheduledSource: created.source,
         pannerNode: panner,
         gainNode: gain,
         startedAtContextTime: ctx.currentTime,
@@ -208,7 +225,11 @@ export class SpatialSoundEngine {
   }
 
   /** Creates the audio oscillator / synth / buffer source for the cue. */
-  private createAudioSource(cue: AudioCueData, offsetS: number, playbackRate: number): AudioNode | null {
+  private createAudioSource(
+    cue: AudioCueData,
+    offsetS: number,
+    playbackRate: number,
+  ): { output: AudioNode; source: AudioScheduledSourceNode } | null {
     const ctx = this.ctx;
     if (!ctx) return null;
 
@@ -222,7 +243,7 @@ export class SpatialSoundEngine {
       src.loop = cue.loop;
       src.start(ctx.currentTime, offsetS);
       src.stop(ctx.currentTime + remainingS);
-      return src;
+      return { output: src, source: src };
     }
 
     // Procedural synthesizer generator based on cue type and synth tone
@@ -235,7 +256,7 @@ export class SpatialSoundEngine {
     _offsetS: number,
     remainingS: number,
     playbackRate: number,
-  ): AudioNode {
+  ): { output: AudioNode; source: AudioScheduledSourceNode } {
     const ctx = this.ctx!;
     const osc = ctx.createOscillator();
     const env = ctx.createGain();
@@ -298,7 +319,7 @@ export class SpatialSoundEngine {
     osc.start(ctx.currentTime);
     osc.stop(ctx.currentTime + remainingS);
 
-    return env;
+    return { output: env, source: osc };
   }
 
   /** Plays an instant one-shot preview of a cue at a given 3D position. */
@@ -323,7 +344,7 @@ export class SpatialSoundEngine {
 
       const src = this.createAudioSource(cue, 0, 1.0);
       if (src) {
-        src.connect(gain);
+        src.output.connect(gain);
       }
     } catch {
       // preview failure handled gracefully
@@ -331,16 +352,23 @@ export class SpatialSoundEngine {
   }
 
   private stopVoice(voice: ActiveVoice): void {
+    // Each step separately: stop() throws InvalidStateError on a source that
+    // already ended, and that must not skip the disconnects after it.
     try {
-      if ('stop' in voice.sourceNode && typeof (voice.sourceNode as AudioScheduledSourceNode).stop === 'function') {
-        (voice.sourceNode as AudioScheduledSourceNode).stop();
-      }
-      voice.gainNode.disconnect();
-      if (voice.pannerNode) {
-        voice.pannerNode.disconnect();
-      }
+      voice.scheduledSource?.stop();
     } catch {
       // already stopped
+    }
+    try {
+      voice.sourceNode.disconnect();
+    } catch {
+      /* not connected */
+    }
+    try {
+      voice.gainNode.disconnect();
+      voice.pannerNode?.disconnect();
+    } catch {
+      /* not connected */
     }
   }
 
@@ -353,61 +381,108 @@ export class SpatialSoundEngine {
   }
 
   /**
-   * Records a live scratch voice clip from the headset/system microphone.
-   * Resolves with { blob, url, durationS } upon completion.
+   * Starts recording a live scratch voice clip from the headset/system
+   * microphone. Resolves true once recording. Refuses (false) while a clip is
+   * already recording or starting, so two presses cannot open two mics.
    */
   public async startScratchVoiceRecording(): Promise<boolean> {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    if (this.scratchStart || (this.mediaRecorder && this.mediaRecorder.state !== 'inactive')) return false;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       return false;
     }
+    const pending = { cancelled: false };
+    this.scratchStart = pending;
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      this.recordedChunks = [];
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (pending.cancelled) {
+        // stopScratchVoiceRecording() ran while the prompt was up.
+        for (const t of stream.getTracks()) t.stop();
+        return false;
+      }
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : 'audio/webm';
 
-      this.mediaRecorder = new MediaRecorder(stream, { mimeType });
-      this.mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) this.recordedChunks.push(e.data);
+      const recorder = new MediaRecorder(stream, { mimeType });
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
       };
-      this.mediaRecorder.start(100);
+      this.recordedChunks = chunks;
+      this.mediaRecorder = recorder;
+      this.scratchStartedAtMs = performance.now();
+      recorder.start(100);
       return true;
     } catch {
+      // Permission denied, or MediaRecorder refused the stream: release the mic.
+      if (stream) for (const t of stream.getTracks()) t.stop();
+      this.mediaRecorder = null;
       return false;
+    } finally {
+      if (this.scratchStart === pending) this.scratchStart = null;
     }
   }
 
+  /**
+   * Stops the scratch clip. Resolves with { blob, url, durationS }, or null
+   * when nothing was recording (a start still at the mic prompt is cancelled)
+   * or the clip came out empty. The caller owns `url`: revoke it with
+   * releaseScratchClip() when the clip is no longer needed.
+   */
   public async stopScratchVoiceRecording(): Promise<{ blob: Blob; url: string; durationS: number } | null> {
+    if (this.scratchStart) this.scratchStart.cancelled = true;
+    const recorder = this.mediaRecorder;
+    if (!recorder || recorder.state === 'inactive') {
+      this.mediaRecorder = null;
+      return null;
+    }
+    const chunks = this.recordedChunks;
+    const startedAtMs = this.scratchStartedAtMs;
+    const stoppedAtMs = performance.now();
     return new Promise((resolve) => {
-      if (!this.mediaRecorder || this.mediaRecorder.state === 'inactive') {
-        resolve(null);
-        return;
-      }
-
-      const startTime = Date.now();
-      this.mediaRecorder.onstop = () => {
-        const mimeType = this.mediaRecorder?.mimeType || 'audio/webm';
-        const blob = new Blob(this.recordedChunks, { type: mimeType });
+      recorder.onstop = () => {
+        for (const t of recorder.stream.getTracks()) t.stop();
+        if (this.mediaRecorder === recorder) this.mediaRecorder = null;
+        if (chunks.length === 0) {
+          // Nothing captured: no blob, so no object URL to leak.
+          resolve(null);
+          return;
+        }
+        const mimeType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunks, { type: mimeType });
         const url = URL.createObjectURL(blob);
-        const durationS = Math.max(0.5, (Date.now() - startTime) / 1000);
+        const durationS = Math.max(0.5, (stoppedAtMs - startedAtMs) / 1000);
 
-        // Pre-cache buffer for instant playback
+        // Pre-cache buffer for instant playback. Either step can reject (a
+        // revoked blob, undecodable audio): the clip still plays from its URL.
         if (this.ctx) {
-          blob.arrayBuffer().then((buf) => {
-            this.ctx?.decodeAudioData(buf).then((decoded) => {
+          const ctx = this.ctx;
+          blob
+            .arrayBuffer()
+            .then((buf) => ctx.decodeAudioData(buf))
+            .then((decoded) => {
               this.audioBufferCache.set(url, decoded);
-            }).catch(() => {});
-          });
+            })
+            .catch(() => {});
         }
 
-        this.mediaRecorder?.stream.getTracks().forEach((t) => t.stop());
-        this.mediaRecorder = null;
         resolve({ blob, url, durationS });
       };
-
-      this.mediaRecorder.stop();
+      try {
+        recorder.stop();
+      } catch {
+        for (const t of recorder.stream.getTracks()) t.stop();
+        if (this.mediaRecorder === recorder) this.mediaRecorder = null;
+        resolve(null);
+      }
     });
+  }
+
+  /** Revokes a scratch clip's object URL and drops its decoded buffer. */
+  public releaseScratchClip(url: string): void {
+    this.audioBufferCache.delete(url);
+    if (url.startsWith('blob:')) URL.revokeObjectURL(url);
   }
 
   public get isRecordingScratch(): boolean {

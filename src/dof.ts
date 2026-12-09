@@ -14,6 +14,7 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
+import { FloatUniform } from './uniforms.ts';
 
 export interface DofParams {
   /** Focus distance (meters) — typically the nearest actor. */
@@ -103,14 +104,14 @@ export class DofPass {
       uniforms: {
         tColor: { value: null },
         tDepth: { value: null },
-        cameraNear: { value: 0.05 },
-        cameraFar: { value: 100 },
-        focusDist: { value: 3 },
-        focalMm: { value: 35 },
-        fNumber: { value: 2.8 },
-        gateWidthMm: { value: 24.89 },
+        cameraNear: new FloatUniform(0.05),
+        cameraFar: new FloatUniform(100),
+        focusDist: new FloatUniform(3),
+        focalMm: new FloatUniform(35),
+        fNumber: new FloatUniform(2.8),
+        gateWidthMm: new FloatUniform(24.89),
         texel: { value: new THREE.Vector2(1 / 1024, 1 / 430) },
-        maxCoCPx: { value: 18 },
+        maxCoCPx: new FloatUniform(18),
       },
       vertexShader: VERT,
       fragmentShader: FRAG,

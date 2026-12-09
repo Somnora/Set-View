@@ -3,11 +3,12 @@ Verification script for import_setview.py and import_people.py JSON compatibilit
 """
 
 import os
+import re
 import sys
 import json
 import math
-import base64
-import struct
+import shutil
+import tempfile
 import subprocess
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -176,212 +177,201 @@ def run_coordinate_tests():
     print("  [ok] scan OBJ writer uses the shared map, reverses winding, and declares UVs")
 
     # --- Actor stance orientation ------------------------------------------
-    # The stance table used to carry hand-baked Unreal degrees with the wrong sign on
-    # BOTH pitch and roll: an actor SetView showed lying on their back imported
-    # face-down, and every lean came out mirrored. Now derived from pose.ts bodyRot
-    # through the same det -1 basis map, so it cannot drift from the convention again.
-    #
-    # UE forward = (CP*CY, CP*SY, SP): pitch +90 points the body's forward UP (supine),
-    # pitch -90 points it DOWN (prone).
+    # The oracle is the body itself: the stance's whole-body Euler (pose.ts
+    # bodyRot) under the heading gives the body's forward (+Z) and up (+Y) in
+    # SetView; pushed through the position map they are what Unreal must show.
+    # The rotator the importer writes must rebuild exactly those two vectors.
+    # (The first version of this test asserted lean-left roll -11.46, the sign
+    # the old extraction produced: it read roll against local +X, which is the
+    # body's LEFT side for a body facing +Z, so every rolled stance imported
+    # mirrored, and lying flat at any heading but 0 came out wrong.)
+    def body_vectors(heading, stance):
+        bx, by, bz = m.STANCES[stance]["bodyRot"]
+        q = m._quat_mul(m._quat_from_euler_xyz(0.0, heading, 0.0), m._quat_from_euler_xyz(bx, by, bz))
+        return (
+            m.sv_direction_to_ue(m._quat_rotate(q, (0.0, 0.0, 1.0))),
+            m.sv_direction_to_ue(m._quat_rotate(q, (0.0, 1.0, 0.0))),
+        )
+
+    worst = 0.0
+    for stance in m.STANCES:
+        for heading_deg in (0.0, 37.5, 90.0, 180.0, -135.0, 270.0):
+            heading = math.radians(heading_deg)
+            want_f, want_u = body_vectors(heading, stance)
+            got_f, _, got_u = ue_rotation_matrix(*m.sv_actor_rotator(heading, stance))
+            err = max(abs(g - w) for g, w in zip(got_f + got_u, want_f + want_u))
+            worst = max(worst, err)
+            assert err < 1e-9, f"{stance} at heading {heading_deg}: imported body is off by {err}"
+    print(f"  [ok] all {len(m.STANCES)} stances rebuild the SetView body exactly at 6 headings (worst {worst:.1e})")
+
     supine = m.sv_actor_rotator(0.0, "lying-up")
     prone = m.sv_actor_rotator(0.0, "lying-down")
     assert abs(supine[0] - 90.0) < 1e-6, f"lying-up must pitch +90 (face up), got {supine[0]}"
     assert abs(prone[0] + 90.0) < 1e-6, f"lying-down must pitch -90 (face down), got {prone[0]}"
-    assert abs(supine[0] - prone[0]) > 1.0, "supine and prone must not import identically"
-    print("  [ok] lying-up imports face UP and lying-down imports face DOWN")
-
-    # Leans are mirror images of each other, and the handedness flip negates roll.
     left = m.sv_actor_rotator(0.0, "lean-left")
     right = m.sv_actor_rotator(0.0, "lean-right")
-    assert abs(left[2] + right[2]) < 1e-6, f"lean roll must be symmetric, got {left[2]} / {right[2]}"
-    assert abs(left[2] + 11.46) < 0.01, f"lean-left roll must be -11.46 after the flip, got {left[2]}"
+    assert abs(left[2] - 11.46) < 0.01 and abs(right[2] + 11.46) < 0.01, f"lean rolls must be +/-11.46, got {left[2]} / {right[2]}"
+    print("  [ok] lying-up faces up, lying-down faces down, lean-left rolls +11.46")
 
-    # Heading must compose with a 90-degree stance pitch without gimbal-coupling into
-    # roll. Building (stance_pitch, heading_yaw, stance_roll) component-wise silently
-    # failed this, which is why the whole basis is mapped and re-extracted instead.
-    for heading_deg in (0.0, 45.0, 90.0, 180.0, 270.0):
-        rot = m.sv_actor_rotator(math.radians(heading_deg), "lying-left")
-        assert abs(rot[0] - 90.0) < 1e-6, (
-            f"lying-left pitch must stay +90 at heading {heading_deg}, got {rot[0]}"
-        )
-    print("  [ok] stance orientation survives composition with heading")
+    # The stance table must match src/pose.ts (ids, bodyRot, bodyLift).
+    pose_ts = open(os.path.join(REPO_ROOT, "src", "pose.ts"), encoding="utf-8").read()
+    body = pose_ts[pose_ts.index("export const STANCES"):]
+    half_pi = math.pi / 2
 
-    # Every stance must produce a finite, in-range rotator.
-    for stance in m.STANCES:
-        p, y, r = m.sv_actor_rotator(0.7, stance)
-        for v, label in ((p, "pitch"), (y, "yaw"), (r, "roll")):
-            assert v == v and abs(v) <= 360.0, f"{stance} produced a bad {label}: {v}"
-    print(f"  [ok] all {len(m.STANCES)} stances produce finite rotators")
+    def num(tok):
+        tok = tok.strip()
+        sign = -1.0 if tok.startswith("-") else 1.0
+        tok = tok.lstrip("-").strip()
+        return sign * (half_pi if tok == "HALF_PI" else float(tok))
+
+    ts_stances = {}
+    for block in re.finditer(r"id: '([^']+)'.*?bodyRot: \{ x: ([^,]+), y: ([^,]+), z: ([^}]+) \},\s*bodyLift: ([^,\n]+),", body, re.S):
+        ts_stances[block.group(1)] = ((num(block.group(2)), num(block.group(3)), num(block.group(4))), num(block.group(5)))
+    assert len(ts_stances) == 16, f"expected 16 stances in pose.ts, parsed {len(ts_stances)}"
+    assert set(ts_stances) == set(m.STANCES), f"stance ids differ: {sorted(set(ts_stances) ^ set(m.STANCES))}"
+    for sid, (rot, lift) in ts_stances.items():
+        py = m.STANCES[sid]
+        assert all(abs(a - b) < 1e-9 for a, b in zip(rot, py["bodyRot"])), f"{sid} bodyRot differs from pose.ts"
+        assert abs(lift - py["bodyLift"]) < 1e-9, f"{sid} bodyLift differs from pose.ts"
+    print("  [ok] the importer's 16 stances match src/pose.ts")
+
+    # --- Lights --------------------------------------------------------------
+    # A light aims down its local -Z with Euler (rotationX, rotationY, 0, 'YXZ').
+    for ry_deg, rx_deg in ((0.0, 0.0), (34.0, -28.0), (180.0, -17.0), (-90.0, 45.0)):
+        ry, rx = math.radians(ry_deg), math.radians(rx_deg)
+        aim_sv = (-math.sin(ry) * math.cos(rx), math.sin(rx), -math.cos(ry) * math.cos(rx))
+        want = m.sv_direction_to_ue(aim_sv)
+        got, _, _ = ue_rotation_matrix(*m.sv_light_rotator(ry, rx))
+        assert all(abs(g - w) < 1e-9 for g, w in zip(got, want)), f"light aim {ry_deg}/{rx_deg}: {got} vs {want}"
+    spec = m.light_spec({"type": "area", "position": [1, 2, 3], "rotationY": 0, "rotationX": 0, "intensity": 2, "colorKelvin": 3200, "coneAngleDeg": 60})
+    assert spec["class"] == "RectLight" and spec["location"] == m.sv_to_ue_location({"x": 1, "y": 2, "z": 3})
+    assert abs(spec["rotator"][1]) < 1e-9, "a light at heading 0 aims at Unreal +X (yaw 0)"
+    assert spec["candela"] == 2 * m.LIGHT_CANDELA_PER_UNIT and spec["kelvin"] == 3200
+    legacy = m.light_spec({"type": "rect", "position": {"x": 1, "y": 2, "z": 3}})
+    assert legacy["class"] == "RectLight" and legacy["location"] == spec["location"], "old {x,y,z} files still import"
+    print("  [ok] lights: [x,y,z] position, aim, area -> RectLight, candelas and Kelvin")
+
+    # --- Cameras: anamorphic filmback and focus ---------------------------------
+    fb = m.camera_filmback("anamorphic35", "2.39:1")
+    assert abs(fb["sensorWidthMm"] - 49.78) < 1e-9 and abs(fb["sensorHeightMm"] - 49.78 / 2.39) < 1e-9
+    assert m.camera_filmback("super35", "16:9")["sensorWidthMm"] == 24.89
+    actors = {"a": {"id": "a", "position": {"x": 0, "y": 0, "z": -3}, "heightM": 1.7}}
+    assert m.camera_focus_cm({"focusDistanceM": 2.5}, actors) == 250.0
+    d = m.camera_focus_cm({"position": {"x": 0, "y": 1.581, "z": 0}, "focusTargetActorId": "a"}, actors)
+    assert abs(d - 300.0) < 0.01, f"focus on the target's eyes, got {d}"
+    assert m.camera_focus_cm({}, actors) == 300.0
+    print("  [ok] cameras: desqueezed anamorphic filmback, focus distance and focus target")
+
+    # --- Walls, props, furniture ---------------------------------------------------
+    wall = {
+        "start": {"x": -3, "y": 0, "z": 6}, "end": {"x": 3, "y": 0, "z": 6}, "heightM": 2.8, "thicknessM": 0.15,
+        "windows": [{"offsetAlongWallM": 1, "heightFromFloorM": 0.9, "widthM": 1.2, "heightM": 1.2}],
+        "doors": [{"offsetAlongWallM": 4, "widthM": 0.9, "heightM": 2.1}],
+    }
+    pieces = m.wall_pieces(wall)
+    want_pieces = [(0, 1, 0, 2.8), (1, 2.2, 2.1, 2.8), (1, 2.2, 0, 0.9), (2.2, 4, 0, 2.8), (4, 4.9, 2.1, 2.8), (4.9, 6, 0, 2.8)]
+    got_pieces = [(p["x0"], p["x1"], p["y0"], p["y1"]) for p in pieces]
+    assert len(got_pieces) == len(want_pieces) and all(
+        all(abs(a - b) < 1e-9 for a, b in zip(g, w)) for g, w in zip(got_pieces, want_pieces)
+    ), f"wall pieces {got_pieces}"
+    boxes = m.wall_box_transforms(wall)
+    loc, rot, scale = boxes[0]
+    assert all(abs(a - b) < 1e-9 for a, b in zip(loc, m.sv_to_ue_location({"x": -2.5, "y": 1.4, "z": 6})))
+    assert abs(scale[0] - 1) < 1e-9 and abs(scale[1] - 0.15) < 1e-9 and abs(scale[2] - 2.8) < 1e-9
+    # The wall runs along SetView +X = Unreal +Y: yaw 90.
+    assert abs(rot[1] - 90.0) < 1e-9, f"wall yaw {rot[1]}"
+    loc, rot, scale, sized = m.prop_proxy_transform(
+        {"assetId": "apple_box_full", "position": {"x": 1, "y": 0, "z": 1}, "rotationY": 0, "scale": {"x": 1, "y": 2, "z": 1}},
+        {"apple_box_full": {"width": 0.3, "height": 0.2, "depth": 0.5}},
+    )
+    assert sized and all(abs(a - b) < 1e-9 for a, b in zip(scale, (0.5, 0.3, 0.4)))
+    assert all(abs(a - b) < 1e-9 for a, b in zip(loc, m.sv_to_ue_location({"x": 1, "y": 0.2, "z": 1})))
+    assert not m.prop_proxy_transform({"assetId": "custom"}, {})[3], "an unknown prop is reported as unsized"
+    table = {"label": "table", "positions": [0, 0.75, 0, 1, 0.75, 0, 1, 0.75, 1, 0, 0.75, 1], "indices": [0, 2, 1]}
+    moved = m.apply_furniture([table], [{"meshIndex": 0, "dx": 0.5, "dz": -0.25, "rotY": math.pi / 2}])[0]["positions"]
+    assert abs(moved[0] - 0.5) < 1e-9 and abs(moved[1] - 0.75) < 1e-9 and abs(moved[2] - 0.75) < 1e-9, moved[:3]
+    assert m.apply_furniture([table], [{"meshIndex": 5}])[0] is table, "a placement past the mesh list is ignored"
+    print("  [ok] walls cut around windows and doors, sized prop proxies, moved furniture")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        obj_path = os.path.join(tmp, "scan.obj")
+        pieces = [
+            {"label": "plane:floor", "positions": [0, 0, 0, 1, 0, 0, 0, 0, 1], "indices": [0, 1, 2]},
+            {"label": "table\nhack", "positions": [0, 1, 0, 1, 1, 0, 0, 1, 1], "indices": [0, 1, 2]},
+        ]
+        assert m.export_scan_to_obj(pieces, obj_path)
+        with open(obj_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    # Interchange makes one static mesh per `o`/`g` and then ignores the
+    # task's destination name, so the whole scan is one object.
+    assert [ln for ln in lines if ln.startswith(("o ", "g "))] == ["o SetViewScan"], lines
+    assert "# piece 1: table hack" in lines, "labels survive as one-line comments"
+    faces = [ln for ln in lines if ln.startswith("f ")]
+    assert faces == ["f 1/1 3/1 2/1", "f 4/1 6/1 5/1"], faces  # offsets continue across pieces, winding reversed
+    print("  [ok] scan OBJ is one object (one Unreal mesh), labels kept as comments")
 
     print("Coordinate handedness tests passed.")
 
 
-def create_sample_setview_json(path: str):
-    # Construct binary location scan data
-    # Format: u32 ver=1, f64 capturedAt, u32 meshCount=1, label_len, label, pos_count, idx_width, idx_count, pos, idx
-    label = "global mesh".encode('utf-8')
-    positions = [
-        -2.0, 0.0, -2.0,
-         2.0, 0.0, -2.0,
-         2.0, 0.0,  2.0,
-        -2.0, 0.0,  2.0
-    ]  # 4 vertices (12 float values)
-    indices = [0, 1, 2, 0, 2, 3]  # 2 triangles (6 indices)
-
-    buf = bytearray()
-    buf.extend(struct.pack('<I', 1))  # version
-    buf.extend(struct.pack('<d', 1720500000000.0))  # capturedAt
-    buf.extend(struct.pack('<I', 1))  # mesh count
-    buf.extend(struct.pack('<I', len(label)))
-    buf.extend(label)
-    buf.extend(struct.pack('<I', len(positions)))
-    buf.append(2)  # index width u16
-    buf.extend(struct.pack('<I', len(indices)))
-    buf.extend(struct.pack(f'<{len(positions)}f', *positions))
-    buf.extend(struct.pack(f'<{len(indices)}H', *indices))
-
-    b64_scan = base64.b64encode(buf).decode('utf-8')
-
-    data = {
-        "version": 1,
-        "id": "scene-test-123",
-        "name": "Unreal Handoff Verification Scene",
-        "createdAt": 1720500000000,
-        "updatedAt": 1720500100000,
-        "walkSpeed": 1.4,
-        "actors": [
-            {
-                "id": "act-1",
-                "name": "Actor 1 (Director)",
-                "color": "#e5484d",
-                "position": {"x": 0.0, "y": 0.0, "z": 2.0},
-                "rotationY": 0.0,
-                "stance": "standing",
-                "keyframes": [
-                    {
-                        "position": {"x": 1.5, "y": 0.0, "z": 2.0},
-                        "rotationY": 1.57,
-                        "stance": "standing"
-                    },
-                    {
-                        "position": {"x": 1.5, "y": 0.0, "z": 4.0},
-                        "rotationY": 3.14,
-                        "stance": "seated-chair"
-                    }
-                ],
-                "notes": [
-                    {"id": "n1", "kind": "action", "text": "Walks to chair and sits.", "createdAt": 1720500050000}
-                ]
-            },
-            {
-                "id": "act-2",
-                "name": "Actor 2 (Lead)",
-                "color": "#3e9bf0",
-                "position": {"x": -1.0, "y": 0.0, "z": 3.0},
-                "rotationY": 0.785,
-                "stance": "seated-lounge",
-                "keyframes": [],
-                "notes": []
-            }
-        ],
-        "cameras": [
-            {
-                "id": "cam-a",
-                "name": "CAM A",
-                "position": {"x": 0.0, "y": 1.6, "z": -1.0},
-                "rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
-                "lensFocalLength": 35.0,
-                "aspect": "16:9",
-                "tStop": 2.8,
-                "formatId": "super35"
-            },
-            {
-                "id": "cam-b",
-                "name": "CAM B",
-                "position": {"x": 2.5, "y": 1.1, "z": 2.0},
-                "rotation": {"x": 0.0, "y": 0.707, "z": 0.0, "w": 0.707},
-                "lensFocalLength": 85.0,
-                "aspect": "2.39:1",
-                "tStop": 1.4,
-                "formatId": "fullframe"
-            }
-        ],
-        "lights": [
-            {
-                "id": "light-1",
-                "name": "Key Spot Light",
-                "type": "spot",
-                "position": {"x": 2.0, "y": 2.8, "z": 0.0},
-                "intensity": 5000.0,
-                "color": "#ffffff",
-                "coneAngle": 45.0
-            },
-            {
-                "id": "light-2",
-                "name": "Fill Point Light",
-                "type": "point",
-                "position": {"x": -2.0, "y": 2.0, "z": 2.0},
-                "intensity": 2000.0,
-                "color": "#3e9bf0"
-            }
-        ],
-        "audioCues": [
-            {
-                "id": "cue-1",
-                "name": "Lead Actor Dialogue",
-                "type": "dialogue",
-                "timestampS": 1.5,
-                "durationS": 2.8,
-                "volume": 0.9,
-                "spatial": True,
-                "attachedActorId": "act-1",
-                "transcript": "We have to get moving before sunrise."
-            },
-            {
-                "id": "cue-2",
-                "name": "Rain Ambience",
-                "type": "ambience",
-                "timestampS": 0.0,
-                "durationS": 10.0,
-                "volume": 0.4,
-                "spatial": False
-            }
-        ],
-        "scan": {
-            "id": "scan-456",
-            "capturedAt": 1720500000000,
-            "vertices": 4,
-            "triangles": 2,
-            "boundsMin": {"x": -2.0, "y": 0.0, "z": -2.0},
-            "boundsMax": {"x": 2.0, "y": 0.0, "z": 2.0}
-        },
-        "scanData": b64_scan
-    }
-
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=2)
-
-    print(f"Created sample scene JSON at {path}")
-
 def run_tests():
     run_coordinate_tests()
 
-    sample_json = "/Users/jamesmcshane/Desktop/SetView/test/sample_scene.setview.json"
-    create_sample_setview_json(sample_json)
+    sample_json = os.path.join(REPO_ROOT, "test", "sample_scene.setview.json")
 
-    print("\n--- Testing import_setview.py CLI ---")
-    res = subprocess.run([sys.executable, "/Users/jamesmcshane/Desktop/SetView/import_setview.py", sample_json, "-v"], capture_output=True, text=True)
-    print(res.stdout)
+    print("\n--- Fixture conforms to the SetView schema ---")
+    if shutil.which("node"):
+        res = subprocess.run(
+            ["node", "--experimental-strip-types", os.path.join(REPO_ROOT, "test", "make-sample-scene.ts"), "--check"],
+            capture_output=True, text=True, cwd=REPO_ROOT,
+        )
+        print(res.stdout.strip() or res.stderr.strip())
+        assert res.returncode == 0, "test/sample_scene.setview.json is not what the model factories build"
+    else:
+        print("  (node not found: skipped the fixture regeneration check)")
+    with open(sample_json, encoding="utf-8") as fh:
+        sample = json.load(fh)
+    assert all(isinstance(l["position"], list) and len(l["position"]) == 3 for l in sample["lights"]), "lights must be [x, y, z]"
+
+    print("\n--- Root launcher: python3 import_setview.py ---")
+    res = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "import_setview.py"), sample_json, "-v"], capture_output=True, text=True)
+    print(res.stdout[-1500:])
     if res.stderr:
         print("STDERR:", res.stderr)
     assert res.returncode == 0, f"import_setview.py failed with code {res.returncode}"
+    assert "7 wall pieces" in res.stdout and "1 moved furniture" in res.stdout
+
+    print("\n--- Root launcher: import import_setview with the repo root on sys.path ---")
+    probe = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import import_setview as m; "
+        "assert m.__file__.endswith('import_setview.py'); "
+        "assert callable(m.light_spec) and callable(m.import_scene) and callable(m.main); print('imported', len(m.__all__), 'names')"
+    )
+    res = subprocess.run([sys.executable, "-I", "-c", probe, REPO_ROOT], capture_output=True, text=True, cwd=REPO_ROOT)
+    print(res.stdout.strip(), res.stderr.strip())
+    assert res.returncode == 0, "importing the root launcher as a module failed (circular import?)"
+
+    print("\n--- An older file shape still verifies (temp copy, fixture untouched) ---")
+    legacy = json.loads(json.dumps(sample))
+    for l in legacy["lights"]:
+        x, y, z = l["position"]
+        l["position"] = {"x": x, "y": y, "z": z}
+    legacy.pop("propDimensionsM", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        legacy_path = os.path.join(tmp, "legacy.setview.json")
+        with open(legacy_path, "w", encoding="utf-8") as fh:
+            json.dump(legacy, fh)
+        res = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "Content", "Python", "import_setview.py"), legacy_path], capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "2 props (2 without a catalog size)" in res.stdout
+    print("  [ok] {x,y,z} lights and a file without propDimensionsM verify")
 
     print("\n--- Testing import_people.py CLI ---")
-    res_people = subprocess.run([sys.executable, "/Users/jamesmcshane/Desktop/SetView/Content/Python/import_people.py", "--help"], capture_output=True, text=True)
+    res_people = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "Content", "Python", "import_people.py"), "--help"], capture_output=True, text=True)
     print(res_people.stdout)
     assert res_people.returncode == 0, f"import_people.py failed with code {res_people.returncode}"
 
     print("\nAll verification tests passed!")
+
 
 if __name__ == "__main__":
     run_tests()

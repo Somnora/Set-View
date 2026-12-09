@@ -9,17 +9,22 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import { GLTFLoader, type GLTFLoaderPlugin, type GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
-import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+// The loaders themselves are imported on first use (like Draco, KTX2 and FBX
+// below): a location import is a 2D-page action, so AR boot never fetches them.
+import type { GLTFLoaderPlugin, GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   buildLocationScanFromParts,
   captureLicenseNote,
   checkImportBudget,
   describeSceneFileKind,
   detectCaptureApp,
+  DEFAULT_IMPORT_BUDGET,
   guessUnitScale,
   locationImportRefusal,
+  MAX_INDICES_TOTAL,
+  MAX_MESHES,
+  MAX_VERTICES_TOTAL,
+  measureSourceBounds,
   sniffSceneFile,
   SNIFF_BYTES,
   UNIT_SCALE,
@@ -97,6 +102,60 @@ function gltfHasTextures(json: { textures?: unknown[]; materials?: { pbrMetallic
   );
 }
 
+/**
+ * URIs a file's own bytes can satisfy: inline data, and the blob: URLs
+ * GLTFLoader makes itself for images stored in the binary chunk.
+ */
+export function isEmbeddedUri(uri: string): boolean {
+  return /^(data|blob):/i.test(uri.trim());
+}
+
+/**
+ * The external references of a glTF: every buffer or image `uri` that is not
+ * inline data. Parsing an imported file with one of these made GLTFLoader
+ * fetch it (from any host for an absolute URL, from this server for a
+ * relative one), so a scan file could make the headset call out. Pure.
+ */
+export function externalGltfRefs(json: { buffers?: { uri?: unknown }[]; images?: { uri?: unknown }[] }): string[] {
+  const out: string[] = [];
+  for (const list of [json.buffers, json.images]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const uri = entry && typeof entry === 'object' ? entry.uri : undefined;
+      if (typeof uri === 'string' && !isEmbeddedUri(uri)) out.push(uri);
+    }
+  }
+  return out;
+}
+
+/** Refuses a glTF that references files outside itself, before anything loads. */
+function blockExternalRefsPlugin(parser: GLTFParser): GLTFLoaderPlugin {
+  return {
+    name: 'SETVIEW_block_external_refs',
+    beforeRoot() {
+      const refs = externalGltfRefs(parser.json as Parameters<typeof externalGltfRefs>[0]);
+      if (refs.length === 0) return null;
+      const shown = refs[0].length > 60 ? `${refs[0].slice(0, 57)}...` : refs[0];
+      return Promise.reject(
+        new Error(
+          `it references ${refs.length === 1 ? 'an external file' : `${refs.length} external files`} ("${shown}"), which are never fetched. Export it as a single .glb with everything embedded.`,
+        ),
+      );
+    },
+  } as GLTFLoaderPlugin;
+}
+
+/**
+ * A loading manager that only lets embedded data through. The plugin above
+ * refuses external references first; this catches any URL a loader builds
+ * some other way (an extension's image source, a relative texture path).
+ */
+function embeddedOnlyManager(): THREE.LoadingManager {
+  const manager = new THREE.LoadingManager();
+  manager.setURLModifier((url) => (isEmbeddedUri(url) ? url : 'data:application/octet-stream;base64,'));
+  return manager;
+}
+
 export interface ParsedModel {
   root: THREE.Object3D;
   /** glTF asset.generator, when present. */
@@ -117,7 +176,9 @@ export async function parseModelBytes(
 ): Promise<ParsedModel> {
   switch (kind) {
     case 'glb': {
-      const loader = new GLTFLoader();
+      const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+      const loader = new GLTFLoader(embeddedOnlyManager());
+      loader.register((parser) => blockExternalRefsPlugin(parser));
       loader.setDRACOLoader(await getDracoLoader());
       const { MeshoptDecoder } = await import('three/examples/jsm/libs/meshopt_decoder.module.js');
       loader.setMeshoptDecoder(MeshoptDecoder);
@@ -133,11 +194,13 @@ export async function parseModelBytes(
       };
     }
     case 'obj': {
+      const { OBJLoader } = await import('three/examples/jsm/loaders/OBJLoader.js');
       const text = new TextDecoder('utf-8').decode(bytes);
       // OBJ materials and textures live in separate .mtl and image files we never receive.
       return { root: new OBJLoader().parse(text), generator: null, textured: false };
     }
     case 'ply-mesh': {
+      const { PLYLoader } = await import('three/examples/jsm/loaders/PLYLoader.js');
       const geom = new PLYLoader().parse(bytes);
       return { root: new THREE.Mesh(geom), generator: null, textured: !!geom.getAttribute('color') };
     }
@@ -171,16 +234,55 @@ function readPositions(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttr
   return out;
 }
 
+/** Where flattening stops: just past what the import could ever accept. */
+export interface PartLimits {
+  parts: number;
+  vertices: number;
+  indices: number;
+  triangles: number;
+}
+
+/**
+ * Just past the hard caps of buildLocationScanFromParts and the headset
+ * budget's reject line, so the build or the budget still refuses with its
+ * own message, but nothing is expanded far beyond it.
+ */
+export const DEFAULT_PART_LIMITS: PartLimits = {
+  parts: MAX_MESHES + 1,
+  vertices: MAX_VERTICES_TOTAL + 1,
+  indices: MAX_INDICES_TOTAL + 3,
+  triangles: DEFAULT_IMPORT_BUDGET.rejectTriangles + 1,
+};
+
 /**
  * Flattens every triangle mesh under root into ImportMeshParts with world
  * matrices (instanced meshes expand per instance). Points and lines are skipped.
+ * Stops once the parts pass any of `limits`: an InstancedMesh of a million
+ * instances used to expand into a million parts (each with its own matrix,
+ * each later copied) before any cap was checked.
  */
-export function partsFromObject3D(root: THREE.Object3D): ImportMeshPart[] {
+export function partsFromObject3D(root: THREE.Object3D, limits: PartLimits = DEFAULT_PART_LIMITS): ImportMeshPart[] {
   root.updateMatrixWorld(true);
   const parts: ImportMeshPart[] = [];
   const instanceWorld = new THREE.Matrix4();
   const instanceLocal = new THREE.Matrix4();
+  let vertices = 0;
+  let indexCount = 0;
+  let triangles = 0;
+  let full = false;
+  const add = (part: ImportMeshPart, vertCount: number, idxCount: number): void => {
+    parts.push(part);
+    vertices += vertCount;
+    indexCount += idxCount;
+    triangles += Math.floor(idxCount / 3);
+    full =
+      parts.length >= limits.parts ||
+      vertices >= limits.vertices ||
+      indexCount >= limits.indices ||
+      triangles >= limits.triangles;
+  };
   root.traverse((o) => {
+    if (full) return;
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
     const g = mesh.geometry as THREE.BufferGeometry | undefined;
@@ -188,16 +290,18 @@ export function partsFromObject3D(root: THREE.Object3D): ImportMeshPart[] {
     if (!g || !pos || pos.count < 3) return;
     const positions = readPositions(pos);
     const indices = g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : null;
+    const vertCount = positions.length / 3;
+    const idxCount = indices ? indices.length : vertCount - (vertCount % 3);
     const inst = o as THREE.InstancedMesh;
     if (inst.isInstancedMesh) {
-      for (let i = 0; i < inst.count; i++) {
+      for (let i = 0; i < inst.count && !full; i++) {
         inst.getMatrixAt(i, instanceLocal);
         instanceWorld.multiplyMatrices(inst.matrixWorld, instanceLocal);
-        parts.push({ positions, indices, matrix: instanceWorld.toArray() });
+        add({ positions, indices, matrix: instanceWorld.toArray() }, vertCount, idxCount);
       }
       return;
     }
-    parts.push({ positions, indices, matrix: mesh.matrixWorld.toArray() });
+    add({ positions, indices, matrix: mesh.matrixWorld.toArray() }, vertCount, idxCount);
   });
   return parts;
 }
@@ -257,22 +361,31 @@ export async function importLocationBytes(bytes: ArrayBuffer, opts: LocationImpo
   } catch (e) {
     return { ok: false, kind, message: `Could not read this ${describeSceneFileKind(kind)}: ${(e as Error)?.message ?? e}` };
   }
-  const parts = partsFromObject3D(model.root);
   const convention: AxisConvention = !opts.upAxis || opts.upAxis === 'auto' ? 'RUB' : opts.upAxis;
   const notes: string[] = [];
   let unit: UnitGuess = !opts.unit || opts.unit === 'auto' ? 'm' : opts.unit;
-  let built = buildLocationScanFromParts(parts, { convention, unitScale: UNIT_SCALE[unit] });
-  if (built.scan && (!opts.unit || opts.unit === 'auto')) {
-    const guess = guessUnitScale(built.sourceBoundsMin, built.sourceBoundsMax);
-    if (guess.unit !== 'm') {
-      unit = guess.unit;
-      built = buildLocationScanFromParts(parts, { convention, unitScale: guess.scale });
-      notes.push(
-        `The model is ${Math.round(guess.extent)} units across, so it was read as ${guess.unit === 'cm' ? 'centimetres' : 'millimetres'}. Set Units if that is wrong.`,
-      );
+  let built: BuiltLocation;
+  try {
+    const parts = partsFromObject3D(model.root);
+    if (!opts.unit || opts.unit === 'auto') {
+      // Measured before building, so the location is built once at the right scale.
+      const bounds = measureSourceBounds(parts);
+      if (bounds) {
+        const guess = guessUnitScale(bounds.min, bounds.max);
+        if (guess.unit !== 'm') {
+          unit = guess.unit;
+          notes.push(
+            `The model is ${Math.round(guess.extent)} units across, so it was read as ${guess.unit === 'cm' ? 'centimetres' : 'millimetres'}. Set Units if that is wrong.`,
+          );
+        }
+      }
     }
+    built = buildLocationScanFromParts(parts, { convention, unitScale: UNIT_SCALE[unit] });
+  } catch (e) {
+    return { ok: false, kind, message: `Could not convert this ${describeSceneFileKind(kind)}: ${(e as Error)?.message ?? e}` };
+  } finally {
+    disposeModel(model.root);
   }
-  disposeModel(model.root);
   if (!built.scan) return { ok: false, kind, message: built.error ?? 'The file contains no usable triangles.' };
   notes.push(...built.warnings);
   const budget = checkImportBudget(built.stats);

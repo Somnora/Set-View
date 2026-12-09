@@ -29,7 +29,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { FurniturePlacement, LocationDisplayMode } from './model.ts';
 import type { RigidDelta } from './registration.ts';
-import {
+import { horizontalPlaneSurfaces, type PlaneSurfaceRect,
   baseScanLabel,
   GLOBAL_MESH_LABEL,
   isMovableScanMesh,
@@ -109,7 +109,15 @@ export interface RoomDimensions {
   heightM: number;
 }
 
+const NO_PLANE_SURFACES: readonly PlaneSurfaceRect[] = [];
+
 export class LocationRenderer {
+  /**
+   * The loaded scan's horizontal detected planes (tables, desks, counters) in
+   * scene space: snap surfaces for placed pieces (BuildController, R10).
+   * Replaced (never mutated) when a scan loads.
+   */
+  planeSurfaces: readonly PlaneSurfaceRect[] = NO_PLANE_SURFACES;
   /** Parent under contentRoot. */
   readonly group = new THREE.Group();
   mode: LocationMode = 'hidden';
@@ -368,6 +376,8 @@ export class LocationRenderer {
   setScan(scan: LocationScan | null, opts: { keepPhoto?: boolean } = {}): void {
     this.clear(!!opts.keepPhoto && !!scan);
     this.resetPose();
+    // Detected horizontal planes, for the snap stack (R10): once per scan.
+    this.planeSurfaces = scan ? horizontalPlaneSurfaces(scan) : NO_PLANE_SURFACES;
     if (!scan) {
       this.applyMode(); // nothing left to show
       return;

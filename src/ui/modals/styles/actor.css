@@ -1,0 +1,116 @@
+/* actor studio styles: loaded with the modal (imported by its module), never at boot.
+   Every selector carries a class only this modal's markup uses (the rules
+   are in the header of src/style.css). */
+
+/* --- Character Studio Modal --- */
+
+.actor-studio-dialog {
+  background: #0f172a;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 16px;
+  width: 100%;
+  max-width: 960px;
+  max-height: var(--sv-modal-max-height);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 30px rgba(59, 130, 246, 0.2);
+  overflow: hidden;
+  color: #f8fafc;
+}
+
+.studio-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.studio-slider-row input[type="range"] {
+  flex: 1;
+}
+
+.studio-clip-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.studio-clip-btn {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 10px;
+  color: #f8fafc;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: all 0.15s;
+  text-align: center;
+}
+
+.studio-clip-btn:hover {
+  background: #334155;
+  border-color: #60a5fa;
+}
+
+.studio-clip-btn.active {
+  background: #1d4ed8;
+  border-color: #60a5fa;
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.4);
+}
+
+.studio-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.studio-preset-btn {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: #cbd5e1;
+  cursor: pointer;
+  font-size: 12px;
+  transition: all 0.15s;
+  text-align: center;
+}
+
+.studio-preset-btn:hover {
+  background: #1e293b;
+  color: #fff;
+  border-color: #3b82f6;
+}
+
+.studio-dropzone {
+  border: 2px dashed #3b82f6;
+  border-radius: 10px;
+  padding: 18px;
+  text-align: center;
+  background: rgba(59, 130, 246, 0.05);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.studio-dropzone:hover, .studio-dropzone.dragover {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: #60a5fa;
+}
+
+.studio-badge {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #059669;
+  color: #fff;
+}
+
+.studio-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

@@ -6,15 +6,20 @@
 
 import * as THREE from 'three';
 import {
-  calculateDynamicComfortVignetteRadius,
+  vignetteTargetRadiusInto,
+  type VignetteMotion,
   createDefaultComfortConfig,
   type VRComfortConfig,
 } from './comfortEngine.ts';
+import { FloatUniform } from './uniforms.ts';
 
 // Scratch vector / matrix to guarantee zero per-frame garbage collection
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion();
+
+/** Below this tunnelling strength the vignette quad is not drawn at all. */
+const VIGNETTE_MIN_VISIBLE_INTENSITY = 0.01;
 
 export class SpatialComfortRenderer {
   public readonly group: THREE.Group;
@@ -40,6 +45,7 @@ export class SpatialComfortRenderer {
   public readonly vignetteMesh: THREE.Mesh;
   private readonly vignetteMaterial: THREE.ShaderMaterial;
   private currentVignetteRadius: number = 1.0;
+  private readonly vignetteMotion: VignetteMotion = { linearSpeedMPerSec: 0, angularSpeedDegPerSec: 0, targetRadius: 1 };
 
   // Previous camera pose for automatic speed & angular velocity tracking
   private readonly prevCamPos: THREE.Vector3 = new THREE.Vector3();
@@ -50,9 +56,19 @@ export class SpatialComfortRenderer {
   private readonly warningMarkersGroup: THREE.Group;
   private readonly warningMarkerMeshes: THREE.Mesh[] = [];
   private readonly maxWarningMarkers: number = 32;
+  /** The ring every marker shares. */
+  private readonly warningGeo: THREE.RingGeometry;
+  /**
+   * One material per severity, swapped onto a marker by reference. A single
+   * shared material recolored per marker left every marker the colour of the
+   * last one written.
+   */
+  private readonly outOfReachMat: THREE.MeshBasicMaterial;
+  private readonly nearEyeWarningMat: THREE.MeshBasicMaterial;
 
   constructor(initialConfig?: Partial<VRComfortConfig> | null) {
     this.config = createDefaultComfortConfig(initialConfig ?? undefined);
+    this.currentVignetteRadius = this.config.vignette.maxVignetteRadius;
     this.group = new THREE.Group();
     this.group.name = 'SpatialComfortRenderer';
 
@@ -63,9 +79,9 @@ export class SpatialComfortRenderer {
     const vignetteGeo = new THREE.PlaneGeometry(2, 2);
     this.vignetteMaterial = new THREE.ShaderMaterial({
       uniforms: {
-        uRadius: { value: 1.0 },
-        uFeather: { value: 0.25 },
-        uAspect: { value: 1.0 },
+        uRadius: new FloatUniform(1.0),
+        uFeather: new FloatUniform(0.25),
+        uAspect: new FloatUniform(1.0),
         uVignetteColor: { value: new THREE.Color(0x000000) },
       },
       vertexShader: `
@@ -196,15 +212,13 @@ export class SpatialComfortRenderer {
     this.warningMarkersGroup = new THREE.Group();
     this.warningMarkersGroup.name = 'OutOfReachWarnings';
 
-    const warningGeo = new THREE.RingGeometry(0.04, 0.06, 16);
-    const warningMat = new THREE.MeshBasicMaterial({
-      color: 0xef4444,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.8,
-    });
+    this.warningGeo = new THREE.RingGeometry(0.04, 0.06, 16);
+    const markerMat = (color: number) =>
+      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
+    this.outOfReachMat = markerMat(0xef4444); // beyond arm's length
+    this.nearEyeWarningMat = markerMat(0xec4899); // closer than 25 cm: vergence strain
     for (let i = 0; i < this.maxWarningMarkers; i++) {
-      const marker = new THREE.Mesh(warningGeo, warningMat);
+      const marker = new THREE.Mesh(this.warningGeo, this.outOfReachMat);
       marker.visible = false;
       this.warningMarkerMeshes.push(marker);
       this.warningMarkersGroup.add(marker);
@@ -217,6 +231,8 @@ export class SpatialComfortRenderer {
   public setConfig(config?: Partial<VRComfortConfig> | null): void {
     this.config = createDefaultComfortConfig(config ?? undefined);
     this.isVignetteEnabled = this.config.vignette.enabled;
+    // Start at rest under the new limits, so a config change never flashes a vignette.
+    this.currentVignetteRadius = this.config.vignette.maxVignetteRadius;
 
     // Rescale reach shells if user arm length changed
     const armLen = this.config.userArmLengthM || 0.65;
@@ -244,14 +260,48 @@ export class SpatialComfortRenderer {
 
   public setVignetteVisible(visible: boolean): void {
     this.isVignetteEnabled = visible;
-    this.vignetteGroup.visible = visible && this.config.vignette.enabled;
+    this.updateVisibility();
   }
 
+  /**
+   * Current tunnelling strength, 0 (no vignette: radius at its maximum) to 1
+   * (fully closed to the minimum radius).
+   */
+  public getVignetteIntensity(): number {
+    const v = this.config.vignette;
+    const span = v.maxVignetteRadius - v.minVignetteRadius;
+    if (!(span > 1e-6)) return 0;
+    const t = (v.maxVignetteRadius - this.currentVignetteRadius) / span;
+    return t <= 0 ? 0 : t >= 1 ? 1 : t;
+  }
+
+  /**
+   * getVignetteIntensity() > VIGNETTE_MIN_VISIBLE_INTENSITY, answered as a
+   * boolean: the per-frame visibility test then returns no double (a double
+   * returned from a call that is not inlined is boxed, every frame).
+   */
+  private vignetteVisibleNow(): boolean {
+    const v = this.config.vignette;
+    const span = v.maxVignetteRadius - v.minVignetteRadius;
+    if (!(span > 1e-6)) return false;
+    return (v.maxVignetteRadius - this.currentVignetteRadius) / span > VIGNETTE_MIN_VISIBLE_INTENSITY;
+  }
+
+  /**
+   * Visibility of the parts. The vignette mesh is toggled DIRECTLY: main.ts
+   * re-parents it onto the camera (so it follows the head), which takes it
+   * out of vignetteGroup, so the group's flag alone never hid it and the
+   * full-screen transparent quad was blended over every pixel of every frame.
+   * It is also hidden whenever the vignette is at rest (intensity 0), which
+   * is nearly always: it only needs to draw while the wearer is moving.
+   */
   private updateVisibility(): void {
     this.reachEnvelopeGroup.visible = this.isVisible;
     this.neckIndicatorGroup.visible = this.isVisible;
     this.warningMarkersGroup.visible = this.isVisible;
-    this.vignetteGroup.visible = this.isVignetteEnabled && this.config.vignette.enabled;
+    const vignetteOn = this.isVignetteEnabled && this.config.vignette.enabled;
+    this.vignetteGroup.visible = vignetteOn;
+    this.vignetteMesh.visible = vignetteOn && this.vignetteVisibleNow();
   }
 
   /**
@@ -267,8 +317,12 @@ export class SpatialComfortRenderer {
   ): void {
     const effectiveDt = dtSec > 0.0001 ? dtSec : 1 / 72;
 
-    camera.getWorldPosition(_v1);
-    camera.getWorldQuaternion(_q1);
+    // Read from the world matrix directly: getWorldQuaternion runs
+    // Matrix4.decompose, whose determinant() boxes a double every call. A
+    // camera carries no scale, so its upper 3x3 is a pure rotation.
+    camera.updateWorldMatrix(true, false);
+    _v1.setFromMatrixPosition(camera.matrixWorld);
+    _q1.setFromRotationMatrix(camera.matrixWorld);
 
     // Calculate linear speed and angular velocity from camera pose delta
     let linearSpeedMPerSec = 0;
@@ -285,11 +339,11 @@ export class SpatialComfortRenderer {
 
     // 1. Dynamic Comfort Vignette Tunneling Radius
     if (this.isVignetteEnabled && this.config.vignette.enabled) {
-      const targetRadius = calculateDynamicComfortVignetteRadius(
-        linearSpeedMPerSec,
-        angularSpeedDegPerSec,
-        this.config.vignette,
-      );
+      // Through object fields: no boxed call arguments (vignetteTargetRadiusInto).
+      const motion = this.vignetteMotion;
+      motion.linearSpeedMPerSec = linearSpeedMPerSec;
+      motion.angularSpeedDegPerSec = angularSpeedDegPerSec;
+      const targetRadius = vignetteTargetRadiusInto(motion, this.config.vignette).targetRadius;
 
       // Smooth exponential decay fade
       const fadeSpeedFactor = Math.max(0.01, this.config.vignette.fadeSpeedMs / 1000);
@@ -299,9 +353,14 @@ export class SpatialComfortRenderer {
       this.vignetteMaterial.uniforms.uRadius.value = this.currentVignetteRadius;
 
       // Update aspect ratio
-      if ('aspect' in camera && typeof (camera as any).aspect === 'number') {
-        this.vignetteMaterial.uniforms.uAspect.value = (camera as any).aspect;
+      const aspect = (camera as { aspect?: unknown }).aspect;
+      if (typeof aspect === 'number') {
+        this.vignetteMaterial.uniforms.uAspect.value = aspect;
       }
+      this.vignetteMesh.visible = this.vignetteVisibleNow();
+    } else {
+      this.currentVignetteRadius = this.config.vignette.maxVignetteRadius;
+      this.vignetteMesh.visible = false;
     }
 
     // 2. Position Reach Envelope at Shoulder/Eye origin
@@ -318,6 +377,10 @@ export class SpatialComfortRenderer {
       if (targetPositions && targetPositions.length > 0) {
         const armLen = this.config.userArmLengthM || 0.65;
         let markerIdx = 0;
+        // Pulse once per frame, on both severity materials.
+        const pulse = (Math.sin(performance.now() * 0.008) + 1.0) * 0.5;
+        this.outOfReachMat.opacity = 0.4 + pulse * 0.5;
+        this.nearEyeWarningMat.opacity = this.outOfReachMat.opacity;
 
         for (const target of targetPositions) {
           if (markerIdx >= this.maxWarningMarkers) break;
@@ -330,12 +393,7 @@ export class SpatialComfortRenderer {
             marker.position.copy(_v2);
             marker.quaternion.copy(_q1);
             marker.visible = true;
-
-            // Pulse warning opacity
-            const pulse = (Math.sin(performance.now() * 0.008) + 1.0) * 0.5;
-            const mat = marker.material as THREE.MeshBasicMaterial;
-            mat.opacity = 0.4 + pulse * 0.5;
-            mat.color.setHex(dist < 0.25 ? 0xec4899 : 0xef4444);
+            marker.material = dist < 0.25 ? this.nearEyeWarningMat : this.outOfReachMat;
 
             markerIdx++;
           }
@@ -374,9 +432,9 @@ export class SpatialComfortRenderer {
     this.neutralConeMesh.geometry.dispose();
     (this.neutralConeMesh.material as THREE.Material).dispose();
 
-    for (const m of this.warningMarkerMeshes) {
-      m.geometry.dispose();
-      (m.material as THREE.Material).dispose();
-    }
+    // Shared by every marker: freed once each.
+    this.warningGeo.dispose();
+    this.outOfReachMat.dispose();
+    this.nearEyeWarningMat.dispose();
   }
 }

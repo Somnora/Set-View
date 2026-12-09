@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { dropBox, threeDecoders } from './vite.plugins.ts';
+import { bridgeProxy } from './vite.bridgeProxy.ts';
 
 // HTTP variant of the dev server for browser-driven smoke checks: automation
 // browsers reject basic-ssl's self-signed cert, and http://localhost is still
@@ -7,6 +8,8 @@ import { dropBox, threeDecoders } from './vite.plugins.ts';
 export default defineConfig({
   plugins: [threeDecoders(), dropBox()],
   server: {
+    // DMX and LiveLink reach the bridge (npm run bridge) on the page's origin.
+    proxy: bridgeProxy(),
     host: true,
     port: 5174,
   },

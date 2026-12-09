@@ -10,7 +10,8 @@
 
 import * as THREE from 'three';
 import { InputManager } from './input.ts';
-import type { VideoVillageLayoutMode } from './model.ts';
+import { sharedLambert } from './sharedMaterials.ts';
+import type { VideoVillageLayoutMode } from './plan.ts';
 import type { ShotSize } from './lens.ts';
 
 export interface SmartwatchState {
@@ -92,6 +93,43 @@ const TRANSPORT_BUTTONS: SmartwatchButton[] = [
 
 const SCRUB_BAR_RECT = { x: 32, y: 322, w: 448, h: 26 };
 
+/**
+ * Touch debounce, in MILLISECONDS: update() receives the render loop's
+ * timestamp (performance.now() / XRFrame time, both ms). These were 0.28 and
+ * 0.35 compared against milliseconds, i.e. no debounce at all, so a fingertip
+ * resting on a button fired it every frame.
+ */
+export const SMARTWATCH_TRANSPORT_DEBOUNCE_MS = 280;
+export const SMARTWATCH_QUICK_DEBOUNCE_MS = 350;
+
+/**
+ * True when two watch states would paint differently. Field by field (cue
+ * markers element-wise), so the per-update check needs no JSON.stringify and
+ * allocates nothing.
+ */
+export function smartwatchStateChanged(prev: SmartwatchState | null, next: SmartwatchState): boolean {
+  if (!prev) return true;
+  const a = prev as unknown as Record<string, unknown>;
+  const b = next as unknown as Record<string, unknown>;
+  for (const key in b) {
+    if (key === 'audioCueMarkers') continue;
+    if (a[key] !== b[key]) return true;
+  }
+  for (const key in a) {
+    if (key === 'audioCueMarkers') continue;
+    if (!(key in b) && a[key] !== undefined) return true;
+  }
+  const ma = prev.audioCueMarkers;
+  const mb = next.audioCueMarkers;
+  const la = ma ? ma.length : 0;
+  const lb = mb ? mb.length : 0;
+  if (la !== lb) return true;
+  for (let i = 0; i < lb; i++) {
+    if (ma![i].normTime !== mb![i].normTime || ma![i].color !== mb![i].color) return true;
+  }
+  return false;
+}
+
 const _vTip = new THREE.Vector3();
 const _localTip = new THREE.Vector3();
 
@@ -102,10 +140,18 @@ export class DirectorSmartwatch {
   private texture: THREE.CanvasTexture;
   private screenMesh: THREE.Mesh;
 
-  private lastTouchTime = 0;
+  private lastTouchTime = -Infinity;
   private hoverButtonId: string | null = null;
-  /** Signature of the last painted face; see renderCanvas for why this exists. */
-  private lastRenderSignature = '';
+  /** State the face was last painted from (null = never painted). */
+  private state: SmartwatchState | null = null;
+  /**
+   * The face needs repainting. Repainting re-uploads a 1 MB RGBA texture, so
+   * it happens only when the state or the hovered button actually changed,
+   * never just because a frame went by.
+   */
+  private dirty = true;
+  /** Times the canvas was repainted (tests / profiling). */
+  repaintCount = 0;
 
   onPress?: (buttonId: string, value?: number) => void;
   onScrub?: (normalizedRatio: number) => void;
@@ -113,21 +159,14 @@ export class DirectorSmartwatch {
   constructor() {
     // 1. Chassis geometry (sleek curved smartwatch frame)
     const chassisGeo = new THREE.BoxGeometry(0.12, 0.12, 0.015);
-    const chassisMat = new THREE.MeshStandardMaterial({
-      color: 0x111827,
-      metalness: 0.8,
-      roughness: 0.2,
-    });
+    // Flat Lambert, cached and shared (Quest 3 budget, CLAUDE.md).
+    const chassisMat = sharedLambert({ color: 0x111827, flatShading: true });
     const chassis = new THREE.Mesh(chassisGeo, chassisMat);
     this.group.add(chassis);
 
     // Bezel outline
     const bevelGeo = new THREE.BoxGeometry(0.116, 0.116, 0.017);
-    const bevelMat = new THREE.MeshStandardMaterial({
-      color: 0x3b82f6,
-      metalness: 0.9,
-      roughness: 0.1,
-    });
+    const bevelMat = sharedLambert({ color: 0x3b82f6, flatShading: true });
     const bevel = new THREE.Mesh(bevelGeo, bevelMat);
     this.group.add(bevel);
 
@@ -141,8 +180,9 @@ export class DirectorSmartwatch {
       this.texture = new THREE.CanvasTexture(this.canvas);
       this.texture.minFilter = THREE.LinearFilter;
     } else {
-      this.canvas = {} as any;
-      this.ctx = {} as any;
+      // No DOM (Node tests): inert stand-ins, never drawn.
+      this.canvas = {} as HTMLCanvasElement;
+      this.ctx = {} as CanvasRenderingContext2D;
       this.texture = new THREE.Texture() as unknown as THREE.CanvasTexture;
     }
 
@@ -160,13 +200,48 @@ export class DirectorSmartwatch {
     this.group.rotation.x = -Math.PI * 0.35;
   }
 
-  update(
-    st: SmartwatchState,
-    inputs: InputManager,
-    now: number
-  ): void {
-    this.renderCanvas(st);
+  /**
+   * Hands the watch a new face state. Cheap to call: it only marks the face
+   * dirty when something visible changed. main.ts builds the state at
+   * SMARTWATCH_STATE_HZ, not per frame.
+   */
+  setState(st: SmartwatchState): void {
+    if (smartwatchStateChanged(this.state, st)) {
+      this.state = st;
+      this.dirty = true;
+    }
+  }
 
+  /**
+   * Per-frame: fingertip touch handling plus a repaint when (and only when)
+   * the face is dirty. `nowMs` is the render loop timestamp in milliseconds.
+   * The legacy (state, inputs, now) form still works and calls setState first.
+   */
+  update(inputs: InputManager, nowMs: number): void;
+  update(st: SmartwatchState, inputs: InputManager, nowMs: number): void;
+  update(a: SmartwatchState | InputManager, b: InputManager | number, c?: number): void {
+    let inputs: InputManager;
+    let now: number;
+    if (typeof b === 'number') {
+      inputs = a as InputManager;
+      now = b;
+    } else {
+      this.setState(a as SmartwatchState);
+      inputs = b;
+      now = c ?? 0;
+    }
+    this.handleTouch(inputs, now);
+    if (this.dirty && this.state) this.renderCanvas(this.state);
+  }
+
+  private setHover(id: string | null): void {
+    if (this.hoverButtonId !== id) {
+      this.hoverButtonId = id;
+      this.dirty = true;
+    }
+  }
+
+  private handleTouch(inputs: InputManager, now: number): void {
     // Touch interaction checking (right index fingertip against screen mesh plane)
     if (inputs.isHand('right')) {
       const tip = inputs.jointPosition('right', 'index-finger-tip', _vTip);
@@ -189,7 +264,7 @@ export class DirectorSmartwatch {
             py <= SCRUB_BAR_RECT.y + SCRUB_BAR_RECT.h + 10
           ) {
             const ratio = (px - SCRUB_BAR_RECT.x) / SCRUB_BAR_RECT.w;
-            this.hoverButtonId = 'scrub';
+            this.setHover('scrub');
             this.onScrub?.(Math.max(0, Math.min(1, ratio)));
             return;
           }
@@ -197,8 +272,8 @@ export class DirectorSmartwatch {
           // Check Transport Buttons
           for (const btn of TRANSPORT_BUTTONS) {
             if (px >= btn.x && px <= btn.x + btn.w && py >= btn.y && py <= btn.y + btn.h) {
-              this.hoverButtonId = btn.id;
-              if (now - this.lastTouchTime > 0.28) {
+              this.setHover(btn.id);
+              if (now - this.lastTouchTime > SMARTWATCH_TRANSPORT_DEBOUNCE_MS) {
                 this.lastTouchTime = now;
                 this.onPress?.(btn.id);
               }
@@ -209,37 +284,29 @@ export class DirectorSmartwatch {
           // Check Quick Action Buttons
           for (const btn of QUICK_BUTTONS) {
             if (px >= btn.x && px <= btn.x + btn.w && py >= btn.y && py <= btn.y + btn.h) {
-              this.hoverButtonId = btn.id;
-              if (now - this.lastTouchTime > 0.35) {
+              this.setHover(btn.id);
+              if (now - this.lastTouchTime > SMARTWATCH_QUICK_DEBOUNCE_MS) {
                 this.lastTouchTime = now;
                 this.onPress?.(btn.id);
               }
               return;
             }
           }
+          // On the glass but between buttons.
+          this.setHover(null);
         } else {
-          this.hoverButtonId = null;
+          this.setHover(null);
         }
       }
     }
   }
 
   private renderCanvas(st: SmartwatchState): void {
+    // The whole drawn output is a function of `st` plus `hoverButtonId`; the
+    // dirty flag (setState via smartwatchStateChanged, setHover) tracks both.
+    this.dirty = false;
+    this.repaintCount++;
     if (typeof document === 'undefined' || !this.ctx || !this.ctx.clearRect) return;
-
-    // Repaint only when the face actually changes. This used to clear and redraw the
-    // whole 512x512 canvas and set texture.needsUpdate on EVERY frame, which forces a
-    // 1 MB RGBA re-upload to the GPU 72 times a second (~75 MB/s) for a watch face
-    // that is usually identical frame to frame. Nothing gates it: the group is mounted
-    // to the wrist permanently and its visibility is never toggled.
-    //
-    // The whole drawn output is a function of `st` plus `hoverButtonId` and nothing
-    // else, so serialising those two is a complete signature. Serialising is used
-    // rather than a hand-picked field list because a missed field would show a stale
-    // face, which is a worse failure than the cost this avoids.
-    const signature = `${this.hoverButtonId}|${JSON.stringify(st)}`;
-    if (signature === this.lastRenderSignature) return;
-    this.lastRenderSignature = signature;
 
     const ctx = this.ctx;
     ctx.clearRect(0, 0, 512, 512);

@@ -24,7 +24,10 @@
      poll for up to 12 s each.
      PASS = banner visible with the save failure, failed import listed as not saved
      and exportable from its row and the banner, second import listed as saved,
-     storage line measured, LED row present. -->
+     storage line measured, LED row present.
+     Serve: npm run smoke:headless -- storage-banner (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/storage-banner-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>storage banner smoke</title></head>
   <body>

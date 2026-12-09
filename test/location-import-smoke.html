@@ -14,7 +14,10 @@
      (IndexedDB hangs headless on macOS; the stores then fall back to memory).
 
      Headed (vite.http.config.ts): http://localhost:5174/test/location-import-smoke.html
-     ?preview stops after step 1 and opens the desktop preview, to look at Photo mode. -->
+     ?preview stops after step 1 and opens the desktop preview, to look at Photo mode.
+     Serve: npm run smoke:headless -- location-import --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/location-import-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>location import smoke</title></head>
   <body>

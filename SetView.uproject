@@ -1,6 +1,6 @@
 {
 	"FileVersion": 3,
-	"EngineAssociation": "5.4",
+	"EngineAssociation": "5.8",
 	"Category": "Virtual Production",
 	"Description": "SetView: Spatial Previsualization, Room Scanning, and Virtual Production Studio for Unreal Engine 5",
 	"Modules": [
@@ -30,10 +30,6 @@
 			"Enabled": true
 		},
 		{
-			"Name": "VCamCore",
-			"Enabled": true
-		},
-		{
 			"Name": "OpenXR",
 			"Enabled": true,
 			"SupportedTargetPlatforms": [
@@ -50,7 +46,7 @@
 			]
 		},
 		{
-			"Name": "OpenXREyeTracking",
+			"Name": "OpenXREyeTracker",
 			"Enabled": true,
 			"SupportedTargetPlatforms": [
 				"Win64",
@@ -78,7 +74,7 @@
 			"Enabled": true
 		},
 		{
-			"Name": "LevelSequenceEditor",
+			"Name": "SequencerScripting",
 			"Enabled": true
 		}
 	],

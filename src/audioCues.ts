@@ -4,7 +4,7 @@
 // attenuation parameters, and DAW cue sheet / stem manifests.
 // ---------------------------------------------------------------------------
 
-import type { Vec3 } from './model.ts';
+import type { Vec3 } from './types/primitives.ts';
 import { secondsToSmpte } from './timecode.ts';
 
 export type AudioCueType = 'dialogue' | 'foley' | 'sfx' | 'ambience' | 'director_note';

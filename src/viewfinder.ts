@@ -143,8 +143,9 @@ export class ViewfinderRig {
       this.hudTexture = new THREE.CanvasTexture(this.canvas);
       this.hudTexture.minFilter = THREE.LinearFilter;
     } else {
-      this.canvas = {} as any;
-      this.ctx = {} as any;
+      // No DOM (Node tests): inert stand-ins, never drawn.
+      this.canvas = {} as HTMLCanvasElement;
+      this.ctx = {} as CanvasRenderingContext2D;
       this.hudTexture = new THREE.Texture() as unknown as THREE.CanvasTexture;
     }
 

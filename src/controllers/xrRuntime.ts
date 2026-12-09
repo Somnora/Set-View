@@ -1,0 +1,1414 @@
+/**
+ * The XR runtime: what only runs while a headset session is live. The
+ * per-frame loop (input polling, locomotion, carries, hover, anchors, the
+ * floor estimate, HUDs, render), controller and hand input (trigger, squeeze,
+ * buttons, teleport), the wheel, the wrist panel and smartwatch refreshers,
+ * Space Setup and photo capture. main.ts loads it at Enter AR (preloading it
+ * after boot) and calls in through stubs on App; nothing here runs on the 2D
+ * page.
+ */
+import type { App } from '../main.ts';
+import * as THREE from 'three';
+import { globalSpatialFeedback } from '../spatialFeedback.ts';
+import { ANCHOR_RECHECK_GRACE_MS, LOCOMOTION_DEADZONE, LOCOMOTION_SPEED, NO_INPUT_SOURCES, SMARTWATCH_STATE_HZ, SNAP_TURN_RAD, SPACE_SETUP_CONFIRM_MS, WHEEL_FRONT_POS, WHEEL_MAX_REACH_M, _anchorProbe, _fwd, _miniGrip, _pt, _radialPos, _right, _tip, _up, drainInPlace, type Hover } from '../appShared.ts';
+import { floorCorrection } from '../floor.ts';
+import { returnFurniture, spinAboutWorldUp } from '../carry.ts';
+import { locomotionAmount, locomotionSuppressed, snapTurnAngle } from '../locomotion.ts';
+import { aspectValue, computeFocusDistance, sensorFormat } from '../model.ts';
+import { classifyShotSize, findCamerasInFrustums, hFovDeg } from '../lens.ts';
+import { recordingClock } from '../recording.ts';
+import { quatYaw, roomCaptureMessage } from '../scan.ts';
+import type { Hand } from '../input.ts';
+import { getBuiltinPropDefinition, settlePropY } from '../props.ts';
+import { findActorId } from '../actors.ts';
+import { check180LineOfAction } from '../continuityCore.ts';
+import { classifyCameraMove } from '../timeline.ts';
+import { check30DegreeRule, checkEyelineMatch } from '../continuity.ts';
+import { secondsToSmpte } from '../timecode.ts';
+import { sampleActiveAudioCues } from '../audioCues.ts';
+import { globalSpatialSoundEngine } from '../soundEngine.ts';
+import { submenuForSector, wheelKitPreset, wheelMenu, wheelPropPreset, wheelSectorRoute } from '../wheel.ts';
+import { wheelActionFor } from './menuActions.ts';
+import { scanSectorLabel } from '../scanFlow.ts';
+import { poseFor } from '../pose.ts';
+import { ViewfinderRig } from '../viewfinder.ts';
+import { DirectorSmartwatch } from '../smartwatch.ts';
+import { studioModals } from '../ui/lazyModals.ts';
+import { createCameraSetup } from '../model.ts';
+import { syncDimensionCard } from './dimensionCard.ts';
+export { openDimensionCard } from './dimensionCard.ts';
+export { myModelsPage, onMyModelsPress, refreshMyModels } from './myModels.ts';
+
+// --- per-frame loop ----------------------------------------------------------------
+
+/** Half-depth of the carried prop (looked up once per carry, not per frame). */
+let carryHalfDepthFor: string | null = null;
+let carryHalfDepth = 0.25;
+
+export function loop(app: App, time: number, frame?: XRFrame): void {
+  app.performanceGovernor.beginFrame(time);
+  // No timestamps for the profiler: both ends stamp performance.now(), so its
+  // CPU span is the real begin-to-end time of this loop. `time` is the frame
+  // start; handing it to endFrame made every CPU span zero.
+  app.layers.profiler?.beginFrame();
+  const dt = app.lastTime ? Math.min((time - app.lastTime) / 1000, 0.1) : 0.016;
+  app.lastTime = time;
+  if (!frame) {
+    app.renderer.render(app.scene3, app.camera);
+    // No timestamp: `time` is the frame *start*, so handing it to endFrame too would
+    // report a zero-length CPU span. The governor measures frame time end-to-end.
+    app.performanceGovernor.endFrame(app.renderer, app.layers.splat, app.volumetrics);
+    app.layers.profiler?.endFrame(app.renderer);
+    return;
+  }
+
+  app.input.poll();
+  globalSpatialFeedback.setXRInputSources(app.session.session?.inputSources ?? NO_INPUT_SOURCES);
+  const pointer = app.input.pointerHand();
+
+  app.session.viewerPose(frame, app.lastViewerPos, app.lastViewerQuat);
+
+  // Deferred anchor creation (queued from input events, needs a live frame).
+  // Drained in place: splice(0) returned a fresh array every frame, even empty.
+  if (app.pendingReanchorActors.length) drainInPlace(app.pendingReanchorActors, (obj) => app.actors.reanchor(obj, frame));
+  if (app.pendingReanchorCams.length) drainInPlace(app.pendingReanchorCams, (obj) => app.cams.reanchor(obj, frame));
+
+  app.scanner.update(frame, time);
+
+  app.session.updateHitTest(frame, pointer);
+
+  // Floor sanity: the lowest real hit over the first seconds IS the floor.
+  // If it sits below y=0 the platform's floor origin is too high (bad
+  // boundary height / local fallback) and the whole scene would float at
+  // head height (first-QA failure, on video) — re-base once, loudly.
+  if (!app.floorEst.committed) {
+    if (app.session.lastHit) app.observeFloor(app.session.lastHit.point.y, time);
+    const fix = floorCorrection(app.floorEst, app.lastViewerPos.y, time);
+    if (fix !== null) {
+      app.floorEst.committed = true;
+      app.views.setFloorOffset(fix);
+      app.debug.log(`⚠ floor origin was ${(-fix).toFixed(2)} m too high — scene re-based to the real floor`);
+    }
+  }
+
+  // Pointer ray → wrist panel first, then world targets. Hands drive the
+  // wheel by DIRECT fingertip taps (right index tip on the palm disc), with
+  // the ray as a fallback hover so a pinch can press the pointed-at sector
+  // even when the occluded tip loses tracking; controllers by ray + trigger.
+  // System UI over the session (P2.8): no rays, presses or sticks; the frame still renders.
+  const paused = app.inputPaused();
+  const rc = paused ? null : app.input.raycaster(pointer, app.raycaster);
+  if (app.contextualRadial.isVisible()) {
+    // Keep the ring on its target: the set moves under glide, snap-turn and
+    // teleport, and a carried prop moves with the hand.
+    const target = app.radialTargetRoot();
+    if (target) app.contextualRadial.setAnchor(target.getWorldPosition(_radialPos));
+    else app.contextualRadial.hide(); // target gone (deleted, remote patch)
+  }
+  app.contextualRadial.update(app.camera);
+  if (rc) app.contextualRadial.handlePointer(rc, false);
+
+  const tip = paused ? null : app.input.fingertip('right', _tip);
+  app.tipOnWheel = tip !== null && app.wheel.touchAt(tip);
+  const onWheel = app.tipOnWheel || app.wheel.update(rc);
+  // A pinch/trigger is a MENU press only when the pointer is actually on the
+  // wheel — NOT merely because the wheel is visible (it almost always is
+  // now). This is what lets placement still work with the wheel on-screen.
+  app.pointerOnWheel = onWheel;
+  syncDimensionCard(app);
+  const onCard = app.dimensionCard?.update(rc, app.input.triggerHeld(pointer)) ?? false;
+  const onPanel = app.wrist.update(rc, app.input.triggerHeld(pointer)) || onWheel || onCard;
+  app.updateHover(onPanel ? null : rc);
+  app.build.update(
+    onPanel || app.interactionMode !== 'dress' || app.views.mode !== 'full' ? null : rc,
+    time,
+  );
+
+  const placingAllowed =
+    app.interactionMode === 'block' &&
+    app.views.mode === 'full' &&
+    !onPanel &&
+    !app.hover &&
+    !app.draggedActor &&
+    app.placeMode !== 'none';
+  app.session.updateReticle(
+    placingAllowed || (app.views.mode === 'full' && !onPanel && !app.hover),
+    app.placeMode,
+  );
+
+  // The tool wheel is the menu hub, and it is ALWAYS reachable — no gaze, no
+  // summon gesture (three QA sessions in a row, gaze-summon left users with
+  // NO way into the menu). It rides the LEFT hand: raise your hand and the
+  // wheel is right there; drop your hand and it falls out of frame on its
+  // own. The hard Y button ALSO parks it head-locked in front of your face
+  // (wheelInFront) so the menu is one press away even hand-free.
+  const leftGrip = app.input.gripSpace('left');
+  if (leftGrip && app.wristMount.parent !== leftGrip) leftGrip.add(app.wristMount);
+  if (app.wheelInFront) {
+    // Head-locked, half a meter ahead. Parented to the camera so it stays
+    // planted in front of the face; identity rotation already faces you.
+    if (app.wheel.group.parent !== app.camera) app.camera.add(app.wheel.group);
+    app.wheel.group.position.copy(WHEEL_FRONT_POS);
+    app.wheel.group.quaternion.identity();
+    app.wheelShown = true;
+  } else {
+    // Riding the left hand (palm), billboarding to the eyes.
+    if (app.wheel.group.parent !== app.wristMount) {
+      app.wristMount.add(app.wheel.group);
+      app.wheel.group.position.set(0, 0.05, -0.04);
+    }
+    let reachable = false;
+    if (app.input.connected('left')) {
+      // Guard an untracked grip stuck at the world origin: a dead wheel far
+      // from the head must not float in space (past QA failure mode).
+      app.wheel.group.getWorldPosition(_pt);
+      reachable = _pt.distanceTo(app.lastViewerPos) < WHEEL_MAX_REACH_M;
+    }
+    app.wheelShown = reachable;
+    // Face the eyes from the palm — but FREEZE while a fingertip is on the
+    // disc: re-billboarding under the finger shifts the disc's local depth
+    // axis mid-tap and breaks the push-down edge detection.
+    if (app.wheelShown && !app.tipOnWheel) app.wheel.group.lookAt(app.lastViewerPos);
+  }
+  if (!app.wheelShown && app.wheel.group.visible) {
+    app.wheelPath = 'root'; // reset to the root ring when it tucks away
+    app.refreshWristState();
+  }
+  app.wheel.group.visible = app.wheelShown;
+  // The wrist panel is always accessible on the left wrist when hand is tracked.
+  app.wrist.group.visible = app.wheelShown;
+
+  // Update Two-Hand Viewfinder gesture
+  app.viewfinder?.update(app.input, app.camera, dt);
+
+  // Director's Smartwatch Slate: touch handling every frame, the face state
+  // only at SMARTWATCH_STATE_HZ (see refreshSmartwatchState).
+  if (time - app.smartwatchStateLast >= 1000 / SMARTWATCH_STATE_HZ) {
+    app.smartwatchStateLast = time;
+    app.refreshSmartwatchState(time);
+  }
+  app.smartwatch?.update(app.input, time);
+
+  // Controls-guide chips ride the same grip spaces; expire the auto-show.
+  if (leftGrip && app.guide.left.parent !== leftGrip) leftGrip.add(app.guide.left);
+  const rightGrip = app.input.gripSpace('right');
+  if (rightGrip && app.guide.right.parent !== rightGrip) rightGrip.add(app.guide.right);
+  if (app.guide.visible && !app.guideSticky && time > app.guideAutoUntil) app.guide.hide();
+
+  // Active drags.
+  const axes = app.input.axes(pointer);
+  if (paused) {
+    // System UI is up: the sticks belong to it.
+  } else if (app.draggedActor) {
+    if (app.session.lastHit) {
+      const local = app.contentRoot.worldToLocal(_pt.copy(app.session.lastHit.point));
+      app.actors.applyPose(
+        app.draggedActor,
+        { x: local.x, y: local.y, z: local.z },
+        app.draggedActor.data.rotationY,
+      );
+    }
+    if (Math.abs(axes.x) > 0.15) {
+      const rotY = app.draggedActor.data.rotationY - axes.x * dt * 3.0;
+      app.actors.applyPose(app.draggedActor, app.draggedActor.data.position, rotY);
+    }
+  } else if (app.draggedFurniture || app.draggedProp || app.draggedCamera) {
+    // Yaw the carried piece (scanned furniture, a prop or a camera) about the
+    // world up-axis, whatever the hand ray's pitch (carry.ts), with the same
+    // stick gesture as rotating a dragged actor. Being a branch of this
+    // chain, a carry also keeps the stick from snap-turning the set.
+    const held = app.draggedFurniture ?? app.draggedProp?.root ?? app.draggedCamera!.root;
+    if (Math.abs(axes.x) > 0.15) {
+      spinAboutWorldUp(held, -axes.x * dt * 3.0);
+    }
+  } else if (app.propNudgeId) {
+    // Prop Nudge (radial): one step per stick push; trigger or B ends it.
+    const sx = app.input.stickStepX(pointer);
+    const sy = app.input.stickStepY(pointer);
+    if (sx !== 0 || sy !== 0) app.nudgeProp(sx, sy);
+  } else if (app.alignment.state?.tool === 'nudge' && !app.alignment.state.grabbing) {
+    // Grab & Turn fine-tuning: stick X turns the location slowly about the
+    // viewer (not the far-away scene origin), stick Y lifts it 1 cm a step.
+    if (Math.abs(axes.x) > 0.15) {
+      app.contentRoot.worldToLocal(_pt.copy(app.lastViewerPos));
+      const g = app.location.group;
+      const a = -axes.x * dt * 0.5;
+      g.position.x -= _pt.x;
+      g.position.z -= _pt.z;
+      g.position.applyAxisAngle(_up, a);
+      g.position.x += _pt.x;
+      g.position.z += _pt.z;
+      g.rotateOnWorldAxis(_up, a);
+    }
+    const lift = app.input.stickStepY(pointer);
+    if (lift !== 0) app.location.group.position.y -= lift * 0.01;
+  } else if (app.alignment.state) {
+    // Two-point (or no tool): the stick neither turns nor glides the set.
+  } else if (app.miniGrabbing) {
+    const grip = app.input.gripSpace(pointer);
+    if (grip)
+      app.views.miniGrabMove(_miniGrip.setFromMatrixPosition(grip.matrixWorld), axes.x, dt);
+  } else if (app.views.mode === 'mini') {
+    app.views.miniRotate(axes.x, dt);
+  } else {
+    // Pointer (right) stick: steps focal length in Camera View / frame-lines
+    // mode, otherwise snap-turns the set in Full view.
+    const step = app.input.stickStepX(pointer);
+    if (step !== 0) {
+      if (app.views.mode === 'camera') {
+        app.cams.stepActiveFocal(step);
+        app.refreshWristState();
+      } else if (app.cams.eyesMode) {
+        app.cams.stepEyesFocal(step);
+      } else if (app.views.mode === 'full' && pointer === 'right') {
+        // Stick right → turn the view right (sign lives in snapTurnAngle, which
+        // is unit-tested). Guarded to the right stick so a left-only controller
+        // keeps the left stick purely for glide, not turning + strafing at once.
+        app.views.snapTurn(snapTurnAngle(step, SNAP_TURN_RAD), app.lastViewerPos);
+      }
+    }
+  }
+
+  // Carry snap preview (P2.6): where a carried prop or kit piece would land.
+  const carried = app.draggedProp;
+  if (carried) {
+    if (carryHalfDepthFor !== carried.data.id) {
+      const def = getBuiltinPropDefinition(carried.data.assetId);
+      carryHalfDepth = ((def?.dimensions.depth ?? 0.5) * (carried.data.scale?.z ?? 1)) / 2;
+      carryHalfDepthFor = carried.data.id;
+    }
+    // Content-space position and heading, straight from the world matrices
+    // (getWorldQuaternion would decompose and allocate).
+    const e = carried.root.matrixWorld.elements;
+    const c = app.contentRoot.matrixWorld.elements;
+    _pt.set(e[12], e[13], e[14]);
+    app.contentRoot.worldToLocal(_pt);
+    const yaw = Math.atan2(e[8], e[10]) - Math.atan2(c[8], c[10]);
+    app.build.previewCarrySnap(_pt.x, _pt.y, _pt.z, yaw, carryHalfDepth);
+  } else {
+    carryHalfDepthFor = null;
+    app.build.endCarryPreview();
+  }
+
+  // Smooth locomotion: LEFT stick glides through the set at full scale. Same
+  // content-shift mechanism as teleport, so anchored content stays consistent.
+  // Suppressed while manipulating so it never fights a drag/grab. The radial
+  // deadzone gate keeps the hot path allocation-free when the stick is centered
+  // (the common case) — locomotionAmount only runs on real input.
+  const loco = app.locoState;
+  loco.viewMode = app.views.mode;
+  loco.draggingActor = app.draggedActor !== null;
+  loco.draggingCamera = app.draggedCamera !== null;
+  loco.draggingProp = app.draggedProp !== null;
+  loco.draggingFurniture = app.draggedFurniture !== null;
+  loco.miniGrabbing = app.miniGrabbing;
+  loco.aligning = app.alignment.state !== null;
+  if (!paused && !locomotionSuppressed(loco)) {
+    const ls = app.input.axes('left');
+    if (ls.x * ls.x + ls.y * ls.y > LOCOMOTION_DEADZONE * LOCOMOTION_DEADZONE) {
+      const mv = locomotionAmount(ls.x, ls.y, LOCOMOTION_SPEED, dt, LOCOMOTION_DEADZONE);
+      if (mv.forward !== 0 || mv.right !== 0) {
+        _fwd.set(0, 0, -1).applyQuaternion(app.lastViewerQuat);
+        _fwd.y = 0;
+        if (_fwd.lengthSq() > 1e-6) _fwd.normalize();
+        _right.set(1, 0, 0).applyQuaternion(app.lastViewerQuat);
+        _right.y = 0;
+        if (_right.lengthSq() > 1e-6) _right.normalize();
+        const dx = _right.x * mv.right + _fwd.x * mv.forward;
+        const dz = _right.z * mv.right + _fwd.z * mv.forward;
+        app.views.glide(dx, dz);
+      }
+    }
+  }
+
+  // Drift resistance: snap anchored content to tracked anchor positions.
+  if (!app.keyframes.active) app.actors.updateFromAnchors(frame);
+  app.cams.updateFromAnchors(frame, app.draggedCamera?.data.id ?? null);
+  // After a reset: survivors have just reported their new pose; re-anchor the rest.
+  if (app.anchorRecheck) app.recheckAnchors(frame, time);
+
+  app.keyframes.tick(dt);
+  // Audio cues are placed in scene space (on actors, cameras or fixed
+  // points) and pan relative to the listener: during playback it follows the
+  // viewer's head, taken into scene space like the sources.
+  if (app.keyframes.playing && (app.sceneData.audioCues?.length ?? 0) > 0) app.updateAudioListener();
+  app.views.update(time);
+  app.cams.update(dt, time, app.lastViewerPos, app.lastViewerQuat);
+  app.actors.updateLabels(time);
+  app.actors.updateAnimations(time * 0.001);
+  app.driftMarker.update(time);
+
+  // Multi-user tab sync: presence (~30 Hz) and stale-peer pruning while connected.
+  app.collab.updatePresence(time, () => ({
+    headPose: {
+      position: { x: app.camera.position.x, y: app.camera.position.y, z: app.camera.position.z },
+      rotation: {
+        x: app.camera.quaternion.x,
+        y: app.camera.quaternion.y,
+        z: app.camera.quaternion.z,
+        w: app.camera.quaternion.w,
+      },
+    },
+    pointerRay: app.session.reticle.visible
+      ? {
+          origin: { x: app.camera.position.x, y: app.camera.position.y - 0.2, z: app.camera.position.z },
+          direction: { x: 0, y: -1, z: 0 },
+          hitPoint: {
+            x: app.session.reticle.position.x,
+            y: app.session.reticle.position.y,
+            z: app.session.reticle.position.z,
+          },
+        }
+      : undefined,
+    activeCameraId: app.cams.active?.data.id,
+    lockedEntityId: app.draggedActor?.data.id ?? app.draggedCamera?.data.id ?? undefined,
+  }));
+
+  // Stream LiveLink telemetry to Unreal Engine (once the streamer has loaded)
+  const liveLink = app.layers.liveLink;
+  if (liveLink && app.sceneData.livelink?.enabled) {
+    const activeCam = app.cams.active;
+    let streamPos: { x: number; y: number; z: number };
+    let streamRot: { x: number; y: number; z: number; w: number };
+    let focalMm = 35;
+    let tStop = 2.8;
+    let focusDist = 2.5;
+    let sensorW = 24.89;
+    let sensorH = 14.0;
+    let fov = 54.0;
+
+    if (activeCam) {
+      const p = activeCam.root.position;
+      const q = activeCam.root.quaternion;
+      streamPos = { x: p.x, y: p.y, z: p.z };
+      streamRot = { x: q.x, y: q.y, z: q.z, w: q.w };
+      focalMm = activeCam.data.lensFocalLength;
+      tStop = activeCam.data.tStop;
+      focusDist = computeFocusDistance(activeCam.data, app.sceneData.actors);
+      const sFmt = sensorFormat(activeCam.data.formatId);
+      sensorW = sFmt.gateWidthMm;
+      sensorH = sFmt.gateWidthMm / aspectValue(activeCam.data.aspect);
+      fov = hFovDeg(focalMm, sFmt);
+    } else {
+      streamPos = { x: app.lastViewerPos.x, y: app.lastViewerPos.y, z: app.lastViewerPos.z };
+      streamRot = {
+        x: app.lastViewerQuat.x,
+        y: app.lastViewerQuat.y,
+        z: app.lastViewerQuat.z,
+        w: app.lastViewerQuat.w,
+      };
+    }
+
+    liveLink.sendFrame(
+      streamPos,
+      streamRot,
+      {
+        focalLengthMm: focalMm,
+        apertureTStop: tStop,
+        focusDistanceM: focusDist,
+        sensorWidthMm: sensorW,
+        sensorHeightMm: sensorH,
+        fieldOfViewDeg: fov,
+      },
+      dt,
+    );
+
+    app.layers.updateHudOptics(focalMm, tStop, focusDist, activeCam?.data.aspect ?? '2.39:1');
+  }
+
+  const recording = app.recorder.recording;
+  if (app.views.mode === 'camera' || recording) {
+    // The virtual camera always sees the scanned set, even when the wearer
+    // has it hidden (on location the real room fills that role for eyes,
+    // but the monitor can only show virtual content). While a take is
+    // rolling the pass runs in ANY view mode — the camera keeps filming
+    // while the wearer walks the set. Still the same single RTT pass.
+    app.location.beginCameraPass();
+    // Wild walls (P2.4) leave this camera's frame; the headset keeps them.
+    app.architecture.beginCameraPass(app.cams.active?.data.id ?? null);
+    // Clear last frame's near-head ghosting so the take films the full
+    // cast; the wearer-view ghost pass below re-applies it after.
+    const castForCamera = app.actors.list();
+    for (let i = 0; i < castForCamera.length; i++) castForCamera[i].root.visible = true;
+    let feedTex: THREE.Texture | null = null;
+    try {
+      feedTex = app.cams.renderMonitor(app.renderer, app.scene3, app.hiddenForVirtualCamera());
+    } finally {
+      try {
+        app.architecture.endCameraPass();
+      } finally {
+        app.location.endCameraPass();
+      }
+    }
+    if (recording) {
+      const size = app.cams.feedSize();
+      if (feedTex && size) {
+        app.recorder.captureFrame(app.renderer, feedTex, size.w, size.h, time);
+      } else {
+        // Active camera deleted mid-take — finish and save what we have.
+        app.stopRecording(true);
+      }
+    }
+  }
+
+  // Ghost any actor the user's head is inside: walking through your own
+  // blocking is normal; a torso across the eyes is not (first-QA video:
+  // "giant actor on my face"). Scale-aware like the camera-gizmo ghosting;
+  // never a mid-drag actor (deliberately in hand). Runs AFTER the virtual
+  // camera pass so the monitor and takes keep filming the full cast.
+  {
+    const worldScale = app.contentRoot.getWorldScale(_pt).x || 1;
+    const cast = app.actors.list();
+    for (let i = 0; i < cast.length; i++) {
+      const obj = cast[i];
+      if (obj === app.draggedActor) continue;
+      const actorScale = obj.data.scale ?? 1.0;
+      const threshold = 0.45 * worldScale * actorScale;
+      const d = obj.root.getWorldPosition(_fwd).distanceTo(app.lastViewerPos);
+      // Distance is to the feet origin; a standing body's torso spans well
+      // above it, so also test a chest point (~1.3 m up, scaled).
+      const chest = _right.copy(_fwd);
+      chest.y += 1.3 * worldScale * actorScale;
+      const near = Math.min(d, chest.distanceTo(app.lastViewerPos));
+      obj.root.visible = near > threshold;
+    }
+  }
+
+  // FPS + wrist readouts (throttled).
+  app.fpsFrames++;
+  if (time - app.fpsLast > 1000) {
+    app.debug.fps = (app.fpsFrames * 1000) / (time - app.fpsLast);
+    app.fpsFrames = 0;
+    app.fpsLast = time;
+  }
+  if (time - app.wristRefreshLast > 250) {
+    app.wristRefreshLast = time;
+    app.wrist.setDebug([`fps ${app.debug.fps.toFixed(0)} · ${app.views.mode}`, ...app.debug.tail(2)]);
+    if (app.keyframes.active) app.wrist.setSlider('scrub', app.keyframes.normalizedT);
+    app.wrist.setLabel('play', app.keyframes.playing ? '⏸ Pause' : '▶ Play');
+    if (app.recorder.recording)
+      app.wrist.setLabel('record', `⏺ ${recordingClock(app.recorder.elapsedS(time))}`);
+    // Expire an unconfirmed Space Setup press so the wrist stops saying 'Confirm?'.
+    if (app.spaceSetupConfirmUntil !== 0 && performance.now() > app.spaceSetupConfirmUntil) {
+      app.spaceSetupConfirmUntil = 0;
+      app.refreshWristState();
+    }
+  }
+
+  // The loaded studio layers (splats, ICVFX frustum, acoustics, solar
+  // timelapse, screenplay overlay, comfort): controllers/studioLayers.ts.
+  app.layers.update(dt, time, app.camera, app.cams.active ?? app.cams.list()[0]);
+  app.volumetrics.tick(dt, app.sceneData.atmosphere, app.sceneData.lights ?? [], app.camera);
+  app.renderer.render(app.scene3, app.camera);
+  // See the non-XR path above: endFrame stamps its own clock so the begin->end span
+  // is real CPU time rather than a zero delta against the frame-start timestamp.
+  app.performanceGovernor.endFrame(app.renderer, app.layers.splat, app.volumetrics);
+  app.layers.profiler?.endFrame(app.renderer);
+}
+
+/**
+ * Runs once per frame, right after the anchor refresh, while a recheck is
+ * armed. Anchors are world-locked: after a reset a surviving anchor reports
+ * its pose in the new origin, and updateFromAnchors has already moved its
+ * object there. Re-anchoring it at its pre-reset scene coordinates would
+ * throw that away, so only objects whose anchor is gone (wiped by Space
+ * Setup, or never made) are re-anchored, where the scene has them. The grace
+ * window lets anchors that are only relocalizing report again first. While
+ * shifted it waits: anchors are created at scene coordinates read as
+ * reference-space ones, which only holds at true registration.
+ */
+export function recheckAnchors(app: App, frame: XRFrame, time: number): void {
+  const check = app.anchorRecheck;
+  if (!check) return;
+  if (check.due < 0) check.due = time + ANCHOR_RECHECK_GRACE_MS;
+  if (time < check.due) return;
+  if (app.views.isShifted) {
+    if (!check.shiftHinted) {
+      check.shiftHinted = true;
+      app.debug.log('tracking reset: Re-align to re-anchor');
+    }
+    return;
+  }
+  app.anchorRecheck = null;
+  if (!app.session.features.anchors) {
+    app.debug.log('tracking reset: check alignment to the room');
+    return;
+  }
+  let held = 0;
+  let lost = 0;
+  for (const obj of app.actors.all()) {
+    if (obj === app.draggedActor) continue; // its release re-anchors it
+    if (obj.anchor && app.session.anchorPosition(frame, obj.anchor, _anchorProbe)) {
+      held++;
+      continue;
+    }
+    if (!app.pendingReanchorActors.includes(obj)) app.pendingReanchorActors.push(obj);
+    lost++;
+  }
+  for (const obj of app.cams.all()) {
+    if (obj === app.draggedCamera) continue;
+    if (obj.anchor && app.session.anchorPosition(frame, obj.anchor, _anchorProbe)) {
+      held++;
+      continue;
+    }
+    if (!app.pendingReanchorCams.includes(obj)) app.pendingReanchorCams.push(obj);
+    lost++;
+  }
+  // The scan is not anchored: it stays at scene coordinates while anchored
+  // blocking holds to the real room, so alignment is worth a look either way.
+  app.debug.log(
+    lost > 0
+      ? `${lost} re-anchored: check alignment to the room`
+      : held > 0
+        ? 'anchors held: check scan alignment'
+        : 'tracking reset: check alignment to the room',
+  );
+}
+
+/**
+ * Wrist 'Space Setup': asks the OS to run room capture, once per session
+ * and only with plane-detection. The first press only warns (it can reset
+ * tracking and wipe anchors); a second press within SPACE_SETUP_CONFIRM_MS
+ * runs it. Never called automatically.
+ */
+export function runSpaceSetup(app: App): void {
+  if (!app.session.session) return;
+  if (app.spaceSetupSession === app.session.session) {
+    app.debug.log('Space Setup is already running');
+    return;
+  }
+  const refusal = app.session.roomCaptureRefusal();
+  if (refusal) {
+    app.spaceSetupConfirmUntil = 0;
+    app.debug.log(roomCaptureMessage(refusal));
+    app.refreshWristState();
+    return;
+  }
+  const now = performance.now();
+  if (now > app.spaceSetupConfirmUntil) {
+    app.spaceSetupConfirmUntil = now + SPACE_SETUP_CONFIRM_MS;
+    // The wrist tail shows ~40 characters: the instruction leads.
+    app.debug.log('Press again to run Space Setup (may reset anchors)');
+    app.refreshWristState();
+    return;
+  }
+  app.spaceSetupConfirmUntil = 0;
+  const session = app.session.session;
+  app.spaceSetupSession = session;
+  app.debug.log('Space Setup: follow the system prompts');
+  app.refreshWristState();
+  void app.session.requestRoomCapture().then((result) => {
+    if (app.spaceSetupSession === session) app.spaceSetupSession = null;
+    if (app.session.session !== session) return; // session ended during the OS flow
+    if (result.ok) {
+      // Room capture may have wiped anchors: re-anchor the ones that are
+      // gone once the next frames show which (survivors keep world-lock).
+      app.scheduleAnchorRecheck();
+      const quick = performance.now() - now < 1000;
+      app.debug.log(quick ? 'Space Setup returned at once: maybe nothing ran' : 'Space Setup done: now Scan Room');
+    } else {
+      app.debug.log(roomCaptureMessage(result.error));
+    }
+    app.refreshWristState();
+  });
+}
+
+// --- input actions -----------------------------------------------------------------
+
+export function onTriggerDown(app: App, hand: Hand): void {
+  if (app.noteEditor.isOpen || hand !== app.input.pointerHand() || app.inputPaused()) return;
+  // Pointer on the wheel (ray hovering a sector, or fingertip on the disc) =
+  // MENU intent: press the hovered sector and swallow the rest. Nothing here
+  // may reach the world — on hands a palm tap doubles as a pinch, and QA
+  // showed each such tap spawning an actor behind the wheel. Gated on
+  // actually POINTING at the wheel, not just its being visible (it always
+  // is now), so a pinch anywhere else still places/selects.
+  if (app.pointerOnWheel) {
+    // Fingertip taps already fired inside touchAt; the ray path presses here.
+    app.wheel.handleTriggerDown();
+    return;
+  }
+  // The size card or keypad (P2.8) takes a press on it.
+  if (app.dimensionCard?.handleTriggerDown()) return;
+  // A trigger ends Nudge mode (and does nothing else).
+  if (app.propNudgeId) {
+    app.endPropNudge();
+    return;
+  }
+  if (app.wrist.handleTriggerDown()) return;
+
+  const rc = app.input.raycaster(hand, app.raycaster);
+  if (rc && app.contextualRadial.handlePointer(rc, true)) return;
+
+  // While aligning, the trigger picks Align points (or applies), never content.
+  if (app.alignment.state) {
+    app.alignment.trigger(rc);
+    return;
+  }
+
+  // An armed build tool (Dress, Full view) owns the trigger: corners, room
+  // corners and flats go on the floor, not onto whatever is under the ray.
+  if (app.build.active && app.interactionMode === 'dress' && app.views.mode === 'full') {
+    app.build.trigger(hand);
+    app.refreshWristState();
+    return;
+  }
+  if (app.hover?.kind === 'wall') {
+    app.selectWall(app.hover.id);
+    return;
+  }
+
+  if (app.hover?.kind === 'actor') {
+    app.selectActor(app.hover.id);
+    return;
+  }
+  if (app.hover?.kind === 'prop') {
+    app.selectProp(app.hover.id);
+    return;
+  }
+  if (app.hover?.kind === 'camera') {
+    // Selecting a camera ends any actor or prop selection, as selectActor
+    // and selectProp do for each other: Delete / Dup without a hover fall
+    // back to the selected prop or actor, which must not be a stale one
+    // hidden behind the camera's ring.
+    app.selectedPropId = null;
+    app.props.setSelected(null);
+    app.selectedActorId = null;
+    app.actors.setSelected(null);
+    app.cams.setActive(app.hover.id);
+    const camObj = app.cams.active;
+    if (camObj) {
+      globalSpatialFeedback.triggerHaptic('both', 'grab');
+      globalSpatialFeedback.playSpatialSound('click', {
+        x: camObj.root.position.x,
+        y: camObj.root.position.y,
+        z: camObj.root.position.z,
+      });
+      app.contextualRadial.show('camera', camObj.data.id, camObj.root.getWorldPosition(_radialPos), {
+        name: camObj.data.name,
+        focalLength: camObj.data.lensFocalLength,
+      });
+    }
+    app.refreshWristState();
+    return;
+  }
+  if (app.views.mode !== 'full' || app.interactionMode !== 'block') return;
+  // Placement is an armed tool (wheel Place sector / X button), never the
+  // default meaning of a pinch — see PlaceArm in wheel.ts.
+  if (app.placeMode === 'none') return;
+
+  if (app.placeMode === 'actor') {
+    if (!app.session.lastHit) return;
+    const local = app.contentRoot.worldToLocal(app.session.lastHit.point.clone());
+    const viewerLocal = app.contentRoot.worldToLocal(app.lastViewerPos.clone());
+    const face = Math.atan2(viewerLocal.x - local.x, viewerLocal.z - local.z);
+    const obj = app.actors.spawn({ x: local.x, y: local.y, z: local.z }, face);
+    app.contentVersion++;
+    if (!app.views.isShifted) app.pendingReanchorActors.push(obj);
+    app.selectActor(obj.data.id);
+    app.collab.broadcast({
+      type: 'actor_add',
+      actor: obj.data,
+    });
+    app.debug.log(`placed ${obj.data.name}${app.session.features.anchors ? ' (anchoring)' : ''}`);
+    app.markDirty();
+  } else if (app.placeMode === 'camera') {
+    // Camera placement: drop the gizmo at the user's head pose.
+    const obj = app.cams.placeAtPose(app.lastViewerPos.clone(), app.lastViewerQuat.clone());
+    app.contentVersion++;
+    if (!app.views.isShifted) app.pendingReanchorCams.push(obj);
+    app.collab.broadcast({
+      type: 'camera_add',
+      camera: obj.data,
+    });
+    app.debug.log(`placed ${obj.data.name} at head (${Math.round(obj.data.lensFocalLength)}mm)`);
+    app.markDirty();
+  } else if (app.placeMode === 'prop') {
+    // Drops the last Props sub-wheel preset (Director's Chair until one is picked).
+    if (!app.session.lastHit) return;
+    const local = app.contentRoot.worldToLocal(app.session.lastHit.point.clone());
+    const pos = { x: local.x, y: local.y, z: local.z };
+    void app.props
+      .addProp(app.lastPropPreset, pos, { rotationY: app.faceViewerYaw(pos) })
+      .then((obj) => {
+        if (!obj) return;
+        app.contentVersion++;
+        app.selectProp(obj.data.id);
+        app.collab.broadcast({
+          type: 'prop_add',
+          prop: obj.data,
+        });
+        app.debug.log(`placed ${obj.data.name}`);
+        app.markDirty();
+      });
+  }
+  // Hands place ONE per arm: stray pinches are constant on hand tracking,
+  // so the tool disarms after each placement (the wheel is a glance away).
+  // A controller trigger pull is deliberate — it stays armed for the next.
+  if (app.input.isHand(hand)) app.setPlaceMode('none');
+}
+
+export function onSqueezeDown(app: App, hand: Hand): void {
+  if (app.noteEditor.isOpen || hand !== app.input.pointerHand()) return;
+  if (app.alignment.state) {
+    // Grab & Turn: the whole location rides the ray until release.
+    const ray = app.input.raySpace(hand);
+    if (app.alignment.state.tool === 'nudge' && ray && !app.alignment.state.grabbing && !app.alignment.applying) {
+      app.alignment.state.grabbing = true;
+      ray.attach(app.location.group);
+    }
+    return;
+  }
+  if (app.views.mode === 'mini') {
+    const grip = app.input.gripSpace(hand);
+    if (grip) {
+      app.views.miniGrabStart(new THREE.Vector3().setFromMatrixPosition(grip.matrixWorld));
+      app.miniGrabbing = true;
+    }
+    return;
+  }
+  if (app.hover?.kind === 'actor') {
+    const obj = app.actors.get(app.hover.id);
+    if (obj) {
+      app.draggedActor = obj;
+      obj.overridden = true;
+      app.selectActor(obj.data.id);
+    }
+  } else if (app.hover?.kind === 'prop') {
+    const obj = app.props.get(app.hover.id);
+    const ray = app.input.raySpace(hand);
+    if (obj && ray) {
+      app.draggedProp = obj;
+      // Same as the actor path: what you carry is the selection (and no
+      // stale actor stays selected behind it).
+      app.selectProp(obj.data.id);
+      ray.attach(obj.root);
+      app.debug.log(`moving ${obj.data.name}`);
+    }
+  } else if (app.hover?.kind === 'camera') {
+    const obj = app.cams.get(app.hover.id);
+    const ray = app.input.raySpace(hand);
+    if (obj && ray) {
+      app.draggedCamera = obj;
+      ray.attach(obj.root); // free 6-DOF carry; re-parented on release
+    }
+  } else if (app.hover?.kind === 'furniture' && app.views.mode === 'full') {
+    // Carry a scanned furniture piece; release settles it on the floor.
+    const idx = Number(app.hover.id);
+    const mesh = app.location.furnitureTargets().find((m) => m.userData.scanMeshIndex === idx);
+    const ray = app.input.raySpace(hand);
+    if (mesh && ray) {
+      app.draggedFurniture = mesh;
+      ray.attach(mesh);
+      app.debug.log(`moving ${app.location.furnitureLabel(idx)}`);
+    }
+  } else if (app.views.mode === 'camera' && app.cams.monitor.visible) {
+    // Grab the parked director's monitor to re-park it wherever you like.
+    const rc = app.input.raycaster(hand, app.raycaster);
+    const ray = app.input.raySpace(hand);
+    if (rc && ray && rc.intersectObject(app.cams.monitor, true).length > 0) {
+      app.draggedMonitor = true;
+      ray.attach(app.cams.monitor);
+    }
+  }
+}
+
+export function onSqueezeUp(app: App, hand: Hand): void {
+  if (hand !== app.input.pointerHand()) return;
+  if (app.alignment.state?.grabbing) {
+    app.alignment.state.grabbing = false;
+    app.contentRoot.attach(app.location.group); // world pose kept
+    // Pure yaw: drop the pitch and roll of the hand-held carry.
+    app.location.previewDelta(app.location.poseDelta());
+    app.alignment.say('Moved. Right stick turns it, push it up or down to lift 1 cm. Apply to keep it.');
+    return;
+  }
+  if (app.miniGrabbing) {
+    app.views.miniGrabEnd();
+    app.miniGrabbing = false;
+  }
+  if (app.draggedActor) {
+    const obj = app.draggedActor;
+    app.draggedActor = null;
+    obj.overridden = app.keyframes.active && obj.data.keyframes.length > 0;
+    // Reconcile the rig: a stance changed mid-drag was skipped (overridden
+    // was true) — re-pose now that the drag is over so the visual matches
+    // data.stance. Only touches limb rotations, not the just-set placement.
+    if (!obj.overridden) app.actors.applyStance(obj);
+    if (!app.views.isShifted) app.pendingReanchorActors.push(obj);
+    app.markDirty();
+  }
+  if (app.draggedProp) {
+    const obj = app.draggedProp;
+    app.draggedProp = null;
+    // Back under the props group (content space), world pose kept.
+    app.props.group.attach(obj.root);
+    // Settle like released furniture (location.ts commitFurniture): pure
+    // yaw, no pitch/roll from the free carry, and down onto the real surface
+    // under the prop or the floor (props.ts settlePropY). The ray hit only
+    // counts when it is under the prop, not wherever the ray happens to end.
+    const q = obj.root.quaternion;
+    const rotY = quatYaw(q.x, q.y, q.z, q.w);
+    const pos = obj.root.position;
+    const hit = app.session.lastHit
+      ? app.props.group.worldToLocal(_pt.copy(app.session.lastHit.point))
+      : null;
+    obj.data.position = { x: pos.x, y: settlePropY(pos, hit), z: pos.z };
+    obj.data.rotationY = rotY;
+    // Snap stack (P2.6): flush to walls, onto wall ends and platform tops,
+    // to the grid and a square heading. Off when snapping is off, or while
+    // the off-hand trigger is held (docs/controls.md).
+    {
+      const def = getBuiltinPropDefinition(obj.data.assetId);
+      const halfDepth = ((def?.dimensions.depth ?? 0.5) * (obj.data.scale?.z ?? 1)) / 2;
+      const snap = app.build.snapRelease(obj.data.position.x, obj.data.position.y, obj.data.position.z, rotY, halfDepth);
+      if (snap.kind !== 'none') {
+        obj.data.position.x = snap.x;
+        obj.data.position.z = snap.z;
+        if (snap.positionKind === 'plane' || snap.positionKind === 'endpoint') obj.data.position.y = snap.y;
+        obj.data.rotationY = snap.yaw;
+      }
+    }
+    obj.data.rotationX = 0;
+    obj.data.rotationZ = 0;
+    obj.root.position.set(obj.data.position.x, obj.data.position.y, obj.data.position.z);
+    obj.root.rotation.set(0, obj.data.rotationY, 0);
+    obj.root.scale.set(obj.data.scale.x, obj.data.scale.y, obj.data.scale.z);
+    app.collab.broadcast({
+      type: 'prop_move',
+      propId: obj.data.id,
+      position: obj.data.position,
+      rotationY: obj.data.rotationY,
+      rotationX: 0,
+      rotationZ: 0,
+    });
+    app.markDirty();
+  }
+  if (app.draggedCamera) {
+    const obj = app.draggedCamera;
+    app.draggedCamera = null;
+    app.cams.gizmoGroup.attach(obj.root);
+    app.cams.syncFromRoot(obj);
+    if (!app.views.isShifted) app.pendingReanchorCams.push(obj);
+  }
+  if (app.draggedMonitor) {
+    app.draggedMonitor = false;
+    app.scene3.attach(app.cams.monitor); // keeps its carried world pose
+  }
+  if (app.draggedFurniture) {
+    const mesh = app.draggedFurniture;
+    app.draggedFurniture = null;
+    // Back under contentRoot, world pose kept; false when a new scan
+    // replaced the room mid-carry (clear() already disposed the mesh).
+    const placement = returnFurniture(app.location, mesh);
+    if (placement && app.sceneData.scan) {
+      const list = (app.sceneData.scan.furniture ?? []).filter(
+        (p) => p.meshIndex !== placement.meshIndex,
+      );
+      list.push(placement);
+      app.sceneData.scan.furniture = list;
+      app.markDirty();
+    }
+  }
+}
+
+export function onButtonA(app: App): void {
+  if (app.cams.eyesMode) {
+    const obj = app.cams.placeAtPose(app.lastViewerPos.clone(), app.lastViewerQuat.clone());
+    app.contentVersion++;
+    if (!app.views.isShifted) app.pendingReanchorCams.push(obj);
+    app.cams.flashFrameLabel(`✓ ${obj.data.name} committed`);
+    app.debug.log(`committed ${obj.data.name} (${Math.round(obj.data.lensFocalLength)}mm ${obj.data.aspect})`);
+    app.markDirty();
+  } else if (app.views.mode === 'camera') {
+    app.capturePhoto();
+  }
+}
+
+export function tryTeleport(app: App): void {
+  // Teleporting shifts the set, which Align must not be done under (review R2).
+  if (app.alignment.state) {
+    app.alignment.say('Teleport is off while aligning. Exit Align first.');
+    return;
+  }
+  if (app.views.mode !== 'full' || !app.session.lastHit) return;
+  app.views.teleportTo(app.session.lastHit.point, app.lastViewerPos);
+  app.debug.log('teleported (Re-align on wrist menu restores registration)');
+}
+
+export function updateHover(app: App, rc: THREE.Raycaster | null): void {
+  let next: Hover = null;
+  if (rc && !app.draggedActor && !app.draggedCamera && !app.draggedProp && !app.draggedFurniture && !app.miniGrabbing) {
+    // Keyed on the mode as well as the content (appState.ts HoverTargetKey).
+    if (app.hoverTargetKey.isStale(app.contentVersion, app.interactionMode)) {
+      // The mode decides what the ray can touch: blocking never hovers the
+      // couch behind an actor; dressing never disturbs the blocking. Props
+      // are set dressing too, so Dress can grab them; the hits below are
+      // distance-sorted, so the nearer of a prop and a scanned piece wins.
+      app.hoverTargets =
+        app.interactionMode === 'block'
+          ? [...app.actors.raycastTargets(), ...app.cams.raycastTargets(), ...app.props.raycastTargets()]
+          : [...app.location.furnitureTargets(), ...app.props.raycastTargets(), ...app.architecture.raycastTargets()];
+      app.hoverTargetKey.markBuilt(app.contentVersion, app.interactionMode);
+    }
+    const hits = rc.intersectObjects(app.hoverTargets, true);
+    for (const hit of hits) {
+      const actorId = findActorId(hit.object);
+      if (actorId) {
+        next = { kind: 'actor', id: actorId };
+        break;
+      }
+      if (typeof hit.object.userData.scanMeshIndex === 'number') {
+        next = { kind: 'furniture', id: String(hit.object.userData.scanMeshIndex) };
+        break;
+      }
+      let o: THREE.Object3D | null = hit.object;
+      while (o) {
+        if (typeof o.userData.propId === 'string') {
+          next = { kind: 'prop', id: o.userData.propId };
+          break;
+        }
+        if (typeof o.userData.wallId === 'string') {
+          next = { kind: 'wall', id: o.userData.wallId };
+          app.wallHoverPoint.copy(hit.point);
+          break;
+        }
+        if (typeof o.userData.cameraId === 'string') {
+          next = { kind: 'camera', id: o.userData.cameraId };
+          break;
+        }
+        o = o.parent;
+      }
+      if (next) break;
+    }
+  }
+  if (next?.id !== app.hover?.id || next?.kind !== app.hover?.kind) {
+    app.hover = next;
+    app.actors.setHovered(next?.kind === 'actor' ? next.id : null);
+    app.props.setHovered(next?.kind === 'prop' ? next.id : null);
+  }
+}
+
+/**
+ * Rebuilds the wrist smartwatch's face state. Throttled from loop() to
+ * SMARTWATCH_STATE_HZ: it runs the continuity checks and allocates their
+ * results, and the watch only repaints when the state actually changed.
+ */
+export function refreshSmartwatchState(app: App, time: number): void {
+  const activeCam = app.cams.active;
+  const focusDist = activeCam ? computeFocusDistance(activeCam.data, app.sceneData.actors) : 2.5;
+  const framing = activeCam
+    ? classifyShotSize(activeCam.data.lensFocalLength, activeCam.data.aspect, activeCam.data.formatId, focusDist)
+    : undefined;
+
+  let lineOfActionCrossing = false;
+  if (app.sceneData.actors.length >= 2) {
+    const axis = check180LineOfAction(
+      app.sceneData.cameras,
+      app.sceneData.actors[0].position,
+      app.sceneData.actors[1].position,
+    );
+    lineOfActionCrossing = axis.hasCrossing;
+  }
+
+  let cameraInShotWarning: string | null = null;
+  if (activeCam) {
+    const collisions = findCamerasInFrustums(app.sceneData.cameras).filter(
+      (c) => c.observerCamId === activeCam.data.id,
+    );
+    if (collisions.length > 0) {
+      cameraInShotWarning = `In Shot: ${collisions.map((c) => c.observedCamName).join(', ')}`;
+    }
+  }
+
+  const cameraMove = activeCam?.data.keyframes && activeCam.data.keyframes.length >= 2
+    ? classifyCameraMove(activeCam.data.keyframes)
+    : undefined;
+
+  let jumpCutWarning = false;
+  let eyelineMismatchWarning = false;
+  if (activeCam && app.sceneData.cameras.length >= 2) {
+    const otherCams = app.sceneData.cameras.filter((c) => c.id !== activeCam.data.id);
+    for (const other of otherCams) {
+      const jc = check30DegreeRule(activeCam.data, other);
+      if (jc.isJumpCut) {
+        jumpCutWarning = true;
+        break;
+      }
+    }
+    if (app.sceneData.actors.length >= 2) {
+      for (const other of otherCams) {
+        const em = checkEyelineMatch(
+          app.sceneData.actors[0].position,
+          app.sceneData.actors[1].position,
+          activeCam.data,
+          other,
+        );
+        if (em.status === 'crossing') {
+          eyelineMismatchWarning = true;
+          break;
+        }
+      }
+    }
+  }
+
+  app.smartwatch?.setState({
+    sceneName: app.sceneData.name || 'Untitled Scene',
+    activeCamName: activeCam?.data.name || 'CAM A',
+    focalLengthMm: activeCam?.data.lensFocalLength || 35,
+    tStop: activeCam?.data.tStop || 2.8,
+    formatShort: sensorFormat(activeCam?.data.formatId ?? 's35').short,
+    focusDistanceM: focusDist,
+    focusTargetName: activeCam?.data.focusTargetActorId
+      ? app.sceneData.actors.find((a) => a.id === activeCam.data.focusTargetActorId)?.name
+      : undefined,
+    shotSize: framing?.shotSize,
+    shotSizeLabel: framing?.shotSizeLabel,
+    cameraMoveType: cameraMove?.moveType,
+    cameraMarksCount: activeCam?.data.keyframes?.length ?? 0,
+    cameraMoveProgress: app.keyframes.normalizedT,
+    lookAtTargetName: activeCam?.data.lookAtTargetActorId
+      ? app.sceneData.actors.find((a) => a.id === activeCam.data.lookAtTargetActorId)?.name
+      : undefined,
+    lineOfActionCrossing,
+    jumpCutWarning,
+    eyelineMismatchWarning,
+    cameraInShotWarning,
+    villageMode: app.cams.villageMode,
+    recording: app.recorder.recording,
+    recordingClock: recordingClock(app.recorder.elapsedS(time)),
+    // The real state: a take is rolling WITH a live mic track. This was
+    // shouldIncludeAudioTrack(true, true), i.e. always true.
+    audioActive: app.recorder.micActive,
+    takeCount: app.takeLibrary.count,
+
+    smpteTimecode: app.cams.dailiesActive && app.cams.dailiesTake
+      ? secondsToSmpte(app.cams.dailiesVideoElement?.currentTime ?? 0, 24).formatted
+      : app.keyframes.smpteTimecode,
+    smpteDuration: app.cams.dailiesActive && app.cams.dailiesTake
+      ? secondsToSmpte(app.cams.dailiesTake.durationS, 24).formatted
+      : app.keyframes.smpteDuration,
+    isPlaying: app.cams.dailiesActive
+      ? (app.cams.dailiesVideoElement ? !app.cams.dailiesVideoElement.paused : false)
+      : app.keyframes.isPlaying,
+    playbackRate: app.keyframes.playbackRate,
+    isLooping: app.keyframes.isLooping,
+    normalizedT: app.cams.dailiesActive
+      ? (app.cams.dailiesTake && app.cams.dailiesTake.durationS > 0
+          ? (app.cams.dailiesVideoElement?.currentTime ?? 0) / app.cams.dailiesTake.durationS
+          : 0)
+      : app.keyframes.normalizedT,
+    dailiesActive: app.cams.dailiesActive,
+    dailiesTakeNumber: app.takeLibrary.activeTake?.takeNumber,
+    dailiesTakeCount: app.takeLibrary.count,
+
+    audioCueCount: app.sceneData.audioCues?.length ?? 0,
+    propCount: app.props.count,
+    activeAudioCueName: sampleActiveAudioCues(app.sceneData.audioCues ?? [], app.keyframes.t)[0]?.cue.name,
+    isRecordingScratch: globalSpatialSoundEngine.isRecordingScratch,
+    audioCueMarkers: (app.sceneData.audioCues ?? []).map((c) => ({
+      normTime: app.keyframes.duration > 0 ? c.timestampS / app.keyframes.duration : 0,
+      color: c.color || '#46a758',
+    })),
+
+    collabPeerCount: app.collab.peerCount,
+    collabRoomCode: app.collab.roomCode,
+    collabIsConnected: app.collab.connected,
+  });
+}
+
+/**
+ * Hard menu button (Y): parks the tool wheel head-locked in front of you, or
+ * sends it back to riding the left hand. A hand-free, always-available path
+ * to the menu for controller users — pressed again it tucks away.
+ */
+export function toggleMenuInFront(app: App): void {
+  app.wheelInFront = !app.wheelInFront;
+  app.wheelPath = 'root'; // a fresh summon always opens at the root ring
+  app.refreshWristState();
+  app.debug.log(
+    app.wheelInFront
+      ? 'menu: parked in front — point and pull the trigger (Y hides it)'
+      : 'menu: back on your left hand',
+  );
+}
+
+/**
+ * Palm-wheel presses: menu navigation + actions (wheel.ts defines rings).
+ * Routing goes through wheel.ts's WHEEL_SECTOR_HANDLERS, which the domain
+ * tests check covers every sector a reachable ring can show.
+ */
+export function onWheelPress(app: App, id: string): void {
+  const route = wheelSectorRoute(id);
+  if (route === 'nav') {
+    app.wheelPath = submenuForSector(id) ?? 'root'; // 'wheel-back' -> root
+    // My models lists what is in the prop store now (uploads change on the 2D page).
+    if (app.wheelPath === 'models') app.refreshMyModels();
+  } else if (route === 'model') {
+    app.onMyModelsPress(id);
+  } else if (route === 'prop') {
+    const assetId = wheelPropPreset(id);
+    if (assetId) app.spawnWheelProp(assetId);
+  } else if (route === 'kit') {
+    // Set pieces (P2.5): flats arm placement; platforms, steps, boxes spawn.
+    const kitId = wheelKitPreset(id);
+    if (kitId) app.build.pickKit(kitId);
+  } else if (route === 'wrist') {
+    // A wrist-panel action verbatim.
+    app.onWristPress(id);
+  } else if (route === 'wheel') {
+    const run = wheelActionFor(id);
+    if (run) run(app.menuHost);
+    else app.debug.log(`wheel: no handler for "${id}"`);
+  } else {
+    app.debug.log(`wheel: no handler for "${id}"`);
+  }
+  app.refreshWristState();
+}
+
+export function capturePhoto(app: App): void {
+  app.location.beginCameraPass(); // captures frame the scanned set too
+  app.architecture.beginCameraPass(app.cams.active?.data.id ?? null);
+  let name: string | null;
+  try {
+    name = app.cams.capture(app.renderer, app.scene3, app.hiddenForVirtualCamera(), app.sceneData.name);
+  } finally {
+    try {
+      app.architecture.endCameraPass();
+    } finally {
+      app.location.endCameraPass();
+    }
+  }
+  app.debug.log(name ? `saved ${name}` : 'capture: no active camera');
+}
+
+export function refreshWristState(app: App): void {
+  const activeCam = app.cams.active;
+  app.wheel.setMenu(
+    wheelMenu(
+      {
+        mode: app.interactionMode,
+        placeMode: app.placeMode,
+        viewMode: app.views.mode,
+        playing: app.keyframes.playing,
+        recording: app.recorder.recording,
+        hasScan: app.location.hasScan,
+        locationMode: app.location.mode,
+        alignTool: app.alignment.state?.tool ?? 'none',
+        alignHint: app.alignment.hint(),
+        alignScope: app.alignment.scope,
+        buildTool: app.build.tool,
+        buildHeightFt: app.build.heightFt,
+        snapOn: app.build.snapOn,
+        wallRunCorners: app.build.runCorners,
+        scanLabel: scanSectorLabel(app.scanner.pending),
+        lensFocal: activeCam?.data.lensFocalLength ?? 35,
+        tStop: activeCam?.data.tStop ?? app.cams.currentTStop,
+        formatShort: sensorFormat(activeCam?.data.formatId ?? app.cams.currentFormat).short,
+        aspect: activeCam?.data.aspect ?? app.cams.currentAspect,
+        eyesMode: app.cams.eyesMode,
+        dofOn: app.cams.dofEnabled,
+        pace: app.sceneData.walkSpeed,
+        models: app.myModelsPage(),
+      },
+      app.wheelPath,
+    ),
+  );
+  app.wrist.setToggle('wheel-toggle', app.wheelInFront);
+  app.wrist.setToggle('mode-actor', app.placeMode === 'actor');
+  app.wrist.setToggle('mode-camera', app.placeMode === 'camera');
+  app.wrist.setToggle('view-full', app.views.mode === 'full');
+  app.wrist.setToggle('view-mini', app.views.mode === 'mini');
+  app.wrist.setToggle('view-camera', app.views.mode === 'camera');
+  app.wrist.setToggle('framelines', app.cams.eyesMode);
+  app.wrist.setToggle('notes', app.notesVisible);
+  app.wrist.setToggle('drift', app.driftMarker.group.visible);
+  app.wrist.setLabel('play', app.keyframes.playing ? '⏸ Pause' : '▶ Play');
+  app.wrist.setLabel('aspect', app.cams.currentAspect);
+  // Format/T-stop buttons read the ACTIVE camera (what cycling would edit),
+  // falling back to the defaults applied to newly committed cameras.
+  app.wrist.setLabel('format', sensorFormat(activeCam?.data.formatId ?? app.cams.currentFormat).short);
+  app.wrist.setLabel('tstop', `T${activeCam?.data.tStop ?? app.cams.currentTStop}`);
+  app.wrist.setLabel('pace', `${app.sceneData.walkSpeed.toFixed(1)} m/s`);
+  app.wrist.setToggle('undo', app.history.canUndo);
+  app.wrist.setToggle('redo', app.history.canRedo);
+  app.wrist.setLabel('scan', app.scanner.pending ? 'Scanning…' : 'Scan Room');
+  app.wrist.setToggle('scan', app.scanner.pending !== null);
+  const setupRunning = app.spaceSetupSession !== null && app.spaceSetupSession === app.session.session;
+  const setupArmed = performance.now() < app.spaceSetupConfirmUntil;
+  const setupRefusal = app.session.session ? app.session.roomCaptureRefusal() : null;
+  app.wrist.setLabel(
+    'space-setup',
+    setupRunning
+      ? 'Setting up…'
+      : setupRefusal === 'already-used'
+        ? 'Setup used'
+        : setupRefusal
+          ? 'Setup n/a'
+          : setupArmed
+            ? 'Confirm?'
+            : 'Space Setup',
+  );
+  app.wrist.setToggle('space-setup', setupRunning || setupArmed);
+  const loc = app.location.mode;
+  app.wrist.setLabel('location', `Loc: ${loc.charAt(0).toUpperCase()}${loc.slice(1)}`);
+  app.wrist.setToggle('location', app.location.hasScan && loc !== 'hidden');
+  app.wrist.setToggle('dof', app.cams.dofEnabled);
+  app.wrist.setToggle('record', app.recorder.recording);
+  if (!app.recorder.recording) app.wrist.setLabel('record', '⏺ Rec');
+  const selObj = app.selectedActorId ? app.actors.get(app.selectedActorId) : undefined;
+  app.wrist.setLabel('stance', selObj ? `Stance ▸ ${poseFor(selObj.data.stance).short}` : 'Stance ▸');
+  const sel = selObj?.data.name ?? '—';
+  const cam = app.cams.active;
+  if (app.statusNote && performance.now() < app.statusNote.until) {
+    app.wrist.setStatus(app.statusNote.text);
+    return;
+  }
+  app.statusNote = null;
+  app.wrist.setStatus(`${sel}${cam ? ` · ${cam.data.name} ${Math.round(cam.data.lensFocalLength)}mm` : ''}`);
+}
+
+/** Everything that must not appear in the virtual camera's frame. Cached and
+ *  rebuilt only when actors/cameras are added or removed. */
+export function hiddenForVirtualCamera(app: App): THREE.Object3D[] {
+  if (app.hiddenCache && app.hiddenCacheVersion === app.contentVersion) return app.hiddenCache;
+  app.hiddenCache = [
+    app.session.reticle,
+    ...app.input.hudObjects(),
+    app.wrist.group,
+    app.wheel.group,
+    app.cams.frameLines,
+    app.cams.monitor,
+    app.cams.gizmoGroup,
+    app.driftMarker.group,
+    app.views.platform,
+    app.views.fadeSphere,
+    app.keyframes.vizGroup,
+    // Wearer-only HUDs that ride the hands, head or a target: none of them
+    // may appear in the virtual camera's frame (or in recorded takes).
+    ...(app.smartwatch ? [app.smartwatch.group] : []),
+    ...(app.viewfinder ? [app.viewfinder.group] : []),
+    app.contextualRadial.group,
+    app.guide.left,
+    app.guide.right,
+    ...(app.layers.comfort ? [app.layers.comfort.vignetteMesh] : []),
+    ...app.actors.overlayObjects(),
+    ...app.cams.overlayObjects(),
+    ...app.props.overlayObjects(),
+  ];
+  app.hiddenCacheVersion = app.contentVersion;
+  return app.hiddenCache;
+}
+
+/**
+ * Builds the two-hand viewfinder and the wrist smartwatch and wires their
+ * controls. Runs once, after this runtime loads at the first Enter AR (they
+ * only exist in a headset session).
+ */
+export function installWristHud(app: App): void {
+  if (app.smartwatch) return;
+  const viewfinder = new ViewfinderRig();
+  const smartwatch = new DirectorSmartwatch();
+  app.viewfinder = viewfinder;
+  app.smartwatch = smartwatch;
+  app.scene3.add(viewfinder.group);
+  app.wristMount.add(smartwatch.group);
+  app.contentVersion++; // the Camera View hide list now includes them
+
+  viewfinder.onStampCamera = (pos, dir, focalMm) => {
+    const rotY = Math.atan2(-dir.x, -dir.z);
+    const cam = createCameraSetup(
+      app.sceneData,
+      { x: pos.x, y: pos.y, z: pos.z },
+      { x: 0, y: Math.sin(rotY / 2), z: 0, w: Math.cos(rotY / 2) },
+      focalMm,
+      '16:9'
+    );
+    app.cams.adopt(cam);
+    app.cams.setActive(cam.id);
+    app.history.record(app.sceneData);
+    app.markDirty();
+    app.debug.log(`🎥 Stamped ${cam.name} (${focalMm}mm) via Two-Hand Viewfinder`);
+  };
+
+  smartwatch.onScrub = (ratio) => {
+    if (app.cams.dailiesActive) {
+      app.cams.scrubDailies(ratio);
+    } else {
+      app.keyframes.scrub(ratio);
+    }
+  };
+
+  smartwatch.onPress = (id) => {
+    if (id === 'cam') {
+      if (app.sceneData.cameras.length > 0) {
+        const active = app.cams.active;
+        const idx = app.sceneData.cameras.findIndex((c) => c.id === active?.data.id);
+        const nextCam = app.sceneData.cameras[(idx + 1) % app.sceneData.cameras.length];
+        app.cams.setActive(nextCam.id);
+        app.debug.log(`🎥 Smartwatch: Selected ${nextCam.name}`);
+      }
+    } else if (id === 'mark') {
+      const activeCam = app.cams.active;
+      if (activeCam) {
+        const res = app.keyframes.captureCamera(activeCam);
+        if (res === 'ok') {
+          const count = activeCam.data.keyframes?.length ?? 1;
+          app.debug.log(`📍 Smartwatch: Camera Mark #${count} recorded for ${activeCam.data.name}`);
+          app.history.record(app.sceneData);
+          app.markDirty();
+        } else {
+          app.debug.log(`⚠️ Max marks (${app.keyframes.maxCameraKeyframes}) reached for camera`);
+        }
+      }
+    } else if (id === 'village') {
+      const mode = app.cams.cycleVillageMode();
+      app.debug.log(`🎛️ Video Village Mode: ${mode.toUpperCase()}`);
+    } else if (id === 'rec') {
+      app.toggleRecording();
+    } else if (id === 'play') {
+      if (app.cams.dailiesActive) {
+        const playing = app.cams.togglePlayDailies();
+        app.debug.log(playing ? '▶ Dailies: Playing Take' : '⏸ Dailies: Paused Take');
+      } else {
+        const playing = app.keyframes.togglePlay();
+        app.debug.log(playing ? '▶ Timeline: Playing' : '⏸ Timeline: Paused');
+      }
+    } else if (id === 'dailies') {
+      const active = app.cams.toggleDailies();
+      app.debug.log(active ? `🎞️ Dailies: Reviewing Take #${app.takeLibrary.activeTake?.takeNumber ?? 1}` : '🎬 Switched to Live Camera');
+    } else if (id === 'step-back') {
+      if (app.cams.dailiesActive) {
+        app.cams.stepDailiesFrames(-1);
+      } else {
+        app.keyframes.stepFrames(-1);
+      }
+    } else if (id === 'step-fwd') {
+      if (app.cams.dailiesActive) {
+        app.cams.stepDailiesFrames(1);
+      } else {
+        app.keyframes.stepFrames(1);
+      }
+    } else if (id === 'loop-toggle') {
+      const looping = app.keyframes.toggleLoop();
+      app.debug.log(looping ? '🔁 Loop: ON' : '➡️ Loop: OFF');
+    } else if (id === 'rate-cycle') {
+      const rate = app.keyframes.cycleRate();
+      app.debug.log(`⚡ Rate: ${rate}x`);
+    } else if (id === 'focus') {
+      const activeCam = app.cams.active;
+      if (activeCam && app.sceneData.actors.length > 0) {
+        const nearestDist = computeFocusDistance(activeCam.data, app.sceneData.actors);
+        activeCam.data.focusDistanceM = nearestDist;
+        app.debug.log(`🎯 Smartwatch: Rack focus set to ${nearestDist.toFixed(2)}m`);
+      }
+    } else if (id === 'wheel') {
+      app.toggleMenuInFront();
+    } else if (id === 'ai') {
+      const host = app.studios.studioHost('AI Shot Analysis');
+      if (host) void studioModals.openAiAnalysisModal(app.sceneData, host);
+    } else if (id === 'props') {
+      void app.studios.openPropsLibrary();
+    }
+  };
+}

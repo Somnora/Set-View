@@ -6,7 +6,7 @@
 //  - Procedural Skinned Mesh with THREE.Skeleton, THREE.SkinnedMesh, THREE.Bone
 //  - 20-bone humanoid hierarchy with smooth 4-weight vertex skinning
 //  - Real-time animation sampling, pose overrides, and Look-At / Two-Bone IK
-//  - Stylized Mannequin, Realistic Humanoid, and Custom GLTF support
+//  - Stances and the keyframe walk from actorPose.ts (the mannequin's angles)
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
@@ -23,6 +23,7 @@ import {
   v3,
 } from './characterRig.ts';
 import type { ActorData, SceneData, Vec3 } from './model.ts';
+import type { JointAngles } from './actorPose.ts';
 
 /** Scratch objects allocated once to guarantee zero per-frame GC allocations. */
 const _v1 = new THREE.Vector3();
@@ -32,6 +33,11 @@ const _q1 = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 const _headWorldPos = new THREE.Vector3();
 const _headWorldQuat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
+
+/** The arms rest in a T-pose; these bring them down to the mannequin's hanging frame. */
+const ARM_DOWN_L = Math.PI / 2;
+const ARM_DOWN_R = -Math.PI / 2;
 
 export interface SkinnedHumanoidInstance {
   group: THREE.Group;
@@ -39,6 +45,12 @@ export interface SkinnedHumanoidInstance {
   skeleton: THREE.Skeleton;
   bones: Record<HumanoidBoneName, THREE.Bone>;
   update: (timeS: number, scene?: SceneData) => void;
+  /**
+   * Drives the skeleton from the actor's joint angles (stance or walk, see
+   * actorPose.ts), or from its animation clip when `useClip` is true. The
+   * angles object is kept and read every update, so the caller just mutates it.
+   */
+  setJoints: (joints: JointAngles, useClip: boolean) => void;
   dispose: () => void;
 }
 
@@ -85,40 +97,20 @@ export class HumanoidCharacterRenderer {
     const clothingPants = new THREE.Color('#1e293b');
     const shoesColor = new THREE.Color('#0f172a');
 
+    // Flat Lambert like every other actor and prop (the Quest budget): one
+    // material per part color, smooth-shaded for the skinned body.
     const materials: THREE.Material[] = [
-      new THREE.MeshStandardMaterial({
-        color: actorColor,
-        roughness: 0.6,
-        metalness: 0.1,
-        flatShading: actor.rigType !== 'realistic_humanoid',
-      }),
-      new THREE.MeshStandardMaterial({
-        color: skinColor,
-        roughness: 0.7,
-        metalness: 0.05,
-        flatShading: actor.rigType !== 'realistic_humanoid',
-      }),
-      new THREE.MeshStandardMaterial({
-        color: clothingPants,
-        roughness: 0.8,
-        metalness: 0.1,
-        flatShading: actor.rigType !== 'realistic_humanoid',
-      }),
-      new THREE.MeshStandardMaterial({
-        color: shoesColor,
-        roughness: 0.9,
-        metalness: 0.05,
-      }),
-      new THREE.MeshStandardMaterial({
-        color: darkAccent,
-        roughness: 0.5,
-        metalness: 0.2,
-      }),
+      new THREE.MeshLambertMaterial({ color: actorColor }),
+      new THREE.MeshLambertMaterial({ color: skinColor }),
+      new THREE.MeshLambertMaterial({ color: clothingPants }),
+      new THREE.MeshLambertMaterial({ color: shoesColor }),
+      new THREE.MeshLambertMaterial({ color: darkAccent }),
     ];
 
     const skinnedMesh = new THREE.SkinnedMesh(geometry, materials);
-    skinnedMesh.castShadow = true;
-    skinnedMesh.receiveShadow = true;
+    // The Quest budget: flat Lambert, no shadows (CLAUDE.md).
+    skinnedMesh.castShadow = false;
+    skinnedMesh.receiveShadow = false;
 
     // Add root bone and mesh to container
     const container = new THREE.Group();
@@ -135,19 +127,26 @@ export class HumanoidCharacterRenderer {
       skeleton,
     );
 
+    const drive: { joints: JointAngles | null; useClip: boolean } = { joints: null, useClip: true };
     const instance: SkinnedHumanoidInstance = {
       group: container,
       mesh: skinnedMesh,
       skeleton,
       bones: bonesMap,
       update: (timeS: number, scene?: SceneData) => {
-        HumanoidCharacterRenderer.updateInstance(actor, timeS, bonesMap, skeleton, scene);
+        HumanoidCharacterRenderer.updateInstance(actor, timeS, bonesMap, skeleton, scene, drive, container);
+      },
+      setJoints: (joints: JointAngles, useClip: boolean) => {
+        drive.joints = joints;
+        drive.useClip = useClip;
       },
       dispose: () => {
         geometry.dispose();
         if (Array.isArray(materials)) {
           materials.forEach((m) => m.dispose());
         }
+        // The skeleton owns a bone-matrix DataTexture once three has drawn it.
+        skeleton.dispose();
       },
     };
 
@@ -158,7 +157,7 @@ export class HumanoidCharacterRenderer {
    * Builds articulated humanoid body vertex geometry with bone weights.
    */
   private static buildHumanoidGeometry(boneOrder: HumanoidBoneName[]): THREE.BufferGeometry {
-    const boneIndexMap: Record<HumanoidBoneName, number> = {} as any;
+    const boneIndexMap = {} as Record<HumanoidBoneName, number>;
     boneOrder.forEach((name, idx) => {
       boneIndexMap[name] = idx;
     });
@@ -339,6 +338,8 @@ export class HumanoidCharacterRenderer {
     bonesMap: Record<HumanoidBoneName, THREE.Bone>,
     skeleton: THREE.Skeleton,
     scene?: SceneData,
+    drive?: { joints: JointAngles | null; useClip: boolean },
+    container?: THREE.Object3D,
   ): void {
     const speed = actor.animationSpeed ?? 1.0;
     const clipName = actor.animationClip ?? 'idle_breathing';
@@ -372,6 +373,20 @@ export class HumanoidCharacterRenderer {
       if (transform.position) {
         bone.position.set(transform.position.x, transform.position.y, transform.position.z);
       }
+    }
+
+    // 1b. Stance or walk (the same joint angles the mannequin uses) over the
+    // clip, unless the clip is what the user chose to see. Per-bone manual
+    // overrides still win.
+    if (drive?.joints && !drive.useClip) {
+      HumanoidCharacterRenderer.applyJoints(drive.joints, bonesMap, actor.poseOverrides);
+      if (container) {
+        container.rotation.set(drive.joints.bodyRotX, drive.joints.bodyRotY, drive.joints.bodyRotZ);
+        container.position.y = drive.joints.bodyLift;
+      }
+    } else if (container) {
+      container.rotation.set(0, 0, 0);
+      container.position.y = 0;
     }
 
     // 2. Look-At IK (orient Head and Neck towards target Camera or Actor)
@@ -447,6 +462,34 @@ export class HumanoidCharacterRenderer {
 
     // Notify skeleton of bone updates
     skeleton.update();
+  }
+
+  /**
+   * Joint angles (actorPose.ts) onto the skeleton. The legs hang along -Y like
+   * the mannequin's, so hip, splay and knee map directly. The arms rest in a
+   * T-pose: each is first swung down to hang (about Z), and its elbow bends
+   * about the hanging frame's X axis, which is the forearm's local -Y (left)
+   * or +Y (right). No allocation.
+   */
+  static applyJoints(
+    j: JointAngles,
+    bones: Record<HumanoidBoneName, THREE.Bone>,
+    overrides?: Partial<Record<HumanoidBoneName, { x: number; y: number; z: number; w: number }>>,
+  ): void {
+    const set = (name: HumanoidBoneName, x: number, y: number, z: number) => {
+      const bone = bones[name];
+      if (!bone || overrides?.[name]) return;
+      bone.quaternion.setFromEuler(_euler.set(x, y, z, 'XYZ'));
+    };
+    set('LeftUpLeg', j.hipL, 0, j.legSplay);
+    set('RightUpLeg', j.hipR, 0, -j.legSplay);
+    set('LeftLeg', j.kneeL, 0, 0);
+    set('RightLeg', j.kneeR, 0, 0);
+    set('Spine', j.spine, 0, 0);
+    set('LeftArm', j.shoulderL, 0, ARM_DOWN_L);
+    set('RightArm', j.shoulderR, 0, ARM_DOWN_R);
+    set('LeftForeArm', 0, -j.elbowL, 0);
+    set('RightForeArm', 0, j.elbowR, 0);
   }
 
   private static applyTwoBoneIKToChain(

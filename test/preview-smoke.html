@@ -6,7 +6,7 @@
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --window-size=1280,800 \
          --virtual-time-budget=9000 \
-         --screenshot=preview-smoke.png https://localhost:5173/test/preview-smoke.html
+         --screenshot=preview-smoke.png http://localhost:5174/test/preview-smoke.html
 
      Inspect the PNG: grid + three posed gray-box actors (one seated at the
      end of a dotted path, one lying, one standing) + a camera gizmo + the
@@ -20,7 +20,10 @@
      wall, a door in the left wall, the open side toward the camera) through
      ArchitectureRenderer, and asserts flat Lambert materials, the merged mesh
      count (8: plain wall 1, window wall 3, door wall 4) and the draw calls one
-     frame of walls costs. -->
+     frame of walls costs.
+     Serve: npm run smoke:headless -- preview --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/preview-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>desktop preview smoke</title>
   <link rel="stylesheet" href="../src/style.css" /></head>

@@ -26,6 +26,19 @@ export interface RigidDelta {
 
 export const IDENTITY_DELTA: Readonly<RigidDelta> = { dx: 0, dy: 0, dz: 0, rotY: 0 };
 
+/** True when every component of a delta is a finite number (a NaN turns every position it touches into NaN). */
+export function isFiniteRigidDelta(d: unknown): d is RigidDelta {
+  const r = d as RigidDelta;
+  return (
+    !!r &&
+    typeof r === 'object' &&
+    Number.isFinite(r.dx) &&
+    Number.isFinite(r.dy) &&
+    Number.isFinite(r.dz) &&
+    Number.isFinite(r.rotY)
+  );
+}
+
 /** Closest two picked points may be, horizontally, for a stable two-point solve (m). */
 export const MIN_TWO_POINT_SPAN_M = 0.5;
 /** Residual above which a two-point fit is flagged (the two spans disagree; wrong points or units). */
@@ -76,8 +89,16 @@ export type TwoPointSolution =
   | {
       ok: true;
       delta: RigidDelta;
-      /** RMS horizontal distance between the moved scan points and the real ones (m). */
+      /**
+       * RMS distance between the moved scan points and the real ones (m), in
+       * 3D: the vertical disagreement counts too. The height shift is the mean
+       * of the two vertical differences, so when the two pairs disagree in
+       * height (a point on the floor matched to one on a table) the fit is off
+       * by half that disagreement at each point, and was never flagged.
+       */
       residual: number;
+      /** RMS vertical part of the residual alone (m). */
+      verticalResidual: number;
       /** The residual is large enough to doubt the fit. */
       warn: boolean;
     }
@@ -115,10 +136,11 @@ export function solveTwoPoint(srcA: Vec3, srcB: Vec3, dstA: Vec3, dstB: Vec3, mi
   const delta: RigidDelta = { dx: md.x - r.x, dy: md.y - ms.y, dz: md.z - r.z, rotY };
   const a = applyRigidToPoint(delta, srcA);
   const b = applyRigidToPoint(delta, srcB);
+  const vertical = ((a.y - dstA.y) ** 2 + (b.y - dstB.y) ** 2) / 2;
   const residual = Math.sqrt(
-    ((a.x - dstA.x) ** 2 + (a.z - dstA.z) ** 2 + (b.x - dstB.x) ** 2 + (b.z - dstB.z) ** 2) / 2,
+    ((a.x - dstA.x) ** 2 + (a.z - dstA.z) ** 2 + (b.x - dstB.x) ** 2 + (b.z - dstB.z) ** 2) / 2 + vertical,
   );
-  return { ok: true, delta, residual, warn: residual > TWO_POINT_WARN_RESIDUAL_M };
+  return { ok: true, delta, residual, verticalResidual: Math.sqrt(vertical), warn: residual > TWO_POINT_WARN_RESIDUAL_M };
 }
 
 // --- two-point flow ----------------------------------------------------------
@@ -326,8 +348,9 @@ export const RIGID_SCENE_SCHEMA = {
 
 type AnyRec = Record<string, unknown>;
 const isObj = (v: unknown): v is AnyRec => !!v && typeof v === 'object' && !Array.isArray(v);
+/** A finite vector. A NaN or Infinity component is left alone, not spread into the move. */
 const isVec = (v: unknown): v is { x: number; y: number; z: number } =>
-  isObj(v) && typeof v.x === 'number' && typeof v.y === 'number' && typeof v.z === 'number';
+  isObj(v) && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 
 /** Calls fn on every value at a schema path ('a[].b.c'). */
 function visitPath(root: unknown, path: string, fn: (parent: AnyRec, key: string, value: unknown) => void): void {
@@ -364,6 +387,9 @@ function visitPath(root: unknown, path: string, fn: (parent: AnyRec, key: string
  * plus the Photo source transform), and anchors must be re-queued afterwards.
  */
 export function transformSceneRigid<T extends object>(scene: T, d: RigidDelta): T {
+  // A delta with a non-finite component would write NaN into every position
+  // and heading of the scene: refused whole, the scene is returned unchanged.
+  if (!isFiniteRigidDelta(d)) return scene;
   const S = RIGID_SCENE_SCHEMA;
   const moveVec = (v: { x: number; y: number; z: number }) => {
     const p = applyRigidToPoint(d, v);
@@ -374,7 +400,7 @@ export function transformSceneRigid<T extends object>(scene: T, d: RigidDelta): 
   for (const path of S.positions) {
     visitPath(scene, path, (parent, key, value) => {
       if (isVec(value)) moveVec(value);
-      else if (Array.isArray(value) && value.length === 3 && value.every((n) => typeof n === 'number')) {
+      else if (Array.isArray(value) && value.length === 3 && value.every((n) => Number.isFinite(n))) {
         const p = applyRigidToPoint(d, { x: value[0], y: value[1], z: value[2] });
         parent[key] = [p.x, p.y, p.z];
       }
@@ -388,7 +414,10 @@ export function transformSceneRigid<T extends object>(scene: T, d: RigidDelta): 
   for (const path of S.orientations) {
     visitPath(scene, path, (parent, key, value) => {
       const q = value as Q;
-      if (isObj(q) && typeof q.w === 'number' && typeof q.x === 'number') parent[key] = yawQuat(q, d.rotY);
+      // Every component, not just w and x: a missing or NaN y or z became NaN in all four.
+      if (isObj(q) && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z) && Number.isFinite(q.w)) {
+        parent[key] = yawQuat(q, d.rotY);
+      }
     });
   }
   for (const path of S.eulers) {

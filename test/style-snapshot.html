@@ -1,0 +1,169 @@
+<!doctype html>
+<!-- Computed-style snapshot of the landing page, the desktop preview toolbar,
+     the HUD overlays and all 19 studio modals (every tab of each). Not a
+     pass/fail smoke: a CSS refactor tool. Take a snapshot before a style change
+     and after it, and diff the two; any difference is a visual change.
+
+       npx vite --config vite.http.config.ts      (port 5174)
+       node scripts/style-snapshot.mjs before.json
+       ...change CSS...
+       node scripts/style-snapshot.mjs after.json --diff before.json
+
+     WARNING: clears localStorage for the origin it runs on. Use the HTTP
+     config's localhost:5174 origin, not the one you keep scenes in.
+-->
+<html>
+  <head><meta charset="utf-8" /><title>style snapshot</title></head>
+  <body>
+    <div id="landing"></div>
+    <div id="overlay" hidden></div>
+    <pre id="out" style="position:fixed;top:4px;right:8px;z-index:100000;color:#9f6;background:#000c;max-width:40vw;white-space:pre-wrap;font-size:11px">running…</pre>
+    <script type="module">
+      const PROPS = [
+        'display', 'position', 'top', 'left', 'right', 'bottom', 'z-index', 'box-sizing',
+        'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height',
+        'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+        'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+        'border-top-width', 'border-top-style', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+        'border-left-width', 'border-right-width', 'border-bottom-width', 'border-top-left-radius', 'border-bottom-right-radius',
+        'color', 'background-color', 'background-image', 'opacity', 'box-shadow', 'backdrop-filter',
+        'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing', 'text-align', 'text-transform',
+        'text-decoration-line', 'white-space', 'text-overflow', 'overflow-x', 'overflow-y', 'cursor', 'pointer-events', 'visibility',
+        'flex-direction', 'flex-wrap', 'flex-grow', 'flex-shrink', 'flex-basis', 'align-items', 'justify-content', 'gap', 'row-gap', 'column-gap',
+        'grid-template-columns', 'grid-template-rows', 'grid-column-start', 'grid-column-end', 'outline-style', 'transform',
+        'list-style-type', 'vertical-align', 'object-fit', 'resize', 'accent-color',
+      ];
+      // Read before motion is frozen: what animates, not where it is mid-flight.
+      const MOTION = ['animation-name', 'animation-duration', 'animation-iteration-count', 'transition-property', 'transition-duration'];
+      const FREEZE = '*,*::before,*::after{transition:none!important;animation:none!important}';
+      const out = document.getElementById('out');
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, ms = 8000) => {
+        const end = performance.now() + ms;
+        for (;;) {
+          const v = fn();
+          if (v || performance.now() > end) return v;
+          await sleep(50);
+        }
+      };
+      /** Every element under root: index path -> tag.classes + computed values. */
+      const snap = (root) => {
+        const rows = {};
+        const walk = (el, path, props) => {
+          const cs = getComputedStyle(el);
+          const row = (rows[path] ??= { tag: el.tagName.toLowerCase(), cls: el.getAttribute('class') || '', vals: {} });
+          for (const p of props) row.vals[p] = cs.getPropertyValue(p);
+          Array.from(el.children).forEach((c, i) => walk(c, `${path}/${i}`, props));
+        };
+        walk(root, '0', MOTION);
+        // Then every other property at rest: transitions and animations would
+        // otherwise be caught mid-flight and differ from run to run.
+        const freeze = document.createElement('style');
+        freeze.textContent = FREEZE;
+        document.head.appendChild(freeze);
+        walk(root, '0', PROPS);
+        freeze.remove();
+        return rows;
+      };
+      const snapshot = {};
+      const notes = [];
+      try {
+        localStorage.clear();
+        const sample = await (await fetch('/test/sample_scene.setview.json')).json();
+        const scene = sample.scene ?? sample;
+        localStorage.setItem('setview.scene.' + scene.id, JSON.stringify(scene));
+        localStorage.setItem('setview.currentScene', scene.id);
+        localStorage.setItem('setview.sceneIndex', JSON.stringify([{ id: scene.id, name: scene.name, updatedAt: scene.updatedAt ?? 0, actors: scene.actors.length, cameras: scene.cameras.length }]));
+        // Fixed clock for anything that formats the time.
+        const fixed = Date.UTC(2026, 5, 21, 17, 30, 0);
+        Date.now = () => fixed;
+        await import('../src/main.ts');
+        await sleep(500);
+        const landing = document.getElementById('landing');
+        for (const d of landing.querySelectorAll('details')) d.open = true;
+        await sleep(200);
+        snapshot['landing'] = snap(landing);
+        // The HUD overlays build their DOM on mount; mount fresh ones here.
+        {
+          const { VcamHudOverlay } = await import('../src/ui/vcamHud.ts');
+          const { PerformanceHudOverlay } = await import('../src/ui/performanceHud.ts');
+          const { LiveLinkStreamer } = await import('../src/liveLinkStreamer.ts');
+          const { XRPerformanceGovernor } = await import('../src/xrPerformance.ts');
+          const huds = [
+            ['vcam-hud', new VcamHudOverlay(new LiveLinkStreamer(), () => {}).mount(document.body)],
+            ['perf-hud', new PerformanceHudOverlay(new XRPerformanceGovernor(), () => {}).mount(document.body)],
+          ];
+          await sleep(150);
+          for (const [name, el] of huds) {
+            snapshot[name] = snap(el);
+            el.remove();
+          }
+        }
+
+        const { studioModals: m } = await import('../src/ui/lazyModals.ts');
+        const { createScene } = await import('../src/model.ts');
+        const { LiveLinkStreamer } = await import('../src/liveLinkStreamer.ts');
+        const { XRPerformanceGovernor } = await import('../src/xrPerformance.ts');
+        const { TabSyncCollabSession } = await import('../src/network.ts');
+        const { PeerRoster, EntityLockManager } = await import('../src/collab.ts');
+        const sc = JSON.parse(JSON.stringify(scene));
+        const blank = createScene('style snapshot');
+        const opens = [
+          ['ai', '.ai-modal-overlay', () => m.openAiAnalysisModal(sc)],
+          ['nle', '.ai-modal-overlay', () => m.openNleExportModal(sc)],
+          ['ue5', '.ai-modal-overlay', () => m.openUe5ExportModal(sc)],
+          ['collab', '.collab-modal-overlay', () => m.openCollabModal(new TabSyncCollabSession({}), new PeerRoster(), new EntityLockManager(), () => {}, () => {})],
+          ['props', '.props-modal-overlay', () => m.openPropsLibraryModal(() => {}, [])],
+          ['livelink', '.livelink-modal-overlay', () => m.openLiveLinkModal(new LiveLinkStreamer(), sc)],
+          ['actor', '.actor-studio-overlay', () => m.openActorStudioModal(sc.actors[0], sc, () => {})],
+          ['grip', '.grip-studio-overlay', () => m.openCameraGripModal(sc.cameras[0], sc, () => {})],
+          ['splat', '.splat-modal-overlay', () => m.openGaussianSplatStudioModal(blank, () => {})],
+          ['perf', '.perf-modal-overlay', () => m.openPerformanceSettingsModal(new XRPerformanceGovernor())],
+          ['dailies', '.dailies-modal-overlay', () => m.openDailiesVideoStudioModal(sc)],
+          ['dmx', '.dmx-modal-overlay', () => m.openDmxBridgeStudioModal(sc)],
+          ['icvfx', '.icvfx-modal-overlay', () => m.openIcvfxStudioModal(sc)],
+          ['acoustics', '.acoustics-modal-overlay', () => m.openAcousticsStudioModal(sc)],
+          ['solar', '.solar-modal-overlay', () => m.openSolarStudioModal(sc)],
+          ['screenplay', '.screenplay-modal-overlay', () => m.openScreenplayBreakdownModal(sc)],
+          ['profiler', '.profiler-modal-overlay', () => m.openWebXRProfilerModal(sc)],
+          ['comfort', '.comfort-modal-overlay', () => m.openVRComfortModal(sc)],
+          ['dressing', '.dressing-modal-overlay', () => m.openSetDressingStudioModal(sc)],
+        ];
+        for (const [name, sel, open] of opens) {
+          await open();
+          const root = await waitFor(() => document.querySelector(sel));
+          if (!root) {
+            notes.push(`${name}: ${sel} never mounted`);
+            continue;
+          }
+          await sleep(150);
+          snapshot[name] = snap(root);
+          // Every tab: buttons whose class names a tab, in document order.
+          const tabs = Array.from(root.querySelectorAll('button')).filter((b) => /(^|[-_ ])tab([-_ ]|$)|tab-btn|-tab\b/.test(b.className));
+          for (let i = 0; i < tabs.length; i++) {
+            const live = Array.from(root.querySelectorAll('button')).filter((b) => /(^|[-_ ])tab([-_ ]|$)|tab-btn|-tab\b/.test(b.className));
+            const t = live[i];
+            if (!t || !t.isConnected) continue;
+            t.click();
+            await sleep(120);
+            snapshot[`${name}#tab${i}`] = snap(root);
+          }
+          root.remove();
+        }
+
+        // The desktop preview toolbar (loaded on demand).
+        const row = Array.from(landing.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Preview');
+        row?.click();
+        const bar = await waitFor(() => document.querySelector('.preview-bar'));
+        if (bar) snapshot['preview-bar'] = snap(bar);
+        else notes.push('no preview toolbar');
+
+        window.__styleSnapshot = snapshot;
+        out.textContent = `STYLE-SNAPSHOT DONE ${Object.keys(snapshot).length} roots${notes.length ? '\n' + notes.join('\n') : ''}`;
+      } catch (e) {
+        window.__styleSnapshot = snapshot;
+        out.textContent = `STYLE-SNAPSHOT ERROR ${e.message}\n${notes.join('\n')}`;
+      }
+    </script>
+  </body>
+</html>

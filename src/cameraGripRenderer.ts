@@ -14,42 +14,34 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import {
-  type GripRigConfig,
-  type GripRigType,
-  normalizeGripRigConfig,
-} from './cameraGrip.ts';
+import { type GripRigConfig, type GripRigType, normalizeGripRigConfig } from './cameraGripConfig.ts';
 import type { CameraSetupData } from './model.ts';
-import { disposeTree } from './ui.ts';
+import { disposeTree } from './ui/spatialPrimitives.ts';
+import { sharedLambert } from './sharedMaterials.ts';
 
 // Scratch math objects allocated once to prevent runtime GC in WebXR
 const _v1 = new THREE.Vector3();
 
-// Shared material cache
-const _matCache = new Map<string, THREE.Material>();
-
+// Shared material cache: flat Lambert per the Quest 3 budget (CLAUDE.md).
+// roughness / metalness stay in the signature so the rig builders read as
+// before; Lambert ignores them. Every material is registered as shared
+// (sharedMaterials.ts), so removing one rig (disposeTree) never frees a
+// material another rig on another camera is still drawing with.
 function getMaterial(
   colorHex: number,
-  roughness = 0.5,
-  metalness = 0.5,
+  _roughness = 0.5,
+  _metalness = 0.5,
   wireframe = false,
   opacity = 1.0,
 ): THREE.Material {
-  const key = `mat_${colorHex}_${roughness}_${metalness}_${wireframe}_${opacity}`;
-  let mat = _matCache.get(key);
-  if (!mat) {
-    mat = new THREE.MeshStandardMaterial({
-      color: colorHex,
-      roughness,
-      metalness,
-      wireframe,
-      transparent: opacity < 1.0,
-      opacity,
-      side: wireframe ? THREE.DoubleSide : THREE.FrontSide,
-    });
-    _matCache.set(key, mat);
-  }
-  return mat;
+  return sharedLambert({
+    color: colorHex,
+    wireframe,
+    opacity,
+    transparent: opacity < 1.0,
+    side: wireframe ? THREE.DoubleSide : THREE.FrontSide,
+    flatShading: true,
+  });
 }
 
 export interface GripRigVisualInstance {
