@@ -1,0 +1,152 @@
+<!doctype html>
+<!-- Floor-plan underlay (P4.6) and light fixture proxies (P4.5) in a real browser.
+       1. A PNG made here (top half red, left of the bottom half blue, right
+          green) is drawn by the real FloorPlanRenderer (createImageBitmap,
+          the flip, the texture). Rendered from straight above with -Z at the
+          top of the screen, the image must read the right way round: red at
+          the top, blue bottom-left, green bottom-right. A mirrored or
+          upside-down plan would trace every wall in the wrong place.
+       2. A ray down onto the quad at an image pixel's scene point comes back
+          as that pixel (registration.ts planPixelToScene / scenePointToPlanPixel
+          agree with what is drawn).
+       3. Scale calibration (P4.6): two pixels picked on the turned plan and a
+          typed distance (calibratePlanScale, what the keypad commits). Drawn
+          again, point A has not moved, B is the typed distance from it, and
+          rays at both still pick their own pixels back.
+       4. LightRigRenderer builds a fixture per light, aims its head with the
+          beam convention, and gives the trigger a pick target per light.
+     Serve: npm run smoke:headless -- plan-light (starts vite.http.config.ts) -->
+<html>
+  <head><meta charset="utf-8" /><title>plan and light smoke</title></head>
+  <body style="margin:0;background:#000">
+    <pre id="out" style="position:fixed;top:6px;left:8px;z-index:9;color:#9f6;font:14px monospace">running…</pre>
+    <script type="module">
+      import * as THREE from 'three';
+      import { FloorPlanRenderer } from '../src/floorPlanRenderer.ts';
+      import { LightRigRenderer } from '../src/lightRigRenderer.ts';
+      import { createFloorPlanData, createLight, createScene } from '../src/model.ts';
+      import { calibratePlanScale, planPixelToScene, scenePointToPlanPixel } from '../src/registration.ts';
+      import { lightDirectionInto } from '../src/lightRig.ts';
+
+      const out = document.getElementById('out');
+      try {
+        // 1. The image: 400 x 200, top half red, bottom-left blue, bottom-right green.
+        const W = 400;
+        const H = 200;
+        const c = document.createElement('canvas');
+        c.width = W;
+        c.height = H;
+        const g = c.getContext('2d');
+        g.fillStyle = '#ff0000'; g.fillRect(0, 0, W, H / 2);
+        g.fillStyle = '#0000ff'; g.fillRect(0, H / 2, W / 2, H / 2);
+        g.fillStyle = '#00ff00'; g.fillRect(W / 2, H / 2, W / 2, H / 2);
+        const png = await new Promise((r) => c.toBlob(r, 'image/png'));
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+        renderer.setSize(400, 400);
+        document.body.appendChild(renderer.domElement);
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x000000);
+        const plans = new FloorPlanRenderer(async () => png, (m) => { throw new Error(m); });
+        scene.add(plans.group);
+        // 4 m x 2 m on the floor, centred at the origin, not turned.
+        const plan = { ...createFloorPlanData({ blobId: 'blob-smoke', format: 'png', name: 'smoke.png', widthPx: W, heightPx: H }), metersPerPixel: 0.01, opacity: 1 };
+        plans.setPlan(plan);
+        const start = performance.now();
+        while (!plans.mesh.visible) {
+          if (performance.now() - start > 8000) throw new Error('the plan image never loaded');
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        // Straight down, screen-up = -Z (the plan's "top").
+        const cam = new THREE.OrthographicCamera(-2.2, 2.2, 2.2, -2.2, 0.1, 10);
+        cam.position.set(0, 5, 0);
+        cam.up.set(0, 0, -1);
+        cam.lookAt(0, 0, 0);
+        scene.updateMatrixWorld(true);
+        renderer.render(scene, cam);
+        const gl = renderer.getContext();
+        const px = new Uint8Array(4);
+        // Canvas pixel (x from left, y from top) -> GL readPixels (y from bottom).
+        const at = (x, y) => {
+          gl.readPixels(x, 400 - 1 - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          return [px[0], px[1], px[2]];
+        };
+        const isColor = ([r, gg, b], want) =>
+          want === 'red' ? r > 150 && gg < 90 && b < 90 : want === 'blue' ? b > 150 && r < 90 && gg < 90 : gg > 150 && r < 90 && b < 90;
+        // The 4 x 2 m plan spans x in [-2, 2] (screen 18..382) and z in [-1, 1] (screen 109..291).
+        const top = at(200, 140);
+        const bottomLeft = at(100, 260);
+        const bottomRight = at(300, 260);
+        if (!isColor(top, 'red') || !isColor(bottomLeft, 'blue') || !isColor(bottomRight, 'green')) {
+          throw new Error(`plan drawn the wrong way round: top ${top}, bottom-left ${bottomLeft}, bottom-right ${bottomRight}`);
+        }
+
+        // 2. A ray at an image pixel's scene point hits the quad there, and maps back to that pixel.
+        const turned = { ...plan, rotationY: 0.6, position: { x: 0.3, y: 0, z: -0.2 } };
+        plans.setPlan(turned);
+        scene.updateMatrixWorld(true);
+        const want = { px: 317, py: 41 };
+        const p = planPixelToScene(turned, want);
+        const rc = new THREE.Raycaster(new THREE.Vector3(p.x, 3, p.z), new THREE.Vector3(0, -1, 0));
+        const hit = rc.intersectObjects(plans.pickTargets(), false)[0];
+        if (!hit) throw new Error('a ray at a plan pixel missed the quad');
+        const back = scenePointToPlanPixel(turned, hit.point);
+        if (Math.abs(back.px - want.px) > 0.5 || Math.abs(back.py - want.py) > 0.5) throw new Error(`picked pixel ${back.px},${back.py}, wanted ${want.px},${want.py}`);
+        if (Math.abs(hit.uv.x - want.px / W) > 0.002 || Math.abs(1 - hit.uv.y - want.py / H) > 0.002) {
+          throw new Error(`the texture at that point is not that pixel (uv ${hit.uv.x.toFixed(3)}, ${hit.uv.y.toFixed(3)})`);
+        }
+
+        // 3. Calibration: pixels A and B are 10 ft apart on the real floor.
+        const A = { px: 40, py: 150 };
+        const B = { px: 360, py: 30 };
+        const typed = 3.048;
+        const aBefore = planPixelToScene(turned, A);
+        const cal = calibratePlanScale(turned, A, B, typed);
+        if (!cal.ok) throw new Error(`calibration refused: ${cal.reason}`);
+        plans.setPlan(cal.plan);
+        scene.updateMatrixWorld(true);
+        const pick = (pt) => {
+          const r = new THREE.Raycaster(new THREE.Vector3(pt.x, 3, pt.z), new THREE.Vector3(0, -1, 0));
+          return r.intersectObjects(plans.pickTargets(), false)[0];
+        };
+        const hitA = pick(planPixelToScene(cal.plan, A));
+        const hitB = pick(planPixelToScene(cal.plan, B));
+        if (!hitA || !hitB) throw new Error('after calibration a ray at A or B missed the quad');
+        const moved = Math.hypot(hitA.point.x - aBefore.x, hitA.point.z - aBefore.z);
+        if (moved > 1e-3) throw new Error(`calibration moved point A by ${moved.toFixed(4)} m`);
+        const span = Math.hypot(hitB.point.x - hitA.point.x, hitB.point.z - hitA.point.z);
+        if (Math.abs(span - typed) > 2e-3) throw new Error(`A to B on the drawn plan is ${span.toFixed(4)} m, typed ${typed}`);
+        for (const [h, w] of [[hitA, A], [hitB, B]]) {
+          const b = scenePointToPlanPixel(cal.plan, h.point);
+          if (Math.abs(b.px - w.px) > 0.5 || Math.abs(b.py - w.py) > 0.5) throw new Error(`after calibration pixel ${w.px},${w.py} picks back as ${b.px.toFixed(1)},${b.py.toFixed(1)}`);
+        }
+        if (!cal.plan.calibrated) throw new Error('the plan is not marked calibrated');
+
+        // 4. Light fixtures.
+        const sc = createScene('lights');
+        const spot = createLight(sc, [1, 2, -1], 0.5, -0.3, 'spot');
+        createLight(sc, [-1, 2, 0], 0, 0, 'point');
+        const rig = new LightRigRenderer();
+        scene.add(rig.group);
+        rig.setLights(sc.lights);
+        rig.setSelected(spot.id);
+        scene.updateMatrixWorld(true);
+        if (rig.raycastTargets().length !== 2) throw new Error('one pick target per light');
+        const head = rig.raycastTargets()[0];
+        const fwd = new THREE.Vector3(0, 0, -1).transformDirection(head.matrixWorld);
+        const d = lightDirectionInto(spot, { x: 0, y: 0, z: 0 });
+        if (fwd.distanceTo(new THREE.Vector3(d.x, d.y, d.z)) > 1e-6) throw new Error('the head does not aim where the beam goes');
+        let picked = null;
+        for (let o = head; o; o = o.parent) if (typeof o.userData.lightId === 'string') { picked = o.userData.lightId; break; }
+        if (picked !== spot.id) throw new Error('the head does not name its light');
+        rig.setLights(sc.lights.slice(1));
+        if (rig.raycastTargets().length !== 1) throw new Error('a removed light keeps its fixture');
+        renderer.render(scene, cam);
+        out.textContent = `PLAN-LIGHT-SMOKE PASS (plan reads the right way round; pixel ${want.px},${want.py} picks back exactly; calibrated ${typed} m between two picks, A fixed; 2 fixtures aimed with the beams)`;
+      } catch (e) {
+        out.textContent = `PLAN-LIGHT-SMOKE FAIL: ${e.message}`;
+        console.error(e);
+      }
+    </script>
+  </body>
+</html>

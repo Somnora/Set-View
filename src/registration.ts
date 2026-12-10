@@ -14,7 +14,7 @@
 //   z' = -x sin(a) + z cos(a)
 // ---------------------------------------------------------------------------
 
-import type { Vec3 } from './model.ts';
+import type { FloorPlanData, Vec3 } from './model.ts';
 
 /** A rigid move in scene space: turn rotY (radians) about world up through the origin, then translate. */
 export interface RigidDelta {
@@ -299,6 +299,7 @@ export const RIGID_SCENE_SCHEMA = {
     'architecture.walls[].start',
     'architecture.walls[].end',
     'gaussianClouds[].transform.position',
+    'floorPlan.position',
     'icvfx.walls[].center',
     'acoustics.boomMics[].position',
     'acoustics.boomMics[].pole.operatorPosition',
@@ -312,6 +313,7 @@ export const RIGID_SCENE_SCHEMA = {
     'lights[].rotationY',
     'props[].rotationY',
     'icvfx.walls[].rotationY',
+    'floorPlan.rotationY',
   ],
   /** World orientations (quaternions): turned about world up. */
   orientations: [
@@ -459,3 +461,98 @@ export function transformSceneRigid<T extends object>(scene: T, d: RigidDelta): 
   }
   return scene;
 }
+
+// --- floor-plan underlay (roadmap P4.6) ----------------------------------------------
+
+/** A pixel on the plan image: (0, 0) is the top-left corner, x right, y down. */
+export interface PlanPixel {
+  px: number;
+  py: number;
+}
+
+/** Plan textures are drawn at most this many pixels on their longer side (Quest texture budget). */
+export const PLAN_MAX_TEXTURE_PX = 2048;
+/** Calibration picks closer than this on the image (pixels) are too close to measure from. */
+export const PLAN_MIN_CALIBRATION_PX = 8;
+/** Opacity steps the wheel cycles through; 0 hides the plan. */
+export const PLAN_OPACITY_STEPS: readonly number[] = [0.35, 0.6, 0.85, 0];
+
+/** Where a plan pixel lies in the scene (on the plan's floor). */
+export function planPixelToScene(plan: FloorPlanData, px: PlanPixel): Vec3 {
+  const lx = (px.px - plan.widthPx / 2) * plan.metersPerPixel;
+  const lz = (px.py - plan.heightPx / 2) * plan.metersPerPixel;
+  const r = rotateXZ(plan.rotationY, lx, lz);
+  return { x: plan.position.x + r.x, y: plan.position.y, z: plan.position.z + r.z };
+}
+
+/** The plan pixel under a scene point (its height is ignored). */
+export function scenePointToPlanPixel(plan: FloorPlanData, p: Vec3): PlanPixel {
+  const local = rotateXZ(-plan.rotationY, p.x - plan.position.x, p.z - plan.position.z);
+  return { px: local.x / plan.metersPerPixel + plan.widthPx / 2, py: local.z / plan.metersPerPixel + plan.heightPx / 2 };
+}
+
+export type PlanCalibration =
+  | { ok: true; plan: FloorPlanData; metersPerPixel: number; pixelDistance: number }
+  | { ok: false; reason: string };
+
+/**
+ * Sets a plan's scale from two points picked on it and the real distance
+ * between them (typed on the keypad): meters per pixel is the distance over
+ * the pixel span. The plan is scaled about point A, so A stays where it lies
+ * on the floor and only B moves. Returns a new plan (calibrated); the input
+ * is untouched.
+ */
+export function calibratePlanScale(plan: FloorPlanData, a: PlanPixel, b: PlanPixel, knownDistanceM: number): PlanCalibration {
+  if (![a.px, a.py, b.px, b.py].every(Number.isFinite)) return { ok: false, reason: 'the picked points are not on the plan' };
+  if (!Number.isFinite(knownDistanceM) || knownDistanceM <= 0) return { ok: false, reason: 'the distance must be more than zero' };
+  const pixelDistance = Math.sqrt((b.px - a.px) ** 2 + (b.py - a.py) ** 2);
+  if (pixelDistance < PLAN_MIN_CALIBRATION_PX) return { ok: false, reason: 'the two points are too close together: pick two far apart' };
+  const metersPerPixel = knownDistanceM / pixelDistance;
+  const longer = Math.max(plan.widthPx, plan.heightPx);
+  if (metersPerPixel * longer > 10000) return { ok: false, reason: 'that would make the plan over 10 km across' };
+  // Keep A fixed: the new centre is A's floor point minus A's new offset from the centre.
+  const anchor = planPixelToScene(plan, a);
+  const offset = rotateXZ(plan.rotationY, (a.px - plan.widthPx / 2) * metersPerPixel, (a.py - plan.heightPx / 2) * metersPerPixel);
+  return {
+    ok: true,
+    metersPerPixel,
+    pixelDistance,
+    plan: {
+      ...plan,
+      metersPerPixel,
+      position: { x: anchor.x - offset.x, y: plan.position.y, z: anchor.z - offset.z },
+      calibrated: true,
+    },
+  };
+}
+
+/** The real distance between two plan pixels at the plan's current scale (the keypad's starting value). */
+export function planPixelDistanceM(plan: FloorPlanData, a: PlanPixel, b: PlanPixel): number {
+  return Math.sqrt((b.px - a.px) ** 2 + (b.py - a.py) ** 2) * plan.metersPerPixel;
+}
+
+/** A plan moved by a rigid delta (two-point Align of the plan): its centre moved, its turn added. */
+export function applyRigidToPlan(plan: FloorPlanData, d: RigidDelta): FloorPlanData {
+  return { ...plan, position: applyRigidToPoint(d, plan.position), rotationY: wrapAngle(plan.rotationY + d.rotY) };
+}
+
+/** The plan with its centre at a floor point (Plan > Bring here), turn and scale kept. */
+export function movePlanCenterTo(plan: FloorPlanData, p: Vec3): FloorPlanData {
+  return { ...plan, position: { x: p.x, y: p.y, z: p.z } };
+}
+
+/** The texture size a plan image is drawn at: its own size, or scaled down to PLAN_MAX_TEXTURE_PX on the longer side. */
+export function planTextureSize(widthPx: number, heightPx: number, max = PLAN_MAX_TEXTURE_PX): { width: number; height: number } {
+  const longer = Math.max(widthPx, heightPx);
+  if (longer <= max) return { width: Math.max(1, Math.round(widthPx)), height: Math.max(1, Math.round(heightPx)) };
+  const k = max / longer;
+  return { width: Math.max(1, Math.round(widthPx * k)), height: Math.max(1, Math.round(heightPx * k)) };
+}
+
+/** The next opacity step after `opacity` (PLAN_OPACITY_STEPS, wrapping; 0 is hidden). */
+export function nextPlanOpacity(opacity: number): number {
+  const steps = PLAN_OPACITY_STEPS;
+  const i = steps.findIndex((o) => Math.abs(o - opacity) < 0.01);
+  return steps[(i + 1) % steps.length];
+}
+

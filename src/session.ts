@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { makeLabel, type Label } from './ui/spatialPrimitives.ts';
 import type { PlaceArm } from './wheel.ts';
 import { AnchorRetryPolicy } from './anchorRetry.ts';
+import { requestArSession, type ArSessionRequest } from './xrEntry.ts';
 import {
   roomCaptureRefusal,
   scanCapability,
@@ -15,30 +16,12 @@ import {
   type ScanCapability,
 } from './scan.ts';
 
-export interface SupportReport {
-  secureContext: boolean;
-  hasXR: boolean;
-  immersiveAR: boolean;
-  messages: string[];
-}
+// Support checks and the request itself are in the entry bundle (xrEntry.ts);
+// SessionManager loads with the XR runtime and adopts the granted session.
+export { checkSupport, type SupportReport } from './xrEntry.ts';
 
-export async function checkSupport(): Promise<SupportReport> {
-  const messages: string[] = [];
-  const secureContext = window.isSecureContext;
-  if (!secureContext) messages.push('Page is not a secure context — WebXR needs HTTPS (or localhost).');
-  const hasXR = 'xr' in navigator && !!navigator.xr;
-  if (!hasXR) messages.push('navigator.xr is missing — this browser has no WebXR support.');
-  let immersiveAR = false;
-  if (hasXR) {
-    try {
-      immersiveAR = (await navigator.xr!.isSessionSupported('immersive-ar')) === true;
-    } catch (e) {
-      messages.push(`isSessionSupported threw: ${(e as Error).message}`);
-    }
-    if (!immersiveAR) messages.push("'immersive-ar' sessions are not supported on this device/browser.");
-  }
-  return { secureContext, hasXR, immersiveAR, messages };
-}
+/** What the actor, prop and camera managers need from the session: anchors. */
+export type AnchorSource = Pick<SessionManager, 'createAnchor' | 'anchorPosition'>;
 
 export interface XRFeatureFlags {
   hitTest: boolean;
@@ -54,8 +37,12 @@ export interface XRFeatureFlags {
 export interface HitInfo {
   /** Hit point in world (base reference) space. */
   point: THREE.Vector3;
-  /** Which input produced it. */
-  source: 'controller' | 'viewer';
+  /**
+   * Which input produced it: a real hit-test ('controller', 'viewer'), or the
+   * surface query's answer (P3.5, controllers/surfaceQuery.ts): the scan, a
+   * scene wall, or the y = 0 floor. lastHit is only ever a real hit.
+   */
+  source: 'controller' | 'viewer' | 'scan' | 'wall' | 'floor';
 }
 
 type LogFn = (msg: string) => void;
@@ -130,6 +117,11 @@ export class SessionManager {
     return this.starting;
   }
 
+  /**
+   * Requests a session and adopts it (tests, and any caller already holding
+   * the click's user activation). The app requests in xrEntry.ts first and
+   * calls adopt() once the XR runtime has loaded.
+   */
   async start(overlayRoot: HTMLElement, onEnd: () => void): Promise<void> {
     // A double click (or Enter AR from two places) must not request a second
     // immersive session while the first is still being set up or is live.
@@ -137,27 +129,27 @@ export class SessionManager {
     if (this.session) throw new Error('an XR session is already running');
     this.starting = true;
     try {
-      await this.startGuarded(overlayRoot, onEnd);
+      await this.adoptGuarded(await requestArSession(overlayRoot), onEnd);
     } finally {
       this.starting = false;
     }
   }
 
-  private async startGuarded(overlayRoot: HTMLElement, onEnd: () => void): Promise<void> {
-    const init: XRSessionInit = {
-      requiredFeatures: ['hit-test'],
-      optionalFeatures: [
-        'anchors',
-        'hand-tracking',
-        'dom-overlay',
-        'local-floor',
-        'mesh-detection',
-        // Android XR exposes planes but not meshes; Scan Room falls back to them.
-        'plane-detection',
-      ],
-      domOverlay: { root: overlayRoot },
-    };
-    const session = await navigator.xr!.requestSession('immersive-ar', init);
+  /** Takes over a session requested by xrEntry.requestArSession: features, renderer binding, hit-test sources. */
+  async adopt(request: ArSessionRequest, onEnd: () => void): Promise<void> {
+    if (this.starting) throw new Error('an XR session is already starting');
+    if (this.session) throw new Error('an XR session is already running');
+    this.starting = true;
+    try {
+      await this.adoptGuarded(request, onEnd);
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  private async adoptGuarded(request: ArSessionRequest, onEnd: () => void): Promise<void> {
+    const session = request.session;
+    if (request.ended) throw new Error('the XR session ended while it was starting');
     this.generation++;
     this.session = session;
     // The full 'end' handler is attached only after the awaits below. A session
@@ -464,11 +456,14 @@ export class SessionManager {
     return true;
   }
 
-  /** Positions the reticle at the last hit (flat on the floor) with mode-specific visuals. */
-  updateReticle(visible: boolean, mode: PlaceArm = 'none'): void {
-    if (visible && this.lastHit) {
+  /**
+   * Positions the reticle (flat on the floor) with mode-specific visuals: at
+   * `at`, the surface an armed tool will use, or else the last real hit.
+   */
+  updateReticle(visible: boolean, mode: PlaceArm = 'none', at: HitInfo | null = this.lastHit): void {
+    if (visible && at) {
       this.reticle.visible = true;
-      this.reticle.position.copy(this.lastHit.point);
+      this.reticle.position.copy(at.point);
       this.reticle.position.y += 0.005;
 
       if (this.currentReticleMode !== mode) {

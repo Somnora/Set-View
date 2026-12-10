@@ -434,13 +434,16 @@ test('P0.14: the header sniff returns the splat count without the body', () => {
   assert.equal(sniffSplatFile('notes.ply', 10, new TextEncoder().encode('hello there')).ok, false);
   assert.equal(sniffSplatFile('broken.ply', 0, null).ok, false);
 
-  // Size guard: the cap applies to the scene's total.
+  // Size guard: the cap applies to the scene's total. Clouds live in the blob
+  // store since P3.1, so the cap is the memory budget (MAX_STORED_SPLATS, the
+  // old MAX_INLINE_SPLATS name kept), not the old 15k localStorage limit.
   assert.equal(splatImportRefusal(MAX_INLINE_SPLATS), null);
   assert.equal(splatImportRefusal(4000, 8000), null);
+  assert.equal(splatImportRefusal(10000, 6000), null, 'past the old 15k limit: fine now');
   const refusal = splatImportRefusal(1200000);
   assert.ok(refusal && refusal.startsWith('Too large for now'));
-  assert.ok(refusal.includes('mesh export') && refusal.includes('splat locations'));
-  assert.ok(splatImportRefusal(10000, 6000)?.includes('already in this scene'));
+  assert.ok(refusal.includes('mesh export') && refusal.includes('Downsample'));
+  assert.ok(splatImportRefusal(200000, 150000)?.includes('already in this scene'));
   assert.ok(!/[\u2014\u2013]/.test(refusal), 'no em or en dashes in UI copy');
 });
 

@@ -171,6 +171,53 @@
         assertUsable('.dressing-modal-overlay', '.dressing-modal-dialog', 'landing Set Dressing');
         document.querySelector('.dressing-modal-overlay')?.remove();
 
+        // --- P4.7 Set Blockout: offline Generate, a ghost, Accept as one undo step ---
+        prepButton('smoke A', '🎲 Set Dressing')?.click();
+        await opened('.dressing-modal-overlay');
+        buttonByText(document.querySelector('.dressing-modal-overlay'), '🧱 Set Blockout')?.click();
+        await sleep(50);
+        const genBtn = document.querySelector('#btn-generate-blockout');
+        check(!!genBtn, 'P4.7 Set Blockout tab shows Generate');
+        check(document.querySelector('#blockout-prompt')?.value.includes('three-wall office 14 by 12'), 'P4.7 the brief example is the default prompt');
+        genBtn?.click();
+        const cards = await waitFor(() => document.querySelectorAll('[data-blockout]').length === 3, 8000);
+        check(!!cards, `P4.7 offline Generate gives 3 candidates (${document.querySelectorAll('[data-blockout]').length})`);
+        check(/Offline grammar: 3 candidates/.test(document.querySelector('#blockout-status')?.textContent ?? ''), `P4.7 status: ${document.querySelector('#blockout-status')?.textContent}`);
+        const ghostA = await waitFor(() => (hook.blockoutGhost().walls ? hook.blockoutGhost() : null), 4000);
+        check(ghostA?.walls === 3 && ghostA?.props === 3, `P4.7 ghost of A: ${JSON.stringify(ghostA)}`);
+        buttonByText(document.querySelector('.dressing-modal-overlay'), 'Show B')?.click();
+        await sleep(50);
+        check(document.querySelector('[data-blockout="B"] h4')?.textContent.startsWith('●'), 'P4.7 Show B picks B');
+        const walls0 = hook.sceneWallCount();
+        const props0 = hook.renderedPropCount();
+        const sent0 = hook.sentPatches().length;
+        const undoable0 = hook.canUndo();
+        document.querySelector('#btn-accept-blockout')?.click();
+        await sleep(100);
+        check(hook.sceneWallCount() === walls0 + 3, `P4.7 Accept adds 3 walls (${walls0} -> ${hook.sceneWallCount()})`);
+        const propsAdded = await waitFor(() => hook.renderedPropCount() === props0 + 3, 4000);
+        check(!!propsAdded, `P4.7 Accept adds 3 props (${props0} -> ${hook.renderedPropCount()})`);
+        const sentTypes = hook.sentPatches().slice(sent0).map((x) => JSON.parse(x).type);
+        check(sentTypes[0] === 'architecture_update' && sentTypes.filter((t) => t === 'prop_add').length === 3, `P4.7 patches: ${sentTypes.join(', ')}`);
+        check(hook.blockoutGhost().walls === 0, 'P4.7 ghost cleared on Accept');
+        check(hook.canUndo(), `P4.7 Accept is undoable (before: ${undoable0})`);
+        hook.undo();
+        await sleep(100);
+        check(hook.sceneWallCount() === walls0, `P4.7 one undo takes the walls out (${hook.sceneWallCount()})`);
+        const propsBack = await waitFor(() => hook.renderedPropCount() === props0, 4000);
+        check(!!propsBack, `P4.7 one undo takes the props out (${hook.renderedPropCount()})`);
+        document.querySelector('.dressing-modal-overlay')?.remove();
+
+        // A studio opened for another scene does not build into the open one.
+        prepButton('smoke B', '🎲 Set Dressing')?.click();
+        await opened('.dressing-modal-overlay');
+        buttonByText(document.querySelector('.dressing-modal-overlay'), '🧱 Set Blockout')?.click();
+        await sleep(50);
+        document.querySelector('#btn-generate-blockout')?.click();
+        const refused = await waitFor(() => /open this scene/.test(document.querySelector('#blockout-status')?.textContent ?? ''), 4000);
+        check(!!refused, `P4.7 another scene's studio refuses: ${document.querySelector('#blockout-status')?.textContent}`);
+        document.querySelector('.dressing-modal-overlay')?.remove();
+
         prepButton('smoke A', '🤖 AI Shot Analysis')?.click();
         await sleep(100);
         await opened('#ai-api-key');

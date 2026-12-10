@@ -13,10 +13,21 @@ import {
   type SceneData,
   type ScanSourceFile,
 } from './model.ts';
-import { decodeScan, encodeScan, summarizeScan, type LocationScan } from './scan.ts';
+import { base64ToBytes, bytesToBase64, decodeScan, encodeScan, summarizeScan, type LocationScan } from './scan.ts';
+import {
+  cloudHasInlineSplats,
+  cloudNeedsSplats,
+  cloudSummary,
+  hydrateCloud,
+  splatBlobIdFor,
+  type GaussianCloudData,
+  type GaussianSplat,
+} from './gaussianSplat.ts';
 import { ScanStore } from './scanStore.ts';
 import { BlobStore } from './blobStore.ts';
 import { globalPropStore, type PropStore } from './propStore.ts';
+import type { PackageConflictChoice, PackageExport, PackageImportResult } from './packageIo.ts';
+export type { PackageConflictChoice, PackageExport, PackageImportResult } from './packageIo.ts';
 import { getBuiltinPropDefinition } from './props.ts';
 
 /**
@@ -24,6 +35,13 @@ import { getBuiltinPropDefinition } from './props.ts';
  * nothing at boot or in an AR session needs them.
  */
 const loadExporters = () => import('./exporters.ts');
+/** The .splat codec (exportCompactSplat, parseCompactSplat): loaded when a cloud is stored or read. */
+const loadSplatTools = () => import('./gaussianSplatTools.ts');
+/** Package export and import (.setviewpkg): loaded on first use, never at boot. */
+const loadPackageIo = () => import('./packageIo.ts');
+
+/** Splat clouds kept parsed in memory (by blob id), so undo, redo and re-renders do not re-read them. */
+const SPLAT_CACHE_CLOUDS = 2;
 
 /**
  * Exported scene files optionally embed the scan geometry as base64, and carry
@@ -33,6 +51,8 @@ const loadExporters = () => import('./exporters.ts');
 export type SceneFile = SceneData & {
   scanData?: string;
   propDimensionsM?: Record<string, { width: number; height: number; depth: number }>;
+  /** Splat clouds' .splat bytes as base64, by blob id (a .setviewpkg carries them as files instead). */
+  splatData?: Record<string, string>;
 };
 
 const INDEX_KEY = 'setview.sceneIndex';
@@ -47,9 +67,21 @@ export const HEAVY_IMPORT_BYTES = 1024 * 1024;
  * Builds the .setview.json payload: the scene plus, when its geometry blob is
  * available, the scan embedded as base64. Pure: the caller fetches the blob.
  */
-export function buildSceneFile(scene: SceneData, scan: LocationScan | null): SceneFile {
+export function buildSceneFile(
+  scene: SceneData,
+  scan: LocationScan | null,
+  splats?: ReadonlyMap<string, Uint8Array>,
+): SceneFile {
   const file: SceneFile = { ...scene };
   if (scene.scan && scan) file.scanData = encodeScan(scan);
+  if (splats && splats.size > 0) {
+    const data: Record<string, string> = {};
+    for (const cloud of scene.gaussianClouds ?? []) {
+      const bytes = cloud.blobId ? splats.get(cloud.blobId) : undefined;
+      if (bytes && !Object.hasOwn(data, cloud.blobId!)) data[cloud.blobId!] = bytesToBase64(bytes);
+    }
+    if (Object.keys(data).length > 0) file.splatData = data;
+  }
   const dims: NonNullable<SceneFile['propDimensionsM']> = {};
   for (const prop of scene.props ?? []) {
     const def = getBuiltinPropDefinition(prop.assetId);
@@ -80,6 +112,8 @@ export interface ParsedSceneFile {
   scan: LocationScan | null;
   /** The file had a scan summary but no decodable geometry, so it was dropped. */
   scanDropped: boolean;
+  /** Embedded .splat bytes by blob id, to write to the blob store (only ids a cloud references). */
+  splats: Map<string, Uint8Array>;
 }
 
 /**
@@ -103,6 +137,14 @@ export function parseSceneFile(text: string): ParsedSceneFile | null {
   const embedded = typeof data.scanData === 'string' ? decodeScan(data.scanData) : null;
   delete data.scanData; // never let megabytes of base64 hit localStorage
   delete data.propDimensionsM; // export-only hint; the catalog is the source of truth here
+  const splats = new Map<string, Uint8Array>();
+  const embeddedSplats = data.splatData && typeof data.splatData === 'object' ? data.splatData : {};
+  delete data.splatData;
+  for (const cloud of data.gaussianClouds ?? []) {
+    const b64 = cloud.blobId && Object.hasOwn(embeddedSplats, cloud.blobId) ? embeddedSplats[cloud.blobId] : undefined;
+    const bytes = typeof b64 === 'string' ? base64ToBytes(b64) : null;
+    if (bytes && bytes.length % 32 === 0) splats.set(cloud.blobId!, bytes);
+  }
   let scanDropped = false;
   if (embedded) {
     const furniture = data.scan?.furniture?.filter((p) => p.meshIndex < embedded.meshes.length);
@@ -112,7 +154,7 @@ export function parseSceneFile(text: string): ParsedSceneFile | null {
     scanDropped = !!data.scan;
     data.scan = null;
   }
-  return { scene: data, scan: embedded, scanDropped };
+  return { scene: data, scan: embedded, scanDropped, splats };
 }
 
 export type SceneImportResult =
@@ -295,6 +337,10 @@ export class Persistence {
   private storageReportCache: { at: number; report: Promise<StorageReport> } | null = null;
   /** Good news from the stores, e.g. scans held in memory saved after a late open. */
   onNotice: (msg: string) => void = () => {};
+  /** Parsed splat clouds by blob id, most recent last (SPLAT_CACHE_CLOUDS of them). */
+  private splatCache = new Map<string, GaussianSplat[]>();
+  /** Loads in flight by blob id, so two callers share one read and parse. */
+  private splatLoads = new Map<string, Promise<GaussianSplat[] | null>>();
 
   /** Tests pass stores built on a fake IndexedDB; the app uses the defaults. */
   constructor(opts: { scans?: ScanStore; blobs?: BlobStore; props?: PropStore } = {}) {
@@ -673,7 +719,8 @@ export class Persistence {
     const scene = this.sceneForExport(id, live);
     if (!scene) return null;
     const scan = scene.scan ? await this.scans.getScan(scene.scan.id) : null;
-    return { name: scene.name, text: JSON.stringify(buildSceneFile(scene, scan), null, 2) };
+    const splats = await this.splatBytesFor(scene);
+    return { name: scene.name, text: JSON.stringify(buildSceneFile(scene, scan, splats), null, 2) };
   }
 
   async exportScene(id: string, live?: SceneData | null): Promise<boolean> {
@@ -687,6 +734,47 @@ export class Persistence {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
     return true;
+  }
+
+  // --- portable packages (.setviewpkg, roadmap P4.1): packageIo.ts, loaded on first use
+
+  /** See packageIo.exportPackage. */
+  async exportPackage(id: string, live?: SceneData | null): Promise<PackageExport | null> {
+    return (await loadPackageIo()).exportPackage(this, id, live);
+  }
+
+  /** See packageIo.importPackage. */
+  async importPackage(
+    file: Blob,
+    opts: { fileName?: string; choose?: (existing: { id: string; name: string }) => Promise<PackageConflictChoice> } = {},
+  ): Promise<PackageImportResult> {
+    return (await loadPackageIo()).importPackage(this, file, opts);
+  }
+
+  /** Downloads a scene as .setviewpkg. Resolves what was left out, or null when there is nothing to export. */
+  async downloadPackage(id: string, live?: SceneData | null): Promise<{ missing: string[] } | null> {
+    const pkg = await this.exportPackage(id, live);
+    if (!pkg) return null;
+    const url = URL.createObjectURL(pkg.blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = pkg.fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    return { missing: pkg.missing };
+  }
+
+  /** A stored (or unsaved, in-memory) scene with this id, as the package importer asks. */
+  findScene(id: string): { id: string; name: string } | null {
+    const listed = this.listScenes().find((e) => e.id === id);
+    if (listed) return { id: listed.id, name: listed.name };
+    const pending = this.unsaved.get(id);
+    return pending ? { id, name: pending.name } : null;
+  }
+
+  /** The storage line is re-measured on its next read (a store changed). */
+  invalidateStorageReport(): void {
+    this.storageReportCache = null;
   }
 
   /** Downloads a printable top-down blocking floorplan (PNG). */
@@ -803,6 +891,123 @@ export class Persistence {
     return { scene, scanSaved };
   }
 
+  // --- splat clouds in the blob store (roadmap P3.1) ----------------------------
+
+  /**
+   * Writes a cloud's splats to the blob store as .splat bytes and resolves the
+   * summary scenes store (no splats, a blobId). The blob id comes from the
+   * bytes, so an unchanged cloud is not written again. A cloud without inline
+   * splats is returned as it is. When the bytes only reached memory (storage
+   * full or unavailable), the cloud stays inline (`saved` false): a summary
+   * would point at bytes that are gone after a reload.
+   */
+  async storeCloudSplats(cloud: GaussianCloudData): Promise<{ cloud: GaussianCloudData; saved: boolean }> {
+    if (!cloudHasInlineSplats(cloud)) return { cloud, saved: true };
+    const { exportCompactSplat } = await loadSplatTools();
+    const bytes = exportCompactSplat(cloud);
+    const blobId = splatBlobIdFor(bytes);
+    // A summary only ever names a blob that was saved, so the same id means stored.
+    if (cloud.blobId !== blobId) {
+      const put = await this.blobs.putBlob({ id: blobId, data: bytes, format: 'splat', name: `${cloud.name || 'splats'}.splat` });
+      if (!put.saved) return { cloud, saved: false };
+      this.storageReportCache = null;
+    }
+    this.cacheSplats(blobId, cloud.splats);
+    return { cloud: cloudSummary(cloud, blobId), saved: true };
+  }
+
+  /**
+   * Moves the scene's inline splat clouds (scenes saved before P3.1, or a cloud
+   * just imported or edited) into the blob store, in place, and saves the
+   * scene when any moved. A cloud whose bytes could not be saved stays inline.
+   * A cloud replaced in the scene while its bytes were written is left alone.
+   */
+  async migrateInlineSplats(scene: SceneData, opts: { save?: boolean } = {}): Promise<{ migrated: number; failed: number }> {
+    let migrated = 0;
+    let failed = 0;
+    for (const cloud of [...(scene.gaussianClouds ?? [])]) {
+      if (!cloudHasInlineSplats(cloud)) continue;
+      let stored: { cloud: GaussianCloudData; saved: boolean };
+      try {
+        stored = await this.storeCloudSplats(cloud);
+      } catch (e) {
+        console.warn('[setview] storing a splat cloud failed', e);
+        stored = { cloud, saved: false };
+      }
+      const list = scene.gaussianClouds ?? [];
+      const at = list.indexOf(cloud);
+      if (!stored.saved || at < 0) {
+        failed += stored.saved ? 0 : 1;
+        continue;
+      }
+      list[at] = stored.cloud;
+      migrated++;
+    }
+    if (failed > 0) this.onError(`${failed} splat cloud(s) are still held inside the scene: storage did not take them`);
+    if (migrated > 0 && opts.save !== false) this.saveNow(scene);
+    return { migrated, failed };
+  }
+
+  /**
+   * A cloud's splats: its own when inline, else read from the blob store and
+   * parsed (cached, and shared with a load already in flight). Null when the
+   * bytes are missing or unreadable.
+   */
+  async loadCloudSplats(cloud: GaussianCloudData): Promise<GaussianSplat[] | null> {
+    if (!cloudNeedsSplats(cloud)) return cloud.splats;
+    const id = cloud.blobId!;
+    const hit = this.splatCache.get(id);
+    if (hit) {
+      this.cacheSplats(id, hit); // most recently used
+      return hit;
+    }
+    let load = this.splatLoads.get(id);
+    if (!load) {
+      load = (async () => {
+        try {
+          const bytes = await this.blobs.getBytes(id);
+          if (!bytes || bytes.byteLength === 0 || bytes.byteLength % 32 !== 0) return null;
+          const { parseCompactSplat } = await loadSplatTools();
+          const splats = parseCompactSplat(bytes).splats;
+          this.cacheSplats(id, splats);
+          return splats;
+        } catch (e) {
+          console.warn('[setview] reading a splat cloud failed', e);
+          return null;
+        } finally {
+          this.splatLoads.delete(id);
+        }
+      })();
+      this.splatLoads.set(id, load);
+    }
+    return load;
+  }
+
+  /** The cloud with its splats loaded (a new object), or null when they cannot be read. */
+  async hydrateCloud(cloud: GaussianCloudData): Promise<GaussianCloudData | null> {
+    if (!cloudNeedsSplats(cloud)) return cloud;
+    const splats = await this.loadCloudSplats(cloud);
+    return splats ? hydrateCloud(cloud, splats) : null;
+  }
+
+  private cacheSplats(blobId: string, splats: GaussianSplat[]): void {
+    this.splatCache.delete(blobId);
+    this.splatCache.set(blobId, splats);
+    while (this.splatCache.size > SPLAT_CACHE_CLOUDS) this.splatCache.delete(this.splatCache.keys().next().value!);
+  }
+
+  /** The .splat bytes of the scene's stored clouds, by blob id (exports embed them). */
+  private async splatBytesFor(scene: SceneData): Promise<Map<string, Uint8Array>> {
+    const out = new Map<string, Uint8Array>();
+    for (const cloud of scene.gaussianClouds ?? []) {
+      if (!cloud.blobId || out.has(cloud.blobId)) continue;
+      const bytes = await this.blobs.getBytes(cloud.blobId);
+      if (bytes) out.set(cloud.blobId, new Uint8Array(bytes));
+      else this.onError(`the splat cloud "${cloud.name}" has no stored data on this device; it is exported without its splats`);
+    }
+    return out;
+  }
+
   /**
    * Imports a .setview.json file as a new scene. The file is read with
    * arrayBuffer() so a browser that blocks the read (reported on Quest) is told
@@ -836,6 +1041,12 @@ export class Persistence {
     }
     if (parsed.scan) await this.scans.putScan(parsed.scan);
     if (parsed.scanDropped) this.onError('imported scene had an unreadable scan (geometry dropped)');
+    for (const [blobId, bytes] of parsed.splats) {
+      if (await this.blobs.hasBlob(blobId)) continue;
+      await this.blobs.putBlob({ id: blobId, data: bytes, format: 'splat', name: 'splats.splat' });
+    }
+    // Files written before P3.1 hold their clouds inline.
+    await this.migrateInlineSplats(parsed.scene, { save: false });
     const saved = this.saveNow(parsed.scene);
     this.storageReportCache = null;
     return {

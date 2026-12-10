@@ -288,12 +288,12 @@ test('wheel: sub-wheels carry live values and hands get a Mark button', () => {
   assert.ok(cap.sectors.some((s) => s.id === 'exit'), 'hands must be able to exit AR');
 });
 
-test('wheel: placement arming cycles Off, Actor, Cam, Prop and the Place sector shows it', () => {
-  // P0.11: Light is out of the cycle until lights can be placed.
+test('wheel: placement arming cycles Off, Actor, Cam, Prop, Light and the Place sector shows it', () => {
+  // P0.11 took Light out of the cycle until lights could be placed; P4.5 places them.
   assert.equal(nextPlaceMode('none'), 'actor');
   assert.equal(nextPlaceMode('actor'), 'camera');
   assert.equal(nextPlaceMode('camera'), 'prop');
-  assert.equal(nextPlaceMode('prop'), 'none');
+  assert.equal(nextPlaceMode('prop'), 'light');
   assert.equal(nextPlaceMode('light'), 'none');
   const label = (placeMode: 'none' | 'actor' | 'camera' | 'light' | 'prop') =>
     wheelMenu({ ...WHEEL_BASE, mode: 'block', placeMode }, 'root').sectors.find((s) => s.id === 'wheel-place')
@@ -366,7 +366,10 @@ test('P0.11: every reachable sector has a handler; submenu openers resolve via S
       if (route === 'nav') assert.ok(s.id === 'wheel-back' || submenuForSector(s.id), `${where}: nav ${s.id}`);
       if (route === 'prop') assert.ok(wheelPropPreset(s.id), `${where}: prop ${s.id}`);
       if (route === 'kit') assert.ok(findKitPieceForWheel(wheelKitPreset(s.id)), `${where}: kit ${s.id}`);
-      assert.ok(!/^light-|^sub-light$|^wheel-more$/.test(s.id), `${where}: dead sector ${s.id} is reachable`);
+      // Light and plan sectors route to their controllers (P4.5, P4.6); the More pin stays gone.
+      assert.ok(!/^wheel-more$/.test(s.id), `${where}: dead sector ${s.id} is reachable`);
+      if (/^light-/.test(s.id)) assert.equal(route, 'light', `${where}: ${s.id}`);
+      if (/^plan-/.test(s.id)) assert.equal(route, 'plan', `${where}: ${s.id}`);
     }
   }
   // The table has no stale rows: every entry is a sector some ring can show.
@@ -378,7 +381,10 @@ test('P0.11: every reachable sector has a handler; submenu openers resolve via S
   // Re-align now lives on the Block root (it used to exist only on the wrist).
   const blockRoot = wheelMenu({ ...WHEEL_BASE, mode: 'block' }, 'root');
   assert.ok(blockRoot.sectors.some((s) => s.id === 'resetview'));
-  assert.ok(!blockRoot.sectors.some((s) => s.id === 'sub-light'));
+  // Lights is back on the Block root (P4.5), Plan on the Dress root (P4.6); Help lives in Edit.
+  assert.ok(blockRoot.sectors.some((s) => s.id === 'sub-light'));
+  assert.ok(wheelMenu({ ...WHEEL_BASE, mode: 'dress' }, 'root').sectors.some((s) => s.id === 'sub-plan'));
+  assert.ok(wheelMenu({ ...WHEEL_BASE, mode: 'block' }, 'edit').sectors.some((s) => s.id === 'help'));
 
   // Every id routed to the wheel or wrist tables has an entry there, and the
   // entry drives the App (a call or an assignment), not nothing.
@@ -413,6 +419,7 @@ test('P0.11: wheel and wrist actions do what their sectors say', () => {
   assert.deepEqual(run('mark', { interactionMode: 'dress' }).log, [], 'Mark only captures in Block mode');
   assert.deepEqual(run('focal-down').log, ['cams.stepActiveFocal(1)']);
   assert.deepEqual(run('build-finish').log, ['build.finish(0)']);
+  assert.deepEqual(run('build-convert').log, ['convertRoom(0)']);
   // Align scope flips between the location and everything, and says which.
   const scope = run('align-scope', { 'alignment.scope': 'room' });
   assert.deepEqual(scope.log, ['set alignment.scope', 'alignment.say(1)']);
@@ -488,18 +495,21 @@ test('Radial: picking a dialogue pair shows the 180-degree line overlay', () => 
   assert.equal(dirty, 1);
 });
 
-test('P0.11: the Place cycle never arms Light, and the guide chips follow it', () => {
+test('P4.5: the Place cycle arms Light after Prop, and the guide chips follow it', () => {
   let m: 'none' | 'actor' | 'camera' | 'light' | 'prop' = 'none';
   const visited: string[] = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     m = nextPlaceMode(m);
     visited.push(m);
   }
-  assert.deepEqual(visited, ['actor', 'camera', 'prop', 'none']);
-  const camX = guideItems({ mode: 'full', placeMode: 'camera', eyesMode: false, interaction: 'block' }).find(
-    (i) => i.hand === 'left' && i.anchor === 'lower',
-  );
-  assert.ok(camX && /prop/i.test(camX.label) && !/light/i.test(camX.label), `X chip: ${camX?.label}`);
+  assert.deepEqual(visited, ['actor', 'camera', 'prop', 'light', 'none']);
+  const xChip = (placeMode: 'camera' | 'prop' | 'light') =>
+    guideItems({ mode: 'full', placeMode, eyesMode: false, interaction: 'block' }).find((i) => i.hand === 'left' && i.anchor === 'lower')?.label ?? '';
+  assert.ok(/prop/i.test(xChip('camera')) && !/light/i.test(xChip('camera')), `X chip: ${xChip('camera')}`);
+  assert.ok(/light/i.test(xChip('prop')), `X chip after Prop: ${xChip('prop')}`);
+  assert.ok(/off/i.test(xChip('light')), `X chip after Light: ${xChip('light')}`);
+  const lightTrig = guideItems({ mode: 'full', placeMode: 'light', eyesMode: false, interaction: 'block' }).find((i) => i.anchor === 'trigger');
+  assert.ok(lightTrig && /light/i.test(lightTrig.label), `trigger chip: ${lightTrig?.label}`);
   const propTrig = guideItems({ mode: 'full', placeMode: 'prop', eyesMode: false, interaction: 'block' }).find(
     (i) => i.anchor === 'trigger',
   );

@@ -33,6 +33,15 @@ export class History {
     this.future = [];
   }
 
+  /**
+   * Re-takes the current snapshot without adding an undo step: for a change of
+   * representation only, such as splats moving from the scene into the blob
+   * store (the scene shows the same, but the snapshot drops megabytes).
+   */
+  replacePresent(scene: SceneData): void {
+    this.present = JSON.stringify(scene);
+  }
+
   get canUndo(): boolean {
     return this.past.length > 0;
   }

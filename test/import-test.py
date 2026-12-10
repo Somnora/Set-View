@@ -9,6 +9,7 @@ import json
 import math
 import shutil
 import tempfile
+import zipfile
 import subprocess
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -144,8 +145,10 @@ def run_coordinate_tests():
                 assert abs(g - w) < 1e-9, f"rotator basis mismatch: {got} vs {want}"
     print("  [ok] quaternion -> rotator -> Unreal basis is exact for yaw/pitch/roll combinations")
 
-    # 7. The OBJ scan writer must share the helper AND reverse triangle winding,
-    #    otherwise the det -1 vertex map turns every face inside-out.
+    # 7. The OBJ scan writer shares the helper, but writes Y negated: Unreal's
+    #    OBJ import (Interchange) flips Y on the way in. A headless UE 5.8 import
+    #    (2026-12-10, test/check-import-report.py) showed the scan landing
+    #    mirrored across Y before this; the faces' facing was already right.
     import tempfile
 
     mesh = {
@@ -161,20 +164,23 @@ def run_coordinate_tests():
     verts = [tuple(float(t) for t in ln.split()[1:]) for ln in lines if ln.startswith("v ")]
     faces = [ln for ln in lines if ln.startswith("f ")]
     for got, sv in zip(verts, ({"x": 0, "y": 0, "z": 0}, {"x": 1, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 1})):
-        want = m.sv_to_ue_location(sv)
+        ue = m.sv_to_ue_location(sv)
+        want = (ue[0], -ue[1], ue[2])  # what Interchange turns back into sv_to_ue_location
         assert all(abs(g - w) < 1e-6 for g, w in zip(got, want)), (
-            f"OBJ vertex map diverged from sv_to_ue_location: {got} vs {want}"
+            f"OBJ vertex map diverged from sv_to_ue_location with Y negated: {got} vs {want}"
         )
     # Each corner may carry a /uv reference (Unreal's Interchange OBJ translator
-    # fires a per-corner ensure on faces with no texture coordinate at all);
-    # the vertex winding itself must still be reversed for the det -1 map.
+    # fires a per-corner ensure on faces with no texture coordinate at all).
+    # SetView's winding is kept: SetView to Unreal (det -1) and the import's Y
+    # flip (det -1) cancel for facing; Unreal's built normals confirm it
+    # (import_report.json scan.facing.normalSum).
     face_verts = [corner.split("/")[0] for corner in faces[0].split()[1:]]
-    assert face_verts == ["1", "3", "2"], (
-        f"OBJ winding must be reversed for the det -1 map, got '{faces[0]}'"
+    assert face_verts == ["1", "2", "3"], (
+        f"OBJ winding must be SetView's own, got '{faces[0]}'"
     )
     uv_lines = [ln for ln in lines if ln.startswith("vt ")]
     assert uv_lines, "OBJ must declare at least one vt: faces without UVs trip Interchange"
-    print("  [ok] scan OBJ writer uses the shared map, reverses winding, and declares UVs")
+    print("  [ok] scan OBJ writer: shared map with Y negated for the import, SetView's winding, UVs declared")
 
     # --- Actor stance orientation ------------------------------------------
     # The oracle is the body itself: the stance's whole-body Euler (pose.ts
@@ -307,10 +313,120 @@ def run_coordinate_tests():
     assert [ln for ln in lines if ln.startswith(("o ", "g "))] == ["o SetViewScan"], lines
     assert "# piece 1: table hack" in lines, "labels survive as one-line comments"
     faces = [ln for ln in lines if ln.startswith("f ")]
-    assert faces == ["f 1/1 3/1 2/1", "f 4/1 6/1 5/1"], faces  # offsets continue across pieces, winding reversed
-    print("  [ok] scan OBJ is one object (one Unreal mesh), labels kept as comments")
+    # Offsets continue across pieces; SetView's winding is kept (the two mirrors,
+    # SetView to Unreal and the OBJ import's Y flip, cancel for facing).
+    assert faces == ["f 1/1 2/1 3/1", "f 4/1 5/1 6/1"], faces
+    # Y is written negated: Unreal's OBJ import flips it back (verified headless 2026-12-10).
+    verts = [tuple(float(x) for x in ln.split()[1:]) for ln in lines if ln.startswith("v ")]
+    want = m.sv_to_ue_location({"x": 1, "y": 0, "z": 0})
+    assert verts[1] == (round(want[0], 4), -round(want[1], 4), round(want[2], 4)), verts[1]
+    print("  [ok] scan OBJ is one object (one Unreal mesh), labels kept as comments, Y written for the import's flip")
 
     print("Coordinate handedness tests passed.")
+
+
+def run_report_checker_tests(sample_json):
+    """
+    test/check-import-report.py, without Unreal: a report built from the
+    importer's own helpers (what a correct import reads back) passes, and each
+    kind of real failure is caught: a mirrored scan (the 2026-12-10 bug), a
+    light moved 2 cm, faces turned inside out, a lost prop, an unexpected
+    warning. The live comparison against Unreal is npm run verify:unreal.
+    """
+    import copy
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_import_report", os.path.join(REPO_ROOT, "test", "check-import-report.py"))
+    chk = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(chk)
+    m = import_setview
+    scene = m.load_scene_file(sample_json)
+
+    def rot(t):
+        return {"pitch": t[0], "yaw": t[1], "roll": t[2]}
+
+    spawned = [
+        {"label": c["name"], "class": "CineCameraActor", "loc": list(m.sv_to_ue_location(c["position"])), "rot": rot(m.sv_quat_to_ue_rotator(c["rotation"]))}
+        for c in scene["cameras"]
+    ]
+    for a in scene["actors"]:
+        loc, r = m.actor_placeholder_transform(a["position"], a.get("rotationY", 0.0), a.get("stance", "standing"), float(a.get("heightM") or m.ACTOR_HEIGHT_M_DEFAULT))
+        spawned.append({"label": a["name"], "class": "StaticMeshActor", "loc": list(loc), "rot": rot(r)})
+    lights = []
+    for l in scene["lights"]:
+        sp = m.light_spec(l)
+        e = {"label": l["name"], "class": sp["class"], "type": sp["type"], "loc": list(sp["location"]), "rot": rot(sp["rotator"]),
+             "intensity": sp["candela"], "intensityUnits": "<LightUnits.CANDELAS: 1>", "useTemperature": True, "kelvin": sp["kelvin"]}
+        if sp["class"] == "SpotLight":
+            e.update({"outerConeDeg": sp["outerConeDeg"], "innerConeDeg": sp["innerConeDeg"]})
+        lights.append(e)
+    walls = scene["architecture"]["walls"]
+    per_wall = []
+    all_boxes = []
+    for w in walls:
+        boxes = [chk.piece_aabb(*t) for t in m.wall_box_transforms(w)]
+        all_boxes += boxes
+        lo, hi = chk.union(boxes)
+        per_wall.append({"name": w["name"], "id": w["id"], "pieces": len(boxes), "openings": len(w.get("doors") or []) + len(w.get("windows") or []), "bounds": {"min": lo, "max": hi}})
+    lo, hi = chk.union(all_boxes)
+    dims = scene.get("propDimensionsM") or {}
+    props = []
+    for p in scene["props"]:
+        loc, r, sc, _ = m.prop_proxy_transform(p, dims)
+        props.append({"label": p["name"], "id": p["id"], "assetId": p["assetId"], "loc": list(loc), "rot": rot(r), "scale": list(sc)})
+    meshes = m.decode_scan_data(scene["scanData"])
+    placements = scene["scan"]["furniture"]
+    moved = m.apply_furniture(meshes, placements)
+    slo, shi = chk.scan_aabb(moved)
+    sv_area = [0.0, 0.0, 0.0]
+    for mesh in moved:
+        pts = [tuple(mesh["positions"][i:i + 3]) for i in range(0, len(mesh["positions"]) - 2, 3)]
+        sv_area = [a + b for a, b in zip(sv_area, m.vector_area(pts, list(mesh["indices"])))]
+    report = {
+        "counts": {"cameras": len(scene["cameras"]), "actors": len(scene["actors"]), "lights": len(lights), "props": len(props), "wallPieces": len(all_boxes)},
+        "spawned": spawned,
+        "lights": lights,
+        "walls": {"count": len(walls), "pieces": len(all_boxes), "openings": sum(w["openings"] for w in per_wall), "bounds": {"min": lo, "max": hi}, "walls": per_wall},
+        "props": props,
+        "scan": {"imported": True, "bounds": {"min": slo, "max": shi}, "facing": {"vectorArea": [0, 0, 0], "normalSum": list(m.sv_direction_to_ue(tuple(sv_area)))}},
+        "furniture": m.furniture_ground_truth(moved, placements),
+        "warnings": [],
+    }
+    good = chk.check(scene, report)
+    assert not good.fails, good.fails
+    assert good.checked > 150, good.checked
+
+    def broken(edit):
+        r = copy.deepcopy(report)
+        edit(r)
+        return chk.check(scene, r).fails
+
+    def mirror_scan(r):
+        b = r["scan"]["bounds"]
+        b["min"][1], b["max"][1] = -b["max"][1], -b["min"][1]
+
+    def move_light(r):
+        r["lights"][0]["loc"][0] += 2.0
+
+    def inside_out(r):
+        r["scan"]["facing"]["normalSum"] = [-v for v in r["scan"]["facing"]["normalSum"]]
+
+    def lose_prop(r):
+        r["props"].pop()
+        r["counts"]["props"] -= 1
+
+    def warn(r):
+        r["warnings"].append("something went wrong")
+
+    for name, edit, needle in (
+        ("mirrored scan", mirror_scan, "scan mesh bounds"),
+        ("light moved 2 cm", move_light, "location"),
+        ("faces inside out", inside_out, "scan faces point"),
+        ("a prop lost", lose_prop, "prop"),
+        ("an unexpected warning", warn, "importer warnings"),
+    ):
+        fails = broken(edit)
+        assert any(needle in f for f in fails), f"{name} was not caught: {fails}"
+    print(f"  [ok] check-import-report.py: an ideal report passes ({good.checked} values); a mirrored scan, a moved light, inside-out faces, a lost prop and a stray warning are each caught")
 
 
 def run_tests():
@@ -332,13 +448,16 @@ def run_tests():
         sample = json.load(fh)
     assert all(isinstance(l["position"], list) and len(l["position"]) == 3 for l in sample["lights"]), "lights must be [x, y, z]"
 
+    print("\n--- The Unreal report checker, without Unreal ---")
+    run_report_checker_tests(sample_json)
+
     print("\n--- Root launcher: python3 import_setview.py ---")
     res = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "import_setview.py"), sample_json, "-v"], capture_output=True, text=True)
     print(res.stdout[-1500:])
     if res.stderr:
         print("STDERR:", res.stderr)
     assert res.returncode == 0, f"import_setview.py failed with code {res.returncode}"
-    assert "7 wall pieces" in res.stdout and "1 moved furniture" in res.stdout
+    assert "8 wall pieces" in res.stdout and "1 moved furniture" in res.stdout
 
     print("\n--- Root launcher: import import_setview with the repo root on sys.path ---")
     probe = (
@@ -362,8 +481,53 @@ def run_tests():
             json.dump(legacy, fh)
         res = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "Content", "Python", "import_setview.py"), legacy_path], capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "2 props (2 without a catalog size)" in res.stdout
+    assert "4 props (4 without a catalog size)" in res.stdout
     print("  [ok] {x,y,z} lights and a file without propDimensionsM verify")
+
+    print("\n--- A .setviewpkg from the app's exporter opens like the .setview.json ---")
+    if shutil.which("node"):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = os.path.join(tmp, "sample.setviewpkg")
+            res = subprocess.run(
+                ["node", "--experimental-strip-types", os.path.join(REPO_ROOT, "test", "make-sample-package.ts"), pkg],
+                capture_output=True, text=True, cwd=REPO_ROOT,
+            )
+            assert res.returncode == 0, "make-sample-package.ts failed: " + res.stdout + res.stderr
+            with zipfile.ZipFile(pkg) as zf:
+                assert zf.testzip() is None, "a packaged entry fails its CRC"
+                infos = zf.infolist()
+                names = [i.filename for i in infos]
+                assert names[0] == "scene.json", f"scene.json must come first (got {names[0]})"
+                assert all(i.compress_type == zipfile.ZIP_STORED for i in infos), "packages are stored, not compressed"
+                kinds = sorted(item["kind"] for item in json.loads(zf.read("manifest.json"))["items"])
+                assert kinds == ["blob", "prop", "scan"], kinds
+                assert any(n.startswith("blobs/") and n.endswith(".splat") for n in names), names
+                assert "props/custom-model-1.glb" in names, names
+            sys.path.insert(0, os.path.join(REPO_ROOT, "Content", "Python"))
+            import import_setview as importer  # noqa: E402  (Content/Python, as inside Unreal)
+            from_pkg = importer.load_scene_file(pkg)
+            from_json = importer.load_scene_file(sample_json)
+            assert importer.is_scene_package(pkg) and not importer.is_scene_package(sample_json)
+            assert from_pkg["scan"]["id"] == from_json["scan"]["id"]
+            assert from_pkg["scanData"] == from_json["scanData"], "the packaged scan is not the same geometry"
+            assert importer.decode_scan_data(from_pkg["scanData"]) == importer.decode_scan_data(from_json["scanData"])
+            assert "apiKey" not in json.dumps(from_pkg)
+            res = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "import_setview.py"), pkg, "-v"], capture_output=True, text=True)
+            assert res.returncode == 0, res.stdout + res.stderr
+            assert "8 wall pieces" in res.stdout and "1 moved furniture" in res.stdout, res.stdout[-1500:]
+            # Not a package: any other ZIP is refused with a clear message, not imported.
+            other = os.path.join(tmp, "other.zip")
+            with zipfile.ZipFile(other, "w") as zf:
+                zf.writestr("readme.txt", "hello")
+            assert not importer.is_scene_package(other)
+            try:
+                importer.read_scene_package(other)
+                raise AssertionError("a ZIP without scene.json was read as a package")
+            except ValueError:
+                pass
+        print("  [ok] the package's scene, scan geometry, splats and prop model; the CLI verifies it")
+    else:
+        print("  (node not found: skipped the package test)")
 
     print("\n--- Testing import_people.py CLI ---")
     res_people = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "Content", "Python", "import_people.py"), "--help"], capture_output=True, text=True)

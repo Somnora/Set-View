@@ -4,7 +4,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScene } from '../../src/model.ts';
-import { createArchitecturalSet, createDoorData, createWallData, type WallData } from '../../src/architecture.ts';
+import {
+  createArchitecturalSet,
+  createDoorData,
+  createWallData,
+  isWallHiddenForCamera,
+  isWallWildAnywhere,
+  normalizeWallData,
+  type WallData,
+} from '../../src/architecture.ts';
 import { renderFloorplanCanvas, renderFloorplanSvg, WILD_WALL_DASH } from '../../src/exporters.ts';
 import {
   createPropData,
@@ -47,14 +55,44 @@ const close = (a: number, b: number, eps = 1e-9) => Math.abs(a - b) <= eps;
 function sceneWithWalls(): ReturnType<typeof createScene> {
   const scene = createScene('plan');
   scene.architecture = createArchitecturalSet('set');
-  // createWallData keeps only the core fields: the wild flags are set after.
-  const wild = createWallData({ x: 0, y: 0, z: 3 }, { x: 4, y: 0, z: 3 }, { id: 'wild', name: 'Wild' });
-  wild.wild = true;
-  const perCam = createWallData({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 3 }, { id: 'percam', name: 'Per cam' });
-  perCam.hiddenForCameraIds = ['cam-1'];
-  scene.architecture.walls.push(createWallData({ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }, { id: 'solid', name: 'Solid' }), wild, perCam);
+  scene.architecture.walls.push(
+    createWallData({ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }, { id: 'solid', name: 'Solid' }),
+    createWallData({ x: 0, y: 0, z: 3 }, { x: 4, y: 0, z: 3 }, { id: 'wild', name: 'Wild', wild: true }),
+    createWallData({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 3 }, { id: 'percam', name: 'Per cam', hiddenForCameraIds: ['cam-1'] }),
+  );
   return scene;
 }
+
+test('createWallData keeps the kit id, wild flag and per-camera wild list (both signatures)', () => {
+  const positional = createWallData({ x: 0, y: 0, z: 0 }, { x: 1.2192, y: 0, z: 0 }, {
+    kitId: 'flat_4x8',
+    wild: true,
+    hiddenForCameraIds: ['cam-a', 'cam-b', 'cam-a', ''],
+  });
+  assert.equal(positional.kitId, 'flat_4x8');
+  assert.equal(positional.wild, true);
+  assert.deepEqual(positional.hiddenForCameraIds, ['cam-a', 'cam-b'], 'de-duplicated, empty ids dropped');
+  assert.ok(isWallWildAnywhere(positional));
+  assert.ok(isWallHiddenForCamera(positional, 'cam-z'), 'wild for every camera');
+
+  const params = createWallData({ start: { x: 0, y: 0, z: 0 }, end: { x: 3, y: 0, z: 0 }, hiddenForCameraIds: ['cam-a'] });
+  assert.deepEqual(params.hiddenForCameraIds, ['cam-a']);
+  assert.ok(isWallHiddenForCamera(params, 'cam-a') && !isWallHiddenForCamera(params, 'cam-b'));
+  assert.equal('wild' in params, false);
+  assert.equal('kitId' in params, false);
+
+  // Absent when unset, as normalizeWallData leaves them (no wild: false, no empty list).
+  const plain = createWallData({ x: 0, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }, { wild: false, kitId: '', hiddenForCameraIds: [] });
+  assert.deepEqual(Object.keys(plain).filter((k) => k === 'wild' || k === 'kitId' || k === 'hiddenForCameraIds'), []);
+  assert.deepEqual(normalizeWallData(positional), positional, 'already normal');
+
+  // A copy through createWallData (createArchitecturalSet maps walls through it) loses nothing.
+  const set = createArchitecturalSet('set', [positional, params]);
+  assert.equal(set.walls[0].kitId, 'flat_4x8');
+  assert.equal(set.walls[0].wild, true);
+  assert.deepEqual(set.walls[1].hiddenForCameraIds, ['cam-a']);
+  assert.notEqual(set.walls[0].hiddenForCameraIds, positional.hiddenForCameraIds, 'the list is copied, not shared');
+});
 
 test('P2.4 plan exports: wild walls (any camera) are dashed in the SVG, solid walls are not', () => {
   const svg = renderFloorplanSvg(sceneWithWalls(), 800);

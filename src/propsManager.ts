@@ -12,7 +12,7 @@ import type { SceneData, Vec3 } from './model.ts';
 import type { PropData } from './props.ts';
 import { calculatePropAABB, createPropData, duplicatePropData, getBuiltinPropDefinition } from './props.ts';
 import { globalPropRenderer } from './propRenderer.ts';
-import type { SessionManager } from './session.ts';
+import type { AnchorSource } from './session.ts';
 import { makeLabel, type Label } from './ui/spatialPrimitives.ts';
 
 export interface PropObject {
@@ -34,7 +34,7 @@ export class PropsManager {
   /** Cached list() view; null after any add / remove. */
 
   private listCache: PropObject[] | null = null;
-  readonly session: SessionManager;
+  readonly session: AnchorSource;
   private scene: SceneData;
   private selectedId: string | null = null;
   /**
@@ -56,7 +56,7 @@ export class PropsManager {
    */
   onObjectsChanged?: () => void;
 
-  constructor(session: SessionManager, scene: SceneData) {
+  constructor(session: AnchorSource, scene: SceneData) {
     this.session = session;
     this.scene = scene;
     this.group.name = 'props_manager_root';

@@ -309,9 +309,10 @@ export function openGaussianSplatStudioModal(
 
       try {
         // Count the splats from the file size (.splat) or the PLY header before
-        // reading the body. Clouds are stored inline in the scene JSON, so a real
-        // phone capture would freeze the page while parsing and then make the
-        // scene silently stop saving; refuse it up front instead.
+        // reading the body: parsing builds an object per splat, so a capture
+        // past the scene's budget (MAX_STORED_SPLATS) would freeze or exhaust
+        // the headset; refuse it up front instead. Saved clouds go to the
+        // blob store (P3.1), not the scene JSON.
         const isCompact = file.name.toLowerCase().endsWith('.splat');
         const head = isCompact
           ? null
@@ -421,6 +422,7 @@ export function openGaussianSplatStudioModal(
     const extractWallsBtn = dialog.querySelector<HTMLButtonElement>('#splat-extract-walls-btn');
     if (extractWallsBtn && cloud) {
       extractWallsBtn.onclick = () => {
+        // Scene space, on the cloud's detected floor: the walls land where the cloud is drawn.
         const arch = fitArchitecturalPlanesFromSplats(cloud, 8);
         // Staged, not written to the scene: Save commits it with the clouds as
         // one undo step, and Cancel leaves scene.architecture untouched.
@@ -433,7 +435,8 @@ export function openGaussianSplatStudioModal(
           stagedArchitecture.ceilingHeightM = arch.ceilingHeightM;
         }
         const ceilStr = arch.ceilingHeightM !== undefined ? `${arch.ceilingHeightM.toFixed(2)}m` : 'N/A';
-        alignmentStatusMsg = `Extracted ${arch.walls.length} architectural perimeter walls and ceiling at ${ceilStr}.`;
+        const floorStr = arch.walls.length ? ` on the floor at y = ${arch.walls[0].start.y.toFixed(2)}m` : '';
+        alignmentStatusMsg = `Extracted ${arch.walls.length} architectural perimeter walls${floorStr} and ceiling at ${ceilStr}.`;
         renderContent();
       };
     }

@@ -294,10 +294,12 @@ test("P1 photo mode (P1.4)", async (suite) => {
     const loc = new P1LocationRenderer();
     loc.setScan(createSyntheticLocationScan());
     loc.setMode('wireframe');
-    assert.equal(loc.cycleMode(), 'hidden', 'no Photo without an original');
+    assert.equal(loc.cycleMode(), 'occlude', 'no Photo without an original (P3.5 Occlude ends the cycle)');
+    assert.equal(loc.cycleMode(), 'hidden');
     loc.setPhoto(photoRoot().root, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     loc.setMode('wireframe');
     assert.equal(loc.cycleMode(), 'photo');
+    assert.equal(loc.cycleMode(), 'occlude');
     assert.equal(loc.cycleMode(), 'hidden');
     loc.setMode('hidden');
     loc.beginCameraPass();

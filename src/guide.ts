@@ -70,7 +70,9 @@ export function guideItems(ctx: GuideContext): GuideItem[] {
               ? 'X: switch to camera placing'
               : ctx.placeMode === 'camera'
                 ? 'X: switch to prop placing'
-                : 'X: placing off',
+                : ctx.placeMode === 'prop'
+                  ? 'X: switch to light placing'
+                  : 'X: placing off',
       });
     }
     items.push({ hand: 'left', anchor: 'stick', label: 'Glide through the set' });
@@ -113,7 +115,9 @@ export function guideItems(ctx: GuideContext): GuideItem[] {
             ? 'Place actor on the ring'
             : ctx.placeMode === 'camera'
               ? 'Place camera at your head'
-              : 'Place prop on the ring',
+              : ctx.placeMode === 'light'
+                ? 'Place a light on a stand at the ring'
+                : 'Place prop on the ring',
     });
     items.push({ hand: 'right', anchor: 'grip', label: 'Hold: grab an actor or camera' });
     items.push({ hand: 'right', anchor: 'upper', label: 'B: mark a move for the actor' });

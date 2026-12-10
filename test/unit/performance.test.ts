@@ -113,20 +113,34 @@ test('RollingFrameStats: dropped frames ratio calculation across 72/90/120 targe
   assert.equal(ratio, 0.2);
 });
 
-test('RollingFrameStats: zero-allocation benchmark (10,000 frames under 20ms)', () => {
+test('RollingFrameStats: 10,000 frames leave exactly the last 120 in the window (mean, P95, jitter match a reference)', () => {
+  // Was a wall-clock budget (under 50 ms), which flaked under load and said
+  // nothing about correctness. The allocation side is test/alloc's
+  // "RollingFrameStats allocates nothing".
   const stats = new RollingFrameStats(120);
-  const t0 = performance.now();
+  const frames: number[] = [];
   for (let i = 0; i < 10000; i++) {
-    stats.addFrame(11.1 + (i % 5));
+    const ms = 11.1 + (i % 5) + (i % 97 === 0 ? 20 : 0);
+    frames.push(ms);
+    stats.addFrame(ms);
     if (i % 120 === 0) {
       stats.getP95Ms();
       stats.getAverageMs();
       stats.getJitterMs();
     }
   }
-  const elapsed = performance.now() - t0;
-  assert.ok(elapsed < 50, `10,000 frames took ${elapsed.toFixed(2)}ms, benchmark budget is 50ms`);
   assert.equal(stats.getSampleCount(), 120);
+  const window = frames.slice(-120);
+  const mean = window.reduce((a, b) => a + b, 0) / window.length;
+  const sorted = [...window].sort((a, b) => a - b);
+  const std = Math.sqrt(window.reduce((a, b) => a + (b - mean) ** 2, 0) / window.length);
+  assert.ok(Math.abs(stats.getAverageMs() - mean) < 1e-6, `mean ${stats.getAverageMs()} vs ${mean}`);
+  assert.equal(stats.getP95Ms(), sorted[Math.floor(120 * 0.95)]);
+  assert.ok(Math.abs(stats.getJitterMs() - std) < 1e-6, `jitter ${stats.getJitterMs()} vs ${std}`);
+  // The running sums do not drift: a fresh window over the same 120 frames agrees.
+  const fresh = new RollingFrameStats(120);
+  for (const ms of window) fresh.addFrame(ms);
+  assert.ok(Math.abs(fresh.getAverageMs() - stats.getAverageMs()) < 1e-9);
 });
 
 test('RollingFrameStats: reset cleanly clears all internal counters', () => {

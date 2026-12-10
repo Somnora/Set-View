@@ -608,7 +608,13 @@ export function base64ToBytes(s: string): Uint8Array | null {
 // --- binary codec ------------------------------------------------------------
 
 /** Serializes a scan to base64 for embedding in exported scene JSON. */
+/** The scan as base64 (the .setview.json `scanData` field). */
 export function encodeScan(scan: LocationScan): string {
+  return bytesToBase64(encodeScanBytes(scan));
+}
+
+/** The scan geometry as raw bytes (a .setviewpkg carries these as blobs/<id>.svscan). */
+export function encodeScanBytes(scan: LocationScan): Uint8Array {
   const enc = new TextEncoder();
   const labels = scan.meshes.map((m) => enc.encode(m.label));
   let size = 4 + 8 + 4;
@@ -647,7 +653,7 @@ export function encodeScan(scan: LocationScan): string {
       for (let k = 0; k < m.indices.length; k++, o += 2) view.setUint16(o, m.indices[k], true);
     }
   }
-  return bytesToBase64(bytes);
+  return bytes;
 }
 
 /**
@@ -658,7 +664,12 @@ export function encodeScan(scan: LocationScan): string {
  */
 export function decodeScan(b64: string): LocationScan | null {
   const bytes = base64ToBytes(b64);
-  if (!bytes || bytes.length < 16) return null;
+  return bytes ? decodeScanBytes(bytes) : null;
+}
+
+/** decodeScan on raw bytes (a packaged blobs/<id>.svscan): same validation, a fresh id. */
+export function decodeScanBytes(bytes: Uint8Array): LocationScan | null {
+  if (bytes.length < 16) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const dec = new TextDecoder();
   try {
@@ -763,4 +774,3 @@ export function horizontalPlaneSurfaces(scan: LocationScan): PlaneSurfaceRect[] 
   out.sort((a, b) => b.area - a.area);
   return out.map(({ y, minX, maxX, minZ, maxZ }) => ({ y, minX, maxX, minZ, maxZ }));
 }
-

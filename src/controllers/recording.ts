@@ -48,7 +48,7 @@ export async function toggleRecording(app: App): Promise<void> {
   app.debug.log(
     name
       ? `recording ${name}`
-      : app.session.session
+      : app.session?.session
         ? 'record: no take started (cancelled, or video capture not supported in this browser)'
         : 'record: no take started (the session ended)',
   );

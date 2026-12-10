@@ -748,6 +748,44 @@ body {
   text-align: center;
 }
 
+/* Desktop preview: read-only frame stats (P3.3 preview upgrade) and a message line. */
+.preview-stats {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(10, 13, 20, 0.85);
+  border: 1px solid var(--border-color);
+  color: #93c5fd;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+  z-index: 100;
+  pointer-events: auto;
+}
+
+.preview-stats.over {
+  color: #fbbf24;
+  border-color: #b45309;
+}
+
+.preview-msg {
+  position: fixed;
+  top: 72px; /* under the stats chip (top right), which can wrap to two lines */
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(720px, calc(100vw - 32px));
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(10, 13, 20, 0.92);
+  border: 1px solid var(--border-accent);
+  color: var(--text-primary);
+  font-size: 14px;
+  z-index: 101;
+}
+
 /* --- Shared studio modal layer (every studio modal; src/ui/modalShell.ts) ---
    createModalShell gives each modal's overlay and dialog these classes next to
    their own. What all of them share is here; each modal's own rule (its
@@ -1338,4 +1376,33 @@ body {
   backdrop-filter: blur(10px);
   z-index: 10000;
   padding: var(--sv-modal-overlay-padding);
+}
+
+/* Package import: update the scene this device holds, or import a copy (landing.ts askPackageConflict). */
+.pkg-conflict-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 8, 12, 0.6);
+}
+.pkg-conflict {
+  max-width: 420px;
+  margin: 16px;
+  padding: 18px 20px;
+  border-radius: var(--sv-modal-radius, 12px);
+  border: var(--sv-modal-border, 1px solid #2a3140);
+  background: #12161f;
+  color: #d7dce4;
+}
+.pkg-conflict p {
+  margin: 10px 0 14px;
+  line-height: 1.4;
+}
+.pkg-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

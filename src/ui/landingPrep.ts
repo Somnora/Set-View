@@ -129,6 +129,16 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
     addBtn('🗺️ GeoJSON', app.cb.onExportScanGeoJson);
     addBtn('📦 All 3D', app.cb.onExportScanPackage);
 
+    if (app.cb.onConvertRoomToWalls) {
+      const conv = document.createElement('button');
+      conv.className = 'small';
+      conv.textContent = '🧱 Walls from scan';
+      conv.title =
+        "Convert room to walls: preview the scan's walls, doors and windows in 3D, then Apply them as editable walls (one undo). The scan stays.";
+      conv.onclick = () => app.cb.onConvertRoomToWalls!(sceneId);
+      scanBtnWrap.appendChild(conv);
+    }
+
     const rm = document.createElement('button');
     rm.className = 'small';
     rm.textContent = 'Remove scan';

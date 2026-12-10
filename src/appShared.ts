@@ -80,4 +80,4 @@ export const SPACE_SETUP_CONFIRM_MS = 5_000;
 export const ANCHOR_RECHECK_GRACE_MS = 1_000;
 
 /** What the pointer ray is over ('furniture' id = scan mesh index as string). */
-export type Hover = { kind: 'actor' | 'camera' | 'furniture' | 'prop' | 'wall'; id: string } | null;
+export type Hover = { kind: 'actor' | 'camera' | 'furniture' | 'prop' | 'wall' | 'light'; id: string } | null;

@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { SceneData, ScanSummary } from '../model.ts';
+import type { FloorPlanData, SceneData, ScanSummary } from '../model.ts';
 import type { History } from '../history.ts';
 import type { LocationMode, LocationRenderer } from '../location.ts';
 import type { ViewManager } from '../views.ts';
@@ -17,7 +17,7 @@ import type { Persistence } from '../persistence.ts';
 import type { FloorEstimate } from '../floor.ts';
 import type { DebugLog } from '../ui/spatialPrimitives.ts';
 import type { UIPanel } from '../ui/wristPanel.ts';
-import {
+import { applyRigidToPlan,
   isFiniteRigidDelta,
   rigidDeltaMatrix,
   transformSceneRigid,
@@ -53,6 +53,19 @@ export interface AlignmentHost {
   markDirty(): void;
   /** Bumps the App's content version (raycast targets and the like are rebuilt). */
   bumpContentVersion(): void;
+  /** The floor-plan underlay (P4.6), when the scene has one and it is loaded. */
+  floorPlanTarget(): AlignPose | null;
+  /** Writes a moved plan as one undo step (P4.6 two-point Align of the plan). */
+  commitPlan(next: FloorPlanData, message: string): void;
+}
+
+/** What Align moves and picks on: the location (LocationRenderer) or the floor plan (FloorPlanRenderer). */
+export interface AlignPose {
+  readonly group: THREE.Object3D;
+  pickTargets(): THREE.Object3D[];
+  previewDelta(d: RigidDelta): void;
+  resetPose(): void;
+  poseDelta(): RigidDelta;
 }
 
 /** One Align session: which tool, the mode to restore, the two-point picks. */
@@ -79,6 +92,8 @@ export class AlignmentController {
    * another day). Kept between uses of Align.
    */
   scope: 'room' | 'everything' = 'room';
+  /** What the open session moves: the location (the Align ring), or the floor plan (Plan > Align plan, P4.6). */
+  target: 'location' | 'plan' = 'location';
   /** Picked-point markers: scan A, scan B (on the scan), real A, real B (in the room). */
   private markers: THREE.Mesh[] = [];
 
@@ -121,7 +136,12 @@ export class AlignmentController {
    */
   private ensure(): boolean {
     if (this.state) return true;
-    if (!this.host.location.hasScan) {
+    if (this.target === 'plan') {
+      if (!this.host.sceneData.floorPlan || !this.host.floorPlanTarget()?.pickTargets().length) {
+        this.say('Align plan needs a floor plan you can see: add one on the 2D page, and show it (Plan: opacity).');
+        return false;
+      }
+    } else if (!this.host.location.hasScan) {
       this.say('Align needs a location: Scan Room, or import one on the 2D page.');
       return false;
     }
@@ -139,13 +159,27 @@ export class AlignmentController {
     }
     this.host.cancelActiveManipulation();
     this.state = { tool: 'none', restoreMode: this.host.location.mode, twoPoint: twoPointInitial(), grabbing: false };
-    this.host.location.setMode('ghost'); // a view of the fit, not a saved preference
-    this.host.location.resetPose();
+    if (this.target === 'location') this.host.location.setMode('ghost'); // a view of the fit, not a saved preference
+    this.pose.resetPose();
     this.host.bumpContentVersion();
     return true;
   }
 
+  /** What the session moves and picks on. */
+  private get pose(): AlignPose {
+    return this.target === 'plan' ? (this.host.floorPlanTarget() ?? this.host.location) : this.host.location;
+  }
+
+  /** A two-point prompt naming what is being aligned ("plan" for the floor plan). */
+  private prompt(): string {
+    const text = twoPointPrompt(this.state!.twoPoint);
+    return this.target === 'plan' ? text.replace(/\bscan\b/g, 'plan') : text;
+  }
+
   startNudge(): void {
+    // Grab & Turn carries the location group in the frame loop: location only.
+    if (this.state && this.target !== 'location') this.exit();
+    this.target = 'location';
     if (!this.ensure()) return;
     this.state!.tool = 'nudge';
     this.host.refreshGuide();
@@ -154,14 +188,17 @@ export class AlignmentController {
     this.say('Grab & Turn: hold grip to carry the location, release, then fine-tune with the right stick. Apply to keep it.');
   }
 
-  startTwoPoint(): void {
+  /** Two-point Align of the location (the Align ring) or of the floor plan (Plan > Align plan). */
+  startTwoPoint(target: 'location' | 'plan' = 'location'): void {
+    if (this.state && this.target !== target) this.exit();
+    this.target = target;
     if (!this.ensure()) return;
     this.state!.tool = 'two-point';
     this.host.refreshGuide();
     this.state!.twoPoint = twoPointInitial();
-    this.host.location.resetPose(); // picks are made on the scan at rest
+    this.pose.resetPose(); // picks are made at rest
     this.hideMarkers();
-    this.say(twoPointPrompt(this.state!.twoPoint));
+    this.say(this.prompt());
   }
 
   /** B / Undo step: one point back (two-point), or drop the pending move (Grab & Turn). */
@@ -170,9 +207,9 @@ export class AlignmentController {
     if (!a) return;
     if (a.tool === 'two-point') {
       a.twoPoint = twoPointBack(a.twoPoint);
-      this.host.location.resetPose();
+      this.pose.resetPose();
       this.syncMarkers();
-      this.say(twoPointPrompt(a.twoPoint));
+      this.say(this.prompt());
     } else if (a.tool === 'nudge' && !a.grabbing) {
       this.host.location.resetPose();
       this.say('Move discarded. Hold grip to carry the location.');
@@ -197,9 +234,9 @@ export class AlignmentController {
     }
     let world: THREE.Vector3 | null = null;
     if (phase === 'scanA' || phase === 'scanB') {
-      const hit = rc ? rc.intersectObjects(this.host.location.pickTargets(), false)[0] : undefined;
+      const hit = rc ? rc.intersectObjects(this.pose.pickTargets(), false)[0] : undefined;
       if (!hit) {
-        this.say('Point the ray at the scan itself, then trigger.');
+        this.say(this.target === 'plan' ? 'Point the ray at the plan itself, then trigger.' : 'Point the ray at the scan itself, then trigger.');
         return;
       }
       world = hit.point;
@@ -211,12 +248,12 @@ export class AlignmentController {
       world = _hitPoint.copy(this.host.session.lastHit.point);
     }
     // Both kinds of point in the scan's own frame (the group is at rest while picking).
-    const local = this.host.location.group.worldToLocal(world.clone());
+    const local = this.pose.group.worldToLocal(world.clone());
     a.twoPoint = twoPointAddPoint(a.twoPoint, { x: local.x, y: local.y, z: local.z });
     globalSpatialFeedback.triggerHaptic('both', 'grab');
-    if (a.twoPoint.phase === 'preview' && a.twoPoint.solution?.ok) this.host.location.previewDelta(a.twoPoint.solution.delta);
+    if (a.twoPoint.phase === 'preview' && a.twoPoint.solution?.ok) this.pose.previewDelta(a.twoPoint.solution.delta);
     this.syncMarkers();
-    this.say(twoPointPrompt(a.twoPoint));
+    this.say(this.prompt());
   }
 
   /** Bakes the pending move into the scan (one undo step) and leaves Align. */
@@ -227,7 +264,7 @@ export class AlignmentController {
     if (a.tool === 'two-point') {
       const sol = a.twoPoint.solution;
       if (a.twoPoint.phase !== 'preview' || !sol?.ok) {
-        this.say(twoPointPrompt(a.twoPoint));
+        this.say(this.prompt());
         return;
       }
       delta = sol.delta;
@@ -248,6 +285,18 @@ export class AlignmentController {
   }
 
   private async commit(delta: RigidDelta): Promise<void> {
+    if (this.target === 'plan') {
+      // The plan's data takes the move (one undo step); no geometry to rewrite.
+      const plan = this.host.sceneData.floorPlan;
+      this.exit();
+      if (!plan) return;
+      const moved = Math.hypot(delta.dx, delta.dz);
+      this.host.commitPlan(
+        applyRigidToPlan(plan, delta),
+        `Aligned the floor plan: moved ${moved.toFixed(2)} m, turned ${Math.round((delta.rotY * 180) / Math.PI)} degrees. Undo reverts it.`,
+      );
+      return;
+    }
     const summary = this.host.sceneData.scan;
     if (!summary) return;
     this.applying = true;
@@ -307,8 +356,8 @@ export class AlignmentController {
     if (!a) return;
     if (a.grabbing) this.host.contentRoot.attach(this.host.location.group);
     this.state = null;
-    this.host.location.resetPose();
-    this.host.location.setMode(a.restoreMode);
+    this.pose.resetPose();
+    if (this.target === 'location') this.host.location.setMode(a.restoreMode);
     this.hideMarkers();
     this.host.refreshGuide();
     this.host.bumpContentVersion();
@@ -336,10 +385,11 @@ export class AlignmentController {
       const m = this.markers[i];
       const p = pts[i];
       // Scan points ride the scan (they move with the preview); real ones stay in the room.
-      const parent = i < 2 ? this.host.location.group : this.host.contentRoot;
+      const parent = i < 2 ? this.pose.group : this.host.contentRoot;
       if (m.parent !== parent) parent.add(m);
       m.visible = !!p;
-      if (p) m.position.set(p.x, i < 2 ? p.y : p.y + this.host.location.floorOffset, p.z);
+      const lift = i < 2 || this.target === 'plan' ? 0 : this.host.location.floorOffset;
+      if (p) m.position.set(p.x, p.y + lift, p.z);
     }
   }
 

@@ -248,6 +248,8 @@ export class VolumetricManager {
   private conePool = new Map<string, ConeEntry>();
   private accumulatedTime = 0;
   private currentConfig: AtmosphereConfig | null = null;
+  /** False hides the light beams (the desktop preview's Lights toggle); fog and motes are unaffected. */
+  private beamsShown = true;
 
   // Reused objects to eliminate per-frame allocations
   private tempColor = new THREE.Color();
@@ -256,11 +258,16 @@ export class VolumetricManager {
   private tempQuat = new THREE.Quaternion();
   private tempCamPos = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
+  /**
+   * `beamsParent` is where the light beams hang (contentRoot in the app, so
+   * they follow the set's transform like the lights' own positions); the fog
+   * and dust motes stay on the scene. Defaults to this manager's own group.
+   */
+  constructor(scene: THREE.Scene, beamsParent?: THREE.Object3D) {
     this.scene = scene;
     this.group.name = 'VolumetricManagerRoot';
     this.beamsGroup.name = 'VolumetricLightBeams';
-    this.group.add(this.beamsGroup);
+    (beamsParent ?? this.group).add(this.beamsGroup);
     this.scene.add(this.group);
 
     this.initDustMotes();
@@ -303,6 +310,12 @@ export class VolumetricManager {
     this.group.add(this.motesMesh);
   }
 
+  /** Shows or hides the light beams until changed again (they are hidden anyway while the atmosphere is off). */
+  setBeamsShown(on: boolean): void {
+    this.beamsShown = on;
+    if (!on) this.beamsGroup.visible = false;
+  }
+
   /**
    * Updates the volumetric simulation state for the active frame.
    */
@@ -322,7 +335,7 @@ export class VolumetricManager {
       return;
     }
 
-    this.beamsGroup.visible = true;
+    this.beamsGroup.visible = this.beamsShown;
 
     // 1. Height-attenuated scene fog integration
     this.tempTint.set(atmosphere.tintHex);

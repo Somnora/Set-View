@@ -16,7 +16,7 @@ How SetView gets from today to letting a user scan a location, bring it into a s
 - P2.8: the keypad and size card, with input paused under system UI.
 
 Review notes R6, R8 and R10 are resolved (see `docs/controls.md`). Still open in P2.8 is the system keyboard for names (a hidden `<input>`), which waits on spike S3. Nothing of P2.3 to P2.8 has been tried on a headset, and the 72 fps check on a Quest is still to do.
-- **Phases 3 and 4 have not started.**
+- **Phases 3 and 4 are under way** on `p2/build-a-set` (uncommitted as of 2026-12-10): P3.1, P3.3, P3.5, P4.1, P4.5, P4.6 and P4.7 are built and unit-tested, and the import side of P4.2 is verified headless against UE 5.8 (`npm run verify:unreal`). None has been tried on a headset; the one-page list for that is `docs/quest3-checklist.md`. The rest of Phases 3 and 4 has not started.
 - **Before building any Phase 1 to 4 item, read its review notes** in [Review corrections](#review-corrections). An independent review found design problems the item text below does not yet reflect.
 - File and line references are as of commit `cd82a8e`, before Phase 0. Phase 0 moved many of them, so find each site by its content before editing.
 
@@ -224,7 +224,7 @@ Goal: A user can block out walls, openings, flats, platforms, steps and props in
 Track: build. Effort: M. Depends on: none.
 Review notes: R9.
 
-**Status (2026-11-06): done on `p2/build-a-set`, except the on-device frame-time check.**
+**Status (2026-11-06): done on `p2/build-a-set`, except the on-device frame-time check.** The splat-wall frame finding below was fixed on 2026-12-10 with P3.3 (see there).
 - **Rendering.** `src/architectureRenderer.ts` now uses flat MeshLambertMaterial, cached per color (glass is transparent Lambert), with no shadows or canvas textures. Each wall's fixed parts are merged per material, so a plain wall is one draw call. The three-wall test room (one window, one door) is 8 meshes and 8 draw calls; a door leaf stays its own mesh so it can still swing. Every mesh carries `userData.wallId`.
 - **Wiring.** The renderer sits under contentRoot. It rebuilds from `data.architecture` in applySceneToSubsystems (load, undo, redo, restore, Moves: Everything) and after a 3DGS Studio save, but only when the walls changed. A collab `architecture_` patch now refreshes the walls and the splat floorplan overlay instead of every subsystem. A 3DGS Studio save that changes the walls sends `architecture_update`. The `architecture_patch` sender comes with P2.3 and P2.4, the first per-wall edits. The preview and miniature framing (sceneBounds) now include walls.
 - **Found: Extract Walls writes walls in the splat's own frame.** fitArchitecturalPlanesFromSplats takes x and z from untransformed splat positions and sets y to 0, not the splat's floor. Walls drawn in scene space (the WallData contract) therefore sit off the splat unless the cloud transform is identity and its floor is at y = 0. The studio's floorplan overlay hides this because it is drawn inside the cloud's transformed group. Fix: convert the walls to scene space at extraction (apply the cloud transform, base them on the detected floor), and draw the overlay in scene space.
@@ -341,6 +341,8 @@ Goal: Add photoreal splat locations, automatic re-registration on Quest, convers
 
 ### P3.1 Splat clouds out of localStorage and undo history
 
+**Status (2026-12-09): built and unit-tested on `p2/build-a-set`.** Clouds are stored as content-addressed .splat blobs (`splats-<crc32><fnv1a>-<bytes>`); scenes, undo snapshots and collab patches carry a summary with `blobId`. Inline clouds migrate on load and on import. The splat layer loads by id behind a token guard. `collectBlobRefs` counts splat blobs. A .setview.json export embeds the bytes as base64 `splatData`. The import cap is 300,000 splats per scene (memory, no longer localStorage). The headed smoke `test/package-smoke.html` stores a 200k-splat cloud and reads it back from a fresh store. Not tried on a headset.
+
 Track: import. Effort: M. Depends on: P1.3, P0.13.
 
 **Outcome.** Real phone splat captures survive a reload, and editing no longer re-stringifies megabytes on every change.
@@ -370,6 +372,21 @@ Review notes: R8.
 
 **Outcome.** One action turns a scanned room into walls that can be edited, marked wild, struck or extended, with its doors and windows kept as openings.
 
+**Status (2026-12-10): built and unit-tested on `p2/build-a-set`; not tried on a headset.**
+
+- `src/planeConvert.ts` (pure): `planesFromScan(scan)` hands over the `plane:` pieces; a capture whose planes carry only orientation classes (wall, floor, ceiling, table: Android XR) comes through with null labels. `wallsFromPlanes(planes, opts)` returns WallData plus the floor, the ceiling and counts.
+  - Normals come from the plane points (least eigenvector), not from the triangle winding.
+  - Collinear pieces merge within 5 cm (measured where they meet) and 2 degrees, when touching or overlapping.
+  - Walls are 0.1 m thick, pushed behind the scanned face by half that, standing on the floor plane and reaching the ceiling plane (each within 25 cm). Ends that meet are joined at the corner. Walls run with the room on their left, ordered around it, named Scan wall 1 to N.
+  - Doors and windows attach to the nearest wall in their plane (within 10 degrees and 20 cm) through offsetAlongWall; overlapping or wall-less openings are counted, not placed.
+  - Label lists `WALL_LABELS`, `DOOR_LABELS`, `WINDOW_LABELS`, `FLOOR_LABELS` and `CEILING_LABELS` sit at the top of the file and match after normalizeSemanticLabel; `opts.labels` overrides them. With null labels a vertical plane inside a larger one in its plane is a door (reaches the floor, at least 1.5 m tall) or a window (sill clear of the floor).
+- WallData gains optional `fromScan` (the scan id; validator and normalizer). Converting again replaces those walls and keeps hand-built ones.
+- `src/controllers/roomConvert.ts` (loaded on demand): reads the displayed scan (or the store), shows the result through a ghost ArchitectureRenderer (one see-through material), and on Apply writes the walls as one markDirty (one undo step) and one `architecture_update` patch. The scan stays. The ghost is hidden from Camera View and takes.
+- Wired: Dress > Build: the last sector is Finish while Walls is armed and Convert room (then Apply N walls) otherwise; the ghost is held by the build controller, so arming another build tool or leaving Dress drops it. On the 2D page, the Scene card's 'Walls from scan' opens the 3D preview with the ghost up and Apply and Cancel on its toolbar.
+- Splat frame fix (the P2.1 finding): `fitArchitecturalPlanesFromSplats` now fits in scene space by default, putting every splat through the cloud transform (`splatToScene`) and standing the walls on the detected floor. `alignSplatCloudToFloorplan` asks for the cloud frame, as it solves the transform. The splat renderer draws the floorplan overlay in scene space (its group undoes the cloud transform) on each wall's own base.
+- Tested (`test/unit/planeConvert.test.ts`): the room of createSyntheticLocationScan (four walls, a door in the +x wall, a window in the -x wall) is recovered to the millimetre from labelled Quest-style planes and from unlabelled Android-XR-style planes, built the way scanner.ts builds plane pieces, and again turned 30 degrees and moved. Merge and no-merge cases, label maps, ignored planes and unattached openings. The splat walls land on the scene-space lines and floor of a moved, turned and scaled cloud; the overlay's world matrix equals contentRoot's. Reverting either splat fix fails its test. The app flow on a fake host: ghost, one undo step, one patch, re-convert replaces, cancel. Headed `test/preview-smoke.html?set` converts a plane scan through the preview toolbar.
+- Not done: the on-device check against a tape, and the Quest door and window label strings (spike S1). Scanned furniture still cannot be deleted (R8 unchanged). An imported mesh has no planes, so it has nothing to convert.
+
 **Implementation.** New pure src/planeConvert.ts. wallsFromPlanes(planes) takes the plane-sourced pieces kept by P1.8 and turns vertical wall polygons into WallData: baseline from the bottom edge, height from the extent, default thickness 0.1 m. It merges collinear segments within 5 cm and 2 degrees, attaches door and window planes as openings on the nearest coplanar wall via offsetAlongWall, and takes floor and ceiling heights from their planes. When labels are null, as on Android XR, it falls back to orientation. Also offer fitArchitecturalPlanesFromSplats (gaussianSplat.ts:1322) for splat locations. 'Convert room to walls' previews, then commits as one history entry. The scan mesh stays for display and occlusion.
 
 **Risks.** Quest door and window label strings are unconfirmed, and Space Setup walls are rough.
@@ -392,6 +409,23 @@ Track: scan. Effort: M. Depends on: P1.7.
 
 Track: scan. Effort: L. Depends on: P1.2, P0.7.
 
+**Status (2026-12-09): built and unit-tested on `p2/build-a-set`; not tried on a headset.**
+
+- The grid is pure and lives in `src/scanGrid.ts` (beside scan.ts, not in it). scan.ts loads with the 2D page, and the grid code there pushed the entry bundle over 450 KB; scanGrid.ts loads only with the XR runtime.
+  - `buildTriangleGrid` is capped: 262,144 cells, 4 million references, 2 million triangles, so a 500k-triangle import costs 5.2 MB of grid. `raycastTriangleGrid` is a 3D DDA.
+- `src/surfaceQuery.ts` (pure) holds the order. Solid and Photo try the scan grid and the scene walls first; Hidden, Ghost, Wireframe and Occlude try the real hit-test first. Both fall back to y = 0.
+  - A steep virtual hit drops to the surface 15 cm in front of it. A ceiling gives nothing. Window and door openings let the ray through.
+- `src/controllers/surfaceQuery.ts` runs it, at most once per frame, only while a tool is armed and on a teleport press.
+  - It feeds actor placing and dragging, Place: Prop and Light, teleport and the build tools.
+  - `session.lastHit` stays the real hit-test, for Align and the floor check.
+  - The grid rebuilds only when `LocationRenderer.geometryVersion` moves. An Align preview is followed without a rebuild.
+- Room: Occlude is the last step of the Room cycle. It uses a depth-only material (colorWrite false, depthWrite true, a small polygon offset) at renderOrder -10, so it draws before all content. The camera pass still films Solid or Photo, restored in a finally.
+- Tested:
+  - Grid raycasts match brute force on seeded random rays over the synthetic room, a 200k-triangle fixture and a triangle soup. A mutation that breaks the early exit fails all three.
+  - 10k raycastTriangleGrid calls and 10k resolveSurface calls allocate nothing.
+  - `test/occlude-smoke.html` uses the real LocationRenderer, ActorManager and CameraSystem. An actor in front of an Occlude wall draws and one behind it is hidden. Drawn last, the scan fails to hide it. Camera View films the wall.
+- Not done: on-device checks (an actor on a scanned table in Solid; occlusion at 72 fps), a vertical teleport onto raised scanned floor, and an idle reticle that matches a Solid-mode teleport.
+
 **Outcome.** Actors and pieces can be placed on a scanned table or on scanned floor beyond the real room, teleport lands on scanned floor, and in AR virtual actors hide behind real walls.
 
 **Implementation.** Add a pure triangle grid to src/scan.ts: buildTriangleGrid(positions, indices, cellM) with a capped cell count, and raycastTriangleGrid(grid, origin, dir, maxDist, out), a DDA traversal that allocates nothing per call. A SurfaceQuery in src/main.ts tries virtual surfaces first in Solid or Photo mode (location grid, walls) and real hit-test first in Hidden or Ghost, then falls back to y=0. It is used for actor placement (main.ts:1703-1708), Place:Prop, teleport (1908-1910) and the build tools, and runs only while a tool is armed. Add an 'Occlude' Room mode (colorWrite false, depthWrite true).
@@ -405,6 +439,16 @@ Track: scan. Effort: L. Depends on: P1.2, P0.7.
 Goal: Make environments portable away from the dev machine, carry them into Unreal, and add assisted authoring, without disturbing the working core.
 
 ### P4.1 Portable scene package (.setviewpkg) with import-in-place
+
+**Status (2026-12-09): built and unit-tested on `p2/build-a-set`.**
+
+- `src/bundle.ts` (pure): a STORE-only ZIP with CRC-32 and a 2 GB cap. Packages are recognised by scene.json as the first entry.
+- `src/packageIo.ts` (loaded on demand): export from Blob parts, import read in slices with every CRC checked before any write.
+- Re-importing a scene this device holds asks: Update existing or Import as copy.
+- The landing Import, a Package button and the LAN drop box handle packages.
+- `import_setview.py` opens packages with `zipfile`, checked by `test/import-test.py` against a package from the app's own exporter.
+
+Not done: the relay (P4.4 does not exist yet), a headless UnrealEditor-Cmd import of a package, and packages over the drop box's 1 GB upload cap.
 
 Track: infra. Effort: M. Depends on: P1.3, P3.1, P0.15.
 
@@ -428,6 +472,14 @@ Review notes: R3.
 **Risks.** Unreal Python API quirks; earlier imports hit Rotator argument-order bugs. The codec v2 byte from P1.8 must be handled.
 
 **Verification.** Extend test/import-test.py (the coordinate oracle) with walls, pieces and furniture. Run a headless UnrealEditor-Cmd import against /Volumes/Unreal/SetView/SetView/SetView.uproject and check that import_report.json lists the new actors with the expected transforms.
+
+**Status (2026-12-10): verified headless against UE 5.8 on the volume project; the import side of this item is in place.**
+
+- The importer builds walls with openings (as sized cube pieces), kit flats (walls with a kit id), props and kit pieces (sized proxies from `propDimensionsM`), and the scan with moved furniture, from a `.setview.json` or a `.setviewpkg`.
+- `import_report.json` now records what Unreal built, read back from the actors and components: lights (class, location, rotation, intensity and units, temperature, cones), walls (counts, openings, bounds per wall and overall), props (location, rotation, scale), the scan (bounds, and which way Unreal's normals point) and each moved furniture piece.
+- `npm run verify:unreal` imports the sample scene and a `.setviewpkg` of it with UnrealEditor-Cmd, and `test/check-import-report.py` compares the reports with SetView's expected transforms: 195 and 207 values matched. The sample scene now carries a kit flat, a platform and steps, and a table moved past the floor's edge.
+- Found and fixed: Unreal's OBJ import negates Y, so the scan used to land mirrored across Y (its faces already pointed the right way). The OBJ now writes Y negated and keeps SetView's winding. The importer also deletes its temporary OBJ. The volume project's `Content/Python` was synced (the previous importer kept as `import_setview.py.pre-2026-12-10.bak`) and a stale August scan OBJ removed.
+- Not done: kit pieces are still sized boxes, not modelled flats, decks and steps; the imported location's textured original is not imported (geometry only); the Unity side is untouched.
 
 ### P4.3 Hosted relay with pairing code and Meta Web Launch
 
@@ -455,6 +507,8 @@ Track: import. Effort: L. Depends on: P3.2, P1.5.
 
 ### P4.5 Place and adjust lights in AR
 
+**Status (2026-12-09): built and unit-tested on `p2/build-a-set`.** Place: Light is back in the cycle and Lights ▸ on the Block root (Help moved into Edit ▸). Lights stand on the ring, aimed along the head's heading and tipped down 15 degrees. The ring has 8 sectors: Kelvin presets, half-stop dimmer, cone, type, duplicate and delete. Each press is one undo step and one light_* patch (light_update now carries type and aim), with DMX sync. Fixture proxies are a lazy layer (`lightRigRenderer.ts`) hidden from virtual cameras, and beams now hang under contentRoot. Verified: unit tests for the aim maths and the ring, the headed wheel smoke opens the ring, and `test/plan-light-smoke.html` checks the fixture aim. Not tried on a headset.
+
 Track: build. Effort: M. Depends on: P0.11.
 
 **Outcome.** Lights can be placed and adjusted (Kelvin, power, cone) from inside the headset.
@@ -466,6 +520,17 @@ Track: build. Effort: M. Depends on: P0.11.
 **Verification.** Unit test for placement and aim maths. Headed wheel-smoke: the Light sub-wheel opens. On-device: place, adjust and undo a light.
 
 ### P4.6 Floor-plan underlay with calibration
+
+**Status (2026-12-09): built and unit-tested on `p2/build-a-set`.**
+
+- `SceneData.floorPlan` is schema-validated and normalized. An unusable plan is dropped, not the scene.
+- The plan image travels in the blob store, `collectBlobRefs` and packages.
+- Import is the scene card's Plan button or the drop box.
+- One MeshBasicMaterial quad, decoded at most 2048 px.
+- Plan ▸ (Dress root) has: opacity, Scale (two picks plus the P2.8 keypad), Align plan (two-point Align with a plan target) and Bring here.
+- `calibratePlanScale` and the pixel/scene mapping are pure in `registration.ts`, and `RIGID_SCENE_SCHEMA` moves the plan.
+- `test/plan-light-smoke.html` renders a test image and checks it reads the right way round, and that picks map back to the same pixel.
+- The on-device 14 ft check is still to do.
 
 Track: build. Effort: M. Depends on: P1.6, P2.3, P2.8.
 
@@ -483,6 +548,22 @@ Track: build. Effort: L. Depends on: P0.15, P2.3, P2.5.
 Review notes: R9.
 
 **Outcome.** Describe a set ('three-wall office 14 by 12, 10 ft walls, door stage left') and get two or three editable blockouts of walls, openings and kit pieces to choose from.
+
+**Status (2026-12-10): built and unit-tested on `p2/build-a-set`; not tried on a headset, and the live Gemini path has not been run.**
+
+- `src/layoutSolver.ts` (pure, no network): the `SetBlockoutSpec` schema (a room by width, depth, wall height and open sides, or loose wall segments; doors and windows by wall side, end and distance from the corner; set kit pieces; props), `normalizeBlockoutSpec` (reads anything, repairs or drops with a note) and `solveSetBlockout(spec, { origin, yaw, boundary, variations })`.
+  - Snapping: room sides to 6 in (imperial) or 10 cm, wall heights to an 8, 10 or 12 ft flat when within 6 in, else the same step. Dimensions are wall centrelines, so wall lengths are whole steps.
+  - Walls: the room's kept sides share corners exactly. Loose segments are snapped, ends within 30 cm welded, segments under 30 cm dropped, and collinear touching or overlapping pieces merged.
+  - Openings: at least 30 in for a door (at most 6 ft), 18 in for a window, 6 in of wall to each corner and between openings, and a 6 in header. Several on one wall without a position spread evenly; overlapping ones slide to the nearest free span or are left out with a note. A door on an open side is left out with a note.
+  - Props and kit: furniture first (the biggest piece is the anchor; chairs behind and across it), then platforms along the upstage wall on the far side and steps in front of them, then the rest. Everything stays inside the walls, 15 cm apart and out of 1 m in front of each door; what cannot fit is left out with a note. Flats stand as walls with their kit id.
+  - Boundary: the set (outer footprint, turned by yaw) is shrunk on whole steps and moved to fit inside a stage or the scanned room.
+  - Variations: A as asked, furniture upstage facing camera; B furniture to a side, turned across the set (only when there is furniture); C a different open side (a closed room opened downstage, or a 3-wall set opened on a side with no door or window).
+- `parseSetBlockoutPrompt` (the offline grammar) reads sizes ("14 by 12", 14' x 12'6", 4m x 5m), wall heights, wall counts (three-wall, box set, corner set), the open side, doors and windows with their wall and end ("door upstage left", "double door SR", "3 ft door camera left", "two windows upstage"), furniture and kit ("desk and two chairs", "4x8 platform at 16 in and steps"), and gives room-type furniture when none is named (an interrogation room gets a table and two chairs), saying what it assumed. Plain left and right are camera left and right.
+- Gemini (`src/setDressingAi.ts`): `buildBlockoutSystemPrompt` (the schema, in `systemInstruction`) and `parseBlockoutResponse` (fences, wrappers, prose around the JSON). The request is the existing one: the key in `x-goog-api-key`, the allowlisted model, an AbortController timeout. The answer always goes through `solveSetBlockout`; with no key, an error, a timeout or no JSON, the offline grammar is used and the status says why.
+- App: `src/controllers/blockout.ts` (on demand) holds the candidates and shows the picked one through the set dressing layer's new ghost group (walls through a ghost ArchitectureRenderer, props and kit as boxes at catalog size), hidden from Camera View. Accept adds the walls and props as one markDirty (one undo step), with one `architecture_update` and a `prop_add` per prop. Placement: the scanned room's floor centre on the 2D page, in front of the wearer facing them in AR, inside the scan when there is one.
+- UI: Set Dressing Studio, Set Blockout tab (offline by default, Gemini optional, candidates with their notes, Show, View in 3D, Accept, Discard). The desktop preview toolbar shows Blockout A (1/3), Accept Blockout and Discard while one is pending. In AR, Dress > Build's last sector becomes Blockout ▸ (Show A, B, C, Accept, Discard) while one is pending; the studio itself does not open on Quest (no dom-overlay), so a blockout is made on the 2D page.
+- Tested (`test/unit/layoutSolver.test.ts`): the grammar (imperial, metric, feet and inches, corner sets, kit sizes, camera left), no fetch during the offline path, the brief's office built exactly, snapping, hand-written hostile model outputs and loose walls repaired, 150 seeded junk specs that never throw and always build (every candidate checked for openings inside and apart, props inside, apart and clear of doors), boundary fitting (shrunk, moved, turned), the Gemini request and answer reading, the ghost, and Accept as one undo step that undo reverts and redo restores. `test/studio-modal-smoke.html` runs Generate, the ghost, Accept and one undo through the real app; `test/preview-smoke.html?set` drives the toolbar buttons.
+- Not done: a live Gemini call (no key used; the "model outputs" in the tests are hand-written, not recorded); voice; a plan image as input; editing a candidate before accepting (it is edited after, as walls and props).
 
 **Implementation.** Extend buildGeminiAiSystemPrompt (src/setDressingEngine.ts:1272) with a layout JSON schema: walls, openings, kit pieces and props. A new pure src/layoutSolver.ts snaps the output to kit sizes, closes loops, merges collinear walls, enforces minimum door widths and clamps to the stage or scanned room. Alternatives show as ghosts through the setDressingRenderer ghost group (253-275), and Accept is one undo step and one collab patch. The offline template grammar extends parseDeterministicNlCommand (1099). The key is per device (P0.15). Voice stays optional, feature-detected, and never the only path.
 

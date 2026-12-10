@@ -97,17 +97,11 @@ export function openAiAnalysis(app: App): void {
  * needs.
  */
 export function loadPreview(app: App): Promise<DesktopPreview> {
-  app.previewLoad ??= import('../preview.ts').then(({ DesktopPreview }) => {
-    const preview = new DesktopPreview(app.renderer, app.scene3, app.contentRoot, app.keyframes, [
-      app.session.reticle,
-      app.cams.monitor,
-      app.cams.frameLines,
-      app.views.platform,
-      app.views.fadeSphere,
-      app.driftMarker.group,
-      app.guide.left,
-      app.guide.right,
-    ], app.volumetrics);
+  app.previewLoad ??= Promise.all([import('../preview.ts'), import('./previewHooks.ts')]).then(([{ DesktopPreview }, { previewHooks }]) => {
+    // AR-only objects the preview hides. A live list: the reticle and the
+    // guide chips join it when the AR tools are built (installXrTools).
+    app.hideInPreview.push(app.cams.monitor, app.cams.frameLines, app.views.platform, app.views.fadeSphere, app.driftMarker.group);
+    const preview = new DesktopPreview(app.renderer, app.scene3, app.contentRoot, app.keyframes, app.hideInPreview, app.volumetrics);
     preview.onClose = () => {
       app.landing.show(true);
       app.refreshLanding();
@@ -127,6 +121,8 @@ export function loadPreview(app: App): Promise<DesktopPreview> {
     // the mode always came back Hidden).
     preview.getLocationMode = () => (app.sceneData.scan ? app.location.mode : null);
     preview.onCycleLocationMode = () => void app.cycleLocationMode();
+    // Walls, camera cut, lights, plan, Convert room and the stats chip (P3.3).
+    preview.hooks = previewHooks(app);
     app.preview = preview;
     return preview;
   });
@@ -134,7 +130,7 @@ export function loadPreview(app: App): Promise<DesktopPreview> {
 }
 
 /** Opens the desktop orbit preview for a scene (loading it if needed). */
-export function openPreview(app: App, id: string): void {
+export function openPreview(app: App, id: string, convertRoom = false): void {
   if (id !== app.sceneData.id) {
     const data = app.persistence.loadScene(id);
     if (!data) return;
@@ -143,9 +139,10 @@ export function openPreview(app: App, id: string): void {
   app.loadPreview().then(
     (preview) => {
       // An AR start that began while the module loaded owns the loop now.
-      if (app.session.isStarting || app.session.session) return;
+      if (app.xrStarting || app.session?.session) return;
       app.landing.show(false);
       preview.open(app.sceneData, app.sceneBounds());
+      if (convertRoom) void preview.startRoomConvert();
     },
     (e: unknown) => {
       app.previewLoad = null; // let the next click try again

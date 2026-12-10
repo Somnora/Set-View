@@ -17,6 +17,7 @@
     "bridge": "node scripts/bridge.mjs",
     "embed:python": "node scripts/embed-python.mjs",
     "test:bridges": "python3 test/bridges-test.py",
+    "verify:unreal": "python3 test/unreal-headless.py",
     "check:python": "python3 -m py_compile Content/Python/*.py && python3 test/import-test.py && python3 Content/Python/setview_solar_bridge.py --verify",
     "smoke:headless": "node scripts/smoke-headless.mjs"
   },

@@ -3,13 +3,13 @@
  * My models ring a page of seven at a time and placed where the user points.
  * Loaded with the XR runtime (the ring only exists in a session).
  */
-import type { App } from '../main.ts';
+import type { XrApp } from '../xrRuntimeLoader.ts';
 import { globalPropStore, type CustomPropAssetMeta } from '../propStore.ts';
 import { modelPageCount, modelPageRange, wheelModelSlot } from '../wheel.ts';
 
 
 /** Re-reads the uploads (newest first) for the My models ring, then redraws it. */
-export function refreshMyModels(app: App): void {
+export function refreshMyModels(app: XrApp): void {
   void globalPropStore.listAssetMeta().then(
     (list) => {
       app.myModels = [...list].sort((a, b) => (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0));
@@ -21,7 +21,7 @@ export function refreshMyModels(app: App): void {
 }
 
 /** The current My models page for the wheel context. */
-export function myModelsPage(app: App): { names: string[]; page: number; pageCount: number } {
+export function myModelsPage(app: XrApp): { names: string[]; page: number; pageCount: number } {
   const r = modelPageRange(app.myModels.length, app.myModelsPageIndex);
   const names: string[] = [];
   for (let i = r.start; i < r.end; i++) names.push(app.myModels[i].name);
@@ -29,7 +29,7 @@ export function myModelsPage(app: App): { names: string[]; page: number; pageCou
 }
 
 /** A press on the My models ring: place the upload in that slot, page, or explain. */
-export function onMyModelsPress(app: App, id: string): void {
+export function onMyModelsPress(app: XrApp, id: string): void {
   if (id === 'models-more') {
     app.myModelsPageIndex = (app.myModelsPageIndex + 1) % modelPageCount(app.myModels.length);
     return;
@@ -45,7 +45,7 @@ export function onMyModelsPress(app: App, id: string): void {
 }
 
 /** Places an uploaded model where the user points (as the Prop Library places one). */
-export async function spawnUploadedModel(app: App, meta: CustomPropAssetMeta): Promise<void> {
+export async function spawnUploadedModel(app: XrApp, meta: CustomPropAssetMeta): Promise<void> {
   const spawnPos = app.propSpawnPoint();
   const obj = await app.props.addProp(meta.id, spawnPos, {
     customModelKey: meta.id,

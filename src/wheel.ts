@@ -22,15 +22,14 @@ export type PlaceArm = 'none' | 'actor' | 'camera' | 'light' | 'prop';
 
 /**
  * The Place tool cycle (wheel sector and the X button step through it):
- * Off, Actor, Cam, Prop. 'light' stays in PlaceArm but is out of the cycle:
- * nothing places a light yet, so arming it would be a dead tool.
+ * Off, Actor, Cam, Prop, Light (P4.5), then Off.
  */
 export function nextPlaceMode(mode: PlaceArm): PlaceArm {
-  return mode === 'none' ? 'actor' : mode === 'actor' ? 'camera' : mode === 'camera' ? 'prop' : 'none';
+  return mode === 'none' ? 'actor' : mode === 'actor' ? 'camera' : mode === 'camera' ? 'prop' : mode === 'prop' ? 'light' : 'none';
 }
 
 /** Menu levels: the root ring, or one of the sub-wheels. */
-export type WheelPath = 'root' | 'lens' | 'marks' | 'capture' | 'edit' | 'stance' | 'light' | 'props' | 'align' | 'build' | 'kit' | 'models';
+export type WheelPath = 'root' | 'lens' | 'marks' | 'capture' | 'edit' | 'stance' | 'light' | 'props' | 'align' | 'build' | 'kit' | 'models' | 'plan' | 'blockout';
 
 export interface WheelSector {
   id: string;
@@ -54,7 +53,7 @@ export interface WheelContext {
   recording: boolean;
   /** A location scan exists in the scene (enables Room cycling). */
   hasScan: boolean;
-  locationMode: 'hidden' | 'ghost' | 'solid' | 'wireframe' | 'photo';
+  locationMode: 'hidden' | 'ghost' | 'solid' | 'wireframe' | 'photo' | 'occlude';
   /** Active-camera lens state, for value labels in the Lens sub-wheel. */
   lensFocal: number;
   tStop: number;
@@ -79,18 +78,29 @@ export interface WheelContext {
   snapOn?: boolean;
   /** Corners placed in the wall run in progress. */
   wallRunCorners?: number;
+  /** Walls in a pending Convert room preview (P3.3): the sector reads Apply. 0 or absent: none. */
+  convertPending?: number;
+  /** A pending set blockout (P4.7): the candidate shown and how many there are. */
+  blockout?: { active: number; count: number };
   /**
    * My models (P2.7): the uploaded model names on the current page (at most
    * MODELS_PER_PAGE), the page shown and the page count.
    */
   models?: { names: readonly string[]; page: number; pageCount: number };
-  /** Active selected light parameters for light sub-wheel readout. */
+  /** The light the Lights sub-wheel edits (P4.5): absent when the scene has none. */
+  activeLightName?: string;
   activeLightKelvin?: number;
   activeLightIntensity?: number;
   activeLightConeDeg?: number;
+  activeLightType?: 'spot' | 'point' | 'area';
+  /** The floor-plan underlay (P4.6): absent when the scene has none. */
+  plan?: { opacity: number; calibrated: boolean; picking: boolean };
 }
 
 export const MAX_SECTORS = 8;
+
+/** Candidate letters of a set blockout, in order. */
+const BLOCKOUT_IDS = ['A', 'B', 'C'];
 
 /** The wheel for a given state + menu level. Sector 0 sits at 12 o'clock. */
 export function wheelMenu(ctx: WheelContext, path: WheelPath): WheelMenu {
@@ -127,7 +137,8 @@ export function wheelMenu(ctx: WheelContext, path: WheelPath): WheelMenu {
         { id: 'sub-capture', label: 'Camera ▸', submenu: 'capture' },
         { id: 'sub-edit', label: 'Edit ▸', submenu: 'edit' },
         { id: 'resetview', label: 'Re-align' },
-        { id: 'help', label: 'Help ?' },
+        // Lights (P4.5). Help moved into Edit ▸ (the wrist "?" also shows the guide).
+        { id: 'sub-light', label: ctx.activeLightName ? 'Lights ▸ ●' : 'Lights ▸', submenu: 'light' },
       ],
     };
   }
@@ -149,7 +160,8 @@ export function wheelMenu(ctx: WheelContext, path: WheelPath): WheelMenu {
       { id: 'wheel-view', label: `View:\n${viewLabel}` },
       { id: 'sub-capture', label: 'Camera ▸', submenu: 'capture' },
       { id: 'sub-edit', label: 'Edit ▸', submenu: 'edit' },
-      { id: 'help', label: 'Help ?' },
+      // The floor-plan underlay (P4.6). Help moved into Edit ▸.
+      { id: 'sub-plan', label: ctx.plan ? 'Plan ▸' : 'Plan ▸\n(none)', submenu: 'plan' },
     ],
   };
 }
@@ -166,8 +178,28 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
     { id: 'sub-models', label: 'My\nmodels ▸', submenu: 'models' },
     { id: 'build-height', label: `Height\n${ctx.buildHeightFt ?? 10} ft` },
     { id: 'build-snap', label: ctx.snapOn === false ? 'Snap:\nOff' : 'Snap:\nOn' },
-    { id: 'build-finish', label: ctx.wallRunCorners ? `Finish\n(${ctx.wallRunCorners} pts)` : 'Finish' },
+    // One slot, two jobs: Finish while tracing walls (B finishes too), otherwise
+    // Convert room (P3.3): a first press previews the scan's walls, a second applies them.
+    // A set blockout made on the 2D page (P4.7) takes it while its ghost is up.
+    ctx.buildTool === 'wall'
+      ? { id: 'build-finish', label: ctx.wallRunCorners ? `Finish\n(${ctx.wallRunCorners} pts)` : 'Finish' }
+      : ctx.blockout && ctx.blockout.count > 0 && !ctx.convertPending
+        ? { id: 'sub-blockout', label: `Blockout ▸\n${BLOCKOUT_IDS[ctx.blockout.active] ?? '?'} of ${ctx.blockout.count}`, submenu: 'blockout' }
+        : {
+            id: 'build-convert',
+            label: ctx.convertPending ? `Apply\n${ctx.convertPending} walls` : ctx.hasScan ? 'Convert\nroom' : 'Convert\n(no scan)',
+          },
   ],
+  // Set blockout (P4.7): show a candidate, accept it (one undo step) or discard them all.
+  blockout: (ctx) => {
+    const b = ctx.blockout ?? { active: 0, count: 0 };
+    const out: WheelSector[] = [];
+    for (let i = 0; i < Math.min(3, b.count); i++) {
+      out.push({ id: `blockout-${i}`, label: i === b.active ? `Show ${BLOCKOUT_IDS[i]} ●` : `Show ${BLOCKOUT_IDS[i]}` });
+    }
+    out.push({ id: 'blockout-accept', label: `Accept\n${BLOCKOUT_IDS[b.active] ?? ''}` }, { id: 'blockout-discard', label: 'Discard' });
+    return out;
+  },
   kit: () => [
     { id: 'kit-flat-4x8', label: "Flat\n4'x8'" },
     { id: 'kit-flat-2x8', label: "Flat\n2'x8'" },
@@ -215,6 +247,7 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
     { id: 'delete', label: 'Delete' },
     { id: 'sub-props', label: 'Props ▸', submenu: 'props' },
     { id: 'sub-stance', label: 'Stance ▸', submenu: 'stance' },
+    { id: 'help', label: 'Help ?' },
   ],
   stance: () => [
     { id: 'stance', label: 'Cycle\nStance' },
@@ -226,14 +259,24 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
     { id: 'h-preset-185', label: "6'1\"\n1.85m" },
     { id: 'h-preset-200', label: "6'7\"\n2.00m" },
   ],
-  // Parked: no sector opens this ring (and SUBMENU_IDS has no entry for it)
-  // until lights can be placed and its light-* actions get handlers.
+  // Lights (P4.5): edits the selected light (the last placed, or the one the
+  // trigger picked). Each press is one undo step and one light_update patch.
   light: (ctx) => [
     { id: 'light-kelvin', label: `Temp\n${ctx.activeLightKelvin ?? 5600}K` },
-    { id: 'light-dim', label: 'Dim −' },
-    { id: 'light-bright', label: `Power +\n${(ctx.activeLightIntensity ?? 1.0).toFixed(1)}x` },
+    { id: 'light-dim', label: 'Dim −\n½ stop' },
+    { id: 'light-bright', label: `Bright +\n${(ctx.activeLightIntensity ?? 1.0).toFixed(1)}x` },
     { id: 'light-cone-narrow', label: 'Cone −' },
     { id: 'light-cone-wide', label: `Cone +\n${ctx.activeLightConeDeg ?? 45}°` },
+    { id: 'light-type', label: `Type:\n${{ spot: 'Spot', point: 'Point', area: 'Area' }[ctx.activeLightType ?? 'spot']}` },
+    { id: 'light-dup', label: 'Duplicate' },
+    { id: 'light-delete', label: 'Delete' },
+  ],
+  // The floor-plan underlay (P4.6): opacity, two-point scale, two-point Align, bring it here.
+  plan: (ctx) => [
+    { id: 'plan-opacity', label: !ctx.plan ? 'Plan:\n(none)' : ctx.plan.opacity > 0 ? `Plan:\n${Math.round(ctx.plan.opacity * 100)}%` : 'Plan:\nHidden' },
+    { id: 'plan-scale', label: ctx.plan?.picking ? 'Scale ●\n2 points' : ctx.plan?.calibrated ? 'Scale ✓\n2 points' : 'Scale\n2 points' },
+    { id: 'plan-align', label: 'Align\nplan' },
+    { id: 'plan-here', label: 'Bring\nhere' },
   ],
   props: () => [
     { id: 'prop-chair', label: "Director's\nChair" },
@@ -313,6 +356,9 @@ export const SUBMENU_IDS: Readonly<Record<string, Exclude<WheelPath, 'root'>>> =
   'sub-build': 'build',
   'sub-kit': 'kit',
   'sub-models': 'models',
+  'sub-light': 'light',
+  'sub-plan': 'plan',
+  'sub-blockout': 'blockout',
 };
 
 /** Set pieces sub-wheel: sector id to kit piece id (setKit.ts). */
@@ -346,10 +392,12 @@ export const WHEEL_PROP_PRESETS: Readonly<Record<string, string>> = {
  *   prop  - spawns WHEEL_PROP_PRESETS[id]
  *   kit   - arms or places WHEEL_KIT_PRESETS[id] (a set piece)
  *   model - My models (P2.7): places the upload in a slot, pages, or explains
+ *   light - Lights sub-wheel (P4.5): edits the selected light
+ *   plan  - Plan sub-wheel (P4.6): the floor-plan underlay
  * Every id a reachable ring can show must have an entry; the domain tests
  * walk the rings to enforce it, so a sector can't silently do nothing.
  */
-export type WheelSectorRoute = 'nav' | 'wheel' | 'wrist' | 'prop' | 'kit' | 'model';
+export type WheelSectorRoute = 'nav' | 'wheel' | 'wrist' | 'prop' | 'kit' | 'model' | 'light' | 'plan';
 
 export const WHEEL_SECTOR_HANDLERS: Readonly<Record<string, WheelSectorRoute>> = {
   // Hub
@@ -366,6 +414,27 @@ export const WHEEL_SECTOR_HANDLERS: Readonly<Record<string, WheelSectorRoute>> =
   'sub-build': 'nav',
   'sub-kit': 'nav',
   'sub-models': 'nav',
+  'sub-light': 'nav',
+  'sub-plan': 'nav',
+  'sub-blockout': 'nav',
+  // Set blockout (P4.7)
+  'blockout-0': 'wheel',
+  'blockout-1': 'wheel',
+  'blockout-2': 'wheel',
+  'blockout-accept': 'wheel',
+  'blockout-discard': 'wheel',
+  'light-kelvin': 'light',
+  'light-dim': 'light',
+  'light-bright': 'light',
+  'light-cone-narrow': 'light',
+  'light-cone-wide': 'light',
+  'light-type': 'light',
+  'light-dup': 'light',
+  'light-delete': 'light',
+  'plan-opacity': 'plan',
+  'plan-scale': 'plan',
+  'plan-align': 'plan',
+  'plan-here': 'plan',
   'model-0': 'model',
   'model-1': 'model',
   'model-2': 'model',
@@ -381,6 +450,7 @@ export const WHEEL_SECTOR_HANDLERS: Readonly<Record<string, WheelSectorRoute>> =
   'build-height': 'wheel',
   'build-snap': 'wheel',
   'build-finish': 'wheel',
+  'build-convert': 'wheel',
   // Set pieces (P2.5)
   'kit-flat-4x8': 'kit',
   'kit-flat-2x8': 'kit',

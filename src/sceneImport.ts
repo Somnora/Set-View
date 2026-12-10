@@ -11,11 +11,14 @@
 
 import { uid, type Vec3 } from './model.ts';
 import { sanitizeMeshBuffers, transformPositions, type LocationScan, type ScanMeshData } from './scan.ts';
+import { looksLikePackage } from './packageSniff.ts';
 
 export type SceneFileKind =
   | 'glb'
   | 'gltf-json'
   | 'setview-json'
+  /** A portable scene package: a ZIP whose first entry is scene.json (bundle.ts). */
+  | 'setview-pkg'
   | 'obj'
   | 'fbx'
   | 'ply-mesh'
@@ -155,7 +158,8 @@ export function sniffSceneFile(head: Uint8Array, totalBytes: number = head.lengt
   if (startsWith(head, ascii('glTF'))) return 'glb';
   if (startsWith(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
   if (startsWith(head, [0xff, 0xd8, 0xff])) return 'jpeg';
-  if (startsWith(head, [0x50, 0x4b, 0x03, 0x04]) || startsWith(head, [0x50, 0x4b, 0x05, 0x06])) return 'zip';
+  if (startsWith(head, [0x50, 0x4b, 0x03, 0x04])) return looksLikePackage(head) ? 'setview-pkg' : 'zip';
+  if (startsWith(head, [0x50, 0x4b, 0x05, 0x06])) return 'zip';
   if (startsWith(head, ascii('Kaydara FBX Binary'))) return 'fbx';
   if (startsWith(head, ascii('NGSP'))) return 'spz';
   // SPZ is gzip-wrapped; any gzip stream is reported as SPZ (the only gzip format we accept).
@@ -189,6 +193,7 @@ export function describeSceneFileKind(kind: SceneFileKind): string {
     case 'glb': return 'glTF binary (.glb)';
     case 'gltf-json': return 'glTF JSON (.gltf)';
     case 'setview-json': return 'SetView scene (.setview.json)';
+    case 'setview-pkg': return 'SetView package (.setviewpkg)';
     case 'obj': return 'Wavefront OBJ mesh';
     case 'fbx': return 'FBX mesh';
     case 'ply-mesh': return 'PLY mesh';
@@ -216,6 +221,7 @@ export function locationImportRefusal(kind: SceneFileKind): string | null {
   switch (kind) {
     case 'gltf-json': return 'Separate-file glTF (.gltf) is not supported. Export a single .glb instead.';
     case 'setview-json': return 'This is a SetView scene. Use Import Scene on the landing page instead.';
+    case 'setview-pkg': return 'This is a SetView package (a scene with its files). Use Import Scene on the landing page instead.';
     case 'ply-points': return 'This PLY has points but no faces. Export a mesh from the capture app instead.';
     case 'zip': return 'Zip archives are not supported. Unzip it and import the .glb, .obj or .ply inside.';
     case 'png':

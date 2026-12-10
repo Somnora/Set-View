@@ -448,8 +448,87 @@ export function collectBlobRefs(scenes: Iterable<SceneData | null | undefined>):
   for (const s of scenes) {
     const id = s?.scan?.source?.blobId;
     if (id) refs.add(id);
+    // Splat clouds in the blob store (P3.1): pruning must never take one a scene still shows.
+    for (const cloud of s?.gaussianClouds ?? []) if (cloud?.blobId) refs.add(cloud.blobId);
+    // The floor-plan image (P4.6).
+    if (s?.floorPlan?.blobId) refs.add(s.floorPlan.blobId);
   }
   return refs;
+}
+
+// --- floor-plan underlay (roadmap P4.6) -------------------------------------------
+
+/**
+ * A plan image lying on the floor at true scale. Image pixel (px, py), with
+ * (0, 0) at the top-left corner, lies at scene point
+ *   position + turn(rotationY) * ((px - widthPx / 2) * metersPerPixel, 0, (py - heightPx / 2) * metersPerPixel)
+ * so the top of the image points to -Z before any turn (registration.ts
+ * planPixelToScene). Image bytes are in the blob store; scenes hold the id.
+ */
+export interface FloorPlanData {
+  blobId: string;
+  format: 'png' | 'jpeg';
+  /** Original file name, for the UI. */
+  name: string;
+  widthPx: number;
+  heightPx: number;
+  /** Meters per image pixel: calibrated (two points and a typed distance), or the import's guess. */
+  metersPerPixel: number;
+  /** Where the image's center lies (scene space; y is the floor it lies on). */
+  position: Vec3;
+  /** Turn about +Y, radians (rotationY convention). */
+  rotationY: number;
+  /** 0 (hidden) to 1. */
+  opacity: number;
+  /** True once two points and a known distance set the scale. */
+  calibrated: boolean;
+}
+
+/** An imported plan before calibration spans this many meters across its longer side. */
+export const FLOOR_PLAN_DEFAULT_SPAN_M = 10;
+export const FLOOR_PLAN_DEFAULT_OPACITY = 0.6;
+
+/** A new plan for an imported image: centred on the scene origin, the longer side FLOOR_PLAN_DEFAULT_SPAN_M, not calibrated. */
+export function createFloorPlanData(input: { blobId: string; format: 'png' | 'jpeg'; name: string; widthPx: number; heightPx: number }): FloorPlanData {
+  const longer = Math.max(1, input.widthPx, input.heightPx);
+  return {
+    blobId: input.blobId,
+    format: input.format,
+    name: input.name,
+    widthPx: Math.max(1, Math.round(input.widthPx)),
+    heightPx: Math.max(1, Math.round(input.heightPx)),
+    metersPerPixel: FLOOR_PLAN_DEFAULT_SPAN_M / longer,
+    position: { x: 0, y: 0, z: 0 },
+    rotationY: 0,
+    opacity: FLOOR_PLAN_DEFAULT_OPACITY,
+    calibrated: false,
+  };
+}
+
+/** The plan repaired in place, or null when it cannot be drawn (no image id or size). */
+export function normalizeFloorPlan(raw: unknown): FloorPlanData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Partial<FloorPlanData>;
+  if (typeof p.blobId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(p.blobId)) return null;
+  if (!isFiniteNum(p.widthPx) || !isFiniteNum(p.heightPx) || p.widthPx < 1 || p.heightPx < 1) return null;
+  const pos = (p.position ?? {}) as Partial<Vec3>;
+  const longer = Math.max(p.widthPx, p.heightPx);
+  return {
+    blobId: p.blobId,
+    format: p.format === 'jpeg' ? 'jpeg' : 'png',
+    name: typeof p.name === 'string' ? p.name : '',
+    widthPx: Math.round(p.widthPx),
+    heightPx: Math.round(p.heightPx),
+    // A plan between 1 cm and 10 km across.
+    metersPerPixel:
+      isFiniteNum(p.metersPerPixel) && p.metersPerPixel * longer >= 0.01 && p.metersPerPixel * longer <= 10000
+        ? p.metersPerPixel
+        : FLOOR_PLAN_DEFAULT_SPAN_M / longer,
+    position: { x: isFiniteNum(pos.x) ? pos.x : 0, y: isFiniteNum(pos.y) ? pos.y : 0, z: isFiniteNum(pos.z) ? pos.z : 0 },
+    rotationY: isFiniteNum(p.rotationY) ? p.rotationY : 0,
+    opacity: isFiniteNum(p.opacity) ? Math.min(1, Math.max(0, p.opacity)) : FLOOR_PLAN_DEFAULT_OPACITY,
+    calibrated: p.calibrated === true,
+  };
 }
 
 export type LightType = 'spot' | 'point' | 'area';
@@ -506,6 +585,8 @@ export interface SceneData {
   gaussianClouds?: GaussianCloudData[];
   /** Active Gaussian Splat Cloud ID in scene. */
   activeSplatCloudId?: string;
+  /** An art department plan drawn on the floor to trace walls over (P4.6); its image is in the blob store. */
+  floorPlan?: FloorPlanData | null;
   /** Physical soundstage DMX512, Art-Net 4, and ANSI E1.31 sACN lighting bridge configuration. */
   dmxBridge?: DmxBridgeConfig;
   /** DMX patch assignments mapping scene lights to physical fixture profiles and addresses. */
@@ -538,10 +619,14 @@ export interface SceneData {
   locationMode?: LocationDisplayMode;
 }
 
-/** Location scan display modes (rendered by location.ts). */
-export type LocationDisplayMode = 'hidden' | 'ghost' | 'solid' | 'wireframe' | 'photo';
+/**
+ * Location scan display modes (rendered by location.ts). 'occlude' (P3.5)
+ * draws the scan into depth only, so virtual actors and pieces behind real
+ * walls are hidden over passthrough.
+ */
+export type LocationDisplayMode = 'hidden' | 'ghost' | 'solid' | 'wireframe' | 'photo' | 'occlude';
 
-export const LOCATION_DISPLAY_MODES: readonly LocationDisplayMode[] = ['hidden', 'ghost', 'solid', 'wireframe', 'photo'];
+export const LOCATION_DISPLAY_MODES: readonly LocationDisplayMode[] = ['hidden', 'ghost', 'solid', 'wireframe', 'photo', 'occlude'];
 
 export function isLocationDisplayMode(v: unknown): v is LocationDisplayMode {
   return typeof v === 'string' && (LOCATION_DISPLAY_MODES as readonly string[]).includes(v);
@@ -1287,7 +1372,9 @@ export function isSceneData(v: unknown): v is SceneData {
     (s.profiler === undefined || isVRProfilerConfig(s.profiler)) &&
     (s.comfort === undefined || isVRComfortConfig(s.comfort)) &&
     (s.setDressing === undefined || isSetDressingConfig(s.setDressing)) &&
-    (s.scan == null || isScanSummary(s.scan))
+    (s.scan == null || isScanSummary(s.scan)) &&
+    // A plan that cannot be drawn is dropped by normalizeScene, not a reason to refuse the scene.
+    (s.floorPlan == null || typeof s.floorPlan === 'object')
   );
 }
 
@@ -1373,6 +1460,11 @@ export function normalizeScene(s: SceneData): SceneData {
   }
   if (typeof s.activeSplatCloudId !== 'string' || !s.gaussianClouds.some((c) => c.id === s.activeSplatCloudId)) {
     s.activeSplatCloudId = s.gaussianClouds.length > 0 ? s.gaussianClouds[0].id : undefined;
+  }
+  if (s.floorPlan !== undefined) {
+    const plan = normalizeFloorPlan(s.floorPlan);
+    if (plan) s.floorPlan = plan;
+    else delete s.floorPlan;
   }
   if (s.dmxBridge === undefined) {
     s.dmxBridge = createDmxBridgeConfig();

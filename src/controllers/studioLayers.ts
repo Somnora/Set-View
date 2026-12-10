@@ -30,6 +30,9 @@ import type { SetDressingRenderer } from '../setDressingRenderer.ts';
 import type { SpatialComfortRenderer } from '../comfortRenderer.ts';
 import type { WebXRProfilerRuntime } from '../webxrProfiler.ts';
 import type { GaussianSplatRenderer } from '../gaussianRenderer.ts';
+import type { LightRigRenderer } from '../lightRigRenderer.ts';
+import type { FloorPlanRenderer } from '../floorPlanRenderer.ts';
+import { cloudNeedsSplats, type GaussianCloudData } from '../gaussianSplat.ts';
 import type { DmxStreamer } from '../dmxStreamer.ts';
 import type { LiveLinkStreamer } from '../liveLinkStreamer.ts';
 import type { VcamHudOverlay } from '../ui/vcamHud.ts';
@@ -53,6 +56,10 @@ export interface LayerTypes {
   splat: GaussianSplatRenderer;
   dmx: DmxStreamer;
   liveLink: LiveLinkStreamer;
+  /** Light fixture proxies (P4.5), while the scene has lights. */
+  lightRig: LightRigRenderer;
+  /** The floor-plan underlay (P4.6), while the scene has a plan. */
+  floorPlan: FloorPlanRenderer;
 }
 export type LayerKind = keyof LayerTypes;
 export const LAYER_KINDS: readonly LayerKind[] = [
@@ -66,6 +73,8 @@ export const LAYER_KINDS: readonly LayerKind[] = [
   'splat',
   'dmx',
   'liveLink',
+  'lightRig',
+  'floorPlan',
 ];
 
 /** What the layers read and drive in the App. */
@@ -85,6 +94,14 @@ export interface StudioLayersHost {
   openLiveLink(): void;
   /** A layer failed to load (offline, a stale chunk after a deploy). */
   reportLoadError(kind: LayerKind, error: unknown): void;
+  /** A stored splat cloud with its splats read from the blob store (P3.1); null when they are missing. */
+  hydrateCloud(cloud: GaussianCloudData): Promise<GaussianCloudData | null>;
+  /** The light the Lights sub-wheel edits (P4.5), highlighted on its proxy. */
+  selectedLightId(): string | null;
+  /** A blob-store file (the floor-plan image, P4.6). */
+  loadBlob(blobId: string): Promise<Blob | null>;
+  /** Something a layer drew could not be shown (a missing plan image). */
+  note(message: string): void;
 }
 
 /**
@@ -116,6 +133,10 @@ export function layerWanted(kind: LayerKind, scene: SceneData): boolean {
       return scene.dmxBridge?.enabled === true;
     case 'liveLink':
       return scene.livelink?.enabled === true;
+    case 'lightRig':
+      return (scene.lights?.length ?? 0) > 0;
+    case 'floorPlan':
+      return !!scene.floorPlan;
   }
 }
 
@@ -123,6 +144,14 @@ export class StudioLayers {
   private readonly host: StudioLayersHost;
   private readonly inst: { [K in LayerKind]?: LayerTypes[K] } = {};
   private readonly loading: { [K in LayerKind]?: Promise<LayerTypes[K]> } = {};
+  /**
+   * Bumped whenever the splat layer is pointed at a cloud. A cloud whose splats
+   * are still loading from the blob store is shown only if no newer request
+   * (a scene switch, an undo, another cloud, a studio preview) came since.
+   */
+  private splatToken = 0;
+  /** The cloud id the splat renderer shows (or is loading), so a reload of the same cloud does not blank it. */
+  private splatShownId: string | null = null;
   /** An immersive-ar session is live (the solar dome stays off over passthrough). */
   private passthroughActive = false;
   /** The user asked to see the sun over passthrough (Solar Studio save, radial). */
@@ -162,6 +191,12 @@ export class StudioLayers {
   }
   get profiler(): WebXRProfilerRuntime | null {
     return this.inst.profiler ?? null;
+  }
+  get lightRig(): LightRigRenderer | null {
+    return this.inst.lightRig ?? null;
+  }
+  get floorPlan(): FloorPlanRenderer | null {
+    return this.inst.floorPlan ?? null;
   }
   get splat(): GaussianSplatRenderer | null {
     return this.inst.splat ?? null;
@@ -308,8 +343,8 @@ export class StudioLayers {
         const s = this.inst.splat;
         if (!s) break;
         const clouds = scene.gaussianClouds ?? [];
-        s.setCloud(clouds.find((c) => c.id === scene.activeSplatCloudId) ?? clouds[0] ?? null);
         s.setFloorplanOverlay(scene.architecture ?? null);
+        this.showSplatCloud(s, clouds.find((c) => c.id === scene.activeSplatCloudId) ?? clouds[0] ?? null);
         break;
       }
       case 'dmx':
@@ -319,7 +354,55 @@ export class StudioLayers {
       case 'liveLink':
         if (scene.livelink) this.inst.liveLink?.updateConfig(scene.livelink);
         break;
+      case 'lightRig': {
+        const r = this.inst.lightRig;
+        if (!r) break;
+        r.setLights(scene.lights ?? []);
+        r.setSelected(this.host.selectedLightId());
+        break;
+      }
+      case 'floorPlan':
+        this.inst.floorPlan?.setPlan(scene.floorPlan ?? null);
+        break;
     }
+  }
+
+  /**
+   * Points the splat renderer at a cloud. A stored cloud's splats load from
+   * the blob store first; only the latest request is applied (token guard,
+   * like the location sync), and a different cloud is cleared meanwhile so the
+   * old one never stands in for it.
+   */
+  private showSplatCloud(s: GaussianSplatRenderer, cloud: GaussianCloudData | null): void {
+    const token = ++this.splatToken;
+    if (!cloud || !cloudNeedsSplats(cloud)) {
+      this.splatShownId = cloud?.id ?? null;
+      s.setCloud(cloud);
+      return;
+    }
+    if (this.splatShownId !== cloud.id) s.setCloud(null);
+    this.splatShownId = cloud.id;
+    void this.host.hydrateCloud(cloud).then(
+      (full) => {
+        if (token !== this.splatToken || this.inst.splat !== s) return; // superseded
+        s.setCloud(full);
+        if (!full) {
+          this.splatShownId = null;
+          this.host.reportLoadError('splat', new Error(`the splats of "${cloud.name}" are not stored on this device`));
+        }
+      },
+      (e: unknown) => {
+        if (token === this.splatToken) this.host.reportLoadError('splat', e);
+      },
+    );
+  }
+
+  /** The 3DGS Studio's live preview of a cloud it is editing (supersedes a load in flight). */
+  async previewSplatCloud(cloud: GaussianCloudData | null): Promise<void> {
+    const s = await this.ensure('splat');
+    this.splatToken++;
+    this.splatShownId = cloud?.id ?? null;
+    s.setCloud(cloud);
   }
 
   /** Imports, builds and attaches one layer (not yet configured). */
@@ -374,6 +457,20 @@ export class StudioLayers {
         const { GaussianSplatRenderer } = await import('../gaussianRenderer.ts');
         const r = new GaussianSplatRenderer();
         h.contentRoot.add(r.group);
+        return r;
+      }
+      case 'lightRig': {
+        const { LightRigRenderer } = await import('../lightRigRenderer.ts');
+        const r = new LightRigRenderer();
+        h.contentRoot.add(r.group);
+        h.bumpContentVersion(); // new pick targets, and the Camera View hide list
+        return r;
+      }
+      case 'floorPlan': {
+        const { FloorPlanRenderer } = await import('../floorPlanRenderer.ts');
+        const r = new FloorPlanRenderer((id) => h.loadBlob(id), (m) => h.note(m));
+        h.contentRoot.add(r.group);
+        h.bumpContentVersion();
         return r;
       }
       case 'dmx': {

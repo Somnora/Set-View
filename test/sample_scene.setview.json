@@ -270,6 +270,52 @@
       "isLocked": false,
       "visible": true,
       "sourceType": "builtin"
+    },
+    {
+      "id": "prop-3",
+      "assetId": "platform_4x8_16",
+      "name": "Platform",
+      "category": "architecture",
+      "position": {
+        "x": -2,
+        "y": 0,
+        "z": 4.2
+      },
+      "rotationY": 1.5707963267948966,
+      "rotationX": 0,
+      "rotationZ": 0,
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "colorHex": "#71717a",
+      "isLocked": false,
+      "visible": true,
+      "sourceType": "builtin"
+    },
+    {
+      "id": "prop-4",
+      "assetId": "steps_16",
+      "name": "Steps",
+      "category": "architecture",
+      "position": {
+        "x": -2,
+        "y": 0,
+        "z": 2.9
+      },
+      "rotationY": 3.141592653589793,
+      "rotationX": 0,
+      "rotationZ": 0,
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "colorHex": "#a1a1aa",
+      "isLocked": false,
+      "visible": true,
+      "sourceType": "builtin"
     }
   ],
   "atmosphere": {
@@ -360,6 +406,32 @@
         ],
         "windows": [],
         "doors": []
+      },
+      {
+        "id": "wall-flat",
+        "name": "4' x 8' flat",
+        "start": {
+          "x": -3,
+          "y": 0,
+          "z": 6
+        },
+        "end": {
+          "x": -3,
+          "y": 0,
+          "z": 4.7808
+        },
+        "heightM": 2.4384,
+        "thicknessM": 0.0762,
+        "finish": "painted_drywall",
+        "tintHex": "#f1f5f9",
+        "roughness": 0.85,
+        "uvTiling": [
+          1,
+          1
+        ],
+        "windows": [],
+        "doors": [],
+        "kitId": "flat_4x8"
       }
     ]
   },
@@ -736,13 +808,13 @@
     "furniture": [
       {
         "meshIndex": 1,
-        "dx": 0.5,
+        "dx": 2.25,
         "dz": -0.25,
         "rotY": 1.5707963267948966
       }
     ]
   },
-  "scanData": "AQAAAAAAUKlcCXlCAgAAAAsAAABwbGFuZTpmbG9vcgwAAAACBgAAAAAAAMAAAAAAAAAAwAAAAEAAAAAAAAAAwAAAAEAAAAAAAAAAQAAAAMAAAAAAAAAAQAAAAQACAAAAAgADAAUAAAB0YWJsZQwAAAACBgAAAAAAAAAAAEA/AAAAAAAAgD8AAEA/AAAAAAAAgD8AAEA/AACAPwAAAAAAAEA/AACAPwAAAgABAAAAAwACAA==",
+  "scanData": "AQAAAAAAUKlcCXlCAgAAAAsAAABwbGFuZTpmbG9vcgwAAAACBgAAAAAAAMAAAAAAAAAAwAAAAEAAAAAAAAAAwAAAAEAAAAAAAAAAQAAAAMAAAAAAAAAAQAAAAgABAAAAAwACAAUAAAB0YWJsZQwAAAACBgAAAAAAAAAAAEA/AAAAAAAAgD8AAEA/AAAAAAAAgD8AAEA/AACAPwAAAAAAAEA/AACAPwAAAgABAAAAAwACAA==",
   "propDimensionsM": {
     "directors_chair": {
       "width": 0.62,
@@ -752,6 +824,16 @@
     "apple_box_full": {
       "width": 0.3048,
       "height": 0.2032,
+      "depth": 0.508
+    },
+    "platform_4x8_16": {
+      "width": 1.2192,
+      "height": 0.4064,
+      "depth": 2.4384
+    },
+    "steps_16": {
+      "width": 0.9144,
+      "height": 0.4064,
       "depth": 0.508
     }
   }

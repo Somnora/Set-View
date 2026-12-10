@@ -15,8 +15,10 @@ import {
 } from '../../setDressingConfig.ts';
 import { readDeviceGeminiKey, writeDeviceGeminiKey } from '../../geminiKeyMigration.ts';
 import {
+  buildBlockoutSystemPrompt,
   buildGeminiAiSystemPrompt,
   buildGeminiRequest,
+  parseBlockoutResponse,
   GEMINI_REQUEST_TIMEOUT_MS,
   generateSetDressingDeckHtml,
   generateSetDressingManifestCsv,
@@ -24,6 +26,8 @@ import {
   parseGeminiAiResponse,
 } from '../../setDressingAi.ts';
 import { deviceStorage } from '../deviceStorage.ts';
+import { parseSetBlockoutPrompt, solveSetBlockout } from '../../layoutSolver.ts';
+import type { StudioBlockoutHooks } from '../../controllers/blockout.ts';
 import { createModalShell, downloadBlob } from '../modalShell.ts';
 import './styles/dressing.css';
 
@@ -36,6 +40,8 @@ export function openSetDressingStudioModal(
   onApplyScatter?: (theme: ScatterTheme, density: ScatterDensity, enablePhysics: boolean) => void,
   onAiMutate?: (mutations: GeminiAiSceneMutation[]) => void,
   overlayRoot: HTMLElement = document.body,
+  /** Set Blockout (P4.7): the App's blockout session, loaded on first use. Absent: the tab explains. */
+  loadBlockout?: () => Promise<StudioBlockoutHooks>,
 ): void {
   // Document-wide: callers mount on document.body (2D page) or #overlay (AR).
   // The Gemini key is a per-device setting (shared with AI Shot Analysis), never
@@ -51,7 +57,14 @@ export function openSetDressingStudioModal(
     scene.setDressing ?? createSetDressingConfig(),
   );
 
-  let activeTab: 'ai' | 'scatter' | 'regions' | 'export' = 'ai';
+  let activeTab: 'ai' | 'blockout' | 'scatter' | 'regions' | 'export' = 'ai';
+  // Set Blockout tab state.
+  let blockoutHooks: StudioBlockoutHooks | null = null;
+  let blockoutPrompt = 'three-wall office 14 by 12, 10 ft walls, door stage left, window upstage, desk and two chairs';
+  let blockoutEngine: 'offline' | 'gemini' = 'offline';
+  let blockoutStatus = 'Describe the set, then Generate. Runs offline at once; Gemini is optional.';
+  let blockoutNotes: string[] = [];
+  let blockoutBusy = false;
   let pendingMutations: GeminiAiSceneMutation[] = [];
   let aiStatusText = 'AI Director ready. Enter natural language instructions or select a quick prompt.';
   let isAiRunning = false;
@@ -75,8 +88,9 @@ export function openSetDressingStudioModal(
     // Tabs
     const tabs = document.createElement('div');
     tabs.className = 'dressing-modal-tabs';
-    const tabDefs: Array<{ id: 'ai' | 'scatter' | 'regions' | 'export'; label: string; icon: string }> = [
+    const tabDefs: Array<{ id: 'ai' | 'blockout' | 'scatter' | 'regions' | 'export'; label: string; icon: string }> = [
       { id: 'ai', label: 'Gemini AI Set Director', icon: '🤖' },
+      { id: 'blockout', label: 'Set Blockout', icon: '🧱' },
       { id: 'scatter', label: 'Generative Scatter & Physics', icon: '🎲' },
       { id: 'regions', label: 'Semantic Regions & Catalog', icon: '📦' },
       { id: 'export', label: 'Manifest Export & UE5 Bridge', icon: '📋' },
@@ -287,6 +301,11 @@ export function openSetDressingStudioModal(
       };
 
       container.appendChild(pane);
+    }
+
+    // Set Blockout (P4.7): text to 2 or 3 buildable sets, shown as ghosts, one undo to accept.
+    else if (activeTab === 'blockout') {
+      container.appendChild(renderBlockoutPane());
     }
 
     // Tab 2: Generative Scatter & Physics Settling
@@ -653,6 +672,191 @@ if __name__ == "__main__":
       container.appendChild(pane);
     }
   };
+
+  /** The Set Blockout tab (built with DOM calls: every model or user string goes in as text). */
+  function renderBlockoutPane(): HTMLElement {
+    const pane = document.createElement('div');
+    pane.style.display = 'flex';
+    pane.style.flexDirection = 'column';
+    pane.style.gap = '16px';
+    const el = <K extends keyof HTMLElementTagNameMap>(tag: K, parent: HTMLElement, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      parent.appendChild(e);
+      return e;
+    };
+
+    const ask = el('div', pane, 'dressing-panel');
+    el('h3', ask, undefined, '🧱 Set Blockout');
+    const intro = el(
+      'div',
+      ask,
+      undefined,
+      'Describe a set the way you would to a crew. You get two or three buildable blockouts of walls, doors, windows, kit pieces and furniture, shown as ghosts in the 3D preview (and in AR) to compare before you accept one. The offline grammar runs at once with no network; Gemini is optional, and whatever it returns is repaired by the layout solver before anything is drawn.',
+    );
+    intro.style.cssText = 'font-size:12px; color:#94a3b8;';
+    if (!loadBlockout) {
+      el('div', ask, undefined, 'Set Blockout is not available here.');
+      return pane;
+    }
+    const chips = el('div', ask, 'dressing-chip-container');
+    for (const text of [
+      'three-wall office 14 by 12, 10 ft walls, door stage left, window upstage, desk and two chairs',
+      '4m x 5m interrogation room, 3m walls',
+      'box set 16 x 14, 12 ft walls, double door downstage, two windows upstage, sofa, coffee table and a lamp',
+      'corner set 12 by 10, door upstage right, 4x8 platform at 16 in and steps',
+    ]) {
+      const chip = el('div', chips, 'dressing-chip', text);
+      chip.onclick = () => {
+        blockoutPrompt = text;
+        renderModal();
+      };
+    }
+    const box = el('textarea', ask, 'dressing-prompt-box');
+    box.id = 'blockout-prompt';
+    box.value = blockoutPrompt;
+    box.oninput = () => (blockoutPrompt = box.value);
+    const row = el('div', ask);
+    row.style.cssText = 'display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:12px; color:#cbd5e1;';
+    for (const [value, label] of [
+      ['offline', 'Offline grammar (instant, no network)'],
+      ['gemini', 'Gemini (the key and model on the AI Set Director tab)'],
+    ] as const) {
+      const lab = el('label', row);
+      const radio = el('input', lab);
+      radio.type = 'radio';
+      radio.name = 'blockout-engine';
+      radio.value = value;
+      radio.checked = blockoutEngine === value;
+      radio.onchange = () => (blockoutEngine = value);
+      lab.appendChild(document.createTextNode(` ${label}`));
+    }
+    const go = el('button', row, 'dressing-btn-primary', blockoutBusy ? '⏳ Solving...' : '🧱 Generate blockouts');
+    go.id = 'btn-generate-blockout';
+    go.onclick = () => void generateBlockout();
+    const status = el('div', ask, undefined, blockoutStatus);
+    status.id = 'blockout-status';
+    status.style.cssText = 'font-size:12px; color:#38bdf8;';
+
+    const session = blockoutHooks?.session ?? null;
+    const sol = session?.solution ?? null;
+    const pick = el('div', pane, 'dressing-panel');
+    el('h3', pick, undefined, sol ? `Candidates (${sol.spec.name})` : 'Candidates');
+    if (!sol || !session) {
+      el('div', pick, 'dressing-diff-box', '// No blockout yet. Generate one above.');
+      return pane;
+    }
+    const grid = el('div', pick, 'dressing-grid');
+    sol.candidates.forEach((c, i) => {
+      const card = el('div', grid, 'dressing-card');
+      card.dataset.blockout = c.id;
+      if (i === session.active) card.style.outline = '2px solid #38bdf8';
+      el('h4', card, undefined, `${i === session.active ? '● ' : ''}${c.label}`);
+      const doors = c.walls.reduce((n, w) => n + (w.doors?.length ?? 0), 0);
+      const windows = c.walls.reduce((n, w) => n + (w.windows?.length ?? 0), 0);
+      el('div', card, undefined, `${c.walls.length} walls, ${doors} doors, ${windows} windows`);
+      el('div', card, undefined, c.props.length ? c.props.map((p) => p.name).join(', ') : 'No props');
+      for (const n of c.notes) el('div', card, undefined, `• ${n}`).style.color = '#fbbf24';
+      const show = el('button', card, 'dressing-btn-secondary', i === session.active ? 'Showing' : `Show ${c.id}`);
+      show.onclick = () => {
+        session.select(i);
+        renderModal();
+      };
+    });
+    const notes = [...blockoutNotes, ...sol.repairs];
+    if (notes.length) {
+      const list = el('div', pick, 'dressing-diff-box');
+      list.id = 'blockout-notes';
+      list.textContent = notes.map((n) => `• ${n}`).join('\n');
+    }
+    const actions = el('div', pick);
+    actions.style.cssText = 'display:flex; justify-content:flex-end; gap:8px;';
+    const view = el('button', actions, 'dressing-btn-secondary', '👁 View in 3D');
+    view.onclick = () => {
+      blockoutHooks?.view3d();
+      shell.close();
+    };
+    const discard = el('button', actions, 'dressing-btn-secondary', 'Discard');
+    discard.onclick = () => {
+      session.discard();
+      blockoutStatus = 'Blockout discarded; nothing changed.';
+      blockoutNotes = [];
+      renderModal();
+    };
+    const accept = el('button', actions, 'dressing-btn-accent', `✅ Accept Blockout ${session.candidate?.id ?? ''}`);
+    accept.id = 'btn-accept-blockout';
+    accept.onclick = () => {
+      blockoutStatus = session.accept() ?? 'Nothing to accept.';
+      blockoutNotes = [];
+      renderModal();
+    };
+    return pane;
+  }
+
+  /** Generate: offline grammar, or Gemini with the grammar as the fallback; always solved and repaired. */
+  async function generateBlockout(): Promise<void> {
+    const text = blockoutPrompt.trim();
+    if (!text || blockoutBusy || !loadBlockout) return;
+    blockoutBusy = true;
+    blockoutStatus = 'Solving...';
+    renderModal();
+    try {
+      blockoutHooks ??= await loadBlockout();
+      if (!blockoutHooks.isLive(scene.id)) {
+        blockoutStatus = 'Set Blockout builds into the open scene: open this scene (Preview) first.';
+        return;
+      }
+      const offline = parseSetBlockoutPrompt(text);
+      let raw: unknown = offline.spec;
+      let source = 'Offline grammar';
+      blockoutNotes = offline.notes;
+      if (blockoutEngine === 'gemini') {
+        const apiKey = currentGeminiKey();
+        let why = '';
+        if (!apiKey) why = 'no Gemini key on this device';
+        else {
+          const abort = new AbortController();
+          const timer = window.setTimeout(() => abort.abort(), GEMINI_REQUEST_TIMEOUT_MS);
+          try {
+            const req = buildGeminiRequest({
+              apiKey,
+              model: currentConfig.aiConfig.model,
+              systemInstruction: buildBlockoutSystemPrompt(offline.spec.units),
+              userText: text,
+              temperature: currentConfig.aiConfig.temperature,
+              maxOutputTokens: 2048,
+              responseMimeType: 'application/json',
+            });
+            const response = await fetch(req.url, { ...req.init, signal: abort.signal });
+            if (response.ok) {
+              const json = await response.json();
+              const spec = parseBlockoutResponse(json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '');
+              if (spec) {
+                raw = spec;
+                source = `Gemini (${currentConfig.aiConfig.model})`;
+                blockoutNotes = [];
+              } else why = "Gemini's answer held no blockout";
+            } else why = `Gemini returned ${response.status}`;
+          } catch (err) {
+            why = abort.signal.aborted ? `no answer within ${GEMINI_REQUEST_TIMEOUT_MS / 1000} s` : String(err);
+          } finally {
+            window.clearTimeout(timer);
+          }
+        }
+        if (why) source = `Offline grammar (${why})`;
+      }
+      const solution = solveSetBlockout(raw, blockoutHooks.session.placement());
+      await blockoutHooks.session.show(solution, 0);
+      const fixes = solution.repairs.length ? `, ${solution.repairs.length} repair${solution.repairs.length === 1 ? '' : 's'}` : '';
+      blockoutStatus = `${source}: ${solution.candidates.length} candidate${solution.candidates.length === 1 ? '' : 's'}${fixes}. Showing ${solution.candidates[0]?.id ?? '-'} as a ghost.`;
+    } catch (err) {
+      blockoutStatus = `Could not make a blockout: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      blockoutBusy = false;
+      renderModal();
+    }
+  }
 
   renderModal();
   shell.mount(overlayRoot);

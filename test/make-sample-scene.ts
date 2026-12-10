@@ -16,6 +16,7 @@ import { createAudioCueForScene, createActor, createCameraSetup, createLight, cr
 import { buildSceneFile } from '../src/persistence.ts';
 import { createPropData } from '../src/props.ts';
 import { summarizeScan, type LocationScan } from '../src/scan.ts';
+import { findKitPiece, kitFlatToWall } from '../src/setKit.ts';
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), 'sample_scene.setview.json');
 const T0 = 1720500000000;
@@ -92,14 +93,22 @@ export function buildSampleScene(): { scene: SceneData; scan: LocationScan } {
     doors: [createDoorData({ id: 'door-1', name: 'Door', offsetAlongWallM: 4, widthM: 0.9, heightM: 2.1 })],
   });
   const side = createWallData({ x: 3, y: 0, z: 6 }, { x: 3, y: 0, z: 0 }, { id: 'wall-side', name: 'Side Wall', heightM: 2.8, thicknessM: 0.2 });
-  scene.architecture = createArchitecturalSet('Sample Room', [back, side], { id: 'arch-1' });
+  // A 4' x 8' kit flat (P2.5) returning from the back wall's far end, toward camera.
+  const flat = kitFlatToWall(findKitPiece('flat_4x8')!, { x: -3, y: 0, z: 6 }, -Math.PI / 2);
+  flat.id = 'wall-flat';
+  scene.architecture = createArchitecturalSet('Sample Room', [back, side, flat], { id: 'arch-1' });
 
   scene.props = [
     createPropData('directors_chair', "Director's Chair", { x: -1.5, y: 0, z: 0.5 }, { id: 'prop-1', rotationY: 0.4 }),
     createPropData('apple_box_full', 'Apple Box', { x: 1, y: 0, z: 1 }, { id: 'prop-2', rotationY: 0, scale: { x: 1, y: 2, z: 1 } }),
+    // Set kit pieces placed as props (P2.5): a 4x8 deck at 16 in, and steps up to it.
+    createPropData('platform_4x8_16', 'Platform', { x: -2, y: 0, z: 4.2 }, { id: 'prop-3', rotationY: Math.PI / 2 }),
+    createPropData('steps_16', 'Steps', { x: -2, y: 0, z: 2.9 }, { id: 'prop-4', rotationY: Math.PI }),
   ];
 
-  // Scan: a 4 m floor and a 1 m table that has been moved and turned.
+  // Scan: a 4 m floor and a 1 m table that has been moved and turned, far
+  // enough that it overhangs the floor: the imported mesh's bounds in Unreal
+  // then show whether the move reached the geometry (test/check-import-report.py).
   const scan: LocationScan = {
     version: 1,
     id: 'scan-456',
@@ -108,7 +117,8 @@ export function buildSampleScene(): { scene: SceneData; scan: LocationScan } {
       {
         label: 'plane:floor',
         positions: new Float32Array([-2, 0, -2, 2, 0, -2, 2, 0, 2, -2, 0, 2]),
-        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+        // Facing up (+y), as captured plane pieces do (scan.ts triangulatePolygon).
+        indices: new Uint32Array([0, 2, 1, 0, 3, 2]),
       },
       {
         label: 'table',
@@ -118,10 +128,13 @@ export function buildSampleScene(): { scene: SceneData; scan: LocationScan } {
     ],
   };
   scene.scan = summarizeScan(scan);
-  scene.scan.furniture = [{ meshIndex: 1, dx: 0.5, dz: -0.25, rotY: Math.PI / 2 }];
+  scene.scan.furniture = [{ meshIndex: 1, dx: 2.25, dz: -0.25, rotY: Math.PI / 2 }];
 
   // createScene seeds the studio configs with generated ids; pin them.
   (scene.acoustics?.boomMics ?? []).forEach((m, i) => (m.id = `boom-${i + 1}`));
+  // ...and the sun with today's date: pin it, or the --check in CI fails on
+  // every day after the fixture was written (it did on 2026-12-10).
+  if (scene.solar) scene.solar.date = { year: 2026, month: 12, day: 9 };
   return { scene, scan };
 }
 

@@ -1,5 +1,5 @@
 import { escapeHtml } from '../escape.ts';
-import type { SupportReport } from '../session.ts';
+import type { SupportReport } from '../xrEntry.ts';
 import type { UnitChoice, UpAxisChoice } from '../locationImport.ts';
 import { describeSceneFileKind, sniffSceneFile, SNIFF_BYTES, type SceneFileKind } from '../sceneImport.ts';
 import { dropActionsFor, dropRefusal, propExtensionFor, type DropEntry } from '../dropBox.ts';
@@ -34,7 +34,12 @@ export interface LandingCallbacks {
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
   onExport: (id: string) => void;
+  /** Downloads the scene as a .setviewpkg (with its scan, originals, splats and uploaded models). */
+  onExportPackage?: (id: string) => void;
+  /** A .setview.json or .setviewpkg picked or taken from the drop box. */
   onImport: (file: File) => void;
+  /** A PNG or JPEG floor plan for a scene (P4.6), picked or taken from the drop box. */
+  onImportFloorPlan?: (sceneId: string, file: File) => void;
   onRename: (id: string, name: string) => void;
   onExportFloorplan: (id: string) => void;
   onExportShotList: (id: string) => void;
@@ -49,6 +54,8 @@ export interface LandingCallbacks {
   onExportScanGeoJson?: (id: string) => void;
   onExportScanPackage?: (id: string) => void;
   onAddSyntheticScan?: (id: string) => void;
+  /** Convert room to walls (P3.3): opens the 3D preview with the scan's walls as a ghost to Apply. */
+  onConvertRoomToWalls?: (id: string) => void;
   /** Imports a mesh file (phone scan, GLB, OBJ, FBX, PLY) as the scene's location. */
   onImportLocation?: (
     sceneId: string,
@@ -328,9 +335,32 @@ export class Landing {
             });
           });
         } else if (action === 'scene') {
-          btn('Open scene', async () => {
+          const pkg = kind === 'setview-pkg';
+          btn(pkg ? 'Open package' : 'Open scene', async () => {
             try {
-              this.cb.onImport(new File([await fetchBytes()], f.name, { type: 'application/json' }));
+              // As a Blob: a package can be hundreds of megabytes, and it is
+              // read in slices, never as one ArrayBuffer.
+              const r = await fetch(this.dropUrl(`file/${encodeURIComponent(f.name)}`), { cache: 'no-store' });
+              if (!r.ok) throw new Error(`the computer answered ${r.status}`);
+              const blob = await r.blob();
+              this.cb.onImport(new File([blob], f.name, { type: pkg ? 'application/zip' : 'application/json' }));
+            } catch (e) {
+              this.showBanner(`Could not fetch "${f.name}" from the computer: ${(e as Error).message}`, 'error', 'drop');
+            }
+          });
+        } else if (action === 'plan' && this.cb.onImportFloorPlan) {
+          btn('Use as floor plan', async () => {
+            const sceneId = this.currentSceneId;
+            if (!sceneId) {
+              this.showBanner('Create or open a scene first, then add the floor plan to it.', 'warn', 'plan');
+              return;
+            }
+            const scene = this.cb.getScene(sceneId);
+            if (scene?.floorPlan && !confirm(`Replace the floor plan of "${scene.name}" with "${f.name}"?`)) return;
+            try {
+              const r = await fetch(this.dropUrl(`file/${encodeURIComponent(f.name)}`), { cache: 'no-store' });
+              if (!r.ok) throw new Error(`the computer answered ${r.status}`);
+              this.cb.onImportFloorPlan?.(sceneId, new File([await r.blob()], f.name));
             } catch (e) {
               this.showBanner(`Could not fetch "${f.name}" from the computer: ${(e as Error).message}`, 'error', 'drop');
             }
@@ -396,10 +426,11 @@ export class Landing {
     const bar = el('div', 'bar', wrap);
     const newBtn = el('button', 'small', bar, '+ New Scene') as HTMLButtonElement;
     newBtn.onclick = () => this.cb.onNew();
-    const importBtn = el('button', 'small', bar, 'Import JSON') as HTMLButtonElement;
+    const importBtn = el('button', 'small', bar, 'Import Scene') as HTMLButtonElement;
+    importBtn.title = 'Open a .setview.json or a .setviewpkg package';
     const file = document.createElement('input');
     file.type = 'file';
-    file.accept = 'application/json,.json';
+    file.accept = 'application/json,.json,.setviewpkg,application/zip';
     file.hidden = true;
     bar.appendChild(file);
     importBtn.onclick = () => file.click();
@@ -484,6 +515,65 @@ export class Landing {
 
   /** Shows an AR-start failure on the landing page (the wrist debug log is
       unreachable when the session never starts). */
+  /** Picks a PNG or JPEG for a scene's floor plan (asks first when it would replace one). */
+  pickFloorPlan(sceneId: string, sceneName: string): void {
+    const scene = this.cb.getScene(sceneId);
+    if (scene?.floorPlan && !confirm(`Replace the floor plan of "${sceneName}"?`)) return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/png,image/jpeg,.png,.jpg,.jpeg';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) this.cb.onImportFloorPlan?.(sceneId, file);
+    };
+    input.click();
+  }
+
+  /**
+   * A package whose scene this device already holds: update that scene in
+   * place, import a copy beside it, or cancel. Resolves the choice.
+   */
+  askPackageConflict(existingName: string, packageName: string): Promise<'update' | 'copy' | 'cancel'> {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.className = 'pkg-conflict-overlay';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      const box = document.createElement('div');
+      box.className = 'pkg-conflict';
+      const title = document.createElement('b');
+      title.textContent = 'This scene is already here';
+      const text = document.createElement('p');
+      text.textContent = `"${packageName}" is a package of "${existingName}", which this device already has. Update it with the package, or import the package as a separate copy?`;
+      const row = document.createElement('div');
+      row.className = 'pkg-conflict-actions';
+      const done = (choice: 'update' | 'copy' | 'cancel') => {
+        overlay.remove();
+        document.removeEventListener('keydown', onKey);
+        resolve(choice);
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') done('cancel');
+      };
+      for (const [label, choice, cls] of [
+        ['Update existing', 'update', 'primary'],
+        ['Import as copy', 'copy', ''],
+        ['Cancel', 'cancel', ''],
+      ] as const) {
+        const b = document.createElement('button');
+        b.className = `small ${cls}`.trim();
+        b.textContent = label;
+        b.onclick = () => done(choice);
+        row.appendChild(b);
+      }
+      box.append(title, text, row);
+      overlay.appendChild(box);
+      document.addEventListener('keydown', onKey);
+      document.body.appendChild(overlay);
+      (row.firstElementChild as HTMLButtonElement | null)?.focus();
+    });
+  }
+
   showStartError(message: string): void {
     const p = document.createElement('p');
     p.className = 'bad';
@@ -713,11 +803,15 @@ export class Landing {
         ['Rename', (id: string) => this.promptRename(id, s.name)],
         ['Dup', this.cb.onDuplicate],
         ['Export', this.cb.onExport],
+        ...(this.cb.onExportPackage ? ([['Package', this.cb.onExportPackage]] as const) : []),
+        ...(this.cb.onImportFloorPlan ? ([['Plan', (id: string) => this.pickFloorPlan(id, s.name)]] as const) : []),
         ['Del', this.cb.onDelete],
       ] as const) {
         const b = document.createElement('button');
         b.className = 'small';
         b.textContent = label;
+        if (label === 'Package') b.title = 'Download a .setviewpkg: the scene with its scan, original files, splats and uploaded models, for another device or Unreal';
+        if (label === 'Plan') b.title = 'Add a floor plan (PNG or JPEG) to lie on the floor in AR, to trace walls over';
         b.onclick = () => fn(s.id);
         head.appendChild(b);
       }
@@ -810,7 +904,9 @@ TOOL WHEEL (the menu)
   Hub (center) .... Block / Dress switch on the main ring; Back in a sub-wheel
   Block ring ...... Place · Marks · Lens · View · Camera · Edit · Re-align · Help
   Dress ring ...... Scan Room · Room · Align · Build · View · Camera · Edit · Help
-  Build ........... Walls · Room box · Set pieces · Props · Height · Snap · Finish
+  Build ........... Walls · Room box · Set pieces · Props · Height · Snap ·
+                    Finish (while tracing), Blockout (a pending set blockout)
+                    or Convert room (scan to walls)
   Edit ............ Undo · Redo · Duplicate · Delete · Props · Stance
   Props ........... 7 catalog props (spawn where you point, or ahead of you)
                     · Prop Library
@@ -842,6 +938,7 @@ ON THE SET
   Release a prop .. it stands upright on the floor, or on the real surface
                     right under it
   Room (Dress) .... scanned room display: Hidden > Ghost > Solid > Wireframe
+                    > Photo (textured scans) > Occlude (real walls hide the set)
   Walls (Dress) ... trigger each corner on the floor; trigger the first corner to
                     close, the last corner again (or B) to finish. Room box: two
                     opposite corners. Point at a wall + trigger: Add Door, Add

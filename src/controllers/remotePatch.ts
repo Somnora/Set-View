@@ -82,6 +82,8 @@ export function refreshForRemotePatch(app: App, patch: CollabScenePatch): void {
     if (app.draggedActor || app.draggedCamera || app.draggedProp || app.draggedFurniture) {
       app.cancelActiveManipulation();
     }
+    // A peer deleted the light the Lights sub-wheel was editing (P4.5).
+    if (patch.type === 'light_remove' && app.selectedLightId === patch.lightId) app.selectedLightId = null;
     app.applySceneToSubsystems(app.sceneData);
   }
 }

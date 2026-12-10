@@ -50,7 +50,7 @@ export function selectWall(app: App, id: string): void {
   app.selectedWall = { id, x: local.x, z: local.z };
   const wall = app.sceneData.architecture?.walls.find((w) => w.id === id);
   globalSpatialFeedback.triggerHaptic('both', 'grab');
-  app.contextualRadial.show('wall', id, app.wallHoverPoint, {
+  app.contextualRadial?.show('wall', id, app.wallHoverPoint, {
     name: wall?.name,
     wild: wall ? isWallHiddenForCamera(wall, app.cams.active?.data.id ?? null) : false,
   });
@@ -103,5 +103,5 @@ export function wallAction(app: App, actionType: string, wallId: string): void {
     }
   }
   app.selectedWall = null;
-  app.contextualRadial.hide();
+  app.contextualRadial?.hide();
 }

@@ -3,15 +3,15 @@
  * per-frame loop (input polling, locomotion, carries, hover, anchors, the
  * floor estimate, HUDs, render), controller and hand input (trigger, squeeze,
  * buttons, teleport), the wheel, the wrist panel and smartwatch refreshers,
- * Space Setup and photo capture. main.ts loads it at Enter AR (preloading it
- * after boot) and calls in through stubs on App; nothing here runs on the 2D
- * page.
+ * Space Setup and photo capture, and the session's start and end. Enter AR
+ * loads it once the session is granted (sessionLifecycle.ts); the 2D page
+ * never fetches it, and App's stubs reach it through App.xr.
  */
-import type { App } from '../main.ts';
+import type { XrApp } from '../xrRuntimeLoader.ts';
 import * as THREE from 'three';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
 import { ANCHOR_RECHECK_GRACE_MS, LOCOMOTION_DEADZONE, LOCOMOTION_SPEED, NO_INPUT_SOURCES, SMARTWATCH_STATE_HZ, SNAP_TURN_RAD, SPACE_SETUP_CONFIRM_MS, WHEEL_FRONT_POS, WHEEL_MAX_REACH_M, _anchorProbe, _fwd, _miniGrip, _pt, _radialPos, _right, _tip, _up, drainInPlace, type Hover } from '../appShared.ts';
-import { floorCorrection } from '../floor.ts';
+import { floorCorrection, newFloorEstimate } from '../floor.ts';
 import { returnFurniture, spinAboutWorldUp } from '../carry.ts';
 import { locomotionAmount, locomotionSuppressed, snapTurnAngle } from '../locomotion.ts';
 import { aspectValue, computeFocusDistance, sensorFormat } from '../model.ts';
@@ -27,8 +27,9 @@ import { check30DegreeRule, checkEyelineMatch } from '../continuity.ts';
 import { secondsToSmpte } from '../timecode.ts';
 import { sampleActiveAudioCues } from '../audioCues.ts';
 import { globalSpatialSoundEngine } from '../soundEngine.ts';
-import { submenuForSector, wheelKitPreset, wheelMenu, wheelPropPreset, wheelSectorRoute } from '../wheel.ts';
-import { wheelActionFor } from './menuActions.ts';
+import { submenuForSector, wheelKitPreset, wheelMenu, wheelPropPreset, wheelSectorRoute, type WheelContext } from '../wheel.ts';
+import { wheelActionFor, wristActionFor } from './menuActions.ts';
+import { GUIDE_AUTO_SHOW_S } from '../guide.ts';
 import { scanSectorLabel } from '../scanFlow.ts';
 import { poseFor } from '../pose.ts';
 import { ViewfinderRig } from '../viewfinder.ts';
@@ -36,8 +37,14 @@ import { DirectorSmartwatch } from '../smartwatch.ts';
 import { studioModals } from '../ui/lazyModals.ts';
 import { createCameraSetup } from '../model.ts';
 import { syncDimensionCard } from './dimensionCard.ts';
+import { activeLight, onLightPress, placeLight, selectLight } from './arLights.ts';
+import { pointerSurface, surfaceToolArmed } from './surfaceQuery.ts';
+import { appRoomGhost, cancelAppRoomConversion, pendingRoomWalls } from './roomConvert.ts';
+import { peekBlockoutSession } from './blockout.ts';
+import { endPlanPick, onPlanPress, planPickTrigger, syncPlanMarker } from './arPlan.ts';
 export { openDimensionCard } from './dimensionCard.ts';
 export { myModelsPage, onMyModelsPress, refreshMyModels } from './myModels.ts';
+export { installXrTools } from './xrTools.ts';
 
 // --- per-frame loop ----------------------------------------------------------------
 
@@ -45,7 +52,7 @@ export { myModelsPage, onMyModelsPress, refreshMyModels } from './myModels.ts';
 let carryHalfDepthFor: string | null = null;
 let carryHalfDepth = 0.25;
 
-export function loop(app: App, time: number, frame?: XRFrame): void {
+export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   app.performanceGovernor.beginFrame(time);
   // No timestamps for the profiler: both ends stamp performance.now(), so its
   // CPU span is the real begin-to-end time of this loop. `time` is the frame
@@ -76,6 +83,7 @@ export function loop(app: App, time: number, frame?: XRFrame): void {
   app.scanner.update(frame, time);
 
   app.session.updateHitTest(frame, pointer);
+  app.surfaces.invalidate(); // a surface answer from earlier this frame used the old real hit
 
   // Floor sanity: the lowest real hit over the first seconds IS the floor.
   // If it sits below y=0 the platform's floor origin is too high (bad
@@ -118,6 +126,11 @@ export function loop(app: App, time: number, frame?: XRFrame): void {
   syncDimensionCard(app);
   const onCard = app.dimensionCard?.update(rc, app.input.triggerHeld(pointer)) ?? false;
   const onPanel = app.wrist.update(rc, app.input.triggerHeld(pointer)) || onWheel || onCard;
+  // P3.5: the surface an armed tool lands on (the scan and walls first in
+  // Solid or Photo, else the real hit-test, then the floor). Asked only while
+  // a placing or build tool is armed or an actor is dragged, never idle.
+  const surfaceArmed = !paused && surfaceToolArmed(app);
+  const surface = surfaceArmed ? app.surfaces.query(app, rc) : null;
   app.updateHover(onPanel ? null : rc);
   app.build.update(
     onPanel || app.interactionMode !== 'dress' || app.views.mode !== 'full' ? null : rc,
@@ -134,6 +147,7 @@ export function loop(app: App, time: number, frame?: XRFrame): void {
   app.session.updateReticle(
     placingAllowed || (app.views.mode === 'full' && !onPanel && !app.hover),
     app.placeMode,
+    surfaceArmed ? surface : app.session.lastHit,
   );
 
   // The tool wheel is the menu hub, and it is ALWAYS reachable — no gaze, no
@@ -200,8 +214,8 @@ export function loop(app: App, time: number, frame?: XRFrame): void {
   if (paused) {
     // System UI is up: the sticks belong to it.
   } else if (app.draggedActor) {
-    if (app.session.lastHit) {
-      const local = app.contentRoot.worldToLocal(_pt.copy(app.session.lastHit.point));
+    if (surface) {
+      const local = app.contentRoot.worldToLocal(_pt.copy(surface.point));
       app.actors.applyPose(
         app.draggedActor,
         { x: local.x, y: local.y, z: local.z },
@@ -517,7 +531,7 @@ export function loop(app: App, time: number, frame?: XRFrame): void {
  * shifted it waits: anchors are created at scene coordinates read as
  * reference-space ones, which only holds at true registration.
  */
-export function recheckAnchors(app: App, frame: XRFrame, time: number): void {
+export function recheckAnchors(app: XrApp, frame: XRFrame, time: number): void {
   const check = app.anchorRecheck;
   if (!check) return;
   if (check.due < 0) check.due = time + ANCHOR_RECHECK_GRACE_MS;
@@ -571,7 +585,7 @@ export function recheckAnchors(app: App, frame: XRFrame, time: number): void {
  * tracking and wipe anchors); a second press within SPACE_SETUP_CONFIRM_MS
  * runs it. Never called automatically.
  */
-export function runSpaceSetup(app: App): void {
+export function runSpaceSetup(app: XrApp): void {
   if (!app.session.session) return;
   if (app.spaceSetupSession === app.session.session) {
     app.debug.log('Space Setup is already running');
@@ -615,7 +629,7 @@ export function runSpaceSetup(app: App): void {
 
 // --- input actions -----------------------------------------------------------------
 
-export function onTriggerDown(app: App, hand: Hand): void {
+export function onTriggerDown(app: XrApp, hand: Hand): void {
   if (app.noteEditor.isOpen || hand !== app.input.pointerHand() || app.inputPaused()) return;
   // Pointer on the wheel (ray hovering a sector, or fingertip on the disc) =
   // MENU intent: press the hovered sector and swallow the rest. Nothing here
@@ -630,6 +644,11 @@ export function onTriggerDown(app: App, hand: Hand): void {
   }
   // The size card or keypad (P2.8) takes a press on it.
   if (app.dimensionCard?.handleTriggerDown()) return;
+  // Plan > Scale is picking its two points (P4.6): the trigger picks on the plan.
+  if (app.planPick) {
+    planPickTrigger(app, app.input.raycaster(hand, app.raycaster));
+    return;
+  }
   // A trigger ends Nudge mode (and does nothing else).
   if (app.propNudgeId) {
     app.endPropNudge();
@@ -660,6 +679,10 @@ export function onTriggerDown(app: App, hand: Hand): void {
 
   if (app.hover?.kind === 'actor') {
     app.selectActor(app.hover.id);
+    return;
+  }
+  if (app.hover?.kind === 'light') {
+    selectLight(app, app.hover.id);
     return;
   }
   if (app.hover?.kind === 'prop') {
@@ -698,8 +721,9 @@ export function onTriggerDown(app: App, hand: Hand): void {
   if (app.placeMode === 'none') return;
 
   if (app.placeMode === 'actor') {
-    if (!app.session.lastHit) return;
-    const local = app.contentRoot.worldToLocal(app.session.lastHit.point.clone());
+    const hit = pointerSurface(app); // P3.5: on the scan in Solid or Photo
+    if (!hit) return;
+    const local = app.contentRoot.worldToLocal(hit.point.clone());
     const viewerLocal = app.contentRoot.worldToLocal(app.lastViewerPos.clone());
     const face = Math.atan2(viewerLocal.x - local.x, viewerLocal.z - local.z);
     const obj = app.actors.spawn({ x: local.x, y: local.y, z: local.z }, face);
@@ -723,10 +747,13 @@ export function onTriggerDown(app: App, hand: Hand): void {
     });
     app.debug.log(`placed ${obj.data.name} at head (${Math.round(obj.data.lensFocalLength)}mm)`);
     app.markDirty();
+  } else if (app.placeMode === 'light') {
+    placeLight(app);
   } else if (app.placeMode === 'prop') {
     // Drops the last Props sub-wheel preset (Director's Chair until one is picked).
-    if (!app.session.lastHit) return;
-    const local = app.contentRoot.worldToLocal(app.session.lastHit.point.clone());
+    const hit = pointerSurface(app);
+    if (!hit) return;
+    const local = app.contentRoot.worldToLocal(hit.point.clone());
     const pos = { x: local.x, y: local.y, z: local.z };
     void app.props
       .addProp(app.lastPropPreset, pos, { rotationY: app.faceViewerYaw(pos) })
@@ -748,7 +775,7 @@ export function onTriggerDown(app: App, hand: Hand): void {
   if (app.input.isHand(hand)) app.setPlaceMode('none');
 }
 
-export function onSqueezeDown(app: App, hand: Hand): void {
+export function onSqueezeDown(app: XrApp, hand: Hand): void {
   if (app.noteEditor.isOpen || hand !== app.input.pointerHand()) return;
   if (app.alignment.state) {
     // Grab & Turn: the whole location rides the ray until release.
@@ -813,7 +840,7 @@ export function onSqueezeDown(app: App, hand: Hand): void {
   }
 }
 
-export function onSqueezeUp(app: App, hand: Hand): void {
+export function onSqueezeUp(app: XrApp, hand: Hand): void {
   if (hand !== app.input.pointerHand()) return;
   if (app.alignment.state?.grabbing) {
     app.alignment.state.grabbing = false;
@@ -912,7 +939,7 @@ export function onSqueezeUp(app: App, hand: Hand): void {
   }
 }
 
-export function onButtonA(app: App): void {
+export function onButtonA(app: XrApp): void {
   if (app.cams.eyesMode) {
     const obj = app.cams.placeAtPose(app.lastViewerPos.clone(), app.lastViewerQuat.clone());
     app.contentVersion++;
@@ -925,18 +952,21 @@ export function onButtonA(app: App): void {
   }
 }
 
-export function tryTeleport(app: App): void {
+export function tryTeleport(app: XrApp): void {
   // Teleporting shifts the set, which Align must not be done under (review R2).
   if (app.alignment.state) {
     app.alignment.say('Teleport is off while aligning. Exit Align first.');
     return;
   }
-  if (app.views.mode !== 'full' || !app.session.lastHit) return;
-  app.views.teleportTo(app.session.lastHit.point, app.lastViewerPos);
+  if (app.views.mode !== 'full') return;
+  // P3.5: lands on the scanned floor in Solid or Photo, past the real room.
+  const hit = pointerSurface(app);
+  if (!hit) return;
+  app.views.teleportTo(hit.point, app.lastViewerPos);
   app.debug.log('teleported (Re-align on wrist menu restores registration)');
 }
 
-export function updateHover(app: App, rc: THREE.Raycaster | null): void {
+export function updateHover(app: XrApp, rc: THREE.Raycaster | null): void {
   let next: Hover = null;
   if (rc && !app.draggedActor && !app.draggedCamera && !app.draggedProp && !app.draggedFurniture && !app.miniGrabbing) {
     // Keyed on the mode as well as the content (appState.ts HoverTargetKey).
@@ -947,7 +977,12 @@ export function updateHover(app: App, rc: THREE.Raycaster | null): void {
       // distance-sorted, so the nearer of a prop and a scanned piece wins.
       app.hoverTargets =
         app.interactionMode === 'block'
-          ? [...app.actors.raycastTargets(), ...app.cams.raycastTargets(), ...app.props.raycastTargets()]
+          ? [
+              ...app.actors.raycastTargets(),
+              ...app.cams.raycastTargets(),
+              ...app.props.raycastTargets(),
+              ...(app.layers.lightRig?.raycastTargets() ?? []),
+            ]
           : [...app.location.furnitureTargets(), ...app.props.raycastTargets(), ...app.architecture.raycastTargets()];
       app.hoverTargetKey.markBuilt(app.contentVersion, app.interactionMode);
     }
@@ -977,6 +1012,10 @@ export function updateHover(app: App, rc: THREE.Raycaster | null): void {
           next = { kind: 'camera', id: o.userData.cameraId };
           break;
         }
+        if (typeof o.userData.lightId === 'string') {
+          next = { kind: 'light', id: o.userData.lightId };
+          break;
+        }
         o = o.parent;
       }
       if (next) break;
@@ -986,6 +1025,7 @@ export function updateHover(app: App, rc: THREE.Raycaster | null): void {
     app.hover = next;
     app.actors.setHovered(next?.kind === 'actor' ? next.id : null);
     app.props.setHovered(next?.kind === 'prop' ? next.id : null);
+    app.layers.lightRig?.setHovered(next?.kind === 'light' ? next.id : null);
   }
 }
 
@@ -994,7 +1034,7 @@ export function updateHover(app: App, rc: THREE.Raycaster | null): void {
  * SMARTWATCH_STATE_HZ: it runs the continuity checks and allocates their
  * results, and the watch only repaints when the state actually changed.
  */
-export function refreshSmartwatchState(app: App, time: number): void {
+export function refreshSmartwatchState(app: XrApp, time: number): void {
   const activeCam = app.cams.active;
   const focusDist = activeCam ? computeFocusDistance(activeCam.data, app.sceneData.actors) : 2.5;
   const framing = activeCam
@@ -1122,7 +1162,7 @@ export function refreshSmartwatchState(app: App, time: number): void {
  * sends it back to riding the left hand. A hand-free, always-available path
  * to the menu for controller users — pressed again it tucks away.
  */
-export function toggleMenuInFront(app: App): void {
+export function toggleMenuInFront(app: XrApp): void {
   app.wheelInFront = !app.wheelInFront;
   app.wheelPath = 'root'; // a fresh summon always opens at the root ring
   app.refreshWristState();
@@ -1138,7 +1178,7 @@ export function toggleMenuInFront(app: App): void {
  * Routing goes through wheel.ts's WHEEL_SECTOR_HANDLERS, which the domain
  * tests check covers every sector a reachable ring can show.
  */
-export function onWheelPress(app: App, id: string): void {
+export function onWheelPress(app: XrApp, id: string): void {
   const route = wheelSectorRoute(id);
   if (route === 'nav') {
     app.wheelPath = submenuForSector(id) ?? 'root'; // 'wheel-back' -> root
@@ -1146,6 +1186,10 @@ export function onWheelPress(app: App, id: string): void {
     if (app.wheelPath === 'models') app.refreshMyModels();
   } else if (route === 'model') {
     app.onMyModelsPress(id);
+  } else if (route === 'light') {
+    onLightPress(app, id);
+  } else if (route === 'plan') {
+    onPlanPress(app, id);
   } else if (route === 'prop') {
     const assetId = wheelPropPreset(id);
     if (assetId) app.spawnWheelProp(assetId);
@@ -1166,7 +1210,7 @@ export function onWheelPress(app: App, id: string): void {
   app.refreshWristState();
 }
 
-export function capturePhoto(app: App): void {
+export function capturePhoto(app: XrApp): void {
   app.location.beginCameraPass(); // captures frame the scanned set too
   app.architecture.beginCameraPass(app.cams.active?.data.id ?? null);
   let name: string | null;
@@ -1182,7 +1226,8 @@ export function capturePhoto(app: App): void {
   app.debug.log(name ? `saved ${name}` : 'capture: no active camera');
 }
 
-export function refreshWristState(app: App): void {
+export function refreshWristState(app: XrApp): void {
+  syncPlanMarker(app);
   const activeCam = app.cams.active;
   app.wheel.setMenu(
     wheelMenu(
@@ -1201,6 +1246,8 @@ export function refreshWristState(app: App): void {
         buildHeightFt: app.build.heightFt,
         snapOn: app.build.snapOn,
         wallRunCorners: app.build.runCorners,
+        convertPending: pendingRoomWalls(app),
+        blockout: blockoutContext(app),
         scanLabel: scanSectorLabel(app.scanner.pending),
         lensFocal: activeCam?.data.lensFocalLength ?? 35,
         tStop: activeCam?.data.tStop ?? app.cams.currentTStop,
@@ -1210,6 +1257,10 @@ export function refreshWristState(app: App): void {
         dofOn: app.cams.dofEnabled,
         pace: app.sceneData.walkSpeed,
         models: app.myModelsPage(),
+        ...lightContext(app),
+        plan: app.sceneData.floorPlan
+          ? { opacity: app.sceneData.floorPlan.opacity, calibrated: app.sceneData.floorPlan.calibrated, picking: !!app.planPick }
+          : undefined,
       },
       app.wheelPath,
     ),
@@ -1270,7 +1321,7 @@ export function refreshWristState(app: App): void {
 
 /** Everything that must not appear in the virtual camera's frame. Cached and
  *  rebuilt only when actors/cameras are added or removed. */
-export function hiddenForVirtualCamera(app: App): THREE.Object3D[] {
+export function hiddenForVirtualCamera(app: XrApp): THREE.Object3D[] {
   if (app.hiddenCache && app.hiddenCacheVersion === app.contentVersion) return app.hiddenCache;
   app.hiddenCache = [
     app.session.reticle,
@@ -1295,6 +1346,13 @@ export function hiddenForVirtualCamera(app: App): THREE.Object3D[] {
     ...app.actors.overlayObjects(),
     ...app.cams.overlayObjects(),
     ...app.props.overlayObjects(),
+    // Planning aids, not part of the shot: light stands (P4.5) and the floor plan (P4.6).
+    ...(app.layers.lightRig ? [app.layers.lightRig.group] : []),
+    ...(app.layers.floorPlan ? [app.layers.floorPlan.group] : []),
+    // The Convert room preview (P3.3) is a ghost for the wearer, not set.
+    ...(appRoomGhost(app) ? [appRoomGhost(app)!] : []),
+    // A set blockout's ghost (P4.7) is a preview too.
+    ...(app.layers.setDressing ? [app.layers.setDressing.blockoutGroup] : []),
   ];
   app.hiddenCacheVersion = app.contentVersion;
   return app.hiddenCache;
@@ -1305,7 +1363,7 @@ export function hiddenForVirtualCamera(app: App): THREE.Object3D[] {
  * controls. Runs once, after this runtime loads at the first Enter AR (they
  * only exist in a headset session).
  */
-export function installWristHud(app: App): void {
+export function installWristHud(app: XrApp): void {
   if (app.smartwatch) return;
   const viewfinder = new ViewfinderRig();
   const smartwatch = new DirectorSmartwatch();
@@ -1411,4 +1469,110 @@ export function installWristHud(app: App): void {
       void app.studios.openPropsLibrary();
     }
   };
+}
+
+// --- session start and end -----------------------------------------------------------
+
+/**
+ * The session has been adopted (sessionLifecycle.startAR): hides the landing,
+ * re-anchors content in the new space, resets the per-session state, shows
+ * the controls guide and HUDs, and starts the frame loop.
+ */
+export function beginSession(app: XrApp): void {
+  installWristHud(app); // once: the viewfinder and smartwatch
+    app.landing.show(false);
+    // Anchors from a previous session are dead objects — drop and re-create
+    // them in this session's space on the first frame.
+    for (const obj of app.actors.all()) {
+      obj.anchor = null;
+      app.pendingReanchorActors.push(obj);
+    }
+    for (const obj of app.cams.all()) {
+      obj.anchor = null;
+      app.pendingReanchorCams.push(obj);
+    }
+    app.anchorRecheck = null; // everything is re-anchored above
+    app.lastTime = 0;
+    // Sessions open planning the shot, except on a completely empty scene,
+    // where the first job is the space: open in Dress, next to Scan Room (P1.8).
+    const d = app.sceneData;
+    const empty =
+      !d.scan &&
+      !d.architecture?.walls?.length &&
+      !d.props?.length &&
+      d.actors.length === 0 &&
+      d.cameras.length === 0;
+    app.interactionMode = empty ? 'dress' : 'block';
+    app.wheelInFront = false; // wheel starts on the hand, Y parks it in front
+    app.placeMode = 'none'; // placing is armed per use, never carried over
+    // Fresh reference space, fresh floor evidence.
+    app.floorEst = newFloorEstimate();
+    app.views.setFloorOffset(0);
+    // Wrist labels that depend on this session's features (Space Setup).
+    app.refreshWristState();
+    // Teach the controls up front: chips tethered to the controllers for the
+    // first few seconds; the wrist "?" button brings them back anytime.
+    app.guideSticky = false;
+    app.guideAutoUntil = performance.now() + GUIDE_AUTO_SHOW_S * 1000;
+    app.guide.show(app.guideCtx());
+    app.layers.mountHud(document.getElementById('overlay') ?? document.body);
+    app.performanceHud.mount(document.getElementById('overlay') ?? document.body);
+    app.renderer.setAnimationLoop((t, frame) => app.loop(t, frame));
+}
+
+/** The session ended (any way): back to the 2D page, with the scene saved. */
+export function onSessionEnd(app: XrApp): void {
+  app.renderer.setAnimationLoop(null);
+  app.layers.setPassthroughActive(false);
+  app.layers.unmountHud();
+  app.performanceHud.unmount();
+  app.contextualRadial.hide();
+  app.dimensionCard?.close();
+  endPlanPick(app);
+  app.guide.hide();
+  app.guideSticky = false;
+  app.guideAutoUntil = 0;
+  // End an in-flight take and save it — the download lands on the 2D page.
+  app.stopRecording(true);
+  app.keyframes.stop();
+  // A session can end mid-grip (headset removed / OS-ended) with no
+  // squeezeend, leaving a dragged camera root parented to the controller.
+  // Reparent it now so it isn't orphaned across the next load/session.
+  app.cancelActiveManipulation();
+  app.scanner.pending = null;
+  app.build.disarm(); // drops an unbuilt wall run and a Convert room preview (P3.3)
+  cancelAppRoomConversion(app);
+  app.noteEditor.close();
+  app.persistence.saveNow(app.sceneData);
+  app.studios.moveStudiosToPage();
+  document.getElementById('overlay')!.hidden = true;
+  app.landing.show(true);
+  app.refreshLanding();
+  app.debug.log('session ended — scene saved');
+}
+
+/** The pending set blockout for the Build ring (P4.7), or undefined. */
+function blockoutContext(app: XrApp): WheelContext['blockout'] {
+  const s = peekBlockoutSession(app.studios);
+  return s?.pending ? { active: s.active, count: s.count } : undefined;
+}
+
+/** The Lights sub-wheel's readouts: the light it edits (none when the scene has no light). */
+function lightContext(app: XrApp): Partial<WheelContext> {
+  const light = activeLight(app);
+  if (!light) return {};
+  return {
+    activeLightName: light.name,
+    activeLightKelvin: light.colorKelvin,
+    activeLightIntensity: light.intensity,
+    activeLightConeDeg: light.coneAngleDeg,
+    activeLightType: light.type,
+  };
+}
+
+/** Wrist panel presses: menuActions.ts's wrist table. */
+export function onWristPress(app: XrApp, id: string): void {
+  const run = wristActionFor(id);
+  if (run) run(app.menuHost);
+  else app.debug.log(`wrist: no handler for "${id}"`);
 }

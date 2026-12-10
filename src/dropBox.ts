@@ -116,13 +116,15 @@ export function sceneDropName(sceneName: string): string {
   return `${base}.setview.json`;
 }
 
-export type DropAction = 'location' | 'scene' | 'prop';
+export type DropAction = 'location' | 'scene' | 'prop' | 'plan';
 
 /** What the landing panel offers for a file, by its sniffed content. */
 export function dropActionsFor(kind: SceneFileKind): DropAction[] {
-  if (kind === 'setview-json') return ['scene'];
+  if (kind === 'setview-json' || kind === 'setview-pkg') return ['scene'];
   if (kind === 'glb' || kind === 'obj') return ['location', 'prop'];
   if (LOCATION_MESH_KINDS.has(kind)) return ['location'];
+  // A PNG or JPEG plan, drawn on the floor to trace walls over (P4.6).
+  if (kind === 'png' || kind === 'jpeg') return ['plan'];
   return [];
 }
 

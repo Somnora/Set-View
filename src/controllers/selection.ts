@@ -30,15 +30,15 @@ export function selectActor(app: App, id: string | null): void {
         y: actor.root.position.y,
         z: actor.root.position.z,
       });
-      app.contextualRadial.show('actor', id, actor.root.getWorldPosition(_radialPos), {
+      app.contextualRadial?.show('actor', id, actor.root.getWorldPosition(_radialPos), {
         stance: actor.data.stance,
         name: actor.data.name,
       });
     } else {
-      app.contextualRadial.hide();
+      app.contextualRadial?.hide();
     }
   } else {
-    app.contextualRadial.hide();
+    app.contextualRadial?.hide();
   }
   app.refreshWristState();
 }
@@ -61,15 +61,15 @@ export function selectProp(app: App, id: string | null): void {
         y: prop.root.position.y,
         z: prop.root.position.z,
       });
-      app.contextualRadial.show('prop', id, prop.root.getWorldPosition(_radialPos), {
+      app.contextualRadial?.show('prop', id, prop.root.getWorldPosition(_radialPos), {
         name: prop.data.name,
         category: prop.data.category,
       });
     } else {
-      app.contextualRadial.hide();
+      app.contextualRadial?.hide();
     }
   } else {
-    app.contextualRadial.hide();
+    app.contextualRadial?.hide();
   }
   app.refreshWristState();
 }
@@ -80,9 +80,10 @@ export function selectProp(app: App, id: string | null): void {
  * carried. Map lookups only: no allocation.
  */
 export function radialTargetRoot(app: App): THREE.Object3D | null {
-  const id = app.contextualRadial.getActiveEntityId();
-  if (!id) return null;
-  switch (app.contextualRadial.getActiveEntityType()) {
+  const radial = app.contextualRadial;
+  const id = radial?.getActiveEntityId();
+  if (!radial || !id) return null;
+  switch (radial.getActiveEntityType()) {
     case 'actor':
       return app.actors.get(id)?.root ?? null;
     case 'prop':
@@ -102,7 +103,7 @@ export function radialTargetRoot(app: App): THREE.Object3D | null {
  * the floor.
  */
 export function propSpawnPoint(app: App): Vec3 {
-  const hit = app.session.session ? app.session.lastHit : null;
+  const hit = app.session?.session ? app.session.lastHit : null;
   if (hit) {
     const p = app.contentRoot.worldToLocal(hit.point.clone());
     const eye = app.contentRoot.worldToLocal(app.lastViewerPos.clone());
@@ -393,7 +394,7 @@ export function openNoteEditor(app: App): void {
     app.debug.log('Notes: select an actor first');
     return;
   }
-  if (!app.session.features.domOverlay) {
+  if (!app.session?.features.domOverlay) {
     app.debug.log('Notes need dom-overlay, which this session lacks');
     return;
   }
@@ -450,7 +451,7 @@ export function startPropNudge(app: App, propId: string): void {
   const prop = app.props.get(propId);
   if (!prop) return;
   app.propNudgeId = propId;
-  app.contextualRadial.hide();
+  app.contextualRadial?.hide();
   const step = app.landing.units === 'imperial' ? '1 in' : '1 cm';
   app.noteStatus(`Nudge ${prop.data.name}: right stick moves it ${step} per push; trigger or B when done`);
   app.refreshWristState();

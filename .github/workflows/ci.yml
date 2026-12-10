@@ -29,7 +29,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
-      - name: Domain boundaries (pure modules import no three and touch no unguarded DOM)
+      - name: Domain boundaries (pure modules import no three and touch no unguarded DOM; AR-only modules stay out of the entry bundle)
         run: node scripts/check-boundaries.mjs
       - name: Unit tests (test/unit in parallel), then allocation checks (test/alloc, single-threaded V8)
         run: npm run test:unit

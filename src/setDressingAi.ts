@@ -332,6 +332,79 @@ export function parseGeminiAiResponse(rawJsonOrText: string, fallbackInstruction
   return parseDeterministicNlCommand(fallbackInstruction || rawJsonOrText);
 }
 
+// ---------------------------------------------------------------------------
+// Set blockout (P4.7): the schema Gemini answers in, and reading its answer.
+// Whatever comes back goes through layoutSolver.solveSetBlockout, which
+// repairs it: the model's numbers are never used unchecked.
+// ---------------------------------------------------------------------------
+
+/**
+ * The system instruction for a set blockout call: the SetBlockoutSpec schema,
+ * the stage-direction frame, and what to leave to the solver. The director's
+ * words go in the user part of the request (buildGeminiRequest), not here.
+ */
+export function buildBlockoutSystemPrompt(units: 'imperial' | 'metric' = 'imperial'): string {
+  return `You turn a film crew's description of a set into ONE JSON object, a SetBlockoutSpec, for SetView's set blockout solver.
+
+FRAME: meters, y up. The set's centre is the origin. Upstage is -z (away from camera), downstage +z (toward camera), stage left +x (camera right), stage right -x (camera left). "Left" and "right" without "stage" mean camera left and right.
+
+SCHEMA (every length in meters; units only says how the crew measures):
+{
+  "name": string,
+  "units": "${units}" | "${units === 'imperial' ? 'metric' : 'imperial'}",
+  "room": { "widthM": number, "depthM": number, "wallHeightM": number, "openSides": Side[] },
+  "openings": [ { "kind": "door" | "window", "side": Side, "toward"?: Side, "fromCornerM"?: number, "widthM"?: number, "heightM"?: number, "sillM"?: number } ],
+  "kit": [ { "kind": string, "count"?: number } ],
+  "props": [ { "kind": string, "count"?: number, "against"?: Side } ],
+  "walls"?: [ { "from": {"x": number, "z": number}, "to": {"x": number, "z": number} } ]
+}
+Side is "upstage" | "downstage" | "stage_left" | "stage_right".
+widthM is across the stage (x), depthM up and down it (z), both wall centreline to centreline.
+A three-wall set has openSides ["downstage"]; a closed room []; a corner set two open sides.
+"toward" names the end of the wall an opening sits near (for a door "upstage left": side "upstage", toward "stage_left").
+Kit kinds: "platform_4x8_8", "platform_4x8_16", "platform_4x8_24", "platform_4x4_16", "steps_16", "apple_box_full", "apple_box_half", "flat_4x8", "flat_4x10".
+Prop kinds: "desk", "table", "chair", "sofa", "coffee table", "floor lamp", "desk lamp", "c-stand", "slate".
+Use "walls" only for a set that is not a rectangle; otherwise leave it out.
+
+RULES:
+- Answer with the JSON object only: no prose, no Markdown.
+- Do not invent positions for furniture: the solver lays it out, keeps it inside the walls and clear of doors.
+- If a size is missing, use 14 x 12 ft and 10 ft walls (imperial) or 4 x 4 m and 3 m walls (metric).
+- Do not exceed 12 openings or 24 props and kit pieces.`;
+}
+
+/**
+ * The raw spec object from a blockout answer (code fences stripped; an
+ * object wrapped as { "spec": ... } or [ ... ] unwrapped), or null when the
+ * answer holds no JSON object. Not validated: solveSetBlockout repairs it.
+ */
+export function parseBlockoutResponse(text: unknown): Record<string, unknown> | null {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  let t = text.trim();
+  if (t.startsWith('```')) t = t.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const tryParse = (s: string): unknown => {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return undefined;
+    }
+  };
+  let parsed = tryParse(t);
+  if (parsed === undefined) {
+    // Prose around the object: take the outermost braces.
+    const a = t.indexOf('{');
+    const b = t.lastIndexOf('}');
+    if (a >= 0 && b > a) parsed = tryParse(t.slice(a, b + 1));
+  }
+  if (Array.isArray(parsed)) parsed = parsed.find((x) => x && typeof x === 'object' && !Array.isArray(x));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const o = parsed as Record<string, unknown>;
+  for (const key of ['spec', 'blockout', 'setBlockoutSpec', 'SetBlockoutSpec']) {
+    const inner = o[key];
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) return inner as Record<string, unknown>;
+  }
+  return o;
+}
 
 /**
  * Generates an RFC 4180 CSV manifest export of settled set dressing props.

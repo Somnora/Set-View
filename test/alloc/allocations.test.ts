@@ -23,6 +23,11 @@ import * as snap from '../../src/spatialInteraction.ts';
 import * as core from '../../src/continuityCore.ts';
 import { STANCES } from '../../src/pose.ts';
 import { heapDelta, HEAP_BUDGET } from '../helpers/heap.ts';
+import type { XrApp } from '../../src/xrRuntimeLoader.ts';
+import { buildTriangleGrid, createGridHit, raycastTriangleGrid, scanSurfaceBuffers } from '../../src/scanGrid.ts';
+import { createSyntheticLocationScan } from '../../src/scanExporters.ts';
+import { createSurfaceState, resolveSurface } from '../../src/surfaceQuery.ts';
+import { RollingFrameStats } from '../../src/performanceGovernor.ts';
 
 test('alloc: kelvinToRgb255 allocates nothing', () => {
   const out = { r: 0, g: 0, b: 0 };
@@ -293,4 +298,106 @@ test('alloc: the comfort vignette and reach markers allocate nothing per frame',
   });
   r.dispose();
   assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+});
+
+test('alloc: raycastTriangleGrid allocates nothing (10k rays over the synthetic room, hits and misses)', () => {
+  const scan = createSyntheticLocationScan(6, 5, 2.8, ['couch', 'table', 'desk']);
+  const { positions, indices } = scanSurfaceBuffers(scan, undefined);
+  const grid = buildTriangleGrid(positions, indices);
+  assert.ok(grid);
+  const out = createGridHit();
+  const o = { x: 0.5, y: 1.6, z: 0.5 };
+  const dir = { x: 0.5, y: -0.5, z: 0.5 };
+  let hits = 0;
+  const d = heapDelta((i) => {
+    // Inside rays every way, and every eighth from far outside (mostly misses).
+    const far = (i & 7) === 0;
+    o.x = far ? 40 + (i % 5) : Math.sin(i * 0.37) * 2.5;
+    o.y = 0.2 + (i % 11) * 0.21;
+    o.z = Math.cos(i * 0.23) * 2;
+    const a = i * 0.618;
+    const e = Math.sin(i * 0.11);
+    const c = Math.sqrt(1 - e * e);
+    dir.x = c * Math.cos(a);
+    dir.y = e;
+    dir.z = c * Math.sin(a);
+    if (raycastTriangleGrid(grid, o, dir, 30, out)) hits++;
+  });
+  assert.ok(hits > 1000, `rays hit (${hits})`);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k calls`);
+});
+
+test('alloc: resolveSurface allocates nothing (scan, walls, the wall drop and the fallbacks)', () => {
+  const scan = createSyntheticLocationScan(6, 5, 2.8, ['table']);
+  const { positions, indices } = scanSurfaceBuffers(scan, undefined);
+  const s = createSurfaceState();
+  s.grid = buildTriangleGrid(positions, indices);
+  s.walls = [createWallData({ x: -1, y: 0, z: -1 }, { x: 1, y: 0, z: -1 }, { heightM: 1.2, thicknessM: 0.1 })];
+  s.real.x = 0.3;
+  s.real.y = 0.01;
+  s.real.z = 0.2;
+  const kinds = new Set<string>();
+  const d = heapDelta((i) => {
+    s.virtualFirst = (i & 3) !== 0;
+    s.hasReal = (i & 4) === 0;
+    s.origin.x = Math.sin(i * 0.37) * 2.4;
+    s.origin.y = 1.5 + (i % 5) * 0.1;
+    s.origin.z = Math.cos(i * 0.23) * 2;
+    const a = i * 0.618;
+    const e = -0.95 + (i % 13) * 0.15;
+    const c = Math.sqrt(1 - e * e);
+    s.dir.x = c * Math.cos(a);
+    s.dir.y = e;
+    s.dir.z = c * Math.sin(a);
+    resolveSurface(s);
+    if (i < 3000) kinds.add(s.kind);
+  });
+  for (const k of ['scan', 'wall', 'real', 'floor', 'none']) assert.ok(kinds.has(k), `the loop reached '${k}' (${[...kinds].join(', ')})`);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k calls`);
+});
+
+test('alloc: the AR surface query (per armed frame) allocates nothing once its grid is built', async () => {
+  const { LocationRenderer } = await import('../../src/location.ts');
+  const { SurfaceQueryRuntime } = await import('../../src/controllers/surfaceQuery.ts');
+  const root = new THREE.Group();
+  const loc = new LocationRenderer();
+  root.add(loc.group);
+  loc.setScan(createSyntheticLocationScan(6, 5, 2.8, ['table']));
+  loc.setMode('solid');
+  root.position.set(2, 0, -1); // a glided set
+  root.updateMatrixWorld(true);
+  const scene = createScene('alloc surface');
+  scene.architecture = createArchitecturalSet('set');
+  scene.architecture.walls.push(createWallData({ x: -1, y: 0, z: -1 }, { x: 1, y: 0, z: -1 }, { heightM: 1.2, thicknessM: 0.1 }));
+  const realPoint = new THREE.Vector3(2.3, 0.01, -0.8);
+  const session = { lastHit: { point: realPoint, source: 'controller' as const } };
+  const app = { contentRoot: root, location: loc, session, sceneData: scene, debug: { log: () => {} }, lastTime: 0 };
+  const q = new SurfaceQueryRuntime();
+  const rc = new THREE.Raycaster();
+  const xr = app as unknown as XrApp;
+  let hits = 0;
+  const d = heapDelta((i) => {
+    app.lastTime = i + 1; // a new frame each call
+    loc.mode = (i & 3) === 0 ? 'ghost' : 'solid'; // both orders (no material swap needed here)
+    rc.ray.origin.set(2 + Math.sin(i * 0.37) * 2.4, 1.5, -1 + Math.cos(i * 0.23) * 2);
+    rc.ray.direction.set(Math.cos(i * 0.618), -0.3 - (i % 7) * 0.1, Math.sin(i * 0.618)).normalize();
+    if (q.query(xr, rc)) hits++;
+  });
+  assert.equal(q.builds, 1, 'one grid build, in the warm-up');
+  assert.ok(hits > 5000, `queries answered (${hits})`);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k queries`);
+});
+
+test('alloc: RollingFrameStats (the frame-time window) allocates nothing', () => {
+  // Replaced a wall-clock budget in test/unit/performance.test.ts: what the
+  // frame loop needs from it is no garbage, not a speed on one machine.
+  const stats = new RollingFrameStats(120);
+  for (let i = 0; i < 200; i++) stats.addFrame(11 + (i % 7));
+  let sink = 0;
+  const d = heapDelta((i) => {
+    stats.addFrame(11.1 + (i % 5) + (i % 97 === 0 ? 20 : 0));
+    if (i % 30 === 0) sink += stats.getP95Ms() + stats.getAverageMs() + stats.getJitterMs();
+  });
+  assert.ok(Number.isFinite(sink));
+  assert.ok(d < HEAP_BUDGET, `RollingFrameStats grew the heap by ${d} bytes`);
 });

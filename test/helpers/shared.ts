@@ -126,7 +126,11 @@ export function reachableWheelMenus(): { where: string; menu: ReturnType<typeof 
     for (const placeMode of ['none', 'actor', 'camera', 'prop'] as const) {
       for (const hasScan of [true, false]) {
         for (const models of MODEL_CONTEXTS) {
-        const ctx: WheelContext = { ...WHEEL_BASE, mode, placeMode, hasScan, models };
+        // The Build ring's last slot is Finish while tracing walls, Convert room otherwise (P3.3).
+        for (const buildTool of ['none', 'wall'] as const) {
+        // A pending set blockout (P4.7) swaps Convert room for the Blockout ring.
+        for (const blockout of [undefined, { active: 1, count: 3 }]) {
+        const ctx: WheelContext = { ...WHEEL_BASE, mode, placeMode, hasScan, models, buildTool, blockout };
         const seen = new Set<WheelPath>();
         const queue: WheelPath[] = ['root'];
         while (queue.length) {
@@ -134,8 +138,10 @@ export function reachableWheelMenus(): { where: string; menu: ReturnType<typeof 
           if (seen.has(path)) continue;
           seen.add(path);
           const menu = wheelMenu(ctx, path);
-          out.push({ where: `${mode}/${placeMode}/${hasScan ? 'scan' : 'noscan'}/${path}`, menu });
+          out.push({ where: `${mode}/${placeMode}/${hasScan ? 'scan' : 'noscan'}/${buildTool}/${blockout ? 'blockout' : '-'}/${path}`, menu });
           for (const s of menu.sectors) if (s.submenu) queue.push(s.submenu);
+        }
+        }
         }
         }
       }

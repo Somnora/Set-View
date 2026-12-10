@@ -107,6 +107,11 @@ export interface WallData {
   wild?: boolean;
   /** Wild for these cameras only: hidden in their Camera View, shown elsewhere. */
   hiddenForCameraIds?: string[];
+  /**
+   * Id of the scan this wall was converted from (P3.3, planeConvert.ts).
+   * Converting the room again replaces these walls; walls built by hand are kept.
+   */
+  fromScan?: string;
 }
 
 export interface ArchitecturalSet {
@@ -477,6 +482,9 @@ export function createWallData(
 
   const finish: WallFinishType = params?.finish ?? 'painted_drywall';
   const preset = WALL_FINISH_PRESETS[finish] ?? WALL_FINISH_PRESETS.painted_drywall;
+  const cameraIds = Array.isArray(params?.hiddenForCameraIds)
+    ? [...new Set(params.hiddenForCameraIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+    : [];
   return {
     id: params?.id || archUid(),
     name: params?.name || 'Wall',
@@ -496,6 +504,12 @@ export function createWallData(
     uvTiling: params?.uvTiling ? [params.uvTiling[0], params.uvTiling[1]] : [...preset.defaultUvTiling],
     windows: params?.windows ? params.windows.map((w) => createWindowData(w)) : [],
     doors: params?.doors ? params.doors.map((d) => createDoorData(d)) : [],
+    // The optional fields, kept as normalizeWallData keeps them: present only
+    // when set (a kit id, wild true, at least one camera id, de-duplicated).
+    ...(typeof params?.kitId === 'string' && params.kitId ? { kitId: params.kitId } : {}),
+    ...(typeof params?.fromScan === 'string' && params.fromScan ? { fromScan: params.fromScan } : {}),
+    ...(params?.wild === true ? { wild: true } : {}),
+    ...(cameraIds.length ? { hiddenForCameraIds: cameraIds } : {}),
   };
 }
 
@@ -622,6 +636,7 @@ export function isWallData(v: unknown): v is WallData {
     (w.windows === undefined || (Array.isArray(w.windows) && w.windows.every(isWindowData))) &&
     (w.doors === undefined || (Array.isArray(w.doors) && w.doors.every(isDoorData))) &&
     (w.kitId === undefined || typeof w.kitId === 'string') &&
+    (w.fromScan === undefined || typeof w.fromScan === 'string') &&
     (w.wild === undefined || typeof w.wild === 'boolean') &&
     (w.hiddenForCameraIds === undefined ||
       (Array.isArray(w.hiddenForCameraIds) && w.hiddenForCameraIds.every((id) => typeof id === 'string')))
@@ -736,6 +751,7 @@ export function normalizeWallData(wall: WallData): WallData {
     w.doors = [];
   }
   if (typeof w.kitId !== 'string' || !w.kitId) delete w.kitId;
+  if (typeof w.fromScan !== 'string' || !w.fromScan) delete w.fromScan;
   if (typeof w.wild !== 'boolean' || !w.wild) delete w.wild;
   if (Array.isArray(w.hiddenForCameraIds)) {
     const ids = [...new Set(w.hiddenForCameraIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];

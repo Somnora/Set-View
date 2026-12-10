@@ -85,9 +85,14 @@ export class ArchitectureRenderer {
   private shownWalls: readonly WallData[] = [];
   /** Wall groups hidden by beginCameraPass, put back by endCameraPass. Reused. */
   private readonly hiddenForPass: THREE.Group[] = [];
+  /** Ghost mode (a preview, e.g. Convert room to walls): one see-through material for every part. */
+  private readonly ghostMat: THREE.MeshLambertMaterial | null;
 
-  constructor() {
-    this.group.name = 'architecture';
+  constructor(opts: { ghost?: boolean } = {}) {
+    this.group.name = opts.ghost ? 'architecture-ghost' : 'architecture';
+    this.ghostMat = opts.ghost
+      ? new THREE.MeshLambertMaterial({ color: '#38bdf8', transparent: true, opacity: 0.38, depthWrite: false })
+      : null;
   }
 
   /** Number of walls on display. */
@@ -346,6 +351,7 @@ export class ArchitectureRenderer {
     this.clearWalls();
     for (const m of this.materials.values()) m.dispose();
     this.materials.clear();
+    this.ghostMat?.dispose();
   }
 
   private clearWalls(): void {
@@ -359,6 +365,7 @@ export class ArchitectureRenderer {
   }
 
   private solid(hex: string): THREE.MeshLambertMaterial {
+    if (this.ghostMat) return this.ghostMat;
     const key = `solid:${hex}`;
     let mat = this.materials.get(key);
     if (!mat) {
@@ -369,6 +376,7 @@ export class ArchitectureRenderer {
   }
 
   private glass(hex: string, opacity: number): THREE.MeshLambertMaterial {
+    if (this.ghostMat) return this.ghostMat;
     const o = clamp(Number.isFinite(opacity) ? opacity : DEFAULT_GLASS_OPACITY, 0.05, 1);
     const key = `glass:${hex}:${o}`;
     let mat = this.materials.get(key);

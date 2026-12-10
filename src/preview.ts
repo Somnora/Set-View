@@ -24,9 +24,53 @@ import { generateDawStemManifest } from './audioCues.ts';
 import { STUDIO_MODAL_ROOT_CLASSES } from './ui/modalShell.ts';
 import { studioModals } from './ui/lazyModals.ts';
 import { VolumetricManager } from './volumetrics.ts';
+import { createDefaultVRThresholds } from './profilerConfig.ts';
 
 /** Matches any open studio, library or exporter modal (they mount on body here). */
 const STUDIO_MODAL_SELECTOR = STUDIO_MODAL_ROOT_CLASSES.map((c) => `.${c}`).join(', ');
+
+/** Plan underlay opacities the Plan button steps through. */
+const PLAN_OPACITY_STEPS: readonly number[] = [0, 0.25, 0.5, 0.75, 1];
+/** Quest 3 budget at 72 fps (the profiler's defaults): the stats chip turns amber above it. */
+const QUEST_BUDGET = createDefaultVRThresholds(72);
+const NO_OBJECTS: readonly THREE.Object3D[] = [];
+
+/**
+ * What the preview can show and toggle beyond the scene graph. Set by the app
+ * (controllers/previewHooks.ts) and by the smoke page; every member optional.
+ */
+export interface PreviewHooks {
+  /** The scene's walls (P2.1): the Walls toggle and the per-camera cut (wild walls, P2.4). */
+  walls?: {
+    readonly group: THREE.Object3D;
+    readonly wallCount: number;
+    beginCameraPass(cameraId: string | null): void;
+    endCameraPass(): void;
+  };
+  /** The scan's Camera View pass: Hidden and Occlude film as Solid (location.ts). */
+  location?: { beginCameraPass(): void; endCameraPass(): void };
+  /** Light fixture proxies (P4.5), once loaded. */
+  lightRig?: () => THREE.Object3D | null;
+  /** The floor-plan underlay (P4.6), once loaded. */
+  floorPlan?: () => { setViewOpacity(opacity: number | null): void } | null;
+  /** Planning aids Camera View leaves out (paths, gizmos, stands, the plan): hidden in a cut lens view. */
+  cameraHidden?: () => readonly THREE.Object3D[];
+  /** Optional layers loaded (stats chip). */
+  layers?: () => readonly string[];
+  /** Convert room to walls (P3.3): start shows the ghost; apply commits it as one undo step. */
+  roomConvert?: {
+    start(): Promise<{ message: string; walls: number }>;
+    apply(): string | null;
+    cancel(): void;
+  };
+  /** A pending set blockout from the Set Dressing Studio (P4.7): its ghost is under contentRoot. */
+  blockout?: {
+    state(): { id: string; index: number; count: number } | null;
+    next(): void;
+    accept(): string | null;
+    discard(): void;
+  };
+}
 
 export class DesktopPreview {
   /** True while the preview owns the renderer's animation loop. */
@@ -45,8 +89,10 @@ export class DesktopPreview {
   onOpenSetDressing?: () => void;
   /** Current scan display mode, or null when the scene has no scan (no button). */
   getLocationMode?: () => LocationDisplayMode | null;
-  /** Advances the scan display mode (Hidden, Ghost, Solid, Wireframe). */
+  /** Advances the scan display mode (Hidden, Ghost, Solid, Wireframe, Photo, Occlude). */
   onCycleLocationMode?: () => void;
+  /** Walls, camera cut, lights, plan, Convert room and the stats chip (see PreviewHooks). */
+  hooks: PreviewHooks = {};
 
 
   private renderer: THREE.WebGLRenderer;
@@ -88,6 +134,34 @@ export class DesktopPreview {
   private loopBtn: HTMLButtonElement | null = null;
   private rateBtn: HTMLButtonElement | null = null;
   private roomBtn: HTMLButtonElement | null = null;
+  private wallsBtn: HTMLButtonElement | null = null;
+  private cutBtn: HTMLButtonElement | null = null;
+  private lightsBtn: HTMLButtonElement | null = null;
+  private planBtn: HTMLButtonElement | null = null;
+  private convertBtn: HTMLButtonElement | null = null;
+  private convertCancelBtn: HTMLButtonElement | null = null;
+  private blockoutBtn: HTMLButtonElement | null = null;
+  private blockoutAcceptBtn: HTMLButtonElement | null = null;
+  private blockoutDiscardBtn: HTMLButtonElement | null = null;
+  /** The blockout state the buttons show ('' when none), so they change only when it does. */
+  private blockoutShown = '';
+  private statsEl: HTMLDivElement | null = null;
+  private msgEl: HTMLDivElement | null = null;
+  private msgTimer = 0;
+  private lastStatsT = -Infinity;
+  /** Preview-only view state, put back on close (nothing here is saved to the scene). */
+  private wallsShown = true;
+  private lightsShown = true;
+  /** Plan underlay opacity override, or null for the scene's own. */
+  private planOpacity: number | null = null;
+  /** Camera cut (wild walls as Camera View hides them): index into sceneData.cameras, or null for off. */
+  private cutIndex: number | null = null;
+  /** Convert room to walls: idle, reading the scan, or a ghost waiting for Apply. */
+  private convertState: 'idle' | 'busy' | 'pending' = 'idle';
+  private convertWalls = 0;
+  /** Visibility of cameraHidden() objects saved around a cut pass. Reused. */
+  private readonly savedHidden: boolean[] = [];
+  private savedInfoAutoReset = true;
   private scrub: HTMLInputElement | null = null;
   private clock: HTMLSpanElement | null = null;
   private letterbox: [HTMLDivElement, HTMLDivElement] | null = null;
@@ -155,6 +229,17 @@ export class DesktopPreview {
     this.controls.maxPolarAngle = Math.PI * 0.495; // don't orbit under the floor
     this.controls.update();
 
+    // Frame stats sum every pass of a frame (Video Village renders one per camera).
+    this.savedInfoAutoReset = this.renderer.info.autoReset;
+    this.renderer.info.autoReset = false;
+    this.wallsShown = true;
+    this.lightsShown = true;
+    this.planOpacity = null;
+    this.cutIndex = null;
+    this.convertState = 'idle';
+    this.convertWalls = 0;
+    this.lastStatsT = -Infinity;
+
     this.buildBar();
     window.addEventListener('keydown', this.keyHandler);
     this.renderer.setAnimationLoop((t) => this.tick(t));
@@ -186,9 +271,34 @@ export class DesktopPreview {
     this.contentRoot.quaternion.copy(this.savedContent.quat);
     this.contentRoot.scale.copy(this.savedContent.scale);
 
+    // Put the view toggles back: the next AR session and the next preview start clean.
+    if (this.convertState !== 'idle') this.hooks.roomConvert?.cancel();
+    this.convertState = 'idle';
+    if (this.hooks.walls) this.hooks.walls.group.visible = true;
+    const rig = this.hooks.lightRig?.();
+    if (rig) rig.visible = true;
+    this.sharedVolumetrics?.setBeamsShown(true);
+    this.hooks.floorPlan?.()?.setViewOpacity(null);
+    this.renderer.info.autoReset = this.savedInfoAutoReset;
+    window.clearTimeout(this.msgTimer);
+    this.statsEl?.remove();
+    this.statsEl = null;
+    this.msgEl?.remove();
+    this.msgEl = null;
+
     this.bar?.remove();
     this.bar = null;
     this.roomBtn = null;
+    this.wallsBtn = null;
+    this.cutBtn = null;
+    this.lightsBtn = null;
+    this.planBtn = null;
+    this.convertBtn = null;
+    this.convertCancelBtn = null;
+    this.blockoutBtn = null;
+    this.blockoutAcceptBtn = null;
+    this.blockoutDiscardBtn = null;
+    this.blockoutShown = '';
     if (this.letterbox) {
       this.letterbox[0].remove();
       this.letterbox[1].remove();
@@ -205,9 +315,11 @@ export class DesktopPreview {
     this.lastT = t;
     this.keyframes.tick(dt);
     this.volumetrics?.tick(dt, this.sceneData?.atmosphere, this.sceneData?.lights ?? [], this.camera);
+    this.applyViewToggles();
     this.syncBar();
 
     const canvas = this.renderer.domElement;
+    this.renderer.info.reset();
     if (this.lensIndex === -1) {
       if (this.letterbox) {
         this.letterbox[0].style.display = 'none';
@@ -219,10 +331,71 @@ export class DesktopPreview {
       this.camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
       this.camera.updateProjectionMatrix();
       this.controls?.update();
-      this.renderer.render(this.scene3, this.camera);
+      this.renderPass(this.cutCameraId(), false);
     } else {
-      this.renderer.render(this.scene3, this.camera);
+      this.renderPass(this.lensCameraId(), true);
     }
+    this.updateStats(t);
+  }
+
+  /**
+   * One render of scene3 from this.camera. With the camera cut on, the walls
+   * wild for `cameraId` are hidden first (as Camera View hides them); in a
+   * lens or Video Village view (`lens`) the scan films as Camera View films it
+   * and the planning aids Camera View leaves out are hidden too. Everything is
+   * put back in finally blocks.
+   */
+  private renderPass(cameraId: string | null, lens: boolean): void {
+    if (this.cutIndex === null) {
+      this.renderer.render(this.scene3, this.camera);
+      return;
+    }
+    const walls = this.hooks.walls;
+    const loc = lens ? this.hooks.location : undefined;
+    const hide = lens ? (this.hooks.cameraHidden?.() ?? NO_OBJECTS) : NO_OBJECTS;
+    const saved = this.savedHidden;
+    saved.length = 0;
+    for (let i = 0; i < hide.length; i++) {
+      saved.push(hide[i].visible);
+      hide[i].visible = false;
+    }
+    walls?.beginCameraPass(cameraId);
+    loc?.beginCameraPass();
+    try {
+      this.renderer.render(this.scene3, this.camera);
+    } finally {
+      try {
+        walls?.endCameraPass();
+      } finally {
+        try {
+          loc?.endCameraPass();
+        } finally {
+          for (let i = 0; i < hide.length; i++) hide[i].visible = saved[i];
+        }
+      }
+    }
+  }
+
+  /** The camera the cut applies to in orbit view (the Cut button's), or null when the cut is off. */
+  private cutCameraId(): string | null {
+    const cams = this.sceneData?.cameras ?? [];
+    if (this.cutIndex === null || !cams.length) return null;
+    return cams[Math.min(this.cutIndex, cams.length - 1)].id;
+  }
+
+  /** The camera being looked through in lens view. */
+  private lensCameraId(): string | null {
+    const cams = this.sceneData?.cameras ?? [];
+    if (this.lensIndex === null || this.lensIndex < 0 || !cams.length) return null;
+    return cams[Math.min(this.lensIndex, cams.length - 1)].id;
+  }
+
+  /** Walls and lights follow their toggles (layers can load after the preview opens). */
+  private applyViewToggles(): void {
+    const walls = this.hooks.walls;
+    if (walls && walls.group.visible !== this.wallsShown) walls.group.visible = this.wallsShown;
+    const rig = this.hooks.lightRig?.();
+    if (rig && rig.visible !== this.lightsShown) rig.visible = this.lightsShown;
   }
 
   /**
@@ -290,7 +463,7 @@ export class DesktopPreview {
 
         this.renderer.setViewport(vx, vy, vw, vh);
         this.renderer.setScissor(vx, vy, vw, vh);
-        this.renderer.render(this.scene3, this.camera);
+        this.renderPass(d.id, true);
       }
     } finally {
       this.renderer.setScissorTest(prevScissorTest);
@@ -382,7 +555,9 @@ export class DesktopPreview {
         this.onCycleLocationMode?.();
         if (this.roomBtn) this.roomBtn.textContent = this.roomLabel();
       });
+      this.roomBtn.title = 'Scanned room display: Hidden, Ghost, Solid, Wireframe, Photo (textured scans), Occlude (real walls hide the set in AR)';
     }
+    this.buildSetToggles(btn);
     btn('|< -1F', () => { this.keyframes.stepFrames(-1); this.syncBar(); });
     this.playBtn = btn('▶ Play', () => this.togglePlay());
     btn('+1F >|', () => { this.keyframes.stepFrames(1); this.syncBar(); });
@@ -477,6 +652,15 @@ export class DesktopPreview {
     document.body.appendChild(bar);
     this.bar = bar;
 
+    this.statsEl = document.createElement('div');
+    this.statsEl.className = 'preview-stats';
+    this.statsEl.title =
+      `Last frame, every pass (Video Village counts each camera). Amber above the Quest 3 72 fps budget: ` +
+      `${QUEST_BUDGET.maxDrawCallsPerFrame} draw calls, ${QUEST_BUDGET.maxTrianglesPerFrame.toLocaleString()} triangles. ` +
+      'The headset renders each eye, so its numbers run higher.';
+    this.statsEl.textContent = 'frame stats...';
+    document.body.appendChild(this.statsEl);
+
     const mkBar = (): HTMLDivElement => {
       const d = document.createElement('div');
       d.style.display = 'none';
@@ -484,6 +668,247 @@ export class DesktopPreview {
       return d;
     };
     this.letterbox = [mkBar(), mkBar()];
+  }
+
+  /**
+   * Walls, the camera cut, lights, the plan underlay and Convert room (P3.3
+   * preview upgrade). View state only: nothing here is saved to the scene,
+   * except Convert room's Apply, which is one undo step.
+   */
+  private buildSetToggles(btn: (label: string, onClick: () => void) => HTMLButtonElement): void {
+    const s = this.sceneData;
+    if (!s) return;
+    const h = this.hooks;
+    if (h.walls) {
+      this.wallsBtn = btn(this.wallsLabel(), () => {
+        this.wallsShown = !this.wallsShown;
+        this.applyViewToggles();
+        this.syncSetLabels();
+      });
+      this.wallsBtn.title = 'Show or hide the scene walls (built, kit flats and converted)';
+    }
+    if (h.walls && s.cameras.length) {
+      this.cutBtn = btn(this.cutLabel(), () => this.cycleCut());
+      this.cutBtn.title =
+        'Camera cut preview: hides the walls marked wild for this camera, as its Camera View does. ' +
+        'In a lens or Video Village view it shows exactly what that camera films. Off: every wall shows, as in the headset.';
+    }
+    if ((s.lights?.length ?? 0) > 0 || h.lightRig) {
+      this.lightsBtn = btn(this.lightsLabel(), () => {
+        this.lightsShown = !this.lightsShown;
+        this.sharedVolumetrics?.setBeamsShown(this.lightsShown);
+        this.volumetrics?.setBeamsShown(this.lightsShown);
+        this.applyViewToggles();
+        this.syncSetLabels();
+      });
+      this.lightsBtn.title = 'Show or hide the light stands and their volumetric beams';
+    }
+    if (s.floorPlan && h.floorPlan) {
+      this.planBtn = btn(this.planLabel(), () => this.cyclePlanOpacity());
+      this.planBtn.title = 'Floor-plan underlay opacity in this preview (the saved opacity is unchanged)';
+    }
+    if (s.scan && h.roomConvert) {
+      this.convertBtn = btn('🧱 Walls from scan', () => {
+        if (this.convertState === 'pending') this.applyRoomConvert();
+        else if (this.convertState === 'idle') void this.startRoomConvert();
+      });
+      this.convertBtn.title =
+        "Convert room to walls: preview the scan's walls, doors and windows as a ghost, then Apply them as editable walls (one undo). The scan stays.";
+      this.convertCancelBtn = btn('Cancel', () => this.cancelRoomConvert());
+      this.convertCancelBtn.style.display = 'none';
+    }
+    if (h.blockout) {
+      // Shown while a blockout from the Set Dressing Studio is pending (P4.7).
+      this.blockoutBtn = btn('🧱 Blockout', () => {
+        h.blockout?.next();
+        this.syncBlockoutButtons();
+      });
+      this.blockoutBtn.title = 'Set blockout candidates (Set Dressing Studio > Set Blockout): show the next one as the ghost';
+      this.blockoutAcceptBtn = btn('✅ Accept Blockout', () => {
+        const msg = h.blockout?.accept() ?? null;
+        if (msg) this.showMessage(msg);
+        this.wallsShown = true;
+        this.applyViewToggles();
+        this.syncBlockoutButtons();
+        this.syncSetLabels();
+      });
+      this.blockoutDiscardBtn = btn('Discard blockout', () => {
+        h.blockout?.discard();
+        this.showMessage('Blockout discarded; nothing changed.');
+        this.syncBlockoutButtons();
+      });
+      this.blockoutShown = 'unset';
+      this.syncBlockoutButtons();
+    }
+  }
+
+  /** Blockout buttons follow the pending blockout (it can change in the studio while the preview is open). */
+  private syncBlockoutButtons(): void {
+    if (!this.blockoutBtn) return;
+    const st = this.hooks.blockout?.state() ?? null;
+    const key = st ? `${st.id}/${st.index}/${st.count}` : '';
+    if (key === this.blockoutShown) return;
+    this.blockoutShown = key;
+    const show = st ? '' : 'none';
+    for (const b of [this.blockoutBtn, this.blockoutAcceptBtn, this.blockoutDiscardBtn]) if (b) b.style.display = show;
+    if (!st) return;
+    this.blockoutBtn.textContent = `🧱 Blockout ${st.id} (${st.index + 1}/${st.count})`;
+    if (this.blockoutAcceptBtn) this.blockoutAcceptBtn.textContent = `✅ Accept Blockout ${st.id}`;
+  }
+
+  /**
+   * Orbit view: off, then each camera in turn, then off. Lens view: on (for
+   * the camera looked through) or off. Video Village: on or off, each slot
+   * cut for its own camera.
+   */
+  private cycleCut(): void {
+    const n = this.sceneData?.cameras.length ?? 0;
+    if (!n) return;
+    if (this.lensIndex !== null) {
+      this.cutIndex = this.cutIndex !== null ? null : Math.max(0, Math.min(this.lensIndex, n - 1));
+    } else {
+      this.cutIndex = this.cutIndex === null ? 0 : this.cutIndex + 1 < n ? this.cutIndex + 1 : null;
+    }
+    this.syncSetLabels();
+  }
+
+  private cyclePlanOpacity(): void {
+    const steps = PLAN_OPACITY_STEPS;
+    const cur = this.planOpacity ?? this.sceneData?.floorPlan?.opacity ?? 0.5;
+    let i = steps.findIndex((o) => o > cur + 1e-6);
+    if (i < 0) i = 0;
+    this.planOpacity = steps[i];
+    this.hooks.floorPlan?.()?.setViewOpacity(this.planOpacity);
+    this.syncSetLabels();
+  }
+
+  /**
+   * Convert room to walls (P3.3): reads the scan and shows its walls as a
+   * ghost; the Walls from scan button then reads Apply. Also called when the
+   * 2D Scene card's button opened the preview.
+   */
+  async startRoomConvert(): Promise<void> {
+    const rc = this.hooks.roomConvert;
+    if (!rc || !this.active || this.convertState === 'busy') return;
+    this.convertState = 'busy';
+    this.syncSetLabels();
+    try {
+      const res = await rc.start();
+      if (!this.active) {
+        rc.cancel();
+        return;
+      }
+      this.convertWalls = res.walls;
+      this.convertState = res.walls > 0 ? 'pending' : 'idle';
+      if (res.message) this.showMessage(res.walls > 0 ? `${res.message} Apply builds them; Cancel drops the preview.` : res.message);
+    } catch (e) {
+      this.convertState = 'idle';
+      this.showMessage(`Could not convert the room: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    this.syncSetLabels();
+  }
+
+  private applyRoomConvert(): void {
+    const msg = this.hooks.roomConvert?.apply() ?? null;
+    this.convertState = 'idle';
+    this.convertWalls = 0;
+    this.wallsShown = true;
+    this.applyViewToggles();
+    if (msg) this.showMessage(msg);
+    this.syncSetLabels();
+  }
+
+  private cancelRoomConvert(): void {
+    this.hooks.roomConvert?.cancel();
+    this.convertState = 'idle';
+    this.convertWalls = 0;
+    this.showMessage('Convert room cancelled; nothing changed.');
+    this.syncSetLabels();
+  }
+
+  private wallsLabel(): string {
+    return `Walls (${this.hooks.walls?.wallCount ?? 0}): ${this.wallsShown ? 'On' : 'Off'}`;
+  }
+
+  private cutLabel(): string {
+    const cams = this.sceneData?.cameras ?? [];
+    if (this.cutIndex === null || !cams.length) return 'Cut: Off';
+    return `Cut: ${cams[Math.min(this.cutIndex, cams.length - 1)].name}`;
+  }
+
+  private lightsLabel(): string {
+    return `Lights (${this.sceneData?.lights?.length ?? 0}): ${this.lightsShown ? 'On' : 'Off'}`;
+  }
+
+  private planLabel(): string {
+    const o = this.planOpacity ?? this.sceneData?.floorPlan?.opacity ?? 0;
+    return `Plan: ${Math.round(o * 100)}%`;
+  }
+
+  /** Labels of the set toggles (on a click, an apply, a lens change; never per frame). */
+  private syncSetLabels(): void {
+    if (this.wallsBtn) this.wallsBtn.textContent = this.wallsLabel();
+    if (this.cutBtn) {
+      this.cutBtn.textContent = this.cutLabel();
+      this.cutBtn.style.color = this.cutIndex !== null ? '#38bdf8' : '';
+    }
+    if (this.lightsBtn) this.lightsBtn.textContent = this.lightsLabel();
+    if (this.planBtn) this.planBtn.textContent = this.planLabel();
+    if (this.convertBtn) {
+      this.convertBtn.textContent =
+        this.convertState === 'busy'
+          ? '🧱 Reading scan...'
+          : this.convertState === 'pending'
+            ? `🧱 Apply ${this.convertWalls} wall${this.convertWalls === 1 ? '' : 's'}`
+            : '🧱 Walls from scan';
+      this.convertBtn.style.color = this.convertState === 'pending' ? '#38bdf8' : '';
+    }
+    if (this.convertCancelBtn) this.convertCancelBtn.style.display = this.convertState === 'pending' ? '' : 'none';
+  }
+
+  /** A line above the toolbar for a few seconds (the landing banners are hidden in the preview). */
+  private showMessage(text: string): void {
+    if (!this.msgEl) {
+      this.msgEl = document.createElement('div');
+      this.msgEl.className = 'preview-msg';
+      document.body.appendChild(this.msgEl);
+    }
+    this.msgEl.textContent = text;
+    this.msgEl.style.display = '';
+    window.clearTimeout(this.msgTimer);
+    this.msgTimer = window.setTimeout(() => {
+      if (this.msgEl) this.msgEl.style.display = 'none';
+    }, 9000);
+  }
+
+  /**
+   * The read-only frame-stats chip, 4 times a second: draw calls and
+   * triangles for the last frame (every pass of it), and what is on. Amber
+   * past the profiler's Quest 3 72 fps budget. The headset draws each eye, so
+   * treat the desktop numbers as a floor, not the headset's total.
+   */
+  private updateStats(t: number): void {
+    if (!this.statsEl || t - this.lastStatsT < 250) return;
+    this.lastStatsT = t;
+    const r = this.renderer.info.render;
+    const tris = r.triangles >= 1000 ? `${(r.triangles / 1000).toFixed(1)}k` : `${r.triangles}`;
+    const on: string[] = [];
+    const mode = this.getLocationMode?.();
+    if (mode) on.push(`room ${mode}`);
+    if (this.hooks.walls) on.push(`walls ${this.hooks.walls.wallCount}${this.wallsShown ? '' : ' (off)'}`);
+    if (this.cutIndex !== null) on.push(`cut ${this.cutLabel().slice(5)}`);
+    const nLights = this.sceneData?.lights?.length ?? 0;
+    if (nLights) on.push(`lights ${nLights}${this.lightsShown ? '' : ' (off)'}`);
+    if (this.sceneData?.floorPlan) on.push(`plan ${this.planLabel().slice(6)}`);
+    if (this.convertState === 'pending') on.push(`ghost ${this.convertWalls}`);
+    this.syncBlockoutButtons();
+    const bo = this.hooks.blockout?.state();
+    if (bo) on.push(`blockout ${bo.id} ${bo.index + 1}/${bo.count}`);
+    const layers = this.hooks.layers?.() ?? [];
+    if (layers.length) on.push(`layers ${layers.join(', ')}`);
+    this.statsEl.textContent = `${r.calls} draw calls · ${tris} tris · ${on.join(' · ')}`;
+    const over = r.calls > QUEST_BUDGET.maxDrawCallsPerFrame || r.triangles > QUEST_BUDGET.maxTrianglesPerFrame;
+    this.statsEl.classList.toggle('over', over);
   }
 
   private exportDawStems(): void {
@@ -557,6 +982,11 @@ export class DesktopPreview {
     }
 
     if (this.controls) this.controls.enabled = this.lensIndex === null;
+    // The cut follows the camera being looked through.
+    if (this.cutIndex !== null && this.lensIndex !== null && this.lensIndex >= 0) {
+      this.cutIndex = this.lensIndex;
+      this.syncSetLabels();
+    }
     if (this.lensBtn) {
       if (this.lensIndex === null) {
         this.lensBtn.textContent = 'View: Orbit';

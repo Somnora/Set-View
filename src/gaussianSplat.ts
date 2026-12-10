@@ -15,6 +15,7 @@
 
 import type { Vec3, Quat } from './types/primitives.ts';
 import type { WallData } from './architecture.ts';
+import { crc32, crc32Hex } from './checksum.ts';
 
 /**
  * Single 3D Gaussian Splat representation.
@@ -49,7 +50,18 @@ export interface GaussianCloudData {
     min: Vec3;
     max: Vec3;
   };
+  /**
+   * The splats, cloud-local. Empty in stored scenes, undo history and collab
+   * patches once the cloud has a blobId (roadmap P3.1): the bytes live in the
+   * blob store and are loaded on demand. A cloud with splats here is held
+   * inline (a legacy scene, or one being edited) and is migrated to the blob
+   * store on load and on save.
+   */
   splats: GaussianSplat[];
+  /** The blob-store id of the cloud's .splat bytes (splatBlobIdFor); absent for an inline cloud. */
+  blobId?: string;
+  /** Format of the blob: compact 32-byte .splat records. */
+  format?: 'splat';
   /** Spatial transformation in scene space. */
   transform: {
     position: Vec3;
@@ -258,6 +270,7 @@ export function normalizeGaussianCloud(raw: unknown): GaussianCloudData {
 
   const c = raw as Partial<GaussianCloudData>;
   const id = typeof c.id === 'string' && c.id.length > 0 ? c.id : uid();
+  const blobId = typeof c.blobId === 'string' && BLOB_ID_PATTERN.test(c.blobId) ? c.blobId : undefined;
   const name = typeof c.name === 'string' && c.name.length > 0 ? c.name : 'Scout Splat Cloud';
 
   const splats: GaussianSplat[] = [];
@@ -318,7 +331,11 @@ export function normalizeGaussianCloud(raw: unknown): GaussianCloudData {
     }
   }
 
-  const bounds = calculateCloudBoundingBox(splats);
+  // A summary (the splats are in the blob store) keeps its stored count and
+  // bounds; an inline cloud derives them from its splats.
+  const summary = blobId !== undefined && splats.length === 0;
+  const bounds = summary ? normalizeBounds(c.bounds) : calculateCloudBoundingBox(splats);
+  const splatCount = summary ? (isFiniteNum(c.splatCount) && c.splatCount >= 0 ? Math.floor(c.splatCount) : 0) : splats.length;
 
   const transform = {
     position: {
@@ -351,12 +368,81 @@ export function normalizeGaussianCloud(raw: unknown): GaussianCloudData {
   return {
     id,
     name,
-    splatCount: splats.length,
+    splatCount,
     bounds,
     splats,
+    ...(blobId ? { blobId, format: 'splat' as const } : {}),
     transform,
     floorAlignment,
   };
+}
+
+// --- splat clouds in the blob store (roadmap P3.1) ---------------------------------
+
+/** What a stored blob id may look like (it is also a package file name). */
+const BLOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/;
+
+function normalizeBounds(raw: unknown): { min: Vec3; max: Vec3 } {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as { min?: Partial<Vec3>; max?: Partial<Vec3> };
+  const v = (p: Partial<Vec3> | undefined): Vec3 => ({
+    x: isFiniteNum(p?.x) ? p.x : 0,
+    y: isFiniteNum(p?.y) ? p.y : 0,
+    z: isFiniteNum(p?.z) ? p.z : 0,
+  });
+  return { min: v(b.min), max: v(b.max) };
+}
+
+/** True when the cloud holds its splats inline (to be written to the blob store). */
+export function cloudHasInlineSplats(cloud: GaussianCloudData): boolean {
+  return cloud.splats.length > 0;
+}
+
+/** True when the cloud's splats are in the blob store and not loaded here. */
+export function cloudNeedsSplats(cloud: GaussianCloudData): boolean {
+  return cloud.splats.length === 0 && typeof cloud.blobId === 'string' && cloud.splatCount > 0;
+}
+
+/** FNV-1a 32-bit, a second hash beside CRC-32 so content ids do not collide in practice. */
+function fnv1a(bytes: Uint8Array): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * The blob id for a cloud's .splat bytes, derived from the bytes: the same
+ * cloud always maps to the same blob, so re-saving an unchanged cloud or
+ * migrating it twice writes nothing new. (exportCompactSplat is stable across
+ * parseCompactSplat, normalizeGaussianCloud and JSON, so the id survives a
+ * load and save.)
+ */
+export function splatBlobIdFor(bytes: Uint8Array): string {
+  return `splats-${crc32Hex(crc32(bytes))}${crc32Hex(fnv1a(bytes))}-${bytes.length}`;
+}
+
+/**
+ * The cloud as scenes store it once its splats are in the blob store: the
+ * same metadata (count and bounds taken from the splats when it has them),
+ * `blobId`, and no splats. Pure: the caller wrote the bytes.
+ */
+export function cloudSummary(cloud: GaussianCloudData, blobId: string): GaussianCloudData {
+  const inline = cloud.splats.length > 0;
+  return {
+    ...cloud,
+    splatCount: inline ? cloud.splats.length : cloud.splatCount,
+    bounds: inline ? calculateCloudBoundingBox(cloud.splats) : cloud.bounds,
+    splats: [],
+    blobId,
+    format: 'splat',
+  };
+}
+
+/** A summary with its splats loaded (for the renderer and the 3DGS Studio): a new object, the summary is untouched. */
+export function hydrateCloud(summary: GaussianCloudData, splats: GaussianSplat[]): GaussianCloudData {
+  return { ...summary, splats, splatCount: splats.length };
 }
 
 // --- PLY Parser & Exporter ---

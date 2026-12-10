@@ -44,7 +44,7 @@ import { classifyCameraMove } from './timeline.ts';
 import { secondsToSmpte } from './timecode.ts';
 import { TakeLibrary, type TakeRecord } from './dailies.ts';
 import { DofPass } from './dof.ts';
-import type { SessionManager } from './session.ts';
+import type { AnchorSource } from './session.ts';
 import { disposeTree, makeLabel, type Label } from './ui/spatialPrimitives.ts';
 import type { CameraGripVisualizer } from './cameraGripRenderer.ts';
 
@@ -113,7 +113,7 @@ export class CameraSystem {
   onChange: () => void = () => {};
 
   private scene: SceneData;
-  private session: SessionManager;
+  private session: AnchorSource;
   private contentRoot: THREE.Group;
   private objects = new Map<string, CamObject>();
   /** Cached list() view; null after any add / remove. */
@@ -140,7 +140,7 @@ export class CameraSystem {
   private dailiesTexture: THREE.VideoTexture | null = null;
   private isDailiesReview = false;
 
-  constructor(scene: SceneData, session: SessionManager, contentRoot: THREE.Group) {
+  constructor(scene: SceneData, session: AnchorSource, contentRoot: THREE.Group) {
     this.scene = scene;
     this.session = session;
     this.contentRoot = contentRoot;

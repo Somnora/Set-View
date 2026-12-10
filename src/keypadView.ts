@@ -32,8 +32,10 @@ const PARK_AHEAD_M = 0.55;
 const PARK_BELOW_M = 0.18;
 
 export interface DimensionTarget {
-  /** What is being edited ('wall' covers flats; 'prop' covers kit pieces). */
-  kind: 'wall' | 'prop';
+  /** What is being edited ('wall' covers flats; 'prop' covers kit pieces; 'plan' is the floor plan's scale, P4.6). */
+  kind: 'wall' | 'prop' | 'plan';
+  /** For 'plan': the two picked points (image pixels) the typed distance is between. */
+  planPick?: { a: { px: number; py: number }; b: { px: number; py: number } };
   id: string;
   name: string;
   rows: DimensionRow[];
@@ -215,7 +217,7 @@ export class KeypadView {
     const t = this.target;
     if (!t) return;
     const fmt = { system: this.host.unitSystem(), fractionIn: 8 as const, decimals: 2 };
-    this.card.setStatus(t.kind === 'wall' ? 'Wall size' : 'Size');
+    this.card.setStatus(t.kind === 'wall' ? 'Wall size' : t.kind === 'plan' ? 'Plan scale' : 'Size');
     this.card.setLabel(`${DIM_PREFIX}title`, t.name.length > 26 ? `${t.name.slice(0, 25)}…` : t.name);
     for (const r of t.rows) {
       const v = r.kind === 'angle' ? `${Math.round(r.value * 10) / 10}°` : formatLength(r.value, fmt);

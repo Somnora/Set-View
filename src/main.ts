@@ -7,13 +7,15 @@ import './style.css';
 import * as THREE from 'three';
 import { createScene, normalizeScene, type CameraSetupData, type MarkOp, type SceneData } from './model.ts';
 import { createAtmosphereConfig } from './atmosphere.ts';
+import { cloudHasInlineSplats } from './gaussianSplat.ts';
 import { VolumetricManager } from './volumetrics.ts';
 import { History } from './history.ts';
 import type { StanceId } from './pose.ts';
 import { LocationRenderer, type LocationMode } from './location.ts';
 import { ArchitectureRenderer } from './architectureRenderer.ts';
-import { checkSupport, SessionManager } from './session.ts';
-import { InputManager, type Hand } from './input.ts';
+import { checkSupport } from './xrEntry.ts';
+import type { AnchorSource, SessionManager } from './session.ts';
+import type { Hand, InputManager } from './input.ts';
 import { ActorManager, type ActorObject } from './actors.ts';
 import { KeyframeSystem } from './keyframes.ts';
 import { CameraSystem, type CamObject } from './cameraView.ts';
@@ -21,19 +23,19 @@ import type { DesktopPreview } from './preview.ts';
 import { MonitorRecorder } from './recorder.ts';
 import { ViewManager } from './views.ts';
 import type { GuideContext } from './guide.ts';
-import { GuideView } from './guideView.ts';
+import type { GuideView } from './guideView.ts';
 import type { InteractionMode, PlaceArm, WheelPath } from './wheel.ts';
-import { WheelPanel } from './wheelView.ts';
+import type { WheelPanel } from './wheelView.ts';
 import { newFloorEstimate, observeFloorHit } from './floor.ts';
 import { Persistence } from './persistence.ts';
 import { formatStorageLine } from './persistence.ts';
 import type { UnitChoice, UpAxisChoice } from './locationImport.ts';
 import { formatDims, type LengthFormat } from './units.ts';
-import { buildWristPanel, type UIPanel } from './ui/wristPanel.ts';
+import type { UIPanel } from './ui/wristPanel.ts';
 import { DebugLog, DriftMarker } from './ui/spatialPrimitives.ts';
 import { Landing } from './ui/landing.ts';
 import { NoteEditor } from './ui/noteEditor.ts';
-import { PerformanceHudOverlay } from './ui/performanceHud.ts';
+import type { PerformanceHudOverlay } from './ui/performanceHud.ts';
 import { studioModals, setModalLoadErrorHandler } from './ui/lazyModals.ts';
 import type { Vec3 } from './model.ts';
 
@@ -48,7 +50,7 @@ import { PropsManager, type PropObject } from './propsManager.ts';
 import { globalPropRenderer } from './propRenderer.ts';
 import { getBuiltinPropDefinition } from './props.ts';
 import type { LocomotionState } from './locomotion.ts';
-import { wristActionFor, type MenuHost } from './controllers/menuActions.ts';
+import type { MenuHost } from './controllers/menuActions.ts';
 import { returnFurniture } from './carry.ts';
 import { LocationSync, type LocationSyncHost } from './controllers/locationSync.ts';
 import { inputPausedFor,
@@ -59,25 +61,23 @@ import { inputPausedFor,
   propLoadBannerText,
   PROP_LOAD_BANNER_KEY,
 } from './appState.ts';
-import { contextActionFor, type ContextActionHost } from './controllers/contextActions.ts';
+import type { ContextActionHost } from './controllers/contextActions.ts';
 import { StudioLayers, type ComfortReachTarget, type StudioLayersHost } from './controllers/studioLayers.ts';
 import { globalPropStore } from './propStore.ts';
 import { pageBridgeOrigin } from './bridgeUrl.ts';
-import { XRPerformanceGovernor } from './xrPerformance.ts';
+import type { XRPerformanceGovernor } from './xrPerformance.ts';
 import { globalSpatialFeedback } from './spatialFeedback.ts';
-import { ContextualRadialView } from './contextualRadialView.ts';
-import { AlignmentController, type AlignmentHost } from './controllers/alignmentController.ts';
-import { ScanController, type ScanHost } from './controllers/scanController.ts';
+import type { ContextualRadialView } from './contextualRadialView.ts';
+import type { AlignmentController } from './controllers/alignmentController.ts';
+import type { ScanController } from './controllers/scanController.ts';
 import { CollabFacade } from './controllers/collabFacade.ts';
 import type { CollabHost } from './controllers/collabController.ts';
 import { StudioModalController, type StudioHost } from './controllers/studioModalController.ts';
-import { BuildController, type BuildHost } from './controllers/buildController.ts';
+import type { BuildController } from './controllers/buildController.ts';
+import type { SurfaceQueryRuntime } from './controllers/surfaceQuery.ts';
 import type { WallData } from './architecture.ts';
-import type { ContextQuickAction } from './spatialInteraction.ts';
 
 import {
-  WRIST_POS,
-  WRIST_ROT_X,
   _pt,
   _listenerPos,
   _listenerFwd,
@@ -87,9 +87,6 @@ import {
   _fwd,
   _right,
   _up,
-  _tip,
-  _radialPos,
-  _miniGrip,
   STATUS_NOTE_MS,
 } from './appShared.ts';
 import type { Hover } from './appShared.ts';
@@ -102,12 +99,15 @@ import * as remotePatchCtl from './controllers/remotePatch.ts';
 import * as sessionLifecycleCtl from './controllers/sessionLifecycle.ts';
 import * as hudSetupCtl from './controllers/hudSetup.ts';
 import * as recordingCtl from './controllers/recording.ts';
-import { loadXrRuntime, xrRuntime } from './xrRuntimeLoader.ts';
+import { xrRuntime, type XrApp } from './xrRuntimeLoader.ts';
 import type { CustomPropAssetMeta } from './propStore.ts';
 import type { KeypadView } from './keypadView.ts';
+import type { PlanPixel } from './registration.ts';
 
 /** The My models ring before the XR runtime loads (it never shows then). */
 const NO_MODELS_PAGE = { names: [], page: 0, pageCount: 1 };
+/** Nothing to hide from a virtual camera before the XR runtime loads. */
+const NO_HIDDEN: THREE.Object3D[] = [];
 
 export class App {
   renderer: THREE.WebGLRenderer;
@@ -121,8 +121,20 @@ export class App {
   history = new History();
   sceneData: SceneData;
 
-  session: SessionManager;
-  input: InputManager;
+  // The AR tools (null on the 2D page): built by the XR runtime at the first
+  // Enter AR (controllers/xrTools.ts installXrTools). Code that only runs in a
+  // session reaches them through App.xr; boot code guards them.
+  session: SessionManager | null = null;
+  input: InputManager | null = null;
+  /** Enter AR is in flight (requestSession through the first frame's setup). */
+  xrStarting = false;
+  /** AR-only objects the desktop preview hides while open (studioOpeners.loadPreview, installXrTools). */
+  readonly hideInPreview: THREE.Object3D[] = [];
+  /** Anchors for the actor, prop and camera managers: the session's, once AR has started. */
+  readonly anchors: AnchorSource = {
+    createAnchor: (frame, position) => (this.session ? this.session.createAnchor(frame, position) : Promise.resolve(null)),
+    anchorPosition: (frame, anchor, out) => (this.session ? this.session.anchorPosition(frame, anchor, out) : null),
+  };
   actors: ActorManager;
   props: PropsManager;
   keyframes: KeyframeSystem;
@@ -136,7 +148,7 @@ export class App {
   /** Walls, doors and windows from sceneData.architecture (roadmap P2.1). */
   architecture = new ArchitectureRenderer();
   volumetrics: VolumetricManager;
-  wrist: UIPanel;
+  wrist: UIPanel | null = null;
   wristMount = new THREE.Group();
   landing: Landing;
   noteEditor: NoteEditor;
@@ -144,6 +156,10 @@ export class App {
   /** Uploads listed on the My models ring (newest first) and the page shown (P2.7). */
   myModels: CustomPropAssetMeta[] = [];
   myModelsPageIndex = 0;
+  /** The light the Lights sub-wheel edits (P4.5): the last placed, or the one the trigger picked. */
+  selectedLightId: string | null = null;
+  /** Plan > Scale (P4.6): the first point picked on the plan (image pixels) while picking, else null. */
+  planPick: { a: PlanPixel | null } | null = null;
   /** The prop the right stick nudges (prop radial Nudge), or null. */
   propNudgeId: string | null = null;
   /** The DimensionCard and keypad (P2.8), built on first use in a session. */
@@ -152,14 +168,14 @@ export class App {
   viewfinder: ViewfinderRig | null = null;
   smartwatch: DirectorSmartwatch | null = null;
   takeLibrary = new TakeLibrary();
-  performanceGovernor = new XRPerformanceGovernor();
-  performanceHud: PerformanceHudOverlay;
-  contextualRadial = new ContextualRadialView();
+  performanceGovernor: XRPerformanceGovernor | null = null;
+  performanceHud: PerformanceHudOverlay | null = null;
+  contextualRadial: ContextualRadialView | null = null;
 
   // interaction state
   /** Dress = adjust the physical space; Block = plan the shot. */
   interactionMode: InteractionMode = 'block';
-  wheel = new WheelPanel();
+  wheel: WheelPanel | null = null;
   /** Current wheel menu level; resets to root whenever the wheel hides. */
   wheelPath: WheelPath = 'root';
   wheelShown = false;
@@ -200,9 +216,9 @@ export class App {
   /** Scanned furniture mesh being grip-carried (Stage 1 movable furniture). */
   draggedFurniture: THREE.Object3D | null = null;
   /** Align tool (P1.6, P1.7): see controllers/alignmentController.ts. */
-  alignment = new AlignmentController(this.alignmentHost());
+  alignment: AlignmentController | null = null;
   /** Scan Room: see controllers/scanController.ts. */
-  scanner = new ScanController(this.scanHost());
+  scanner: ScanController | null = null;
   /** Per-session floor-height sanity check (see floor.ts). */
   floorEst = newFloorEstimate();
 
@@ -211,7 +227,7 @@ export class App {
   }
   miniGrabbing = false;
   /** Controls guide: auto-shows at session start; wrist "?" pins it. */
-  guide = new GuideView();
+  guide: GuideView | null = null;
   guideAutoUntil = 0;
   guideSticky = false;
   notesVisible = true;
@@ -260,11 +276,13 @@ export class App {
   /** Studio modals: see controllers/studioModalController.ts. */
   studios = new StudioModalController(this.studioControllerHost());
   /** Build tools (P2.3 to P2.6): see controllers/buildController.ts and docs/controls.md. */
-  build = new BuildController(this.buildHost());
+  build: BuildController | null = null;
+  /** Where armed placing tools land (P3.5): see controllers/surfaceQuery.ts. */
+  surfaces: SurfaceQueryRuntime | null = null;
   /** What the wheel and wrist actions drive: see controllers/menuActions.ts. */
-  readonly menuHost: MenuHost = this.createMenuHost();
+  menuHost: MenuHost | null = null;
   /** What the radial actions drive: see controllers/contextActions.ts. */
-  readonly contextHost: ContextActionHost = this.createContextHost();
+  contextHost: ContextActionHost | null = null;
   /** Where the ray met the wall under the hover (scene space), for Add Door / Add Window. */
   readonly wallHoverPoint = new THREE.Vector3();
   /** The wall the radial is open for, and where it was pointed at. */
@@ -293,32 +311,21 @@ export class App {
     globalSpatialSoundEngine.updateListenerPose(_listenerPos, _listenerFwd, _listenerUp);
   }
 
-  layersHost(): StudioLayersHost {
-    return appHostsCtl.layersHost(this);
+  /** The App with its AR tools, once Enter AR has built them; null on the 2D page. */
+  get xr(): XrApp | null {
+    return this.input ? (this as App as XrApp) : null;
   }
 
-  createMenuHost(): MenuHost {
-    return appHostsCtl.createMenuHost(this);
+  layersHost(): StudioLayersHost {
+    return appHostsCtl.layersHost(this);
   }
 
   locationSyncHost(): LocationSyncHost {
     return appHostsCtl.locationSyncHost(this);
   }
 
-  alignmentHost(): AlignmentHost {
-    return appHostsCtl.alignmentHost(this);
-  }
-
-  scanHost(): ScanHost {
-    return appHostsCtl.scanHost(this);
-  }
-
   collabHost(): CollabHost {
     return appHostsCtl.collabHost(this);
-  }
-
-  buildHost(): BuildHost {
-    return appHostsCtl.buildHost(this);
   }
 
   addBuiltWalls(walls: WallData[], what: string): void {
@@ -373,20 +380,9 @@ export class App {
     // Sprite raycasting (name labels, note cards) requires raycaster.camera.
     this.raycaster.camera = this.camera;
 
-    this.session = new SessionManager(this.renderer, (m) => this.debug.log(m));
-    this.session.onReferenceSpaceReset = () => this.onReferenceSpaceReset();
-    this.session.onVisibilityChange = (state) => {
-      // Back from system UI (Space Setup, the OS menu): the scan's timeout
-      // restarts instead of expiring for time spent outside the app.
-      if (state === 'visible' && this.scanner.pending) this.scanner.pending.startedAt = -1;
-      if (inputPausedFor(state)) this.debug.log('system UI is up: input and build tools paused');
-    };
-    this.scene3.add(this.session.reticle);
-
-    this.input = new InputManager(this.renderer, this.scene3);
-    this.actors = new ActorManager(this.session, this.sceneData);
+    this.actors = new ActorManager(this.anchors, this.sceneData);
     this.contentRoot.add(this.actors.group);
-    this.props = new PropsManager(this.session, this.sceneData);
+    this.props = new PropsManager(this.anchors, this.sceneData);
     this.contentRoot.add(this.props.group);
     // An uploaded model can finish loading frames after setScene (undo, redo,
     // remote patch, scene load): refresh the hover and Camera View caches then.
@@ -413,7 +409,7 @@ export class App {
     };
     this.keyframes = new KeyframeSystem(this.sceneData, this.actors);
     this.contentRoot.add(this.keyframes.vizGroup);
-    this.cams = new CameraSystem(this.sceneData, this.session, this.contentRoot);
+    this.cams = new CameraSystem(this.sceneData, this.anchors, this.contentRoot);
     this.keyframes.setCameras(this.cams);
     this.scene3.add(this.cams.monitor);
     this.camera.add(this.cams.frameLines);
@@ -423,26 +419,20 @@ export class App {
     // Built walls: under contentRoot like the scan, so Re-align, the diorama,
     // Camera View and the desktop preview all see them where the actors are.
     this.contentRoot.add(this.architecture.group);
-    this.contentRoot.add(this.build.group);
-    this.contentRoot.add(this.build.carryGroup);
     this.contentRoot.add(this.collab.avatarsRoot);
     this.views = new ViewManager(this.contentRoot, this.camera);
     this.scene3.add(this.views.platform);
     this.driftMarker = new DriftMarker(this.debug);
     this.scene3.add(this.driftMarker.group);
-    this.volumetrics = new VolumetricManager(this.scene3);
-    this.scene3.add(this.contextualRadial.group);
-    this.contextualRadial.setOnAction((action, entityId, entityType) =>
-      this.handleContextQuickAction(action, entityId, entityType),
-    );
+    // Beams under contentRoot, where the lights' positions are (scene space): they
+    // stay on their fixtures through glide, teleport and Align. Fog stays on the scene.
+    this.volumetrics = new VolumetricManager(this.scene3, this.contentRoot);
 
     // No TransformGizmo here: its ray input (onPointerDown/Move/Up) is not
     // wired to any controller, so it is not built at all (no inert handles,
     // no boot cost). Prop tilt still round-trips in the data (rotationX/Z).
 
 
-
-    this.performanceHud = new PerformanceHudOverlay(this.performanceGovernor, () => this.studios.openPerformanceSettings());
 
     const overlayRoot = document.getElementById('overlay')!;
     // A trigger or pinch on a DOM overlay control (a studio modal, the note
@@ -452,19 +442,6 @@ export class App {
     // pointer-events:none, so presses that hit no control still reach the world.
     overlayRoot.addEventListener('beforexrselect', (e) => e.preventDefault());
     this.noteEditor = new NoteEditor(overlayRoot);
-
-    this.wrist = buildWristPanel();
-    this.wristMount.add(this.wrist.group);
-    this.wrist.group.position.copy(WRIST_POS);
-    this.wrist.group.rotation.x = WRIST_ROT_X;
-    // The tool wheel floats just above the wrist; the detailed panel hangs
-    // below it, shown only while the wheel's "More" is pinned.
-    this.wristMount.add(this.wheel.group);
-    // In the PALM (just above the grip origin), not up the forearm — hands
-    // tap it directly, so it must sit where the fingers naturally reach. It
-    // billboards toward the eyes each frame while shown.
-    this.wheel.group.position.set(0, 0.05, -0.04);
-    this.wheel.onPress = (id) => this.onWheelPress(id);
 
     this.setupViewfinderAndSmartwatch();
 
@@ -498,25 +475,9 @@ export class App {
         this.refreshLanding();
       },
       onExport: (id) => this.exportSceneFile(id),
-      onImport: (file) => {
-        void this.persistence.importScene(file).then((res) => {
-          if (!res.ok) {
-            this.reportDataIssue(`import failed: ${res.message}`, 'import');
-            return;
-          }
-          this.loadScene(res.scene);
-          if (!res.saved) {
-            // The scene also gets a "Not saved" row with its own Export button.
-            const id = res.scene.id;
-            this.reportDataIssue(
-              `"${res.scene.name}" is open but could not be saved (storage full), so it will be gone after a reload. Export it now, or delete scenes you no longer need.`,
-              'import',
-              { label: 'Export', run: () => this.exportSceneFile(id) },
-            );
-          }
-          if (res.heavy) this.requestPersistentStorage();
-        });
-      },
+      onExportPackage: (id) => sceneFilesCtl.exportScenePackage(this, id),
+      onImportFloorPlan: (id, file) => void sceneFilesCtl.importFloorPlanFile(this, id, file, file.name),
+      onImport: (file) => void sceneFilesCtl.importSceneFile(this, file),
       onRename: (id, name) => {
         this.persistence.renameScene(id, name);
         if (this.sceneData.id === id) this.sceneData.name = name;
@@ -567,6 +528,7 @@ export class App {
       getStorageSummary: () => this.persistence.storageReport().then(formatStorageLine),
       onSetLedVolumeEnabled: (sceneId, enabled) => this.setLedVolumeEnabled(sceneId, enabled),
       onPreview: (id) => this.openPreview(id),
+      onConvertRoomToWalls: (id) => this.openPreview(id, true),
       getScene: (id) =>
         id === this.sceneData.id ? this.sceneData : this.persistence.loadScene(id),
       onUpdateCamera: (sceneId, cameraId, patch) => this.updateCamera(sceneId, cameraId, patch),
@@ -703,9 +665,8 @@ export class App {
     void this.persistence.pruneOrphanScans();
 
     void checkSupport().then((report) => this.landing.setDiagnostics(report));
-    // Fetch the XR runtime now, off the first paint, so Enter AR finds it loaded
-    // (a failure here is retried by Enter AR, which reports it).
-    window.setTimeout(() => void loadXrRuntime().catch(() => {}), 0);
+    // The XR runtime (AR tools, frame loop, input) is not fetched here: the 2D
+    // page never downloads it. Enter AR requests the session, then loads it.
     // Flush the debounced autosave whenever the page may not come back. On Quest
     // and mobile browsers beforeunload often never fires: the tab is hidden (the
     // OS menu, a headset taken off) and then discarded, and pagehide or
@@ -799,7 +760,7 @@ export class App {
     this.refreshWristState();
   }
 
-  /** Hidden, Ghost, Solid, Wireframe (wrist 'Loc:', wheel 'Room:', desktop preview). */
+  /** Hidden, Ghost, Solid, Wireframe, Photo, Occlude (wrist 'Loc:', wheel 'Room:', desktop preview). */
   cycleLocationMode(): LocationMode {
     const next = this.location.cycleMode();
     this.setLocationMode(next); // remember it on the scene
@@ -813,12 +774,13 @@ export class App {
    * new event restarts the grace window.
    */
   scheduleAnchorRecheck(): void {
-    if (!this.session.session) return;
+    if (!this.session?.session) return;
     this.anchorRecheck = { due: -1, shiftHinted: false };
   }
 
   recheckAnchors(frame: XRFrame, time: number): void {
-    xrRuntime?.recheckAnchors(this, frame, time);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.recheckAnchors(x, frame, time);
   }
 
   /**
@@ -832,7 +794,8 @@ export class App {
   }
 
   runSpaceSetup(): void {
-    xrRuntime?.runSpaceSetup(this);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.runSpaceSetup(x);
   }
 
   /**
@@ -855,7 +818,7 @@ export class App {
     this.keyframes.setScene(data);
     this.cams.setScene(data);
     this.contentVersion++;
-    this.scanner.pending = null;
+    if (this.scanner) this.scanner.pending = null;
     this.locationSync.sync();
 
     this.architecture.setArchitecture(data.architecture); // rebuilds only if the walls changed
@@ -867,6 +830,23 @@ export class App {
     );
     // The studio layers this scene uses: loaded if needed, then configured.
     this.layers.refreshAll();
+    // Clouds still held inside the scene (saved before P3.1) move to the blob store.
+    if (data.gaussianClouds?.some(cloudHasInlineSplats)) void this.migrateSplats(data);
+  }
+
+  /**
+   * Moves the live scene's inline splat clouds to the blob store, then saves it
+   * and re-takes the undo baseline (no undo step: the scene looks the same).
+   * Skipped when the scene was replaced meanwhile: saving that older object
+   * could overwrite newer edits, and the next load migrates it again (the blob
+   * ids come from the bytes, so nothing is written twice).
+   */
+  async migrateSplats(data: SceneData): Promise<void> {
+    const res = await this.persistence.migrateInlineSplats(data, { save: false });
+    if (res.migrated === 0 || this.sceneData !== data) return;
+    this.persistence.saveNow(data);
+    this.history.replacePresent(data);
+    this.debug.log(`moved ${res.migrated} splat cloud(s) out of the scene into storage`);
   }
 
   loadScene(data: SceneData): void {
@@ -881,7 +861,7 @@ export class App {
       // scene's weight, so a different scene must not inherit it, or a light scene loaded
       // after a heavy one would be stuck at the heavy one's resolution forever. Reloading
       // the same scene (undo, restore, re-open) keeps it: the content is the same.
-      this.performanceGovernor.clearKnownBadRenderScale();
+      this.performanceGovernor?.clearKnownBadRenderScale();
       // A different scene reports its own missing or broken prop models.
       this.propLoadReports.reset();
       // Dailies takes belong to the scene they were shot on, and each holds a
@@ -894,7 +874,7 @@ export class App {
     this.selectedPropId = null;
     this.hover = null;
     // Its target is about to be disposed with the old scene.
-    this.contextualRadial.hide();
+    this.contextualRadial?.hide();
     // Reparent (not just null) any in-progress drag before setScene disposes
     // the old objects: a grip-dragged camera root lives under the controller,
     // and disposing it there would orphan a phantom gizmo on the controller.
@@ -923,8 +903,9 @@ export class App {
    */
   cancelActiveManipulation(): void {
     this.propNudgeId = null; // a load, undo or restore ends a Nudge too
+    this.planPick = null; // and a half-picked plan scale
     // A scene load, undo or restore mid-Align discards the pending move.
-    if (this.alignment.state) this.alignment.exit();
+    if (this.alignment?.state) this.alignment.exit();
     if (this.draggedCamera) this.cams.gizmoGroup.attach(this.draggedCamera.root);
     if (this.draggedProp) {
       // Back into the props group (removeProp / setScene only detach from
@@ -969,7 +950,7 @@ export class App {
     // contain the prop that was selected, leaving a dangling id behind.
     this.selectedPropId = null;
     this.hover = null;
-    this.contextualRadial.hide();
+    this.contextualRadial?.hide();
     this.cancelActiveManipulation();
     // Drop reanchor entries queued for the objects we're about to dispose —
     // otherwise the loop would create (and leak) anchors on detached objects.
@@ -980,7 +961,7 @@ export class App {
     this.persistence.saveNow(data);
     // Undo and redo change blocking without passing through markDirty.
     this.collab.syncBlocking();
-    if (this.session.session && !this.views.isShifted) {
+    if (this.session?.session && !this.views.isShifted) {
       for (const obj of this.actors.all()) this.pendingReanchorActors.push(obj);
       for (const obj of this.cams.all()) this.pendingReanchorCams.push(obj);
     }
@@ -1070,7 +1051,8 @@ export class App {
   }
 
   onWheelPress(id: string): void {
-    xrRuntime?.onWheelPress(this, id);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.onWheelPress(x, id);
   }
 
   /**
@@ -1083,22 +1065,21 @@ export class App {
     if (mode === this.interactionMode) return;
     this.cancelActiveManipulation();
     // Build tools are Dress tools: corners not yet built are dropped.
-    if (mode !== 'dress') this.build.disarm();
+    if (mode !== 'dress') this.build?.disarm();
     this.interactionMode = mode;
     this.contentVersion++; // grab targets swap between furniture and actors/cams
     if (mode === 'dress' && this.location.hasScan && this.location.mode === 'hidden') {
       // Give the dresser something to grab — ghost the scan in.
       this.setLocationMode('ghost');
     }
-    this.guide.refresh(this.guideCtx());
+    this.guide?.refresh(this.guideCtx());
     this.debug.log(mode === 'dress' ? 'DRESS mode — move the set' : 'BLOCK mode — plan the shot');
     this.refreshWristState();
   }
 
   onWristPress(id: string): void {
-    const run = wristActionFor(id);
-    if (run) run(this.menuHost);
-    else this.debug.log(`wrist: no handler for "${id}"`);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.onWristPress(x, id);
   }
 
   openActorStudio(): void {
@@ -1121,8 +1102,9 @@ export class App {
     return studioOpenersCtl.loadPreview(this);
   }
 
-  openPreview(id: string): void {
-    studioOpenersCtl.openPreview(this, id);
+  /** `convertRoom` opens it with the Convert room to walls ghost up (P3.3). */
+  openPreview(id: string, convertRoom = false): void {
+    studioOpenersCtl.openPreview(this, id, convertRoom);
   }
 
   startAR(): Promise<void> {
@@ -1130,23 +1112,28 @@ export class App {
   }
 
   onSessionEnd(): void {
-    sessionLifecycleCtl.onSessionEnd(this);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.onSessionEnd(x);
   }
 
   onTriggerDown(hand: Hand): void {
-    xrRuntime?.onTriggerDown(this, hand);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.onTriggerDown(x, hand);
   }
 
   onSqueezeDown(hand: Hand): void {
-    xrRuntime?.onSqueezeDown(this, hand);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.onSqueezeDown(x, hand);
   }
 
   onSqueezeUp(hand: Hand): void {
-    xrRuntime?.onSqueezeUp(this, hand);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.onSqueezeUp(x, hand);
   }
 
   onButtonA(): void {
-    xrRuntime?.onButtonA(this);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.onButtonA(x);
   }
 
   captureKeyframe(): void {
@@ -1154,7 +1141,8 @@ export class App {
   }
 
   tryTeleport(): void {
-    xrRuntime?.tryTeleport(this);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.tryTeleport(x);
   }
 
   selectActor(id: string | null): void {
@@ -1230,7 +1218,8 @@ export class App {
   }
 
   capturePhoto(): void {
-    xrRuntime?.capturePhoto(this);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.capturePhoto(x);
   }
 
   toggleRecording(): Promise<void> {
@@ -1262,7 +1251,7 @@ export class App {
                 } (Edit ▸ Props ▸ places another kind and makes it the default)`
               : 'light placing is not available yet',
     );
-    this.guide.refresh(this.guideCtx());
+    this.guide?.refresh(this.guideCtx());
     this.refreshWristState();
   }
 
@@ -1275,7 +1264,8 @@ export class App {
   }
 
   toggleMenuInFront(): void {
-    xrRuntime?.toggleMenuInFront(this);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.toggleMenuInFront(x);
   }
 
   guideCtx(): GuideContext {
@@ -1285,14 +1275,14 @@ export class App {
       eyesMode: this.cams.eyesMode,
       interaction: this.interactionMode,
       hasScan: !!this.sceneData.scan,
-      scanning: !this.scanner.pending ? 'none' : this.scanner.pending.collect ? 'collecting' : 'waiting',
-      aligning: this.alignment.state?.tool ?? 'none',
+      scanning: !this.scanner?.pending ? 'none' : this.scanner.pending.collect ? 'collecting' : 'waiting',
+      aligning: this.alignment?.state?.tool ?? 'none',
     };
   }
 
   /** Re-renders the controller chips after a scan or Align state change. */
   refreshGuide(): void {
-    this.guide.refresh(this.guideCtx());
+    this.guide?.refresh(this.guideCtx());
   }
 
   sceneBounds(): THREE.Box3 | null {
@@ -1321,7 +1311,8 @@ export class App {
   }
 
   refreshWristState(): void {
-    xrRuntime?.refreshWristState(this);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.refreshWristState(x);
   }
 
   /**
@@ -1332,14 +1323,15 @@ export class App {
   noteStatus(text: string): void {
     const note = { text, until: performance.now() + STATUS_NOTE_MS };
     this.statusNote = note;
-    this.wrist.setStatus(text);
+    this.wrist?.setStatus(text);
     window.setTimeout(() => {
       if (this.statusNote === note) this.refreshWristState();
     }, STATUS_NOTE_MS + 50);
   }
 
   hiddenForVirtualCamera(): THREE.Object3D[] {
-    return xrRuntime?.hiddenForVirtualCamera(this) as never;
+    const x = this.xr;
+    return x && xrRuntime ? xrRuntime.hiddenForVirtualCamera(x) : NO_HIDDEN;
   }
 
   /**
@@ -1378,11 +1370,13 @@ export class App {
   }
 
   refreshSmartwatchState(time: number): void {
-    xrRuntime?.refreshSmartwatchState(this, time);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.refreshSmartwatchState(x, time);
   }
 
   loop(time: number, frame?: XRFrame): void {
-    xrRuntime?.loop(this, time, frame);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.loop(x, time, frame);
   }
 
   /**
@@ -1393,7 +1387,7 @@ export class App {
    * otherwise, meaning the modal would be invisible and the caller must refuse.
    */
   modalHost(): HTMLElement | null {
-    return pickModalHost(this.inXRSession(), this.session.features.domOverlay, document.body, () =>
+    return pickModalHost(this.inXRSession(), this.session?.features.domOverlay ?? false, document.body, () =>
       document.getElementById('overlay'),
     );
   }
@@ -1404,7 +1398,7 @@ export class App {
    * session object a failed start left behind.
    */
   inXRSession(): boolean {
-    return isInXRSession(!!this.session.session, this.renderer.xr.isPresenting);
+    return isInXRSession(!!this.session?.session, this.renderer.xr.isPresenting);
   }
 
   migrateGeminiKeyOnce(): void {
@@ -1429,24 +1423,28 @@ export class App {
   }
 
   openDimensionCard(kind: 'wall' | 'prop', id: string): void {
-    xrRuntime?.openDimensionCard(this, kind, id);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.openDimensionCard(x, kind, id);
   }
 
   /** System UI is over the session ('visible-blurred'): input and build tools pause (P2.8). */
   inputPaused(): boolean {
-    return inputPausedFor(this.session.session?.visibilityState);
+    return inputPausedFor(this.session?.session?.visibilityState);
   }
 
   refreshMyModels(): void {
-    xrRuntime?.refreshMyModels(this);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.refreshMyModels(x);
   }
 
   myModelsPage(): { names: string[]; page: number; pageCount: number } {
-    return xrRuntime ? xrRuntime.myModelsPage(this) : NO_MODELS_PAGE;
+    const x = this.xr;
+    return x && xrRuntime ? xrRuntime.myModelsPage(x) : NO_MODELS_PAGE;
   }
 
   onMyModelsPress(id: string): void {
-    xrRuntime?.onMyModelsPress(this, id);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.onMyModelsPress(x, id);
   }
 
   startPropNudge(propId: string): void {
@@ -1461,22 +1459,9 @@ export class App {
     selectionCtl.nudgeProp(this, stepX, stepY);
   }
 
-  handleContextQuickAction(action: ContextQuickAction, entityId: string, _entityType: string): void {
-    const actionType = action.actionType || action.id;
-    const run = contextActionFor(actionType);
-    // Not "executed": nothing ran. The unit tests keep every action the
-    // headset radial can show wired, so this is only reachable from a stale or
-    // foreign action list.
-    if (run) run(this.contextHost, entityId, actionType);
-    else this.debug.log(`${action.label}: no handler for "${actionType}"`);
-  }
-
-  createContextHost(): ContextActionHost {
-    return appHostsCtl.createContextHost(this);
-  }
-
   updateHover(rc: THREE.Raycaster | null): void {
-    xrRuntime?.updateHover(this, rc);
+    const x = this.xr;
+    if (x && xrRuntime) xrRuntime.updateHover(x, rc);
   }
 
   refreshForRemotePatch(patch: CollabScenePatch): void {

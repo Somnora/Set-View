@@ -1,0 +1,170 @@
+<!doctype html>
+<!-- Occlude room mode (P3.5) in a real WebGL context, with the real
+     LocationRenderer, ActorManager and CameraSystem.
+     The synthetic test room (6 x 5 m, walls 0.1 m thick) is seen from inside,
+     eyes at (0, 1.6, 2) looking at the north wall (z = -2.5). The canvas
+     clears to transparent, as an AR frame does: alpha 0 is passthrough.
+       1. Hidden mode (control): an actor inside the room and one outside,
+          behind the north wall, both draw.
+       2. Occlude mode: the actor in front still draws, the actor behind the
+          wall does not (passthrough shows), and the wall itself draws no
+          colour.
+       3. Why the draw order matters: with the scan drawn after the actors
+          (renderOrder +10), the actor behind the wall shows through again.
+       4. Camera View: the runtime's camera pass (beginCameraPass, the
+          monitor render, endCameraPass in finally) films the wall as Solid
+          (the same render without beginCameraPass shows only the monitor's
+          clear colour there), and the wearer's view is back in Occlude after.
+     Serve: npm run smoke:headless -- occlude (starts vite.http.config.ts) -->
+<html>
+  <head><meta charset="utf-8" /><title>occlude smoke</title></head>
+  <body style="margin:0;background:#000">
+    <pre id="out" style="position:fixed;top:6px;left:8px;z-index:9;color:#9f6;font:14px monospace">running…</pre>
+    <script type="module">
+      import * as THREE from 'three';
+      import { LocationRenderer, OCCLUDER_RENDER_ORDER } from '../src/location.ts';
+      import { ActorManager } from '../src/actors.ts';
+      import { CameraSystem } from '../src/cameraView.ts';
+      import { createActor, createScene } from '../src/model.ts';
+      import { createSyntheticLocationScan } from '../src/scanExporters.ts';
+      import { SessionManager } from '../src/session.ts';
+
+      const out = document.getElementById('out');
+      const W = 480;
+      const H = 360;
+      try {
+        const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, preserveDrawingBuffer: true });
+        renderer.setPixelRatio(1);
+        renderer.setSize(W, H);
+        renderer.setClearColor(0x000000, 0); // an AR frame: transparent over passthrough
+        document.body.appendChild(renderer.domElement);
+        const gl = renderer.getContext();
+
+        const scene3 = new THREE.Scene();
+        scene3.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.2));
+        const contentRoot = new THREE.Group();
+        scene3.add(contentRoot);
+
+        const loc = new LocationRenderer();
+        contentRoot.add(loc.group);
+        loc.setScan(createSyntheticLocationScan(6, 5, 2.8, []));
+
+        const scene = createScene('occlude smoke');
+        const front = createActor(scene, { x: -0.9, y: 0, z: -1.2 }, 0);
+        const behind = createActor(scene, { x: 0.9, y: 0, z: -4.2 }, 0);
+        const session = new SessionManager(renderer, () => {});
+        const actors = new ActorManager(session, scene);
+        contentRoot.add(actors.group);
+        actors.setScene(scene);
+
+        const eye = new THREE.PerspectiveCamera(70, W / H, 0.05, 50);
+        eye.position.set(0, 1.6, 2);
+        eye.lookAt(0, 1.4, -3);
+        eye.updateMatrixWorld(true);
+
+        /** Canvas pixel at a world point (x right, y down), or null off screen. */
+        const toPixel = (cam, p, w, h) => {
+          const v = p.clone().project(cam);
+          if (v.z < -1 || v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) return null;
+          return { x: Math.round((v.x + 1) / 2 * (w - 1)), y: Math.round((1 - v.y) / 2 * (h - 1)) };
+        };
+        const readCanvas = (p) => {
+          const px = new Uint8Array(4);
+          gl.readPixels(p.x, H - 1 - p.y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          return [...px];
+        };
+        const render = () => {
+          renderer.setRenderTarget(null);
+          renderer.clear();
+          renderer.render(scene3, eye);
+        };
+        // Chest height of each actor, and a patch of bare wall to their left.
+        const frontChest = new THREE.Vector3(front.position.x, 1.25, front.position.z);
+        const behindChest = new THREE.Vector3(behind.position.x, 1.25, behind.position.z);
+        const bareWall = new THREE.Vector3(-2.2, 2.1, -2.5);
+        const pf = toPixel(eye, frontChest, W, H);
+        const pb = toPixel(eye, behindChest, W, H);
+        const pw = toPixel(eye, bareWall, W, H);
+        if (!pf || !pb || !pw) throw new Error('a probe point is off screen');
+        const shown = (rgba) => rgba[3] > 200;
+        const clear = (rgba) => rgba[3] === 0;
+
+        // 1. Hidden: both actors draw (the control: nothing hides the far one).
+        loc.setMode('hidden');
+        render();
+        const hidF = readCanvas(pf);
+        const hidB = readCanvas(pb);
+        const hidW = readCanvas(pw);
+        if (!shown(hidF) || !shown(hidB)) throw new Error(`Hidden: both actors should draw (front ${hidF}, behind ${hidB})`);
+        if (!clear(hidW)) throw new Error(`Hidden: the bare wall spot should be passthrough (${hidW})`);
+
+        // 2. Occlude: the far actor is hidden behind the real wall, the near one is not.
+        loc.setMode('occlude');
+        render();
+        const occF = readCanvas(pf);
+        const occB = readCanvas(pb);
+        const occW = readCanvas(pw);
+        if (!shown(occF)) throw new Error(`Occlude: the actor in front should draw (${occF})`);
+        if (!clear(occB)) throw new Error(`Occlude: the actor behind the wall should be hidden (${occB})`);
+        if (!clear(occW)) throw new Error(`Occlude: the wall itself should draw no colour (${occW})`);
+        const occluders = loc.group.children.filter((c) => c.isMesh && c.visible && c.name.startsWith('scan:'));
+        if (!occluders.every((m) => m.renderOrder === OCCLUDER_RENDER_ORDER && m.material.colorWrite === false)) {
+          throw new Error('Occlude: scan meshes are not on the depth-only material and draw order');
+        }
+
+        // 3. Drawn after the actors, the depth-only scan cannot take their colour back.
+        for (const m of occluders) m.renderOrder = 10;
+        render();
+        const lateB = readCanvas(pb);
+        for (const m of occluders) m.renderOrder = OCCLUDER_RENDER_ORDER;
+        if (!shown(lateB)) throw new Error(`control: with the scan drawn last the far actor should show through (${lateB})`);
+        render();
+        if (!clear(readCanvas(pb))) throw new Error('Occlude did not recover after the order control');
+
+        // 4. Camera View: the camera pass films the wall Solid, then restores Occlude.
+        const cams = new CameraSystem(scene, session, contentRoot);
+        cams.placeAtPose(new THREE.Vector3(0, 1.6, 2), new THREE.Quaternion());
+        // Bare wall near the lens axis (the 35 mm frame is narrower than the eye's),
+        // clear of both actors.
+        const cameraWall = new THREE.Vector3(-0.4, 1.9, -2.5);
+        const monitorPixel = () => {
+          const rt = cams.rt;
+          cams.rtCamera.updateMatrixWorld(true);
+          const p = toPixel(cams.rtCamera, cameraWall, rt.width, rt.height);
+          if (!p) throw new Error('the wall probe is outside the camera frame');
+          const px = new Uint8Array(4);
+          renderer.readRenderTargetPixels(rt, p.x, rt.height - 1 - p.y, 1, 1, px);
+          return [...px];
+        };
+        // Without the camera pass (what a missing beginCameraPass would film).
+        cams.renderMonitor(renderer, scene3, []);
+        const noPass = monitorPixel();
+        loc.beginCameraPass();
+        let modeInPass = null;
+        try {
+          modeInPass = loc.mode;
+          cams.renderMonitor(renderer, scene3, []);
+        } finally {
+          loc.endCameraPass();
+        }
+        const withPass = monitorPixel();
+        const diff = Math.abs(withPass[0] - noPass[0]) + Math.abs(withPass[1] - noPass[1]) + Math.abs(withPass[2] - noPass[2]);
+        if (modeInPass !== 'solid') throw new Error(`the camera pass drew ${modeInPass}, not solid`);
+        if (withPass[3] !== 255 || diff < 60) {
+          throw new Error(`Camera View should film the wall (pass ${withPass}, without pass ${noPass})`);
+        }
+        if (loc.mode !== 'occlude') throw new Error(`after the camera pass the mode is ${loc.mode}, not occlude`);
+        render();
+        if (!clear(readCanvas(pb)) || !clear(readCanvas(pw))) throw new Error('the wearer view is not Occlude again after the camera pass');
+
+        out.textContent =
+          `OCCLUDE-SMOKE PASS (Hidden: both actors draw; Occlude: front actor ${occF.slice(0, 3)}, actor behind the wall hidden, ` +
+          `wall clear; drawn last the scan fails to hide it; Camera View films the wall ${withPass.slice(0, 3)} vs ${noPass.slice(0, 3)} without the pass, then Occlude again)`;
+        out.style.color = '#9f6';
+      } catch (e) {
+        out.textContent = `OCCLUDE-SMOKE FAIL: ${e?.message ?? e}`;
+        out.style.color = '#f66';
+      }
+    </script>
+  </body>
+</html>

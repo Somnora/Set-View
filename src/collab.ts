@@ -261,6 +261,11 @@ export type CollabScenePatch =
       kelvin?: number;
       coneAngleDeg?: number;
       active?: boolean;
+      /** The Lights sub-wheel's type cycle (P4.5). */
+      lightType?: 'spot' | 'point' | 'area';
+      /** Aim (radians, LightData convention). */
+      rotationY?: number;
+      rotationX?: number;
     }
   | {
       type: 'light_add';
@@ -948,6 +953,9 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
         (light as unknown as { kelvin?: number }).kelvin = patch.kelvin;
       }
       if (patch.coneAngleDeg !== undefined) light.coneAngleDeg = patch.coneAngleDeg;
+      if (patch.lightType === 'spot' || patch.lightType === 'point' || patch.lightType === 'area') light.type = patch.lightType;
+      if (typeof patch.rotationY === 'number' && Number.isFinite(patch.rotationY)) light.rotationY = patch.rotationY;
+      if (typeof patch.rotationX === 'number' && Number.isFinite(patch.rotationX)) light.rotationX = patch.rotationX;
       return true;
     }
     case 'light_add': {

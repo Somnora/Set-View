@@ -16,6 +16,13 @@
 // strings, property names (`wall.window`), object keys and type positions are
 // never mistaken for references. Exits 1 and lists every violation.
 //
+// It also keeps the AR-only and on-demand modules (AR_ONLY_MODULES,
+// ON_DEMAND_MODULES) out of the entry bundle: none may be reachable from
+// src/main.ts through static runtime imports. The AR ones load with the XR
+// runtime at Enter AR (xrRuntimeLoader.ts), so the 2D landing page never
+// downloads them; the others load on first use (a package import or export,
+// a splat cloud read or written).
+//
 // Usage: node scripts/check-boundaries.mjs [--list]
 
 import { readFileSync, existsSync } from 'node:fs';
@@ -53,6 +60,16 @@ export const PURE_MODULES = [
   'units',
   'keypad',
   'dimensions',
+  'bundle',
+  'checksum',
+  'packageSniff',
+  'lightRig',
+  'surfaceQuery',
+  'scanGrid',
+  // Scanned room to editable walls (P3.3)
+  'planeConvert',
+  // Set blockout solver and offline grammar (P4.7)
+  'layoutSolver',
   'guide',
   'wheel',
   'floor',
@@ -145,7 +162,7 @@ function importsOf(sf) {
       n.arguments[0] &&
       ts.isStringLiteral(n.arguments[0])
     ) {
-      out.push({ spec: n.arguments[0].text, typeOnly: false, line: line(n) });
+      out.push({ spec: n.arguments[0].text, typeOnly: false, dynamic: true, line: line(n) });
     }
     ts.forEachChild(n, visit);
   };
@@ -261,6 +278,53 @@ function domReferences(sf) {
   return out;
 }
 
+/**
+ * Built at the first Enter AR (controllers/xrTools.ts) and loaded with the XR
+ * runtime chunk, never by the 2D page: a static import of any of these from
+ * a boot module would pull it, and what it imports, back into the entry.
+ */
+const AR_ONLY_MODULES = [
+  'session',
+  'input',
+  'wheelView',
+  'ui/wristPanel',
+  'contextualRadialView',
+  'guideView',
+  'guide',
+  'spatialInteraction',
+  'xrPerformance',
+  'ui/performanceHud',
+  'keypadView',
+  'controllers/xrRuntime',
+  'controllers/xrTools',
+  'controllers/buildController',
+  'controllers/scanController',
+  'controllers/alignmentController',
+  'controllers/menuActions',
+  'controllers/contextActions',
+  'controllers/dimensionCard',
+  'controllers/myModels',
+  'controllers/arLights',
+  'controllers/arPlan',
+  'controllers/surfaceQuery',
+  'surfaceQuery',
+  'scanGrid',
+];
+
+/** Loaded on first use (dynamic import), never at boot. */
+const ON_DEMAND_MODULES = [
+  'bundle',
+  'packageIo',
+  'gaussianSplatTools',
+  // Convert room to walls and the preview's hooks (P3.3): loaded with the preview or the XR runtime.
+  'planeConvert',
+  'controllers/roomConvert',
+  'controllers/previewHooks',
+  // Set blockout (P4.7): loaded with the Set Dressing Studio, the preview or the XR runtime.
+  'layoutSolver',
+  'controllers/blockout',
+];
+
 const pureFiles = new Set(PURE_MODULES.map(fileOf));
 const violations = [];
 const rel = (f) => relative(ROOT, f);
@@ -293,13 +357,42 @@ for (const mod of PURE_MODULES) {
   }
 }
 
+// The entry bundle: main.ts and everything it loads through static runtime imports.
+const bootChain = new Map([[fileOf('main'), null]]);
+for (const queue = [fileOf('main')]; queue.length; ) {
+  const file = queue.shift();
+  if (!existsSync(file)) continue;
+  for (const imp of importsOf(parse(file))) {
+    if (imp.typeOnly || imp.dynamic || !imp.spec.startsWith('.')) continue;
+    const target = resolve(dirname(file), imp.spec);
+    if (!bootChain.has(target)) {
+      bootChain.set(target, { from: file, line: imp.line });
+      queue.push(target);
+    }
+  }
+}
+for (const mod of [...AR_ONLY_MODULES, ...ON_DEMAND_MODULES]) {
+  const file = fileOf(mod);
+  if (!existsSync(file)) {
+    violations.push(`${rel(file)}: listed in AR_ONLY_MODULES but missing`);
+    continue;
+  }
+  if (!bootChain.has(file)) continue;
+  const chain = [];
+  for (let f = file; bootChain.get(f); f = bootChain.get(f).from) chain.unshift(`${rel(bootChain.get(f).from)}:${bootChain.get(f).line}`);
+  const what = AR_ONLY_MODULES.includes(mod) ? 'AR-only' : 'loaded on demand';
+  violations.push(`${rel(file)}: ${what}, but in the entry bundle through ${chain.join(' -> ')} (load it from the XR runtime, or import it with \`import type\`)`);
+}
+
 if (process.argv.includes('--list')) {
   for (const m of PURE_MODULES) console.log(`src/${m}.ts`);
 }
 
 if (violations.length) {
-  console.error(`check-boundaries: ${violations.length} violation(s) in the pure domain modules:`);
+  console.error(`check-boundaries: ${violations.length} violation(s):`);
   for (const v of violations) console.error(`  ${v}`);
   process.exit(1);
 }
-console.log(`check-boundaries: ${PURE_MODULES.length} pure modules, no three imports, no impure runtime imports, no unguarded DOM globals`);
+console.log(
+  `check-boundaries: ${PURE_MODULES.length} pure modules, no three imports, no impure runtime imports, no unguarded DOM globals; ${AR_ONLY_MODULES.length} AR-only and ${ON_DEMAND_MODULES.length} on-demand modules, none in the entry bundle`,
+);

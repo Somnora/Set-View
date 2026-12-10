@@ -94,6 +94,12 @@ export interface MenuHost {
   openCameraGripStudio(): void;
   openDailiesStudio(): void;
   openAiAnalysis(): void;
+  /** Convert room to walls (P3.3): the first press shows the ghost, the next applies it. */
+  convertRoom(): void;
+  /** Set blockout (P4.7): show candidate i, accept the one shown, or discard them. */
+  blockoutSelect(i: number): void;
+  blockoutAccept(): void;
+  blockoutDiscard(): void;
 }
 
 export type MenuAction = (h: MenuHost) => void;
@@ -134,6 +140,14 @@ export const WHEEL_ACTIONS: Readonly<Record<string, MenuAction>> = {
   'build-height': (h) => h.build.cycleHeight(),
   'build-snap': (h) => h.build.toggleSnap(),
   'build-finish': (h) => h.build.finish(),
+  // Convert room (P3.3): preview the scan's walls, then Apply.
+  'build-convert': (h) => h.convertRoom(),
+  // Set blockout (P4.7): pick the ghost, accept it as one undo step, or drop them all.
+  'blockout-0': (h) => h.blockoutSelect(0),
+  'blockout-1': (h) => h.blockoutSelect(1),
+  'blockout-2': (h) => h.blockoutSelect(2),
+  'blockout-accept': (h) => h.blockoutAccept(),
+  'blockout-discard': (h) => h.blockoutDiscard(),
 };
 
 /** Actor height presets: the mannequin is 1.75 m at scale 1. */

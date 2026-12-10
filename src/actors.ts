@@ -20,7 +20,7 @@ import {
   WALK_STEP_RATE,
   type JointAngles,
 } from './actorPose.ts';
-import type { SessionManager } from './session.ts';
+import type { AnchorSource } from './session.ts';
 import { disposeSprite, disposeTree, makeLabel, type Label } from './ui/spatialPrimitives.ts';
 import type { SkinnedHumanoidInstance } from './characterRenderer.ts';
 
@@ -82,11 +82,11 @@ export class ActorManager {
   /** Cached list() view; null after any add / remove. */
 
   private listCache: ActorObject[] | null = null;
-  private session: SessionManager;
+  private session: AnchorSource;
   private scene: SceneData;
   private notesVisible = true;
 
-  constructor(session: SessionManager, scene: SceneData) {
+  constructor(session: AnchorSource, scene: SceneData) {
     this.session = session;
     this.scene = scene;
   }

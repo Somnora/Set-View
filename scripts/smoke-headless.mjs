@@ -37,10 +37,12 @@ import { openDriver, PORT, ROOT, sleep, startServer, waitForServer } from './lib
 const VERDICT = /\b([A-Z][A-Z-]*(?:SMOKE|CHECK)) (PASS|FAIL|ERROR)\b/;
 
 /** Headless-safe: no IndexedDB wait, verdict outside requestAnimationFrame. */
-const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'storage-banner', 'studio-modal', 'xr-probe', 'keypad'];
+const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'storage-banner', 'studio-modal', 'xr-probe', 'keypad', 'plan-light', 'occlude', 'ar-tools'];
 /** Need a visible window (rAF verdicts, layout, IndexedDB). */
 const HEADED_SET = [
   'preview',
+  // The P3.3 preview upgrade: walls, camera cut, lights, plan, Convert room, stats chip.
+  'preview?set',
   'location-mode',
   'location-import',
   'drop-box',
@@ -49,6 +51,7 @@ const HEADED_SET = [
   'ghost-opacity',
   'dof',
   'storage-late-open',
+  'package',
 ];
 
 function parseArgs(argv) {
@@ -60,15 +63,19 @@ function parseArgs(argv) {
     else if (a === '--base') opts.base = argv[++i];
     else if (a === '--timeout') opts.timeoutMs = Number(argv[++i]) * 1000;
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
-    else opts.pages.push(a.replace(/-smoke(\.html)?$/, '').replace(/\.html$/, ''));
+    else opts.pages.push(a.replace(/-smoke(\.html)?(?=\?|$)/, '').replace(/\.html(?=\?|$)/, ''));
   }
   return opts;
 }
 
-function pagePath(name) {
+/** test/<name>-smoke.html; a name may carry a query ('preview?set' runs preview-smoke.html?set). */
+function pagePath(entry) {
+  const q = entry.indexOf('?');
+  const name = q < 0 ? entry : entry.slice(0, q);
+  const query = q < 0 ? '' : entry.slice(q);
   const file = existsSync(join(ROOT, 'test', `${name}-smoke.html`)) ? `${name}-smoke.html` : `${name}.html`;
   if (!existsSync(join(ROOT, 'test', file))) throw new Error(`no smoke page test/${name}-smoke.html`);
-  return `/test/${file}`;
+  return `/test/${file}${query}`;
 }
 
 const READ_VERDICT = `(() => {

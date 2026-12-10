@@ -17,6 +17,7 @@ import { STUDIO_MODAL_ROOT_CLASSES } from '../ui/modalShell.ts';
 import type { DebugLog } from '../ui/spatialPrimitives.ts';
 import type { Persistence } from '../persistence.ts';
 import type { SessionManager } from '../session.ts';
+import type { GaussianCloudData } from '../gaussianSplat.ts';
 import type { WheelPanel } from '../wheelView.ts';
 import type { StudioLayers } from './studioLayers.ts';
 import type { XRPerformanceGovernor } from '../xrPerformance.ts';
@@ -27,14 +28,15 @@ import { CustomAssetCatalog } from './customAssetCatalog.ts';
 /** What the studio controller reads and drives in the App. */
 export interface StudioHost {
   readonly debug: DebugLog;
-  readonly wheel: WheelPanel;
-  readonly session: SessionManager;
+  /** Null until the first Enter AR builds the AR tools (installXrTools). */
+  readonly wheel: WheelPanel | null;
+  readonly session: SessionManager | null;
   readonly persistence: Persistence;
   /** The live scene (replaced by undo, redo and loads: read it each time). */
   readonly sceneData: SceneData;
   /** The on-demand studio layers (controllers/studioLayers.ts). */
-  readonly layers: Pick<StudioLayers, 'refresh' | 'ensure' | 'showSolarInPassthrough'>;
-  readonly performanceGovernor: XRPerformanceGovernor;
+  readonly layers: Pick<StudioLayers, 'refresh' | 'ensure' | 'showSolarInPassthrough' | 'previewSplatCloud'>;
+  readonly performanceGovernor: XRPerformanceGovernor | null;
   readonly props: PropsManager;
   readonly cams: CameraSystem;
   /** What the user is carrying, if anything (a rebuild must end the carry first). */
@@ -55,6 +57,9 @@ export interface StudioHost {
   selectProp(id: string | null): void;
   setSelectedPropId(id: string): void;
   bumpContentVersion(): void;
+  refreshWalls(): void;
+  /** The desktop 3D preview of the live scene (a no-op when it is already open). */
+  openPreview(): void;
 }
 
 export class StudioModalController {
@@ -75,7 +80,7 @@ export class StudioModalController {
     if (host) return host;
     const NOTICE_MS = 3000;
     this.host.debug.log(`${name} needs dom-overlay, which this session lacks: open it on the 2D page`);
-    this.host.wheel.showHubNotice('2D page', 'open it there', NOTICE_MS);
+    this.host.wheel?.showHubNotice('2D page', 'open it there', NOTICE_MS);
     // noteStatus holds the line through the refreshWristState every press makes,
     // then hands it back to the selection summary.
     this.host.noteStatus(`${name}: open this on the 2D page`);
@@ -128,47 +133,79 @@ export class StudioModalController {
     if (!this.host.inXRSession()) this.host.refreshLanding();
   }
 
+  /**
+   * The 3DGS Studio. Stored clouds keep their splats in the blob store (P3.1),
+   * so the studio gets a working copy of the scene whose clouds are loaded;
+   * Save writes changed clouds back to the blob store and commits the
+   * summaries (no splats) as one undo step.
+   */
   openSplatStudio(sceneToUse?: SceneData): void {
+    void this.openSplatStudioAsync(sceneToUse);
+  }
+
+  private async openSplatStudioAsync(sceneToUse?: SceneData): Promise<void> {
+    if (!this.studioHost('3DGS Studio')) return;
+    const sc = sceneToUse ?? this.host.sceneData;
+    const persistence = this.host.persistence;
+    const missing: string[] = [];
+    const clouds = await Promise.all(
+      (sc.gaussianClouds ?? []).map(async (c) => {
+        const full = await persistence.hydrateCloud(c);
+        if (!full) missing.push(c.name);
+        return full ?? c;
+      }),
+    );
+    if (missing.length > 0) this.host.noteStatus(`Splats not stored on this device: ${missing.join(', ')}`);
+    // The host is looked up again: the session or page may have changed while the clouds loaded.
     const host = this.studioHost('3DGS Studio');
     if (!host) return;
-    const sc = sceneToUse ?? this.host.sceneData;
+    // The studio edits (and on Save writes) this copy, never the live scene.
+    const working: SceneData = { ...sc, gaussianClouds: clouds };
     // The studio replaces scene.architecture only when Extract Walls staged a
     // new one; otherwise Save must not write this (possibly stale) copy back
     // over an architecture changed meanwhile by an undo or a collab patch.
     const architectureAtOpen = sc.architecture;
     void studioModals.openGaussianSplatStudioModal(
-      sc,
+      working,
       (updated) => {
-        // A normal undo step. This used to run loadScene, whose history.reset
-        // wiped the whole undo stack on every save. Only the splat renderer
-        // reads these fields, so actors, cameras and their anchors stay put.
-        this.commitEdit(
-          sc,
-          (t) => {
-            t.gaussianClouds = updated.gaussianClouds;
-            t.activeSplatCloudId = updated.activeSplatCloudId;
-            if (updated.architecture !== architectureAtOpen) t.architecture = updated.architecture;
-          },
-          () => this.host.applySplatState(this.host.sceneData),
-          // Extracted walls are scene content peers now see; the clouds stay local as before.
-          updated.architecture !== architectureAtOpen && updated.architecture
-            ? { type: 'architecture_update', architecture: updated.architecture }
-            : undefined,
-        );
+        void (async () => {
+          // Changed or new clouds go to the blob store; unchanged ones keep their blob.
+          const stored: GaussianCloudData[] = [];
+          for (const cloud of updated.gaussianClouds ?? []) stored.push((await persistence.storeCloudSplats(cloud)).cloud);
+          // A normal undo step. This used to run loadScene, whose history.reset
+          // wiped the whole undo stack on every save. Only the splat renderer
+          // reads these fields, so actors, cameras and their anchors stay put.
+          this.commitEdit(
+            sc,
+            (t) => {
+              t.gaussianClouds = stored;
+              t.activeSplatCloudId = updated.activeSplatCloudId;
+              if (updated.architecture !== architectureAtOpen) t.architecture = updated.architecture;
+            },
+            () => this.host.applySplatState(this.host.sceneData),
+            // Extracted walls are scene content peers now see; the clouds stay local as before.
+            updated.architecture !== architectureAtOpen && updated.architecture
+              ? { type: 'architecture_update', architecture: updated.architecture }
+              : undefined,
+          );
+        })();
       },
       host,
       // Live preview while editing; Cancel sends the opening cloud back here.
       (cloud) => {
-        if (sc.id === this.host.sceneData.id) void this.host.layers.ensure('splat').then((s) => s.setCloud(cloud));
+        if (sc.id === this.host.sceneData.id) void this.host.layers.previewSplatCloud(cloud);
       },
     );
   }
 
   openPerformanceSettings(): void {
+    // The governor exists once AR has started: the settings open from the AR HUD and wrist.
+    const governor = this.host.performanceGovernor;
+    if (!governor) return;
     const host = this.studioHost('Performance Settings');
     if (!host) return;
     void studioModals.openPerformanceSettingsModal(
-      this.host.performanceGovernor,
+      governor,
       (cfg) => {
         this.host.debug.log(`Perf governor config updated: target ${cfg.targetFps} FPS`);
       },
@@ -452,6 +489,8 @@ export class StudioModalController {
         );
       },
       host,
+      // Set Blockout (P4.7): loaded with its first use, so the entry does not carry it.
+      () => import('./blockout.ts').then((m) => m.studioBlockoutHooks(this, this.host)),
     );
   }
 
@@ -510,7 +549,7 @@ export class StudioModalController {
         this.host.bumpContentVersion();
         // Keep main's selection in step with the manager's highlight (Delete /
         // Dup act on it); the radial menu only means something in a session.
-        if (this.host.session.session) this.host.selectProp(obj.data.id);
+        if (this.host.session?.session) this.host.selectProp(obj.data.id);
         else this.host.setSelectedPropId(obj.data.id);
         this.host.debug.log(`placed prop: ${obj.data.name}`);
       },

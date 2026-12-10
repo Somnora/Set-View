@@ -121,11 +121,16 @@ function findPlyHeaderEnd(bytes: Uint8Array, limit: number): number {
 export const SPLAT_HEADER_SNIFF_BYTES = 65536;
 
 /**
- * Splats a scene can hold inline for now. Clouds are stored as JSON inside the scene,
- * which autosaves to localStorage at roughly 300 bytes per splat, so beyond about
- * 15k splats the scene silently stops saving (measured against the per-origin quota).
+ * Splats a scene's clouds can hold together. Clouds live in the blob store
+ * (roadmap P3.1), not in the scene JSON, so the old localStorage limit (about
+ * 15k) is gone. What bounds this now is memory: the 3DGS Studio holds every
+ * cloud of the scene as one object per splat while it is open, and the
+ * importer parses a file the same way, so a few hundred thousand is the most a
+ * Quest can take. The renderer still draws at most its own budget of them.
  */
-export const MAX_INLINE_SPLATS = 15000;
+export const MAX_STORED_SPLATS = 300_000;
+/** The old inline cap (localStorage), kept for scenes and tests that still name it. */
+export const MAX_INLINE_SPLATS = MAX_STORED_SPLATS;
 
 /**
  * Finds how many splats a file holds without parsing its body: from the byte length
@@ -170,14 +175,14 @@ export function sniffSplatFile(fileName: string, fileSize: number, head: Uint8Ar
 export function splatImportRefusal(
   incoming: number,
   alreadyInScene = 0,
-  cap: number = MAX_INLINE_SPLATS,
+  cap: number = MAX_STORED_SPLATS,
 ): string | null {
   if (incoming + alreadyInScene <= cap) return null;
   const held = alreadyInScene > 0 ? ` beside the ${alreadyInScene.toLocaleString()} already in this scene` : '';
   return (
-    `Too large for now: this cloud has ${incoming.toLocaleString()} splats${held}, and a scene can only ` +
-    `hold about ${cap.toLocaleString()} before it stops saving. Use a mesh export of the capture instead, ` +
-    'or wait for splat locations.'
+    `Too large for now: this cloud has ${incoming.toLocaleString()} splats${held}, and a scene's clouds can hold ` +
+    `about ${cap.toLocaleString()} in all (the headset parses and edits them in memory). Downsample the capture ` +
+    'first, or use a mesh export of it instead.'
   );
 }
 
@@ -1001,7 +1006,16 @@ export function detectHorizontalPlanes(
   sampleCount: number = 2000,
   thresholdM: number = 0.08,
 ): { floorPlane: PlaneRansacResult; ceilingPlane?: PlaneRansacResult } {
-  if (splats.length === 0) {
+  return horizontalPlanesOf(splats.map((s) => s.position), sampleCount, thresholdM);
+}
+
+/** detectHorizontalPlanes over bare points (the splats' own frame, or scene space). */
+function horizontalPlanesOf(
+  points: Vec3[],
+  sampleCount: number,
+  thresholdM: number,
+): { floorPlane: PlaneRansacResult; ceilingPlane?: PlaneRansacResult } {
+  if (points.length === 0) {
     const fallbackPlane: PlaneRansacResult = {
       point: { x: 0, y: 0, z: 0 },
       normal: { x: 0, y: 1, z: 0 },
@@ -1011,10 +1025,10 @@ export function detectHorizontalPlanes(
     return { floorPlane: fallbackPlane };
   }
 
-  const step = Math.max(1, Math.floor(splats.length / sampleCount));
+  const step = Math.max(1, Math.floor(points.length / sampleCount));
   const pool: Vec3[] = [];
-  for (let i = 0; i < splats.length; i += step) {
-    pool.push(splats[i].position);
+  for (let i = 0; i < points.length; i += step) {
+    pool.push(points[i]);
   }
 
   // Group candidate horizontal planes by elevation Y
@@ -1127,60 +1141,100 @@ export function detectHorizontalPlanes(
 
 // --- Architectural Wall Extraction & RANSAC Wall Fitting ---
 
+/** Where extracted walls are expressed: scene space (the WallData contract) or the splats' own frame. */
+export type SplatWallSpace = 'scene' | 'cloud';
+
+/**
+ * A splat position in scene space: the cloud transform applied (uniform
+ * scale, then rotation, then translation), as GaussianSplatRenderer draws it.
+ */
+export function splatToScene(cloud: GaussianCloudData, p: Vec3): Vec3 {
+  const t = cloud.transform;
+  const s = Number.isFinite(t.scale) && t.scale > 0 ? t.scale : 1;
+  const x = p.x * s;
+  const y = p.y * s;
+  const z = p.z * s;
+  const { x: qx, y: qy, z: qz, w: qw } = t.rotation;
+  // v' = v + 2w(q x v) + 2 q x (q x v)
+  const cx = qy * z - qz * y;
+  const cy = qz * x - qx * z;
+  const cz = qx * y - qy * x;
+  return {
+    x: x + 2 * (qw * cx + qy * cz - qz * cy) + t.position.x,
+    y: y + 2 * (qw * cy + qz * cx - qx * cz) + t.position.y,
+    z: z + 2 * (qw * cz + qx * cy - qy * cx) + t.position.z,
+  };
+}
+
 /**
  * Fits architectural floor, ceiling, and vertical wall planes from a splat cloud.
+ *
+ * `space` 'scene' (the default) fits in scene space: every splat goes through
+ * the cloud transform first, so the walls land where the cloud is drawn and
+ * stand on its detected floor, as WallData requires (scene.architecture, the
+ * wall renderer, Unreal). 'cloud' fits in the splats' own frame, for
+ * alignSplatCloudToFloorplan, which computes the transform from scratch.
+ * (Before 2026-12-10 walls came out in the cloud's frame at y = 0, so they sat
+ * off the splat whenever the cloud was moved or its floor was not at 0.)
  */
 export function fitArchitecturalPlanesFromSplats(
   cloud: GaussianCloudData,
   maxPlanes: number = 8,
   random: () => number = Math.random,
+  space: SplatWallSpace = 'scene',
 ): ArchitecturalSet {
   const floorSet = createArchitecturalSet(cloud.name ? `${cloud.name} Architecture` : 'Scout Architecture');
   if (cloud.splats.length === 0) return floorSet;
 
-  const { floorPlane, ceilingPlane } = detectHorizontalPlanes(cloud.splats);
+  const points = space === 'scene' ? cloud.splats.map((s) => splatToScene(cloud, s.position)) : cloud.splats.map((s) => s.position);
+  const { floorPlane, ceilingPlane } = horizontalPlanesOf(points, 2000, 0.08);
   const floorY = floorPlane.point.y;
   const ceilingHeightM = ceilingPlane ? Math.abs(ceilingPlane.point.y - floorY) : 2.8;
   floorSet.ceilingHeightM = ceilingHeightM;
 
   // Filter out floor and ceiling splats to isolate vertical walls
-  const wallCandidates = cloud.splats.filter((s) => {
-    const dyFloor = Math.abs(s.position.y - floorY);
-    const dyCeil = ceilingPlane ? Math.abs(s.position.y - ceilingPlane.point.y) : Infinity;
+  const wallCandidates = points.filter((p) => {
+    const dyFloor = Math.abs(p.y - floorY);
+    const dyCeil = ceilingPlane ? Math.abs(p.y - ceilingPlane.point.y) : Infinity;
     return dyFloor > 0.2 && dyCeil > 0.2;
   });
 
   if (wallCandidates.length < 20) {
     // Generate default bounding perimeter walls if insufficient vertical points
-    const bounds = cloud.bounds;
-    const minX = bounds.min.x;
-    const maxX = bounds.max.x;
-    const minZ = bounds.min.z;
-    const maxZ = bounds.max.z;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const p of points) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    }
 
     const walls: WallData[] = [
       createWallData({
         name: 'North Wall',
-        start: { x: minX, y: 0, z: minZ },
-        end: { x: maxX, y: 0, z: minZ },
+        start: { x: minX, y: floorY, z: minZ },
+        end: { x: maxX, y: floorY, z: minZ },
         heightM: ceilingHeightM,
       }),
       createWallData({
         name: 'East Wall',
-        start: { x: maxX, y: 0, z: minZ },
-        end: { x: maxX, y: 0, z: maxZ },
+        start: { x: maxX, y: floorY, z: minZ },
+        end: { x: maxX, y: floorY, z: maxZ },
         heightM: ceilingHeightM,
       }),
       createWallData({
         name: 'South Wall',
-        start: { x: maxX, y: 0, z: maxZ },
-        end: { x: minX, y: 0, z: maxZ },
+        start: { x: maxX, y: floorY, z: maxZ },
+        end: { x: minX, y: floorY, z: maxZ },
         heightM: ceilingHeightM,
       }),
       createWallData({
         name: 'West Wall',
-        start: { x: minX, y: 0, z: maxZ },
-        end: { x: minX, y: 0, z: minZ },
+        start: { x: minX, y: floorY, z: maxZ },
+        end: { x: minX, y: floorY, z: minZ },
         heightM: ceilingHeightM,
       }),
     ];
@@ -1190,7 +1244,7 @@ export function fitArchitecturalPlanesFromSplats(
   }
 
   // 2D RANSAC in XZ plane to detect wall line segments
-  const remainingPoints = wallCandidates.map((s) => ({ x: s.position.x, z: s.position.z }));
+  const remainingPoints = wallCandidates.map((p) => ({ x: p.x, z: p.z }));
   const distanceThreshold = 0.12; // 12cm tolerance for wall thickness
   const minInliers = Math.max(15, Math.floor(wallCandidates.length * 0.05));
 
@@ -1268,8 +1322,8 @@ export function fitArchitecturalPlanesFromSplats(
 
       const wall = createWallData({
         name: `Wall ${planeIdx + 1}`,
-        start: { x: startX, y: 0, z: startZ },
-        end: { x: endX, y: 0, z: endZ },
+        start: { x: startX, y: floorY, z: startZ },
+        end: { x: endX, y: floorY, z: endZ },
         heightM: ceilingHeightM,
         thicknessM: 0.15,
         finish: 'painted_drywall',
@@ -1359,7 +1413,8 @@ export function alignSplatCloudToFloorplan(
   }
 
   // Step 3: Extract walls from splat cloud for orientation matching
-  const extractedArch = fitArchitecturalPlanesFromSplats(cloud, 6);
+  // In the cloud's own frame: the transform is being solved for, not applied.
+  const extractedArch = fitArchitecturalPlanesFromSplats(cloud, 6, Math.random, 'cloud');
   const extractedWalls = extractedArch.walls;
 
   // Step 4: Find principal wall orientation angle in splat cloud vs floorplan

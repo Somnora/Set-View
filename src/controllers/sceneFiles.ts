@@ -5,12 +5,146 @@
  */
 import type { App } from '../main.ts';
 import { importLocationBytes, type UnitChoice, type UpAxisChoice } from '../locationImport.ts';
-import type { ScanSourceFile } from '../model.ts';
+import { createFloorPlanData, type SceneData, type ScanSourceFile } from '../model.ts';
+import { sniffSceneFile } from '../sceneImport.ts';
+import { looksLikePackage } from '../packageSniff.ts';
 import { sceneDropName } from '../dropBox.ts';
 import { migrateEmbeddedGeminiKey } from '../geminiKeyMigration.ts';
 
 /** Downloads a scene as .setview.json. The live scene is passed so Export hands out
  *  what is in memory, not an older localStorage copy (or nothing) after a failed save. */
+/**
+ * Adds a PNG or JPEG floor plan to a scene (P4.6): the image goes to the blob
+ * store, the scene gets a plan at the default scale (10 m across), centred on
+ * the scene origin, or where its previous plan lay. One undo step when the
+ * scene is the open one.
+ */
+export async function importFloorPlanFile(app: App, sceneId: string, file: Blob, fileName: string): Promise<boolean> {
+  let head = new Uint8Array();
+  try {
+    head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  } catch {
+    // reported below as unreadable
+  }
+  const kind = sniffSceneFile(head, file.size);
+  if (kind !== 'png' && kind !== 'jpeg') {
+    app.reportDataIssue(`"${fileName}" is not a PNG or JPEG image, so it cannot be a floor plan (export the plan as an image; PDF comes later).`, 'plan');
+    return false;
+  }
+  let width = 0;
+  let height = 0;
+  try {
+    const bitmap = await createImageBitmap(file);
+    width = bitmap.width;
+    height = bitmap.height;
+    bitmap.close();
+  } catch (e) {
+    app.reportDataIssue(`"${fileName}" could not be decoded as an image (${(e as Error)?.message ?? e}).`, 'plan');
+    return false;
+  }
+  const put = await app.persistence.blobs.putBlob({ data: file, format: kind, name: fileName });
+  const live = sceneId === app.sceneData.id;
+  const scene = live ? app.sceneData : app.persistence.loadScene(sceneId);
+  if (!scene) return false;
+  const plan = createFloorPlanData({ blobId: put.id, format: kind, name: fileName, widthPx: width, heightPx: height });
+  if (scene.floorPlan) {
+    plan.position = { ...scene.floorPlan.position };
+    plan.rotationY = scene.floorPlan.rotationY;
+  }
+  scene.floorPlan = plan;
+  if (live) {
+    app.layers.refresh('floorPlan');
+    app.contentVersion++;
+    app.markDirty();
+  } else {
+    app.persistence.saveNow(scene);
+  }
+  app.refreshLanding();
+  app.landing.showBanner(
+    `Floor plan added to "${scene.name}". In AR (Dress), Plan ▸ Scale sets its true size from two points; Align plan lines it up with the room.${put.saved ? '' : ' It is only held in memory (storage unavailable) and is gone after a reload.'}`,
+    put.saved ? 'info' : 'warn',
+    'plan',
+  );
+  return true;
+}
+
+/** Downloads a scene as a .setviewpkg (roadmap P4.1), and says what it had to leave out. */
+export function exportScenePackage(app: App, id: string): void {
+  void app.persistence.downloadPackage(id, app.sceneData).then(
+    (res) => {
+      if (!res) {
+        app.reportDataIssue('package export failed: this scene is no longer in storage', 'export');
+        return;
+      }
+      if (res.missing.length > 0) {
+        app.landing.showBanner(`The package was saved without: ${res.missing.join('; ')} (not on this device).`, 'warn', 'export-package');
+      }
+    },
+    (e: unknown) => app.reportDataIssue(`package export failed: ${(e as Error)?.message ?? e}`, 'export'),
+  );
+}
+
+/**
+ * Opens a picked or dropped scene file: a .setviewpkg (told by its first
+ * bytes, not its name) or a .setview.json.
+ */
+export async function importSceneFile(app: App, file: File): Promise<void> {
+  let head = new Uint8Array();
+  try {
+    head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  } catch {
+    // The JSON path reports an unreadable file.
+  }
+  if (looksLikePackage(head)) {
+    await importPackageFile(app, file);
+    return;
+  }
+  const res = await app.persistence.importScene(file);
+  if (!res.ok) {
+    app.reportDataIssue(`import failed: ${res.message}`, 'import');
+    return;
+  }
+  openImported(app, res.scene, res.saved);
+  if (res.heavy) app.requestPersistentStorage();
+}
+
+async function importPackageFile(app: App, file: File): Promise<void> {
+  const res = await app.persistence.importPackage(file, {
+    fileName: file.name,
+    choose: (existing) => app.landing.askPackageConflict(existing.name, file.name),
+  });
+  if (!res.ok) {
+    if (res.reason !== 'cancelled') app.reportDataIssue(`import failed: ${res.message}`, 'import');
+    return;
+  }
+  openImported(app, res.scene, res.saved);
+  const name = res.scene.name;
+  if (res.missing.length > 0) {
+    app.landing.showBanner(`"${name}" opened without: ${res.missing.join('; ')}.`, 'warn', 'import');
+  } else {
+    app.landing.showBanner(
+      res.mode === 'update' ? `Updated "${name}" from the package.` : res.mode === 'copy' ? `Imported a copy: "${name}".` : `Imported "${name}" with its files.`,
+      'info',
+      'import',
+    );
+  }
+  if (res.heavy) app.requestPersistentStorage();
+}
+
+/** Opens an imported scene; one that did not fit in storage gets a banner with Export. */
+function openImported(app: App, scene: SceneData, saved: boolean): void {
+  app.loadScene(scene);
+  if (!saved) {
+    // The scene also gets a "Not saved" row with its own Export button.
+    const id = scene.id;
+    app.reportDataIssue(
+      `"${scene.name}" is open but could not be saved (storage full), so it will be gone after a reload. Export it now, or delete scenes you no longer need.`,
+      'import',
+      { label: 'Export', run: () => app.exportSceneFile(id) },
+    );
+  }
+}
+
 export function exportSceneFile(app: App, id: string): void {
   void app.persistence.exportScene(id, app.sceneData).then((ok) => {
     if (!ok) {
@@ -20,7 +154,7 @@ export function exportSceneFile(app: App, id: string): void {
     const scene = id === app.sceneData.id ? app.sceneData : app.persistence.loadScene(id);
     if (scene?.scan?.source) {
       app.landing.showBanner(
-        'The exported scene carries the location geometry but not its photo textures: the original file stays on this device, so Photo mode is unavailable where the export is opened.',
+        'The exported scene carries the location geometry but not its photo textures: the original file stays on this device, so Photo mode is unavailable where the export is opened. Package carries the original file too.',
         'info',
         'export-photo',
       );
@@ -36,13 +170,13 @@ export function exportSceneFile(app: App, id: string): void {
 /** Good news after a data warning (storage opened late and saved what it held). */
 export function reportStorageNotice(app: App, message: string): void {
   app.debug.log(message);
-  app.wrist.setStatus(message);
+  app.wrist?.setStatus(message);
   app.landing.showBanner(message, 'info');
 }
 
 export function reportDataIssue(app: App, message: string, key?: string, action?: { label: string; run: () => void }): void {
   app.debug.log(message);
-  app.wrist.setStatus(message);
+  app.wrist?.setStatus(message);
   app.landing.showBanner(message, 'error', key, action);
 }
 

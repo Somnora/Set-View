@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {
+import { createFloorPlanData,
   addCameraKeyframe,
   addKeyframe,
   createActor,
@@ -251,6 +251,8 @@ function p1PopulatedScene(): SceneData {
   ]);
   cloud.transform.position = { x: 0.5, y: 0, z: -0.5 };
   s.gaussianClouds = [cloud];
+  // A floor plan (P4.6) moves with the set too.
+  s.floorPlan = { ...createFloorPlanData({ blobId: 'blob-plan', format: 'png', name: 'plan.png', widthPx: 1000, heightPx: 800 }), position: { x: -2, y: 0, z: 1 }, rotationY: 0.4 };
   s.icvfx = p1Led('horseshoe_270');
   s.acoustics = p1Acoustics('dialogue_soundstage');
   s.acoustics.boomMics = [p1Boom({ position: { x: 1, y: 2.2, z: 0 } })];
@@ -351,6 +353,9 @@ test("P1 re-register everything (P1.7)", async (suite) => {
     near(after.architecture!.walls[0].end, mv(before.architecture!.walls[0].end));
     near(after.gaussianClouds![0].transform.position, mv(before.gaussianClouds![0].transform.position));
     near(after.gaussianClouds![0].splats[0].position, before.gaussianClouds![0].splats[0].position); // cloud-local
+    near(after.floorPlan!.position, mv(before.floorPlan!.position));
+    approx(reg.wrapAngle(after.floorPlan!.rotationY - before.floorPlan!.rotationY - d.rotY), 0, 1e-12);
+    assert.equal(after.floorPlan!.metersPerPixel, before.floorPlan!.metersPerPixel); // scale is not moved
     near(after.icvfx!.walls[0].center, mv(before.icvfx!.walls[0].center));
     near(after.acoustics!.boomMics[0].pole.targetPoint, mv(before.acoustics!.boomMics[0].pole.targetPoint));
     near(after.acoustics!.lavalierMics[0].chestOffset, before.acoustics!.lavalierMics[0].chestOffset); // actor-relative

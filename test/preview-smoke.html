@@ -21,6 +21,18 @@
      ArchitectureRenderer, and asserts flat Lambert materials, the merged mesh
      count (8: plain wall 1, window wall 3, door wall 4) and the draw calls one
      frame of walls costs.
+     ?set (P3.3 preview upgrade) builds a set to author on a laptop: a flat in
+     front of CAM A marked wild for CAM A only, two lights with haze, a floor
+     plan, and a scan of plane pieces (an 8 x 7 m room with a door and a
+     window). It checks through the toolbar: the Walls toggle; the camera cut
+     (the wild flat is not drawn for CAM A in orbit, lens and Video Village
+     views, is drawn for CAM B, and lens views also drop the paths); Lights
+     (stands and beams); the Plan opacity (view only); Convert room to walls
+     (ghost, then Apply: 4 walls, one undo step, one collab patch); the frame
+     stats chip; and that closing puts every toggle back (?set&keep skips the
+     close and leaves the converted room on screen for a screenshot;
+     ?set&keep=ghost stops at the Convert room ghost, ?set&keep=blockout at
+     set blockout B (P4.7: a pending blockout, its toolbar buttons and Accept).
      Serve: npm run smoke:headless -- preview --headed (starts vite.http.config.ts),
      or npx vite --config vite.http.config.ts and open
      http://localhost:5174/test/preview-smoke.html -->
@@ -43,6 +55,17 @@
       import { summarizeScan } from '../src/scan.ts';
       import { createArchitecturalSet, createDoorData, createWallData, createWindowData } from '../src/architecture.ts';
       import { ArchitectureRenderer } from '../src/architectureRenderer.ts';
+      // ?set fixtures (P3.3).
+      import { createLight } from '../src/model.ts';
+      import { createAtmosphereConfig } from '../src/atmosphere.ts';
+      import { LightRigRenderer } from '../src/lightRigRenderer.ts';
+      import { FloorPlanRenderer } from '../src/floorPlanRenderer.ts';
+      import { VolumetricManager } from '../src/volumetrics.ts';
+      import { RoomConversion } from '../src/controllers/roomConvert.ts';
+      import { planeLabel, transformPositions, triangulatePolygon } from '../src/scan.ts';
+      import { SetDressingRenderer } from '../src/setDressingRenderer.ts';
+      import { BlockoutSession } from '../src/controllers/blockout.ts';
+      import { parseSetBlockoutPrompt, solveSetBlockout } from '../src/layoutSolver.ts';
 
       const out = document.getElementById('out');
       try {
@@ -83,7 +106,15 @@
           addKeyframe(walker, { x: 0, y: 0, z: 1.6 }, 0, 'standing');
           addKeyframe(walker, { x: 0.9, y: 0, z: -1.2 }, 0, 'standing');
           addKeyframe(walker, { x: 0.9, y: 0, z: -1.2 }, 1.2, 'seated-chair');
-          createCameraSetup(scene, { x: -2.4, y: 1.5, z: 2.4 }, { x: 0, y: 0.38, z: 0, w: 0.925 }, 35, '2.39:1');
+          if (params.has('set')) {
+            // CAM A on the +z side looking down -z at the actors, CAM B on +x looking down -x.
+            const a = createCameraSetup(scene, { x: 0, y: 1.5, z: 4 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '2.39:1');
+            a.name = 'CAM A';
+            const b = createCameraSetup(scene, { x: 3.5, y: 1.5, z: 0.5 }, { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }, 35, '2.39:1');
+            b.name = 'CAM B';
+          } else {
+            createCameraSetup(scene, { x: -2.4, y: 1.5, z: 2.4 }, { x: 0, y: 0.38, z: 0, w: 0.925 }, 35, '2.39:1');
+          }
         }
 
         const session = new SessionManager(renderer, () => {});
@@ -94,7 +125,16 @@
         contentRoot.add(keyframes.vizGroup);
         keyframes.setScene(scene);
 
-        const preview = new DesktopPreview(renderer, scene3, contentRoot, keyframes, []);
+        // ?set: lights with haze (beams), shared with the preview as the app shares its own.
+        let vol = null;
+        if (params.has('set')) {
+          scene.atmosphere = createAtmosphereConfig('subtle_haze');
+          const k = createLight(scene, [-1.5, 2.4, 1.5], 'spot');
+          k.rotationX = -0.6;
+          createLight(scene, [2, 2.2, -1.5], 'spot');
+          vol = new VolumetricManager(scene3, contentRoot);
+        }
+        const preview = new DesktopPreview(renderer, scene3, contentRoot, keyframes, [], vol);
         let scanLoc = null;
         if (params.has('scan')) {
           const room = createSyntheticLocationScan(6, 5, 2.8, ['couch', 'table', 'desk']);
@@ -124,12 +164,14 @@
           contentRoot.add(walls.group);
           walls.setArchitecture(normalizeScene(JSON.parse(JSON.stringify(scene))).architecture);
         }
+        let set = null;
+        if (params.has('set')) set = await buildSet(scene, contentRoot, preview, keyframes);
         // ?focus=x,z zooms the orbit onto one spot (stance close-ups).
         const focus = params.get('focus');
         let bounds = new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(2, 1.8, 2.2));
         if (params.has('gallery')) {
           bounds = new THREE.Box3(new THREE.Vector3(-11.5, 0, -1), new THREE.Vector3(11.5, 1.9, 1));
-        } else if (walls) {
+        } else if (walls || set) {
           bounds = new THREE.Box3(new THREE.Vector3(-3.6, 0, -3.1), new THREE.Vector3(4.1, 2.7, 3));
         } else if (focus) {
           const [fx, fz] = focus.split(',').map(Number);
@@ -147,7 +189,7 @@
 
         // Give the loop a few frames, then report.
         let frames = 0;
-        const check = () => {
+        const check = async () => {
           frames++;
           if (frames < 10) return requestAnimationFrame(check);
           const gl = renderer.getContext();
@@ -193,23 +235,302 @@
             wallsOk = walls.wallCount === 3 && meshes.length === 8 && lambert && calls <= meshes.length;
             scanNote += ` walls=${walls.wallCount} meshes=${meshes.length} lambert=${lambert} wallDrawCalls=${calls}`;
           }
+          // Read before the ?set checks, which end by closing the preview.
+          const wasActive = preview.active;
+          const hadBar = document.querySelector('.preview-bar') !== null;
+          let setOk = true;
+          if (set) {
+            try {
+              const r = await runSetChecks(set, preview, renderer, keyframes);
+              setOk = r.ok;
+              scanNote += ` ${r.note}`;
+            } catch (e) {
+              setOk = false;
+              scanNote += ` setChecks threw: ${e.message}`;
+            }
+          }
           const ok =
+            setOk &&
             err === 0 &&
-            preview.active &&
-            document.querySelector('.preview-bar') !== null &&
+            wasActive &&
+            hadBar &&
             offscreen.length === 0 &&
             scanOk &&
             wallsOk &&
             (params.has('gallery') || keyframes.duration > 0); // gallery has no moves
           out.textContent = ok
-            ? `PREVIEW-SMOKE PASS${scanLoc ? ' (scan)' : ''}${walls ? ` (walls)${scanNote}` : ''}`
-            : `PREVIEW-SMOKE FAIL: glError=${err} active=${preview.active} dur=${keyframes.duration}${scanNote}`;
+            ? `PREVIEW-SMOKE PASS${scanLoc ? ' (scan)' : ''}${walls ? ` (walls)${scanNote}` : ''}${set ? ` (set)${scanNote}` : ''}`
+            : `PREVIEW-SMOKE FAIL: glError=${err} active=${wasActive} dur=${keyframes.duration}${scanNote}`;
           out.style.color = ok ? '#9f6' : '#f66';
         };
         requestAnimationFrame(check);
       } catch (e) {
         out.textContent = `PREVIEW-SMOKE FAIL: ${e.message}`;
         out.style.color = '#f66';
+      }
+
+      // --- ?set (P3.3 preview upgrade) -------------------------------------------------
+
+      /** A plane piece as scanner.ts builds one (a rectangle in plane space, posed, ear-clipped). */
+      function planePiece(center, X, n, hx, hz, raw) {
+        const Z = [X[1] * n[2] - X[2] * n[1], X[2] * n[0] - X[0] * n[2], X[0] * n[1] - X[1] * n[0]];
+        const m = [X[0], X[1], X[2], 0, n[0], n[1], n[2], 0, Z[0], Z[1], Z[2], 0, center[0], center[1], center[2], 1];
+        const outline = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+        const positions = new Float32Array(12);
+        const xz = new Float32Array(8);
+        outline.forEach(([x, z], i) => { positions[i * 3] = x; positions[i * 3 + 2] = z; xz[i * 2] = x; xz[i * 2 + 1] = z; });
+        transformPositions(positions, m);
+        return { label: planeLabel(raw), positions, indices: triangulatePolygon(xz) };
+      }
+
+      /** Walls (a flat wild for CAM A), light stands, a floor plan, a plane scan and the preview hooks. */
+      async function buildSet(scene, contentRoot, preview, keyframes) {
+        const [camA, camB] = scene.cameras;
+        const flat = createWallData({ name: 'Wild flat', start: { x: -1.2, y: 0, z: 2.2 }, end: { x: 1.2, y: 0, z: 2.2 }, heightM: 2.4, thicknessM: 0.08,
+          hiddenForCameraIds: [camA.id] });
+        scene.architecture = createArchitecturalSet('set', { walls: [flat] });
+        const walls = new ArchitectureRenderer();
+        contentRoot.add(walls.group);
+        walls.setArchitecture(scene.architecture);
+
+        const rig = new LightRigRenderer();
+        contentRoot.add(rig.group);
+        rig.setLights(scene.lights);
+
+        // A 64 x 48 checker as the plan image.
+        const c = document.createElement('canvas');
+        c.width = 64; c.height = 48;
+        const g = c.getContext('2d');
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 8; x++) { g.fillStyle = (x + y) % 2 ? '#94a3b8' : '#1e293b'; g.fillRect(x * 8, y * 8, 8, 8); }
+        const png = await new Promise((r) => c.toBlob(r, 'image/png'));
+        scene.floorPlan = { blobId: 'plan', format: 'png', name: 'plan.png', widthPx: 64, heightPx: 48, metersPerPixel: 0.125,
+          position: { x: 0, y: 0, z: 0 }, rotationY: 0, opacity: 0.5, calibrated: true };
+        const plan = new FloorPlanRenderer(async () => png);
+        contentRoot.add(plan.group);
+        plan.setPlan(scene.floorPlan);
+
+        // A planes-only capture of an 8 x 7 m room (Quest labels): a door in the +x wall, a window in the -x wall.
+        const hw = 4, hd = 3.5, h = 2.8;
+        const scan = { version: 1, id: 'smoke-planes', capturedAt: 0, meshes: [
+          planePiece([0, 0, 0], [1, 0, 0], [0, 1, 0], hw, hd, 'FLOOR'),
+          planePiece([0, h, 0], [1, 0, 0], [0, -1, 0], hw, hd, 'CEILING'),
+          planePiece([0, h / 2, -hd], [1, 0, 0], [0, 0, 1], hw, h / 2, 'WALL_FACE'),
+          planePiece([hw, h / 2, 0], [0, 0, 1], [-1, 0, 0], hd, h / 2, 'WALL_FACE'),
+          planePiece([0, h / 2, hd], [-1, 0, 0], [0, 0, -1], hw, h / 2, 'WALL_FACE'),
+          planePiece([-hw, h / 2, 0], [0, 0, -1], [1, 0, 0], hd, h / 2, 'WALL_FACE'),
+          planePiece([hw - 0.01, 1.025, 1], [0, 0, 1], [-1, 0, 0], 0.45, 1.025, 'DOOR_FRAME'),
+          planePiece([-hw + 0.01, 1.5, 0], [0, 0, -1], [1, 0, 0], 0.8, 0.6, 'WINDOW_FRAME'),
+        ] };
+        scene.scan = summarizeScan(scan);
+        const counts = { dirty: 0, patches: [] };
+        const host = {
+          get sceneData() { return scene; },
+          contentRoot,
+          location: { scanData: scan },
+          persistence: { scans: { getScan: async () => scan } },
+          collab: { broadcast: (p) => counts.patches.push(p) },
+          refreshWalls: () => walls.setArchitecture(scene.architecture),
+          markDirty: () => counts.dirty++,
+          noteStatus: () => {},
+          bumpContentVersion: () => {},
+        };
+        const conv = new RoomConversion(host);
+        // Set blockout (P4.7): the ghost through a set dressing layer, the session the studio would fill.
+        const dressing = new SetDressingRenderer();
+        contentRoot.add(dressing.group);
+        const bcounts = { dirty: 0, props: 0, patches: [] };
+        const blockout = new BlockoutSession({
+          get sceneData() { return scene; },
+          ghostLayer: async () => dressing,
+          refreshWalls: () => walls.setArchitecture(scene.architecture),
+          refreshProps: () => bcounts.props++,
+          markDirty: () => bcounts.dirty++,
+          broadcast: (p) => bcounts.patches.push(p),
+          noteStatus: () => {},
+          inXRSession: () => false,
+          spawnPoint: () => ({ x: 0, y: 0, z: 0 }),
+          faceViewerYaw: () => 0,
+        });
+        preview.hooks = {
+          walls,
+          location: { beginCameraPass() {}, endCameraPass() {} },
+          lightRig: () => rig.group,
+          floorPlan: () => plan,
+          cameraHidden: () => [keyframes.vizGroup, rig.group, plan.group, conv.ghost.group],
+          layers: () => ['lightRig', 'floorPlan'],
+          roomConvert: {
+            start: async () => { const r = await conv.start(); return { message: r.message, walls: r.pending?.result.walls.length ?? 0 }; },
+            apply: () => conv.apply(),
+            cancel: () => conv.cancel(),
+          },
+          blockout: {
+            state: () => (blockout.candidate ? { id: blockout.candidate.id, index: blockout.active, count: blockout.count } : null),
+            next: () => blockout.next(),
+            accept: () => blockout.accept(),
+            discard: () => blockout.discard(),
+          },
+        };
+        return { scene, walls, flat, rig, plan, conv, counts, dressing, blockout, bcounts, vol: preview['sharedVolumetrics'], camA, camB };
+      }
+
+      /** Frames: wait for n animation frames (the preview renders in its own loop). */
+      const frames = (n) => new Promise((r) => { let i = 0; const f = () => (++i >= n ? r() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+      const button = (prefix) => [...document.querySelectorAll('.preview-bar button')].find((b) => b.textContent.startsWith(prefix));
+
+      async function runSetChecks(set, preview, renderer, keyframes) {
+        const fails = [];
+        const expect = (cond, what) => { if (!cond) fails.push(what); };
+        // Count renders of the wild flat and of the paths, per frame.
+        let flatDraws = 0;
+        let flatDrawsA = 0; // drawn from CAM A's position (its lens view or Village slot)
+        const camAPos = new THREE.Vector3(set.camA.position.x, set.camA.position.y, set.camA.position.z);
+        set.walls.group.getObjectByName(`wall_${set.flat.id}`).traverse((o) => {
+          if (o.isMesh) o.onBeforeRender = (_r, _s, cam) => { flatDraws++; if (cam.position.distanceTo(camAPos) < 1e-3) flatDrawsA++; };
+        });
+        let pathDraws = 0;
+        keyframes.vizGroup.traverse((o) => { if (o.isMesh || o.isLine || o.isPoints) { const prev = o.onBeforeRender; o.onBeforeRender = (...a) => { pathDraws++; prev?.apply(o, a); }; } });
+        const measure = async () => { flatDraws = 0; flatDrawsA = 0; pathDraws = 0; await frames(3); return { flat: flatDraws, flatA: flatDrawsA, paths: pathDraws }; };
+
+        for (const p of ['Walls (1): On', 'Cut: Off', 'Lights (2): On', 'Plan: 50%', '🧱 Walls from scan']) expect(button(p), `button ${p}`);
+
+        const keep = new URLSearchParams(location.search).get('keep');
+        // Walls toggle.
+        button('Walls').click();
+        await frames(2);
+        expect(set.walls.group.visible === false, 'walls hide');
+        button('Walls').click();
+        await frames(2);
+        expect(set.walls.group.visible === true, 'walls show');
+
+        // Camera cut in orbit view: Off draws the flat; CAM A hides it; CAM B draws it.
+        const off = await measure();
+        expect(off.flat > 0, `orbit, cut off: flat drawn (${off.flat})`);
+        button('Cut').click(); // CAM A
+        expect(button('Cut').textContent === 'Cut: CAM A', `cut label ${button('Cut').textContent}`);
+        const cutA = await measure();
+        expect(cutA.flat === 0, `orbit, cut CAM A: flat not drawn (${cutA.flat})`);
+        expect(set.walls.group.getObjectByName(`wall_${set.flat.id}`).visible === true, 'flat visible again after the pass');
+        button('Cut').click(); // CAM B
+        const cutB = await measure();
+        expect(cutB.flat > 0, `orbit, cut CAM B: flat drawn (${cutB.flat})`);
+        button('Cut').click(); // off
+        expect(button('Cut').textContent === 'Cut: Off', 'cut cycles back to off');
+
+        // Lens view of CAM A: off draws the flat and the paths; cut on drops both (Camera View's frame).
+        const viewBtn = button('View:');
+        viewBtn.click(); // CAM A lens
+        const lensOff = await measure();
+        expect(lensOff.flat > 0, `lens A, cut off: flat drawn (${lensOff.flat})`);
+        button('Cut').click();
+        expect(button('Cut').textContent === 'Cut: CAM A', 'lens cut follows CAM A');
+        const lensCut = await measure();
+        expect(lensCut.flat === 0, `lens A, cut: flat not drawn (${lensCut.flat})`);
+        expect(lensCut.paths === 0, `lens A, cut: paths not drawn (${lensCut.paths})`);
+        expect(keyframes.vizGroup.visible === true, 'paths visible again after the pass');
+        button('Cut').click();
+        expect(button('Cut').textContent === 'Cut: Off', 'lens view: Cut toggles off');
+        button('Cut').click();
+        // Video Village (2 cams), cut on: the flat is drawn once per frame at most (CAM B's slot, if in its frame), never for CAM A.
+        viewBtn.click(); // CAM B lens
+        viewBtn.click(); // Village
+        const village = await measure();
+        expect(village.flatA === 0, `village: flat not drawn in CAM A's slot (${village.flatA})`);
+        viewBtn.click(); // back to orbit
+        button('Cut').click(); // off (orbit: cut was CAM A, now CAM B)
+        for (let i = 0; i < 4 && button('Cut').textContent !== 'Cut: Off'; i++) button('Cut').click();
+        expect(button('Cut').textContent === 'Cut: Off', 'cut off again in orbit');
+
+        // Lights: stands and beams.
+        await frames(2);
+        const beams = set.vol.group.parent ? contentRoot_find(set.vol) : null;
+        expect(set.rig.group.visible === true, 'stands shown');
+        button('Lights').click();
+        await frames(2);
+        expect(set.rig.group.visible === false, 'stands hidden');
+        expect(!beams || beams.visible === false, 'beams hidden');
+        button('Lights').click();
+        await frames(2);
+        expect(set.rig.group.visible === true, 'stands back');
+        expect(!beams || beams.visible === true, 'beams back');
+
+        // Plan: view-only opacity.
+        button('Plan').click();
+        await frames(2);
+        expect(Math.abs(set.plan.mesh.material.opacity - 0.75) < 1e-6, `plan 75% (${set.plan.mesh.material.opacity})`);
+        expect(set.scene.floorPlan.opacity === 0.5, 'saved opacity unchanged');
+
+        // Set blockout (P4.7): a pending blockout puts its buttons on the toolbar; Accept is one step.
+        expect(button('🧱 Blockout')?.style.display === 'none', 'blockout buttons hidden with none pending');
+        const office = parseSetBlockoutPrompt('three-wall office 14 by 12, 10 ft walls, door stage left, window upstage, desk and two chairs').spec;
+        await set.blockout.show(solveSetBlockout(office, { origin: { x: 0, y: 0, z: -0.5 } }));
+        await frames(20);
+        expect(button('🧱 Blockout A (1/3)')?.style.display === '', `blockout button (${button('🧱 Blockout')?.textContent})`);
+        expect(set.dressing.blockoutWallCount === 3 && set.dressing.blockoutPropCount === 3, 'blockout ghost: 3 walls, 3 props');
+        button('🧱 Blockout').click();
+        expect(button('🧱 Blockout B (2/3)'), 'next candidate');
+        expect(button('✅ Accept Blockout B'), 'accept names B');
+        if (keep === 'blockout') {
+          overview(preview);
+          return { ok: fails.length === 0, note: `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} (kept open with blockout B)` };
+        }
+        button('✅ Accept Blockout').click();
+        await frames(2);
+        expect(set.walls.wallCount === 4, `walls after the blockout (${set.walls.wallCount})`);
+        expect(set.bcounts.dirty === 1 && set.bcounts.props === 1, 'one undo step, one prop rebuild');
+        expect(set.bcounts.patches.map((p) => p.type).join() === 'architecture_update,prop_add,prop_add,prop_add', `blockout patches ${set.bcounts.patches.map((p) => p.type)}`);
+        expect(set.dressing.blockoutWallCount === 0, 'blockout ghost gone');
+        expect(button('🧱 Blockout')?.style.display === 'none', 'blockout buttons hidden again');
+
+        // Convert room to walls: ghost, then Apply.
+        button('🧱 Walls from scan').click();
+        for (let i = 0; i < 60 && !button('🧱 Apply'); i++) await frames(1);
+        expect(button('🧱 Apply 4 walls'), `apply button (${button('🧱')?.textContent})`);
+        expect(set.conv.ghost.group.visible && set.conv.ghost.wallCount === 4, 'ghost of 4 walls');
+        expect(set.walls.wallCount === 4, 'nothing written before Apply');
+        if (keep === 'ghost' || keep === '') overview(preview);
+        if (keep === 'ghost') return { ok: fails.length === 0, note: `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} (kept open with the ghost)` };
+        button('🧱 Apply').click();
+        await frames(2);
+        expect(set.walls.wallCount === 8, `walls after apply (${set.walls.wallCount})`);
+        expect(set.counts.dirty === 1 && set.counts.patches.length === 1 && set.counts.patches[0].type === 'architecture_update', 'one undo step, one patch');
+        expect(!set.conv.ghost.group.visible, 'ghost gone');
+        expect(button('Walls (8)'), 'walls label counts the converted walls');
+        expect(/Converted the room: 4 walls, 1 door and 1 window/.test(document.querySelector('.preview-msg')?.textContent ?? ''), 'message');
+
+        // Frame stats chip.
+        await frames(20);
+        const chip = document.querySelector('.preview-stats')?.textContent ?? '';
+        expect(/^\d+ draw calls · [\d.]+k? tris · .*walls 8.*lights 2.*plan 75%/.test(chip), `stats chip "${chip}"`);
+
+        // ?keep leaves the preview open with the converted room (keep=ghost: before Apply), for a screenshot.
+        if (keep !== null) {
+          return { ok: fails.length === 0, note: `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} (kept open) chip="${chip}"` };
+        }
+        // Close puts every view toggle back.
+        button('Lights').click();
+        button('Walls').click();
+        await frames(2);
+        preview.close();
+        expect(set.walls.group.visible && set.rig.group.visible, 'walls and stands visible after close');
+        expect(Math.abs(set.plan.mesh.material.opacity - 0.5) < 1e-6, 'plan opacity back after close');
+        expect(renderer.info.autoReset === true, 'renderer info autoReset restored');
+        expect(!document.querySelector('.preview-stats'), 'chip removed');
+        const note = `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} chip="${chip}"`;
+        return { ok: fails.length === 0, note };
+      }
+
+      /** A high three-quarter view over the whole set (the orbit resumes from the last lens camera otherwise). */
+      function overview(preview) {
+        preview['camera'].position.set(6.5, 7.5, 9);
+        preview['controls'].target.set(0, 0.6, 0);
+        preview['controls'].update();
+      }
+
+      /** The volumetric beams group (the manager hangs it under contentRoot). */
+      function contentRoot_find(vol) {
+        let found = null;
+        vol.group.parent?.traverse((o) => { if (o.name === 'VolumetricLightBeams') found = o; });
+        return found;
       }
     </script>
   </body>

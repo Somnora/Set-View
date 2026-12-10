@@ -12,7 +12,7 @@
 
 import * as THREE from 'three';
 import type { SceneData } from '../model.ts';
-import type { SessionManager } from '../session.ts';
+import type { HitInfo, SessionManager } from '../session.ts';
 import type { InputManager, Hand } from '../input.ts';
 import {
   buildWallsFromPolyline,
@@ -66,6 +66,11 @@ export interface BuildHost {
   say(msg: string): void;
   /** The loaded scan's horizontal detected planes (LocationRenderer.planeSurfaces), for R10. */
   planeSurfaces(): readonly SnapSurface[];
+  /**
+   * Where the ray lands (P3.5 surface query: the scan and walls first in Solid
+   * or Photo, else the real hit-test, then the floor). Absent: the real hit.
+   */
+  surfaceHit?(rc: THREE.Raycaster): HitInfo | null;
 }
 
 /** Most corners one wall run holds. */
@@ -114,6 +119,8 @@ export class BuildController {
   private readonly lastRaw: FloorPoint = { x: 0, z: 0 };
   private steadySince = 0;
   private now = 0;
+  /** See holdPreview. */
+  private heldPreviewCancel: (() => void) | null = null;
 
   // Snap stack for flats and released props (walls, wall ends, the floor).
   private readonly snapCtx: SnapContext = createSnapContext();
@@ -261,6 +268,22 @@ export class BuildController {
     this.host.say(this.snapOn ? 'Snapping on.' : 'Snapping off.');
   }
 
+  /**
+   * A preview another action owns (Convert room's ghost, P3.3): it is dropped,
+   * by calling `cancel`, when a build tool is armed or Build is disarmed (leaving
+   * Dress), like an unbuilt wall run.
+   */
+  holdPreview(cancel: () => void): void {
+    const prev = this.heldPreviewCancel;
+    this.heldPreviewCancel = cancel;
+    if (prev && prev !== cancel) prev();
+  }
+
+  /** The held preview was applied: forget it without cancelling. */
+  releasePreview(): void {
+    this.heldPreviewCancel = null;
+  }
+
   /** Disarms the tool and drops anything not yet built. */
   disarm(): void {
     this.reset();
@@ -269,6 +292,9 @@ export class BuildController {
   }
 
   private reset(): void {
+    const held = this.heldPreviewCancel;
+    this.heldPreviewCancel = null;
+    held?.();
     this.cornerCount = 0;
     this.hasPrevAngle = false;
     this.hasRoomA = false;
@@ -752,10 +778,10 @@ export class BuildController {
     resetSnapState(ctx);
   }
 
-  /** The aimed floor point (scene space): the hit within reach, else where the ray meets the floor. */
+  /** The aimed floor point (scene space): the surface hit within reach, else where the ray meets the floor. */
   private floorPoint(rc: THREE.Raycaster, out: FloorPoint): boolean {
     const root = this.host.contentRoot;
-    const hit = this.host.session.lastHit;
+    const hit = this.host.surfaceHit ? this.host.surfaceHit(rc) : this.host.session.lastHit;
     if (hit && hit.point.distanceTo(this.host.lastViewerPos) <= MAX_HIT_RANGE_M) {
       _p.copy(hit.point);
       root.worldToLocal(_p);
