@@ -25,7 +25,7 @@ import { locomotionAmount, rotateOffsetAboutPivot, snapTurnAngle } from '../../s
 import { locomotionSuppressed, type LocomotionState } from '../../src/locomotion.ts';
 import { generateEntityContextActions } from '../../src/spatialInteraction.ts';
 import { screenplayOverlayWanted } from '../../src/screenplayConfig.ts';
-import { createActor, createScene } from '../../src/model.ts';
+import { createActor, createLight, createScene } from '../../src/model.ts';
 import * as p8Kit from '../../src/setKit.ts';
 const findKitPieceForWheel = (id: string | null) => (id ? p8Kit.findKitPiece(id) : null);
 
@@ -33,6 +33,13 @@ import { WHEEL_BASE, approx, reachableWheelMenus } from '../helpers/shared.ts';
 import { recordingHost } from '../helpers/recordingHost.ts';
 import { wheelActionFor, wristActionFor, type MenuHost } from '../../src/controllers/menuActions.ts';
 import { contextActionFor, RADIAL_ENTITY_TYPES, type ContextActionHost } from '../../src/controllers/contextActions.ts';
+import { ALIGN_LAN_LINE, wireAlignLanLine, wireXrInput } from '../../src/controllers/xrTools.ts';
+import { AlignmentController, type AlignmentHost } from '../../src/controllers/alignmentController.ts';
+import { summarizeScan, type LocationScan } from '../../src/scan.ts';
+import * as THREE from 'three';
+import { LET_GO_FIRST, beginLightAim, endLightAim } from '../../src/controllers/arLights.ts';
+import { armPing, pingArmed, resetArCollab } from '../../src/controllers/arCollab.ts';
+import type { XrApp } from '../../src/xrRuntimeLoader.ts';
 
 test('locomotionAmount: deadzone suppresses stick noise', () => {
   const a = locomotionAmount(0.1, -0.1, 2, 0.5);
@@ -531,4 +538,173 @@ test('P0.12: any carry or non-Full view suppresses glide', () => {
   }
   assert.equal(locomotionSuppressed({ ...idle, viewMode: 'mini' }), true);
   assert.equal(locomotionSuppressed({ ...idle, viewMode: 'camera' }), true);
+});
+
+test('P2: the Edit ring ends in Ping, routed to the wheel table, which arms a ping', () => {
+  const edit = wheelMenu({ ...WHEEL_BASE, mode: 'block' }, 'edit');
+  assert.equal(edit.sectors.length, 8, 'the eighth sector, after Help (no sector moved)');
+  assert.equal(edit.sectors.at(-1)?.id, 'ping');
+  assert.equal(edit.sectors.at(-2)?.id, 'help');
+  assert.equal(edit.sectors.at(-1)?.label, 'Ping\na spot');
+  assert.equal(wheelSectorRoute('ping'), 'wheel');
+  const rec = recordingHost(MENU_FIXED());
+  wheelActionFor('ping')!(rec.host as MenuHost);
+  assert.deepEqual(rec.log, ['armPing(0)']);
+});
+
+test('P2 (amendment 8): Align scope Everything says the set moves for everyone while LAN Live Sync is on', () => {
+  const said: string[] = [];
+  const host = (lanLiveSync: boolean, scope: 'room' | 'everything') =>
+    ({ lanLiveSync, alignment: { scope, say: (m: string) => said.push(m) } }) as unknown as MenuHost;
+  wheelActionFor('align-scope')!(host(true, 'room'));
+  assert.ok(said[0].startsWith('Apply will move everything') && said[0].includes('everyone in the room sees the set move'), said[0]);
+  wheelActionFor('align-scope')!(host(false, 'room'));
+  assert.ok(said[1].startsWith('Apply will move everything') && !said[1].includes('everyone'), said[1]);
+  wheelActionFor('align-scope')!(host(true, 'everything'));
+  assert.equal(said[2], 'Apply will move the location only.');
+});
+
+/** The slice of XrApp the controller-button chain (xrTools.ts wireXrInput) reads for B. */
+function bButtonApp(holder: string | null) {
+  const status: string[] = [];
+  const counts = { marks: 0 };
+  const ctl = {
+    connected: true,
+    lockHolderName: (id: string) => (id === 'cam-1' ? holder : null),
+    labelFor: () => 'Camera A',
+    onLockLost: () => () => {},
+    onPing: () => () => {},
+  };
+  const scene = createScene('b button');
+  const raw = {
+    input: {} as { events?: { onButtonDown?: (hand: 'left' | 'right', button: string) => void } },
+    wrist: {},
+    noteEditor: { isOpen: false },
+    inputPaused: () => false,
+    dimensionCard: null,
+    planPick: null,
+    propNudgeId: null,
+    alignment: { state: null },
+    interactionMode: 'block',
+    build: { active: false },
+    collab: { controller: ctl },
+    selectedActorId: null,
+    actors: { get: () => undefined },
+    cams: { active: { data: { id: 'cam-1' } }, get: () => undefined },
+    props: { get: () => undefined },
+    sceneData: scene,
+    lastViewerPos: { x: 0, y: 1.6, z: 0 },
+    selectedLightId: null as string | null,
+    layers: { lightRig: { setSelected: () => {}, aimFixture: () => {} } },
+    captureKeyframe: () => counts.marks++,
+    noteStatus: (m: string) => status.push(m),
+    refreshWristState: () => {},
+    debug: { log: () => {} },
+  };
+  const app = raw as unknown as XrApp;
+  wireXrInput(app);
+  const pressB = () => raw.input.events!.onButtonDown!('right', 'b');
+  return { app, scene, status, counts, pressB };
+}
+
+test('P2 and P3: B cancels an armed ping, says let go mid light hold, and Marks only what no one else holds', () => {
+  try {
+    const { app, scene, status, counts, pressB } = bButtonApp(null);
+    pressB();
+    assert.equal(counts.marks, 1, 'B in Block marks (the active camera)');
+
+    // A light aim hold owns the controller: no Mark mid-hold (the release is the one step).
+    const light = createLight(scene, [0, 2, -1.5], 0, -0.2, 'spot');
+    assert.ok(beginLightAim(app, light.id));
+    pressB();
+    assert.equal(status.at(-1), LET_GO_FIRST);
+    assert.equal(counts.marks, 1, 'no Mark mid-hold');
+    endLightAim(app);
+
+    // An armed ping takes B first.
+    armPing(app);
+    assert.equal(pingArmed(), true);
+    pressB();
+    assert.equal(pingArmed(), false, 'B disarmed the ping');
+    assert.equal(status.at(-1), 'Ping cancelled.');
+    assert.equal(counts.marks, 1, 'and set no Mark');
+
+    // The Mark's target held by someone else in the room: refused, with who has it.
+    const held = bButtonApp('Jane');
+    held.pressB();
+    assert.equal(held.counts.marks, 0);
+    assert.equal(held.status.at(-1), 'Jane is moving Camera A.');
+  } finally {
+    resetArCollab({ collab: { controller: null } } as unknown as XrApp);
+    endLightAim({ sceneData: null } as unknown as XrApp);
+  }
+});
+
+/** A real AlignmentController over a fake host with one tiny scan, its lines wrapped by wireAlignLanLine as installXrTools does. */
+function alignHarness(scope: 'room' | 'everything', lan: { live: boolean }) {
+  const wrist: string[] = [];
+  const scene = createScene('align');
+  const actor = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
+  if (!scene.actors.includes(actor)) scene.actors.push(actor);
+  const scan: LocationScan = { version: 1, id: 'scan-1', capturedAt: 1, meshes: [{ label: 'global mesh', positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), indices: new Uint32Array([0, 1, 2]) }] };
+  scene.scan = summarizeScan(scan);
+  const restored: unknown[] = [];
+  const host = {
+    debug: { log: () => {} },
+    wrist: { setStatus: (m: string) => void wrist.push(m) },
+    location: { hasScan: true, mode: 'solid', group: new THREE.Group(), setMode: () => {}, resetPose: () => {}, poseDelta: () => ({ dx: 1, dy: 0, dz: 0, rotY: 0.5 }) },
+    views: { mode: 'full', isShifted: false },
+    session: { session: null, lastHit: null },
+    floorEst: { committed: true },
+    persistence: { scans: { getScan: async () => scan, putScan: async () => {}, storageState: 'open' } },
+    history: { record: () => {} },
+    contentRoot: new THREE.Group(),
+    sceneData: scene,
+    refreshWristState: () => {},
+    refreshGuide: () => {},
+    cancelActiveManipulation: () => {},
+    restoreScene: (d: unknown) => void restored.push(d),
+    syncLocation: () => {},
+    markDirty: () => {},
+    bumpContentVersion: () => {},
+    floorPlanTarget: () => null,
+    commitPlan: () => {},
+  };
+  const align = new AlignmentController(host as unknown as AlignmentHost);
+  align.scope = scope;
+  wireAlignLanLine(align, host as unknown as AlignmentHost, () => lan.live);
+  return { align, wrist, restored };
+}
+
+test('P2 (review INT-6): Align says the set moves for everyone when it starts and applies with Everything kept from before', async () => {
+  const lan = { live: true };
+  const last = (lines: string[]): string => lines.at(-1) ?? '';
+  // Everything set in an earlier Align, in a live room: the first line of the session and the Apply line say it.
+  const h = alignHarness('everything', lan);
+  h.align.startNudge();
+  assert.ok(last(h.wrist).startsWith('Grab & Turn:') && last(h.wrist).endsWith(ALIGN_LAN_LINE), last(h.wrist));
+  h.align.back();
+  assert.ok(!last(h.wrist).includes('LAN Live Sync'), 'once per session, not on every line');
+  h.align.apply();
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(h.restored.length, 1, 'the set moved');
+  assert.ok(last(h.wrist).startsWith('Aligned everything:') && last(h.wrist).endsWith(ALIGN_LAN_LINE), last(h.wrist));
+  // The scope toggle's own line carries the sentence once.
+  const host = { lanLiveSync: true, alignment: h.align } as unknown as MenuHost;
+  wheelActionFor('align-scope')!(host);
+  wheelActionFor('align-scope')!(host);
+  assert.equal(last(h.wrist).split('LAN Live Sync').length, 2, last(h.wrist));
+
+  // Not live, or the location only: no line.
+  lan.live = false;
+  const quiet = alignHarness('everything', lan);
+  quiet.align.startTwoPoint();
+  assert.ok(!last(quiet.wrist).includes('LAN Live Sync'), last(quiet.wrist));
+  lan.live = true;
+  const room = alignHarness('room', lan);
+  room.align.startNudge();
+  assert.ok(!last(room.wrist).includes('LAN Live Sync'), last(room.wrist));
+  room.align.apply();
+  await new Promise<void>((r) => setImmediate(r));
+  assert.ok(last(room.wrist).startsWith('Aligned the location:') && !last(room.wrist).includes('LAN Live Sync'), last(room.wrist));
 });

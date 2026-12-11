@@ -183,3 +183,98 @@ test('Spatial Audio Cues: generateDawStemManifest Pro Tools / Reaper CSV EDL exp
   assert.ok(manifest.csvEdl.includes('Steps On Gravel'));
   assert.ok(manifest.csvEdl.includes('Gunshot Reverb'));
 });
+
+// --- Audio Cues Studio (P3): recorded takes survive normalize; the DAW CSV is RFC 4180 ---
+
+test('P3 Audio Cues: normalizeAudioCue keeps a recorded take id and drops a non-string one', () => {
+  const base = createAudioCue({ id: 'take-cue', name: 'Line', type: 'dialogue' });
+  const kept = normalizeAudioCue({ ...base, audioBlobId: 'blob-take-1' });
+  assert.equal(kept.audioBlobId, 'blob-take-1');
+  // Through a whole scene too (load, undo and peer snapshots all run normalizeScene).
+  const scene = createScene('Takes');
+  scene.audioCues = [{ ...base, audioBlobId: 'blob-take-2' }];
+  assert.equal(normalizeScene(JSON.parse(JSON.stringify(scene))).audioCues?.[0]?.audioBlobId, 'blob-take-2');
+  for (const bad of [42, '', null, { id: 'x' }]) {
+    const dropped = normalizeAudioCue({ ...base, audioBlobId: bad as unknown as string });
+    assert.equal(dropped.audioBlobId, undefined, `audioBlobId ${JSON.stringify(bad)} is dropped`);
+  }
+  assert.equal(createAudioCue({ name: 'With take', audioBlobId: 'blob-take-3' }).audioBlobId, 'blob-take-3');
+});
+
+/** A strict RFC 4180 reader: throws on a quote inside an unquoted field or after a closing quote. */
+function parseCsvStrict(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  let wasQuoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch !== '"') field += ch;
+      else if (text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else {
+        quoted = false;
+        const next = text[i + 1];
+        if (next !== undefined && next !== ',' && next !== '\n' && next !== '\r') throw new Error(`text after a closing quote at ${i}`);
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (field !== '' || wasQuoted) throw new Error(`quote inside an unquoted field at ${i}`);
+      quoted = true;
+      wasQuoted = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+      wasQuoted = false;
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+      wasQuoted = false;
+    } else {
+      field += ch;
+    }
+  }
+  if (quoted) throw new Error('unterminated quoted field');
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+test('P3 Audio Cues: the DAW stem CSV quotes text fields, neutralizes formulas and leaves generated columns raw', () => {
+  const cues: AudioCueData[] = [
+    createAudioCue({ id: 'f1', name: '=SUM(A1)', type: 'dialogue', timestampS: 1, durationS: 2, volume: 0.8, transcript: 'He said "go", then left.\nSecond line' }),
+    createAudioCue({ id: 'f2', name: 'Silent, "quoted"', type: 'sfx', timestampS: 4, durationS: 1, volume: 0 }),
+    createAudioCue({ id: 'f3', name: 'Rain', type: 'ambience', timestampS: 0, durationS: 10, volume: 0.4 }),
+  ];
+  const sceneName = 'Act 1, "Night"';
+  const manifest = generateDawStemManifest(cues, 10, sceneName, 24);
+  const rows = parseCsvStrict(manifest.csvEdl);
+  assert.deepEqual(rows[0], ['Track', 'Cue Name', 'Type', 'SMPTE In', 'SMPTE Out', 'Start (s)', 'Duration (s)', 'Volume', 'Spatial', 'Transcript']);
+  const data = rows.slice(1);
+  assert.equal(data.length, 3, 'one row per cue');
+  for (const r of data) assert.equal(r.length, 10, `10 fields in ${JSON.stringify(r)}`);
+  const byType = new Map(data.map((r) => [r[2], r]));
+  const dialogue = byType.get('dialogue')!;
+  assert.equal(dialogue[0], `${sceneName} - DIALOGUE STEM`, 'the track name round-trips exactly');
+  assert.equal(dialogue[1], "'=SUM(A1)", 'a formula-like cue name is neutralized');
+  assert.equal(dialogue[4], '00:00:03:00');
+  assert.equal(dialogue[5], '1.00');
+  assert.equal(dialogue[7], '-1.9 dB', 'a generated negative dB value is not prefixed');
+  assert.equal(dialogue[9], 'He said "go", then left.\nSecond line', 'the transcript round-trips exactly');
+  const sfx = byType.get('sfx')!;
+  assert.equal(sfx[1], 'Silent, "quoted"');
+  assert.equal(sfx[7], '-inf dB', 'a muted cue reads -inf dB, not prefixed');
+  assert.equal(sfx[9], '', 'no transcript is an empty field');
+  assert.equal(byType.get('ambience')![0], `${sceneName} - AMBIENCE STEM`);
+  // The JSON manifest itself is unchanged (raw values).
+  assert.equal(manifest.tracks.find((t) => t.trackType === 'dialogue')!.cues[0].name, '=SUM(A1)');
+});

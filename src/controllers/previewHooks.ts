@@ -2,17 +2,28 @@
  * The App as the desktop preview sees it beyond the scene graph (P3.3 preview
  * upgrade): walls and their per-camera cut, the scan's camera pass, light
  * stands, the floor-plan underlay, the layers loaded, and Convert room to
- * walls. Loaded with the preview (studioOpeners.loadPreview), never by the 2D
- * entry, so none of this costs the landing page.
+ * walls, and the desktop blocking editor (P1). Loaded with the preview
+ * (studioOpeners.loadPreview), never by the 2D entry, so none of this costs
+ * the landing page.
  */
 import type * as THREE from 'three';
 import type { App } from '../main.ts';
 import type { PreviewHooks } from '../preview.ts';
 import { appRoomConversion, appRoomGhost } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
+import { PreviewEditor } from '../previewEditor.ts';
+import { previewEditHost } from './previewEditHost.ts';
 
 export function previewHooks(app: App): PreviewHooks {
   return {
+    // The live scene: undo, redo and loads replace app.sceneData (P1).
+    scene: () => app.sceneData,
+    // The desktop blocking editor (P1), one per open. Its code loads with this module, never with the entry.
+    edit: (view) => {
+      const editor = new PreviewEditor(previewEditHost(app), view);
+      editor.attach();
+      return editor;
+    },
     walls: app.architecture,
     location: app.location,
     lightRig: () => app.layers.lightRig?.group ?? null,

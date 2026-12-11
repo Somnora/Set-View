@@ -733,3 +733,384 @@ test('wheel: the Room sector names Occlude', () => {
   const room = menu.sectors.find((s) => s.id === 'location');
   assert.equal(room?.label, 'Room:\nOcclude');
 });
+
+// --- the desktop editor's see-through shell (P1) ---------------------------------
+// The desktop preview opens above and outside the set, so with
+// SurfaceState.desktop the scan's ceiling band and outer shell, and the scene
+// walls' tops and outer faces, pass through; everything else, and every AR
+// answer (desktop false), is unchanged.
+
+import {
+  DESKTOP_CEILING_BAND_M,
+  DESKTOP_CEILING_MIN_SPAN_M,
+  DESKTOP_MAX_PASSES,
+  DESKTOP_SHELL_BAND_M,
+  DESKTOP_SHELL_MIN_EXTENT_M,
+} from '../../src/surfaceQuery.ts';
+
+type V3 = [number, number, number];
+
+/** The synthetic room's grid: 6 x 5 m inside, 2.8 m tall, 0.1 m walls and slabs outside the inner faces. */
+function roomGrid(furniture: string[]): TriangleGrid {
+  const { positions, indices } = scanSurfaceBuffers(createSyntheticLocationScan(6, 5, 2.8, furniture), undefined);
+  const grid = buildTriangleGrid(positions, indices);
+  assert.ok(grid);
+  return grid;
+}
+
+/** The desktop order's state: virtual first, no real hit (the desktop host's session is null). */
+function shellState(grid: TriangleGrid | null, walls: WallData[], desktop = true): SurfaceState {
+  const s = createSurfaceState();
+  s.virtualFirst = true;
+  s.desktop = desktop;
+  s.hasReal = false;
+  s.grid = grid;
+  s.walls = walls;
+  return s;
+}
+
+/** Resolves the ray from `from` toward `at`. */
+function aimAt(s: SurfaceState, from: V3, at: V3): boolean {
+  setRay(s, from, [at[0] - from[0], at[1] - from[1], at[2] - from[2]]);
+  return resolveSurface(s);
+}
+
+/** Axis-aligned boxes as one triangle soup (12 triangles each), for hand-built scans. */
+function boxSoup(boxes: { min: V3; max: V3 }[]): { positions: Float32Array; indices: Uint32Array } {
+  const positions = new Float32Array(boxes.length * 8 * 3);
+  const indices = new Uint32Array(boxes.length * 36);
+  const faces = [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
+  boxes.forEach((b, k) => {
+    for (let c = 0; c < 8; c++) {
+      positions[(k * 8 + c) * 3] = c & 1 ? b.max[0] : b.min[0];
+      positions[(k * 8 + c) * 3 + 1] = c & 2 ? b.max[1] : b.min[1];
+      positions[(k * 8 + c) * 3 + 2] = c & 4 ? b.max[2] : b.min[2];
+    }
+    for (let f = 0; f < 36; f++) indices[k * 36 + f] = k * 8 + faces[f];
+  });
+  return { positions, indices };
+}
+
+const OUTSIDE_VIEWS: { from: V3; at: V3 }[] = [
+  // The preview's default framing of this room (centre about (0, 1.4, 0), radius about 7.5).
+  { from: [5.25, 5.53, 5.25], at: [0, 0, 0] },
+  { from: [5.25, 5.53, 5.25], at: [-1, 0, -1] },
+  { from: [0, 6, 8], at: [0, 0, 0] },
+  { from: [0, 6, 8], at: [0, 0, -1.5] },
+  // Nearly top-down, through the ceiling.
+  { from: [0, 9, 1], at: [0, 0, 0] },
+];
+
+test('scanGrid: the grid keeps the exact far bounds of its triangles (the lower corner is padded)', () => {
+  const tri = buildTriangleGrid(new Float32Array([0, 0, 0, 1, 0, 0, 0, 2, 3]), new Uint32Array([0, 1, 2]));
+  assert.ok(tri);
+  assert.equal(tri.maxX, 1);
+  assert.equal(tri.maxY, 2);
+  assert.equal(tri.maxZ, 3);
+  assert.ok(Math.abs(tri.minX - -1e-3) < 1e-12 && Math.abs(tri.minY - -1e-3) < 1e-12 && Math.abs(tri.minZ - -1e-3) < 1e-12);
+  // The synthetic room: walls 0.1 m outside the 6 x 5 m floor, the ceiling slab 2.8 to 2.85 m.
+  const room = roomGrid([]);
+  assert.ok(Math.abs(room.maxX - 3.1) < 1e-6 && Math.abs(room.maxY - 2.85) < 1e-6 && Math.abs(room.maxZ - 2.6) < 1e-6, `${room.maxX} ${room.maxY} ${room.maxZ}`);
+  assert.ok(room.maxX < room.minX + room.nx * room.cellM, 'the grid box reaches past the exact bounds');
+  // The thresholds the rule reads.
+  assert.ok(room.maxY - room.minY >= DESKTOP_CEILING_MIN_SPAN_M);
+  assert.ok(room.maxX - room.minX >= DESKTOP_SHELL_MIN_EXTENT_M && room.maxZ - room.minZ >= DESKTOP_SHELL_MIN_EXTENT_M);
+});
+
+test('desktop shell: from above and outside, the empty room answers its floor where the ray is aimed', () => {
+  const s = shellState(roomGrid([]), []);
+  for (const { from, at } of OUTSIDE_VIEWS) {
+    const label = `from ${from} at ${at}`;
+    assert.ok(aimAt(s, from, at), label);
+    assert.equal(s.kind, 'scan', label);
+    assert.ok(Math.abs(s.x - at[0]) < 0.03 && Math.abs(s.z - at[2]) < 0.03, `${label}: at (${s.x}, ${s.z})`);
+    assert.ok(Math.abs(s.y - at[1]) < 0.01, `${label}: y ${s.y}`);
+    assert.ok(s.ny > 0.99, `${label}: stands on it`);
+  }
+});
+
+test('desktop shell: the furnished room answers what the ray meets first inside (a table top), never the ceiling or the outside', () => {
+  const s = shellState(roomGrid(['couch', 'table', 'desk']), []);
+  for (const { from, at } of OUTSIDE_VIEWS) {
+    const label = `from ${from} at ${at}`;
+    assert.ok(aimAt(s, from, at), label);
+    assert.equal(s.kind, 'scan', label);
+    assert.ok(s.y < 2.8 - DESKTOP_CEILING_BAND_M, `${label}: not the ceiling (${s.y})`);
+    assert.ok(Math.abs(s.x) < 3 && Math.abs(s.z) < 2.5, `${label}: inside the room (${s.x}, ${s.z})`);
+    // The table (top 0.72 to 0.76 m over |x| <= 0.75, |z| <= 0.5) stands in three of these rays.
+    const d = [at[0] - from[0], at[1] - from[1], at[2] - from[2]];
+    const k = (0.76 - from[1]) / d[1];
+    const overTable = Math.abs(from[0] + d[0] * k) <= 0.75 && Math.abs(from[2] + d[2] * k) <= 0.5;
+    if (overTable) {
+      assert.ok(Math.abs(s.y - 0.76) < 0.01, `${label}: on the table top (${s.y})`);
+      assert.ok(Math.abs(s.x - (from[0] + d[0] * k)) < 0.01 && Math.abs(s.z - (from[2] + d[2] * k)) < 0.01, `${label}: where the ray meets it`);
+    } else {
+      assert.ok(Math.abs(s.x - at[0]) < 0.03 && Math.abs(s.z - at[2]) < 0.03 && Math.abs(s.y - at[1]) < 0.01, `${label}: the floor (${s.x}, ${s.y}, ${s.z})`);
+    }
+  }
+});
+
+test('desktop shell: the inside face of a far wall drops the entity in front of it, inside the room', () => {
+  for (const furniture of [[], ['couch', 'table', 'desk']]) {
+    const s = shellState(roomGrid(furniture), []);
+    // 1 m up the north wall's inside face (z = -2.5).
+    assert.ok(aimAt(s, [5.25, 5.53, 5.25], [0, 1, -2.5]));
+    assert.equal(s.kind, 'scan');
+    assert.ok(Math.abs(s.y) < 0.01, `on the floor (${s.y})`);
+    assert.ok(s.z > -2.5 && s.z < -2.5 + WALL_STANDOFF_M + 0.03, `in front of the north wall (${s.z})`);
+    assert.ok(Math.abs(s.x) < 0.03);
+    // 1 m up the west wall's inside face (x = -3), clear of its window.
+    assert.ok(aimAt(s, [5.25, 5.53, 5.25], [-3, 1, -1.5]));
+    assert.equal(s.kind, 'scan');
+    assert.ok(Math.abs(s.y) < 0.01, `on the floor (${s.y})`);
+    assert.ok(s.x > -3 && s.x < -3 + WALL_STANDOFF_M + 0.03, `in front of the west wall (${s.x})`);
+    assert.ok(Math.abs(s.z - -1.5) < 0.03);
+  }
+});
+
+test('desktop shell: from inside the room the answer is the AR answer', () => {
+  const grid = roomGrid(['couch', 'table', 'desk']);
+  const desk = shellState(grid, []);
+  const ar = shellState(grid, [], false);
+  const inside: { from: V3; at: V3 }[] = [
+    { from: [0, 1.6, 0], at: [1, 0, -1] },
+    { from: [0, 1.6, 1.5], at: [0, 0.74, 0] }, // the table top
+    { from: [0, 1.4, 1.5], at: [3, 1.4, 1.5] }, // level at the east wall: dropped in front
+    { from: [-1, 1.6, 0], at: [-2, 0, -2] },
+    { from: [2, 1.6, 0.5], at: [1.5, 0.75, -1.5] }, // the desk
+  ];
+  for (const { from, at } of inside) {
+    const label = `from ${from} at ${at}`;
+    const a = aimAt(ar, from, at);
+    const b = aimAt(desk, from, at);
+    assert.equal(b, a, label);
+    assert.equal(desk.kind, ar.kind, label);
+    assert.deepEqual([desk.x, desk.y, desk.z, desk.nx, desk.ny, desk.nz], [ar.x, ar.y, ar.z, ar.nx, ar.ny, ar.nz], label);
+  }
+});
+
+test('desktop shell off (AR): the answers from outside are what they were', () => {
+  assert.equal(createSurfaceState().desktop, false, 'AR never sets it');
+  const s = shellState(roomGrid(['couch', 'table', 'desk']), [], false);
+  const pinned: { from: V3; at: V3; want: V3 }[] = [
+    // The south wall's outside face, dropped in front of it: outside the room.
+    { from: [5.25, 5.53, 5.25], at: [0, 0, 0], want: [2.6, 0, 2.75] },
+    { from: [0, 6, 8], at: [0, 0, 0], want: [0, 0, 2.75] },
+    // The ceiling slab's top.
+    { from: [5.25, 5.53, 5.25], at: [-1, 0, -1], want: [2.221, 2.85, 2.221] },
+    { from: [0, 9, 1], at: [0, 0, 0], want: [0, 2.85, 0.317] },
+  ];
+  for (const { from, at, want } of pinned) {
+    const label = `from ${from} at ${at}`;
+    assert.ok(aimAt(s, from, at), label);
+    assert.equal(s.kind, 'scan', label);
+    assert.ok(Math.abs(s.x - want[0]) < 0.005 && Math.abs(s.y - want[1]) < 0.005 && Math.abs(s.z - want[2]) < 0.005, `${label}: (${s.x}, ${s.y}, ${s.z})`);
+  }
+});
+
+test('desktop shell: a flat scan (under 1.8 m tall) keeps its floor and furniture tops', () => {
+  // A floor slab with its top at 2 cm, and a low cabinet 0.9 m tall on it.
+  const { positions, indices } = boxSoup([
+    { min: [-3, -0.05, -2.5], max: [3, 0.02, 2.5] },
+    { min: [-0.5, 0.02, -0.4], max: [0.5, 0.9, 0.4] },
+  ]);
+  const grid = buildTriangleGrid(positions, indices);
+  assert.ok(grid);
+  assert.ok(grid.maxY - grid.minY < DESKTOP_CEILING_MIN_SPAN_M, 'too low for a ceiling band');
+  const s = shellState(grid, []);
+  assert.ok(aimAt(s, [5.25, 5.53, 5.25], [-1, 0.02, 1.5]));
+  assert.equal(s.kind, 'scan', 'the scanned floor, not the y = 0 plane');
+  assert.ok(Math.abs(s.y - 0.02) < 1e-6 && Math.abs(s.x + 1) < 0.01 && Math.abs(s.z - 1.5) < 0.01, `(${s.x}, ${s.y}, ${s.z})`);
+  // The cabinet's top (0.9 m: inside what would be a ceiling band if the scan were tall).
+  assert.ok(aimAt(s, [5.25, 5.53, 5.25], [0, 0.9, 0]));
+  assert.equal(s.kind, 'scan');
+  assert.ok(Math.abs(s.y - 0.9) < 1e-6, `on the cabinet (${s.y})`);
+  // Its side, steep and far from the scan's bounds: dropped in front of it (the AR rule).
+  assert.ok(aimAt(s, [0, 0.5, 4], [0, 0.5, 0]));
+  assert.equal(s.kind, 'scan');
+  assert.ok(Math.abs(s.z - (0.4 + WALL_STANDOFF_M)) < 1e-6 && Math.abs(s.y - 0.02) < 1e-6, `(${s.y}, ${s.z})`);
+  assert.ok(0.4 + 2.1 > DESKTOP_SHELL_BAND_M, 'the cabinet is well inside the shell band');
+});
+
+/** A wall as the shell tests build them: 2.7 m tall, 0.12 m thick. */
+function roomWall(x0: number, z0: number, x1: number, z1: number): WallData {
+  return createWallData({ x: x0, y: 0, z: z0 }, { x: x1, y: 0, z: z1 }, { heightM: 2.7, thicknessM: 0.12 });
+}
+
+test('desktop shell: scene walls only, a closed 4 x 4 m room and a single wall', () => {
+  const room = [roomWall(-2, 2, 2, 2), roomWall(2, 2, 2, -2), roomWall(2, -2, -2, -2), roomWall(-2, -2, -2, 2)];
+  const s = shellState(null, room);
+  // Through the near corner to the middle of the floor: the y = 0 plane there.
+  assert.ok(aimAt(s, [5, 5, 5], [0, 0, 0]));
+  assert.equal(s.kind, 'floor');
+  assert.ok(Math.abs(s.x) < 1e-6 && Math.abs(s.y) < 1e-9 && Math.abs(s.z) < 1e-6, `(${s.x}, ${s.y}, ${s.z})`);
+  // At the near wall's top: it passes; the ray lands below it, inside (in front of the far wall it meets).
+  for (const top of [
+    [0, 2.7, 2],
+    [2, 2.7, 0],
+  ] as V3[]) {
+    assert.ok(aimAt(s, [5, 5, 5], top), `top ${top}`);
+    assert.ok(Math.abs(s.y) < 1e-9, `not on the top (${s.y})`);
+    assert.ok(Math.abs(s.x) < 2 && Math.abs(s.z) < 2, `inside (${s.x}, ${s.z})`);
+  }
+  // 1 m up the far walls' inside faces: dropped in front of them, inside.
+  assert.ok(aimAt(s, [5, 5, 5], [0, 1, -1.94]));
+  assert.equal(s.kind, 'wall');
+  assert.ok(Math.abs(s.z - (-1.94 + WALL_STANDOFF_M)) < 1e-6 && Math.abs(s.x) < 1e-6 && s.y === 0, `north (${s.x}, ${s.z})`);
+  assert.ok(aimAt(s, [5, 5, 5], [-1.94, 1, 0]));
+  assert.equal(s.kind, 'wall');
+  assert.ok(Math.abs(s.x - (-1.94 + WALL_STANDOFF_M)) < 1e-6 && Math.abs(s.z) < 1e-6, `west (${s.x}, ${s.z})`);
+  // AR order for contrast: the near wall answers from outside.
+  const ar = shellState(null, room, false);
+  assert.ok(aimAt(ar, [5, 5, 5], [0, 0, 0]));
+  assert.equal(ar.kind, 'wall');
+  assert.ok(ar.x > 2 || ar.z > 2, `outside (${ar.x}, ${ar.z})`);
+  assert.ok(aimAt(ar, [5, 5, 5], [0, 2.7, 2]));
+  assert.ok(Math.abs(ar.y - 2.7) < 1e-9, 'on the top');
+
+  // A single wall (and so the centroid on it): either side drops in front of it on the viewer's side.
+  const single = shellState(null, [roomWall(-2, 0, 2, 0)]);
+  assert.ok(aimAt(single, [0, 2, 5], [0, 1, 0]));
+  assert.equal(single.kind, 'wall');
+  assert.ok(Math.abs(single.z - (0.06 + WALL_STANDOFF_M)) < 1e-6, `front (${single.z})`);
+  assert.ok(aimAt(single, [0, 2, -5], [0, 1, 0]));
+  assert.equal(single.kind, 'wall');
+  assert.ok(Math.abs(single.z - -(0.06 + WALL_STANDOFF_M)) < 1e-6, `back (${single.z})`);
+});
+
+test('desktop shell: at most DESKTOP_MAX_PASSES pass-throughs per source, then it answers nothing', () => {
+  // Layers of walls on the viewer's side of the centroid (their facing faces point away from it, so each
+  // passes), then a partition through the centroid (it does not). A far wall balances the centroid at z = 0.
+  const layered = (layers: number): WallData[] => {
+    const walls: WallData[] = [];
+    let sum = 0;
+    for (let k = 0; k < layers; k++) {
+      walls.push(roomWall(-2, 2 * k + 2, 2, 2 * k + 2));
+      sum += 2 * k + 2;
+    }
+    walls.push(roomWall(-2, 0, 2, 0));
+    walls.push(roomWall(-2, -sum, 2, -sum));
+    return walls;
+  };
+  const s = shellState(null, layered(DESKTOP_MAX_PASSES));
+  assert.ok(aimAt(s, [0, 1, 2 * DESKTOP_MAX_PASSES + 6], [0, 1, 0]), 'passes through every layer');
+  assert.equal(s.kind, 'wall');
+  assert.ok(Math.abs(s.z - (0.06 + WALL_STANDOFF_M)) < 1e-6 && s.y === 0, `in front of the partition (${s.z})`);
+  const over = shellState(null, layered(DESKTOP_MAX_PASSES + 1));
+  assert.equal(aimAt(over, [0, 1, 2 * DESKTOP_MAX_PASSES + 8], [0, 1, 0]), false, 'out of passes: the walls answer nothing (and a level ray meets no floor)');
+  assert.equal(over.kind, 'none');
+});
+
+// --- settling a released prop on the scan (P3, D25) --------------------------------
+// resolveDropSurface: the first walkable virtual surface straight down, with no
+// steep-face drop and no fallbacks; SurfaceQueryRuntime.settleY runs it from
+// PROP_SETTLE_ABOVE_M above a prop's base in Solid and Photo.
+
+import { resolveDropSurface } from '../../src/surfaceQuery.ts';
+import { PROP_SETTLE_ABOVE_M } from '../../src/props.ts';
+
+test('resolveDropSurface: a walkable surface straight down answers; steep, underside-only or nothing below does not', () => {
+  // A floor quad at y = 0 over x, z in [-1, 1], and above it a steep triangle (normal y 0.3) at y = 1 over the origin.
+  const n = Math.sqrt(1 - 0.09) / 0.3; // the steep plane: y = 1 - n x
+  const positions = new Float32Array([
+    -1, 0, -1, 1, 0, -1, -1, 0, 1, 1, 0, 1,
+    -0.1, 1 + 0.1 * n, -0.5, 0.1, 1 - 0.1 * n, -0.5, 0, 1, 0.5,
+  ]);
+  const grid = buildTriangleGrid(positions, new Uint32Array([0, 2, 1, 1, 2, 3, 4, 5, 6]));
+  assert.ok(grid);
+  const s = createSurfaceState();
+  s.grid = grid;
+  s.virtualFirst = true;
+  s.hasReal = true; // never consulted by the drop
+  // Flat floor below (beside the steep triangle).
+  setRay(s, [0.6, 2, 0.6], [1, 0, 0]); // s.dir is ignored: the drop is straight down
+  assert.equal(resolveDropSurface(s), true);
+  assert.equal(s.kind, 'scan');
+  assert.ok(Math.abs(s.y) < 1e-6 && Math.abs(s.x - 0.6) < 1e-6 && Math.abs(s.z - 0.6) < 1e-6, `${s.x} ${s.y} ${s.z}`);
+  assert.ok(s.ny > 0.99);
+  // The steep triangle is the first thing straight down, the floor under it: no answer.
+  setRay(s, [0, 2, 0], [0, -1, 0]);
+  assert.equal(resolveDropSurface(s), false, 'steep first: refused');
+  assert.equal(s.kind, 'none');
+  // resolveSurface on the same state drops in front of the steep face to y = 0 and calls it the scan: the fallback D25 avoids.
+  setRay(s, [0, 2, 0], [0, -1, 0]);
+  assert.equal(resolveSurface(s), true);
+  assert.equal(s.kind, 'scan');
+  assert.ok(Math.abs(s.y) < 1e-6, `resolveSurface answers y = 0 (${s.y})`);
+  // Nothing below: false, no real hit and no floor plane either.
+  setRay(s, [5, 2, 5], [0, -1, 0]);
+  assert.equal(resolveDropSurface(s), false);
+  assert.equal(s.kind, 'none');
+  // A piece below a slab: the slab is above it, so nothing is under it.
+  const slab = buildTriangleGrid(new Float32Array([-1, 1, -1, 1, 1, -1, -1, 1, 1, 1, 1, 1]), new Uint32Array([0, 2, 1, 1, 2, 3]));
+  const under = createSurfaceState();
+  under.grid = slab;
+  setRay(under, [0, 0.5, 0], [0, -1, 0]);
+  assert.equal(resolveDropSurface(under), false, 'never upward');
+  // A scene wall top straight down.
+  const w = createSurfaceState();
+  w.walls = [wall(-2, -3, 2, -3)];
+  setRay(w, [0.5, 3, -3], [0, -1, 0]);
+  assert.equal(resolveDropSurface(w), true);
+  assert.equal(w.kind, 'wall');
+  assert.ok(Math.abs(w.y - 2.4) < 1e-9, `the wall height (${w.y})`);
+});
+
+test('settleY: Solid and Photo settle on the scan or a wall top straight under the base; other modes and empty space give null', () => {
+  const { app, loc, root } = fakeApp();
+  loc.setScan(createSyntheticLocationScan(6, 5, 2.8, ['table']));
+  // A glided set: settleY works in content space.
+  root.position.set(10, 0, 0);
+  root.updateMatrixWorld(true);
+  const q = new SurfaceQueryRuntime();
+  loc.setMode('ghost');
+  assert.equal(q.settleY(app, 0.2, 0.8, 0.1), null, 'Ghost: the real room answers (settlePropY), not the scan');
+  assert.equal(q.builds, 0, 'no grid built outside Solid and Photo');
+  loc.setMode('solid');
+  // The synthetic table top is at y 0.76 over x in [-0.75, 0.75], z in [-0.5, 0.5].
+  const onTable = q.settleY(app, 0.2, 0.8, 0.1);
+  assert.ok(onTable !== null && Math.abs(onTable - 0.76) < 0.02, `on the table (${onTable})`);
+  const intoTable = q.settleY(app, 0.2, 0.76 - PROP_SETTLE_ABOVE_M * 0.6, 0.1);
+  assert.ok(intoTable !== null && Math.abs(intoTable - 0.76) < 0.02, `released just into the top: still on it (${intoTable})`);
+  const highAbove = q.settleY(app, 0.2, 1.9, 0.1);
+  assert.ok(highAbove !== null && Math.abs(highAbove - 0.76) < 0.02, `released high above: drops onto it (${highAbove})`);
+  const floor = q.settleY(app, 2, 1, 1.5);
+  assert.ok(floor !== null && Math.abs(floor) < 0.02, `bare scan floor (${floor})`);
+  assert.equal(q.settleY(app, 20, 1, 20), null, 'off the scan: nothing under it');
+  loc.setMode('photo');
+  assert.ok(Math.abs((q.settleY(app, 0.2, 0.8, 0.1) ?? -1) - 0.76) < 0.02, 'Photo too');
+  loc.setMode('solid');
+  // A scene wall inside the room: its top answers.
+  app.sceneData.architecture!.walls.push(wall(-1, 1.5, 1, 1.5));
+  const onWall = q.settleY(app, 0.3, 2.5, 1.5);
+  assert.ok(onWall !== null && Math.abs(onWall - 2.4) < 1e-6, `the wall top (${onWall})`);
+  assert.equal(q.builds, 1, 'the grid is built once and reused');
+  // An Align preview lifts the scan: settleY follows the group, without a rebuild.
+  loc.previewDelta({ dx: 0, dy: 0.5, dz: 0, rotY: 0 });
+  const lifted = q.settleY(app, 0.2, 1.4, 0.1);
+  assert.ok(lifted !== null && Math.abs(lifted - 1.26) < 0.02, `follows the preview (${lifted})`);
+  loc.resetPose();
+  assert.equal(q.builds, 1);
+});
+
+test('settleY: the per-frame query cache is untouched; without a scan it never answers', () => {
+  const { app, loc } = fakeApp();
+  loc.setScan(createSyntheticLocationScan(6, 5, 2.8, []));
+  loc.setMode('solid');
+  const q = new SurfaceQueryRuntime();
+  // This frame's pointer answer is cached; settleY must neither recompute nor change it.
+  const first = q.query(app, ray([0, 1.6, 0], [0, -1, 0]));
+  assert.ok(first);
+  const queries = q.queries;
+  const before = first.point.clone();
+  for (let i = 0; i < 5; i++) q.settleY(app, 1, 1, 1);
+  assert.equal(q.queries, queries, 'settleY is not a query');
+  const again = q.query(app, ray([2, 1.6, 2], [0, -1, 0]));
+  assert.equal(again, first, 'the same frame still hands back its cached answer');
+  assert.ok(again!.point.equals(before), 'unchanged by settleY');
+  // No scan at all: settleY never answers (surfaceOrder is real-first without a scan), walls or not.
+  const bare = fakeApp();
+  bare.app.sceneData.architecture!.walls.push(wall(-1, -1, 1, -1));
+  bare.loc.setMode('solid');
+  assert.equal(new SurfaceQueryRuntime().settleY(bare.app, 0, 3, -1), null);
+});

@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // Scan triangle grid (P3.5): PURE, no three.js, no DOM. The scan-space
-// geometry index the AR surface query raycasts (src/surfaceQuery.ts). It sits
+// geometry index the surface query raycasts (src/surfaceQuery.ts). It sits
 // beside scan.ts rather than in it so the 2D page, which loads scan.ts at
-// boot, never downloads it: only the XR runtime and the tests import it.
+// boot, never downloads it: only the XR runtime, the desktop preview editor
+// (P1, through controllers/surfaceQuery.ts) and the tests import it.
 // ---------------------------------------------------------------------------
 
 import type { FurniturePlacement } from './model.ts';
@@ -37,10 +38,18 @@ export interface TriangleGrid {
   indices: Uint32Array;
   /** Triangles the grid holds (degenerate, non-finite and out-of-range ones are left out). */
   triangleCount: number;
-  /** Lower corner of the grid box. */
+  /** Lower corner of the grid box (the kept triangles' lowest vertex coordinates, less 1 mm of padding). */
   minX: number;
   minY: number;
   minZ: number;
+  /**
+   * The kept triangles' highest vertex coordinates, exactly (no padding, unlike the grid box, whose far
+   * corner is minX + nx * cellM and so on). The desktop editor's see-through shell (surfaceQuery.ts) reads
+   * the scan's real extent from minX..maxX, minY..maxY and minZ..maxZ.
+   */
+  maxX: number;
+  maxY: number;
+  maxZ: number;
   /** Cell edge (meters): the size asked for, or larger when a cap applied. */
   cellM: number;
   nx: number;
@@ -172,6 +181,10 @@ export function buildTriangleGrid(
     maxZ = Math.max(maxZ, az, bz, qz);
   }
   if (kept === 0) return null;
+  // The exact far bounds, kept before the padding (TriangleGrid.maxX, maxY, maxZ).
+  const exactMaxX = maxX;
+  const exactMaxY = maxY;
+  const exactMaxZ = maxZ;
   // A little padding so points on the far faces fall inside the last cell.
   const pad = 1e-3;
   minX -= pad;
@@ -254,7 +267,23 @@ export function buildTriangleGrid(
   const cellTris = new Uint32Array(entries);
   fill = cellTris;
   for (let t = 0; t < triCount; t++) if (usable[t]) walk(t);
-  return { positions, indices, triangleCount: kept, minX, minY, minZ, cellM: cell, nx, ny, nz, cellStart, cellTris };
+  return {
+    positions,
+    indices,
+    triangleCount: kept,
+    minX,
+    minY,
+    minZ,
+    maxX: exactMaxX,
+    maxY: exactMaxY,
+    maxZ: exactMaxZ,
+    cellM: cell,
+    nx,
+    ny,
+    nz,
+    cellStart,
+    cellTris,
+  };
 }
 
 /**

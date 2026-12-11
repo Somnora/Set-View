@@ -81,7 +81,8 @@ export function packageFileName(sceneName: string): string {
 /**
  * Builds a .setviewpkg for a scene: scene.json (sanitized: no anchor handles
  * or API keys), manifest.json, the scan geometry, the location's original
- * file, the splat clouds and the uploaded prop models it uses. The archive is
+ * file, the splat clouds, the floor-plan image, the recorded cue takes and the
+ * uploaded prop models it uses. The archive is
  * a Blob assembled from header bytes and each stored Blob, never one giant
  * ArrayBuffer. Null when the scene is gone; throws ZipError past 2 GB.
  */
@@ -133,6 +134,15 @@ export async function exportPackage(p: Persistence, id: string, live?: SceneData
     const rec = await p.blobs.getBlob(plan.blobId);
     if (rec) add({ kind: 'blob', path: packageBlobPath(plan.blobId, rec.format), blobId: plan.blobId, format: rec.format, name: rec.name, role: 'floor-plan' }, rec.data);
     else missing.push(`floor plan image (${plan.name})`);
+  }
+
+  // Recorded cue takes (Audio Cues Studio). add() keeps one copy of a take two cues share.
+  for (const cue of scene.audioCues ?? []) {
+    const id = cue.audioBlobId;
+    if (!id) continue;
+    const rec = await p.blobs.getBlob(id);
+    if (rec) add({ kind: 'blob', path: packageBlobPath(id, rec.format), blobId: id, format: rec.format, name: rec.name, role: 'audio-take' }, rec.data);
+    else missing.push(`recorded take of the cue "${cue.name}"`);
   }
 
   const propIds = new Set((scene.props ?? []).map((p) => p.customModelKey).filter((k): k is string => !!k));
@@ -299,6 +309,9 @@ file: Blob,
     if (cloud.blobId && !blobsIn.has(cloud.blobId) && !(await p.blobs.hasBlob(cloud.blobId))) missing.push(`splats of the cloud "${cloud.name}"`);
   }
   if (data.floorPlan && !blobsIn.has(data.floorPlan.blobId) && !(await p.blobs.hasBlob(data.floorPlan.blobId))) missing.push('the floor plan image');
+  for (const cue of data.audioCues ?? []) {
+    if (cue.audioBlobId && !blobsIn.has(cue.audioBlobId) && !(await p.blobs.hasBlob(cue.audioBlobId))) missing.push(`the recorded take of "${cue.name}"`);
+  }
   const src = data.scan?.source;
   if (src?.blobId && !blobsIn.has(src.blobId) && !(await p.blobs.hasBlob(src.blobId))) missing.push('the location\'s original file (Photo mode)');
   for (const { buffer, item } of propsIn) {

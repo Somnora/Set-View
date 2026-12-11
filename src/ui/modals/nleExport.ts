@@ -2,10 +2,13 @@ import { escapeHtml } from '../../escape.ts';
 import type { SceneData } from '../../model.ts';
 import {
   downloadNleTimelineExport,
+  downloadShotBook,
   exportSceneTimeline,
   type NleExportFormat,
   type NleExportOptions,
 } from '../../exporters.ts';
+import { readUnitSystem } from '../../units.ts';
+import { deviceStorage } from '../deviceStorage.ts';
 import { createModalShell, wireTabBar } from '../modalShell.ts';
 import './styles/ai.css';
 
@@ -59,6 +62,7 @@ export function openNleExportModal(scene: SceneData, overlayRoot?: HTMLElement):
       </label>
       <button class="ai-btn-run" id="nle-download-btn">⬇ Download File</button>
       <button class="ai-btn-copy" id="nle-copy-btn">📋 Copy</button>
+      <button class="ai-btn-copy" id="nle-shotbook-btn" title="Print-ready packet: plans, shot cards, pull list">📖 Shot Book (HTML)</button>
     </div>
     <div class="ai-modal-tabs">
       <button class="ai-tab-btn active" data-fmt="cmx3600_edl">🎞️ CMX 3600 EDL</button>
@@ -81,6 +85,7 @@ export function openNleExportModal(scene: SceneData, overlayRoot?: HTMLElement):
   const transCheckbox = dialog.querySelector<HTMLInputElement>('#nle-transitions')!;
   const downloadBtn = dialog.querySelector<HTMLButtonElement>('#nle-download-btn')!;
   const copyBtn = dialog.querySelector<HTMLButtonElement>('#nle-copy-btn')!;
+  const shotBookBtn = dialog.querySelector<HTMLButtonElement>('#nle-shotbook-btn')!;
   const previewTextarea = dialog.querySelector<HTMLTextAreaElement>('#nle-preview-text')!;
   const closeBtn = dialog.querySelector<HTMLButtonElement>('.ai-modal-close')!;
   const tabButtons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('.ai-tab-btn[data-fmt]'));
@@ -138,6 +143,34 @@ export function openNleExportModal(scene: SceneData, overlayRoot?: HTMLElement):
   downloadBtn.onclick = () => {
     const opts = getOptions();
     downloadNleTimelineExport(scene, currentFormat, opts);
+  };
+
+  // The Shot Book: the print packet (plans, shot cards, pull list) for the scene this
+  // dialog was opened with, snapshotted at the click so a later edit cannot mix in.
+  const shotBookLabel = shotBookBtn.textContent ?? '';
+  let shotBookTimer: ReturnType<typeof setTimeout> | undefined;
+  shotBookBtn.onclick = () => {
+    clearTimeout(shotBookTimer);
+    shotBookBtn.textContent = shotBookLabel;
+    shotBookBtn.disabled = true;
+    const failed = (e: unknown) => {
+      console.error('[setview] shot book failed', e);
+      shotBookBtn.textContent = 'Shot Book failed';
+      shotBookTimer = setTimeout(() => {
+        shotBookBtn.textContent = shotBookLabel;
+      }, 3000);
+    };
+    try {
+      const snapshot = JSON.parse(JSON.stringify(scene)) as SceneData;
+      downloadShotBook(snapshot, { units: readUnitSystem(deviceStorage(), navigator.language), exportedAt: Date.now() })
+        .catch(failed)
+        .finally(() => {
+          shotBookBtn.disabled = false;
+        });
+    } catch (e) {
+      failed(e);
+      shotBookBtn.disabled = false;
+    }
   };
 
   copyBtn.onclick = () => {

@@ -65,6 +65,8 @@ export interface MenuHost {
   readonly scanner: Pick<ScanController, 'toggle'>;
   readonly location: { readonly hasScan: boolean };
   readonly views: { realign(): void };
+  /** LAN Live Sync is on (P2): an Align of Everything then moves the set for everyone in the room. */
+  readonly lanLiveSync: boolean;
   setInteractionMode(mode: InteractionMode): void;
   setPlaceMode(mode: PlaceArm): void;
   cycleView(): void;
@@ -100,6 +102,8 @@ export interface MenuHost {
   blockoutSelect(i: number): void;
   blockoutAccept(): void;
   blockoutDiscard(): void;
+  /** Edit > Ping (P2): arms a one-shot laser ping (needs a live room). */
+  armPing(): void;
 }
 
 export type MenuAction = (h: MenuHost) => void;
@@ -129,7 +133,9 @@ export const WHEEL_ACTIONS: Readonly<Record<string, MenuAction>> = {
     h.alignment.scope = h.alignment.scope === 'room' ? 'everything' : 'room';
     h.alignment.say(
       h.alignment.scope === 'everything'
-        ? 'Apply will move everything: the location, actors, cameras, props, lights, walls and marks together.'
+        ? 'Apply will move everything: the location, actors, cameras, props, lights, walls and marks together.' +
+            // P2: the moved set reaches every peer as ordinary patches.
+            (h.lanLiveSync ? ' LAN Live Sync is on: everyone in the room sees the set move.' : '')
         : 'Apply will move the location only.',
     );
   },
@@ -148,6 +154,8 @@ export const WHEEL_ACTIONS: Readonly<Record<string, MenuAction>> = {
   'blockout-2': (h) => h.blockoutSelect(2),
   'blockout-accept': (h) => h.blockoutAccept(),
   'blockout-discard': (h) => h.blockoutDiscard(),
+  // Collab (P2), Edit ring: the next trigger pings what the ray is on.
+  ping: (h) => h.armPing(),
 };
 
 /** Actor height presets: the mannequin is 1.75 m at scale 1. */

@@ -104,15 +104,27 @@
         const { createScene } = await import('../src/model.ts');
         const { LiveLinkStreamer } = await import('../src/liveLinkStreamer.ts');
         const { XRPerformanceGovernor } = await import('../src/xrPerformance.ts');
-        const { TabSyncCollabSession } = await import('../src/network.ts');
-        const { PeerRoster, EntityLockManager } = await import('../src/collab.ts');
+        // The Collaboration dialog renders a CollabModalView (the controller): a fixed, not-joined stub here.
+        const collabView = {
+          status: () => ({
+            state: 'disconnected', mode: null, modeLabel: 'Not connected', relay: 'absent', room: 'ABC234',
+            self: { id: 'peer-self', name: 'Director', role: 'director', roleBadge: 'DIR', color: '#3b82f6', deviceType: 'desktop', isHost: false, isSelf: true, activeCameraLabel: null, movingLabel: null, pingMs: null },
+            peers: [], locks: [], locksEnforced: false, hostName: null, lastError: null, notice: null,
+            reconnect: null, unsentEdits: 0, waitingEdits: 0, tooLargeEdits: 0, lanHosts: [], fallbackReason: null,
+          }),
+          subscribe: () => () => {},
+          join() {}, leave() {}, resync() {},
+          newRoomCode: () => 'XYZ789',
+          probeRelay() {},
+          shareLink: (r) => ({ url: '?room=' + r, localOnly: true }),
+        };
         const sc = JSON.parse(JSON.stringify(scene));
         const blank = createScene('style snapshot');
         const opens = [
           ['ai', '.ai-modal-overlay', () => m.openAiAnalysisModal(sc)],
           ['nle', '.ai-modal-overlay', () => m.openNleExportModal(sc)],
           ['ue5', '.ai-modal-overlay', () => m.openUe5ExportModal(sc)],
-          ['collab', '.collab-modal-overlay', () => m.openCollabModal(new TabSyncCollabSession({}), new PeerRoster(), new EntityLockManager(), () => {}, () => {})],
+          ['collab', '.collab-modal-overlay', () => m.openCollabModal(collabView)],
           ['props', '.props-modal-overlay', () => m.openPropsLibraryModal(() => {}, [])],
           ['livelink', '.livelink-modal-overlay', () => m.openLiveLinkModal(new LiveLinkStreamer(), sc)],
           ['actor', '.actor-studio-overlay', () => m.openActorStudioModal(sc.actors[0], sc, () => {})],

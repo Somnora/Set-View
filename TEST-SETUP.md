@@ -29,6 +29,7 @@ Available scripts:
 | Command | What it does |
 |---|---|
 | `npm run dev` | Starts the Vite **HTTPS** dev server on the LAN (headset + desktop). |
+| `npm run dev:lan` | The same dev server with the bridge (`scripts/bridge.mjs`) in one terminal, for LAN Live Sync between devices (README, "LAN collaboration"). |
 | `npm test` | The domain-boundary check, then the unit suite (`test/unit/*.test.ts`, one file per subsystem, files in parallel on `node --test`). No browser, no headset. |
 | `npm run test:unit -- dmx icvfx` | Only those files; `-- --test-name-pattern="Art-Net"` filters by test name; `-- --list` lists the files. |
 | `npm run lint` | ESLint: unused variables, `any`, and HTML sinks fed unescaped strings. |
@@ -85,12 +86,12 @@ locally in the same order before pushing:
 node scripts/check-boundaries.mjs   # pure modules: no three, no impure imports, no unguarded DOM globals; AR-only modules out of the entry bundle
 npm run test:unit                   # the unit suite, then the allocation checks
 npm run lint                        # ESLint
-npm run build                       # tsc --noEmit + vite build
+npm run build                       # tsc --noEmit + vite build + the 450 kB startup entry cap (scripts/check-entry-size.mjs; npm run check:entry runs it alone)
 python3 -m py_compile Content/Python/*.py
 python3 test/import-test.py         # Unreal importer coordinate oracle
 python3 Content/Python/setview_solar_bridge.py --verify
 npm run embed:python -- --check     # src/generated/importSetviewPy.ts matches the .py
-npm run test:bridge                 # scripts/bridge.mjs end to end over loopback
+npm run test:bridge                 # scripts/bridge.mjs end to end over loopback: DMX, LiveLink and the /collab relay
 npm run test:bridges                # Python bridges against the TypeScript engines
 ```
 
@@ -98,7 +99,8 @@ Not in CI, run by hand before a merge (both need more than a CI runner has):
 
 ```bash
 npm run smoke:headless              # browser smoke pages, the headless set (ar-tools, occlude, studio-modal, plan-light, ...)
-npm run smoke:headless -- --headed  # every page, in a visible Chrome (preview, preview?set, package, align, ...)
+npm run smoke:headless -- --headed  # every page, in a visible Chrome (preview, preview?set, preview?edit, package, align, ...)
+npm run smoke:headless -- collab-lan  # LAN Live Sync through the real app (in the headless set; starts its own bridge)
 npm run verify:unreal               # headless UE 5.8 imports checked against SetView (needs the Unreal volume)
 ```
 
@@ -115,7 +117,10 @@ AR-only modules (`AR_ONLY_MODULES`: the session manager, input, wheel, wrist
 panel, radial, guide, build, scan and align controllers, the XR runtime) out
 of the entry bundle. None may be reachable from `src/main.ts` through a static
 runtime import, because they load with the XR runtime at Enter AR. A failure
-prints the import chain that pulled one in. The drop-box server tests, the
+prints the import chain that pulled one in. The snap and surface modules
+(spatialInteraction, snapContext, surfaceQuery, scanGrid, controllers/surfaceQuery,
+lightRig) and the desktop preview with its blocking editor are on-demand
+(`ON_DEMAND_MODULES`): they load with the XR runtime or the preview, never at boot. The drop-box server tests, the
 bridge tests and the Python LiveLink check skip (and say why) where loopback
 sockets are refused, on bind or on connect; an offline middleware
 test drives the same handler with in-memory requests either way.

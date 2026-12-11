@@ -30,7 +30,7 @@ import {
   type SensorFormat,
 } from './model.ts';
 import { check180LineOfAction } from './continuityCore.ts';
-import { computeVillageLayout, type VideoVillageLayoutMode } from './plan.ts';
+import { computeVillageLayout, type VideoVillageLayoutMode } from './villageLayout.ts';
 import {
   classifyShotSize,
   depthOfFieldFor,

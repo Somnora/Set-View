@@ -401,3 +401,269 @@ test('alloc: RollingFrameStats (the frame-time window) allocates nothing', () =>
   assert.ok(Number.isFinite(sink));
   assert.ok(d < HEAP_BUDGET, `RollingFrameStats grew the heap by ${d} bytes`);
 });
+
+// --- P3: re-aiming a held light with the right stick, and the smartwatch ray -----------
+// Every input is built up front (64 sticks, 64 rays) and only copied in the
+// loop: a test lambda that computed numbers or built objects per call would
+// measure itself (memory: V8 zero-allocation gotchas).
+
+/** 64 stick deflections, in and out of the deadzone, every direction. */
+function aimSticks(): { x: number; y: number }[] {
+  return Array.from({ length: 64 }, (_, k) => ({ x: Math.sin(k * 0.7) * 0.95, y: Math.cos(k * 1.3) * 0.95 }));
+}
+
+/** Lights shaped as History hands them back: a JSON round trip, then normalizeScene. */
+async function historyShapedLights(): Promise<import('../../src/model.ts').SceneData> {
+  const { createLight, normalizeScene } = await import('../../src/model.ts');
+  const s = createScene('alloc aim');
+  createLight(s, [0.5, 2, -1.5], 0.3, -0.25, 'spot');
+  createLight(s, [-1, 2.2, -2], 0, 0, 'area');
+  return normalizeScene(JSON.parse(JSON.stringify(s)));
+}
+
+/** What arLights' hold touches besides the renderer (the commit at the end included). */
+function aimApp(scene: import('../../src/model.ts').SceneData, lightRig: unknown, input?: unknown): XrApp {
+  return {
+    input,
+    sceneData: scene,
+    selectedLightId: null,
+    contentVersion: 0,
+    draggedActor: null,
+    draggedFurniture: null,
+    draggedProp: null,
+    draggedCamera: null,
+    layers: { lightRig, refresh: () => {} },
+    collab: { broadcast: () => {} },
+    markDirty: () => {},
+    noteStatus: () => {},
+    refreshWristState: () => {},
+    debug: { log: () => {} },
+  } as unknown as XrApp;
+}
+
+test('alloc: applyLightAimStick allocates nothing (10k frames of stick input)', async () => {
+  const { applyLightAimStick } = await import('../../src/lightRig.ts');
+  const light = (await historyShapedLights()).lights![0];
+  const sticks = aimSticks();
+  const seen = { changed: 0 };
+  const d = heapDelta((i) => {
+    if (applyLightAimStick(light, sticks[i & 63], 1 / 72)) seen.changed++;
+  });
+  assert.ok(seen.changed > 1000, `the aim moved (${seen.changed})`);
+  assert.ok(light.rotationY > -Math.PI && light.rotationY <= Math.PI && Math.abs(light.rotationX) <= Math.PI / 2);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k calls`);
+});
+
+test('alloc: aimHeldLight allocates nothing during a hold, with a real fixture head following', async () => {
+  const { LightRigRenderer } = await import('../../src/lightRigRenderer.ts');
+  const { aimHeldLight, beginLightAim, endLightAim, lightAimActive } = await import('../../src/controllers/arLights.ts');
+  const scene = await historyShapedLights();
+  const rig = new LightRigRenderer();
+  rig.setLights(scene.lights!);
+  const app = aimApp(scene, rig);
+  const light = scene.lights![0];
+  assert.ok(beginLightAim(app, light.id));
+  const sticks = aimSticks();
+  const d = heapDelta((i) => aimHeldLight(app, sticks[i & 63], 1 / 72));
+  assert.ok(lightAimActive(), 'still held');
+  const head = (rig.group.getObjectByName(`light-fixture-${light.id}`) as THREE.Group).children[1];
+  assert.ok(Math.abs(head.rotation.y - light.rotationY) < 1e-12 && Math.abs(head.rotation.x - light.rotationX) < 1e-12, 'the head follows the aim');
+  endLightAim(app);
+  rig.dispose();
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+});
+
+test('alloc: heldStickFrame allocates nothing during a light hold (latch reads, axes, aim, fixture)', async () => {
+  const { InputManager, MAX_INPUT_SLOTS } = await import('../../src/input.ts');
+  const { heldStickFrame } = await import('../../src/controllers/xrRuntime.ts');
+  const { LightRigRenderer } = await import('../../src/lightRigRenderer.ts');
+  const { beginLightAim, endLightAim, lightAimActive } = await import('../../src/controllers/arLights.ts');
+  const ctrls = Array.from({ length: MAX_INPUT_SLOTS }, () => new THREE.Group());
+  const session = { inputSources: [] as unknown[] };
+  const renderer = {
+    xr: { getController: (i: number) => ctrls[i], getControllerGrip: () => new THREE.Group(), getHand: () => new THREE.Group(), getSession: () => session },
+  };
+  const im = new InputManager(renderer as never, new THREE.Scene());
+  ctrls[0].dispatchEvent({ type: 'connected', data: { handedness: 'right' } } as never);
+  ctrls[0].dispatchEvent({ type: 'squeezestart' } as never);
+  assert.ok(im.squeezeHeld('right') && !im.isHand('right'));
+  const scene = await historyShapedLights();
+  const rig = new LightRigRenderer();
+  rig.setLights(scene.lights!);
+  const app = aimApp(scene, rig, im);
+  assert.ok(beginLightAim(app, scene.lights![0].id));
+  const ax = im.axes('right');
+  const sticks = aimSticks();
+  const held = { frames: 0 };
+  // InputManager.poll writes the axes object in place each frame; the test does the same.
+  const d = heapDelta((i) => {
+    const s = sticks[i & 63];
+    ax.x = s.x;
+    ax.y = s.y;
+    if (heldStickFrame(app, 'right', 1 / 72, null)) held.frames++;
+  });
+  assert.ok(lightAimActive(), 'still held');
+  assert.ok(held.frames > 10_000, 'every frame was a held frame');
+  endLightAim(app);
+  rig.dispose();
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+});
+
+test('alloc: DirectorSmartwatch.updateRay allocates nothing (buttons, off the glass, from behind, a held scrub)', async () => {
+  const { DirectorSmartwatch } = await import('../../src/smartwatch.ts');
+  const watch = new DirectorSmartwatch();
+  const wrist = new THREE.Group();
+  wrist.position.set(0.3, 1.1, -0.4);
+  wrist.rotation.set(0.3, -0.8, 0.2);
+  wrist.add(watch.group);
+  wrist.updateMatrixWorld(true);
+  const sink = { r: 0.5, presses: 0 };
+  sink.r = 0;
+  watch.onScrub = (r) => {
+    sink.r = r;
+  };
+  watch.onPress = () => {
+    sink.presses++;
+  };
+  /** A ray toward the canvas point (px, py) from `off` meters in front of the glass (negative: behind). */
+  const ray = (px: number, py: number, off: number, held: boolean, press: boolean) => {
+    const at = watch.group.localToWorld(new THREE.Vector3((px / 512) * 0.11 - 0.055, 0.055 - (py / 512) * 0.11, 0.009));
+    const o = watch.group.localToWorld(new THREE.Vector3((px / 512) * 0.11 - 0.055, 0.055 - (py / 512) * 0.11, 0.009 + off));
+    return { o, d: at.clone().sub(o).normalize(), held, press };
+  };
+  const buttons = [
+    [48, 431], [130, 431], [212, 431], [294, 431], [376, 431], [461, 431], [81, 281], [187, 281], [298, 281], [420, 281],
+  ];
+  const rays: ReturnType<typeof ray>[] = [];
+  for (let k = 0; k < 16; k++) rays.push(ray(buttons[k % buttons.length][0], buttons[k % buttons.length][1], 0.2 + k * 0.01, false, false));
+  for (let k = 0; k < 8; k++) rays.push(ray(560 + k * 10, 100 + k * 40, 0.2, false, false)); // off the glass
+  for (let k = 0; k < 8; k++) rays.push(ray(100 + k * 40, 120, -0.2, false, false)); // from behind
+  rays.push(ray(60, 335, 0.25, false, true)); // the trigger on the bar starts a scrub...
+  for (let k = 0; k < 31; k++) rays.push(ray(60 + k * 13, 330 + (k % 5), 0.25, true, false)); // ...dragged while held
+  assert.equal(rays.length, 64);
+  const rc = new THREE.Raycaster();
+  const on = { glass: 0 };
+  const d = heapDelta((i) => {
+    const r = rays[i & 63];
+    rc.ray.origin.copy(r.o);
+    rc.ray.direction.copy(r.d);
+    if (watch.updateRay(rc, r.held)) on.glass++;
+    if (r.press) watch.handleTriggerDown();
+  });
+  assert.ok(on.glass > 6000, `on the glass most frames (${on.glass})`);
+  assert.ok(sink.r > 0.5, `the held drag scrubbed along the bar (${sink.r})`);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+});
+
+// --- P2: the AR collab tick (arCollab.ts), once per XR frame -----------------------------
+
+test('alloc: tickArCollab allocates nothing when idle (no controller, not connected, nothing held, a held lock)', async () => {
+  const { tickArCollab, resetArCollab } = await import('../../src/controllers/arCollab.ts');
+  const calls = { request: 0, release: 0, touch: 0, presence: 0 };
+  const GRANTED = { ok: true };
+  const off = () => {};
+  const ctl = {
+    connected: false,
+    onLockLost: () => off,
+    onPing: () => off,
+    requestEditLock: () => {
+      calls.request++;
+      return GRANTED;
+    },
+    releaseEditLock: () => {
+      calls.release++;
+    },
+    touchEditLock: () => {
+      calls.touch++;
+    },
+    presenceDue: () => false,
+    sendPresence: () => {
+      calls.presence++;
+    },
+    labelFor: () => 'Actor 1',
+  };
+  const actor = { data: { id: 'actor-1' } };
+  const app = {
+    collab: { controller: null as unknown },
+    draggedActor: null as unknown,
+    draggedProp: null,
+    draggedCamera: null,
+    propNudgeId: null,
+  };
+  const xr = app as unknown as XrApp;
+  try {
+    // (a) The controller never loaded (no Collaboration dialog opened).
+    const a = heapDelta(() => tickArCollab(xr, 5000));
+    // (b) Loaded, not in a room.
+    app.collab.controller = ctl;
+    const b = heapDelta(() => tickArCollab(xr, 5000));
+    // (c) In a room, nothing held (the common frame).
+    ctl.connected = true;
+    const c = heapDelta(() => tickArCollab(xr, 5000));
+    assert.equal(calls.request + calls.release, 0, 'nothing held: no lock traffic');
+    // (d) A drag holds its lock (taken in the warm-up); presence not due; the touch is time-gated.
+    app.draggedActor = actor;
+    const d = heapDelta(() => tickArCollab(xr, 5000));
+    assert.equal(calls.request, 1, 'one request, in the warm-up');
+    assert.equal(calls.release + calls.touch + calls.presence, 0);
+    for (const [name, delta] of [['a', a], ['b', b], ['c', c], ['d', d]] as const) {
+      assert.ok(delta < HEAP_BUDGET, `(${name}) heap grew ${delta} bytes over 10k frames`);
+    }
+  } finally {
+    resetArCollab(xr);
+  }
+});
+
+test('alloc: tickArCollab with the real CollabController (This Device Only, live) allocates nothing idle or holding a drag', async () => {
+  const { tickArCollab, resetArCollab } = await import('../../src/controllers/arCollab.ts');
+  const { CollabController } = await import('../../src/controllers/collabController.ts');
+  const scene = createScene('alloc collab');
+  // A fake clock and channel: no real timers or BroadcastChannel keep the process alive.
+  const clock = { now: () => 1000, setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {}, random: () => 0.5 };
+  const channel = { onmessage: null, postMessage: () => {}, close: () => {}, addEventListener: () => {}, removeEventListener: () => {} };
+  const ctl = new CollabController(
+    {
+      get sceneData() {
+        return scene;
+      },
+      log: () => {},
+      note: () => {},
+      adoptRoomScene: () => 'loaded',
+      refreshForRemotePatch: () => {},
+      persistRemoteEdit: () => {},
+    },
+    {
+      clock,
+      storage: { local: null, session: null },
+      events: null,
+      session: { transport: 'device', relayUrl: null, channelFactory: () => channel as unknown as BroadcastChannel },
+    },
+  );
+  ctl.join('ABC234', 'Alloc', 'director');
+  assert.equal(ctl.connected, true, 'live in This Device Only');
+  // What the first frame's presence reads (presence is due once, in the warm-up; the time stays put after).
+  const app = {
+    collab: { controller: ctl },
+    draggedActor: null as unknown,
+    draggedProp: null,
+    draggedCamera: null,
+    propNudgeId: null,
+    contentRoot: new THREE.Group(),
+    lastViewerPos: new THREE.Vector3(0, 1.6, 0),
+    lastViewerQuat: new THREE.Quaternion(),
+    cams: { active: null },
+    session: { lastHit: null },
+    input: { raySpace: () => null, pointerHand: () => 'right' },
+  };
+  const xr = app as unknown as XrApp;
+  try {
+    const idle = heapDelta(() => tickArCollab(xr, 5000.5));
+    app.draggedActor = { data: { id: 'actor-1' } };
+    const held = heapDelta(() => tickArCollab(xr, 5000.5));
+    assert.ok(idle < HEAP_BUDGET, `idle: heap grew ${idle} bytes over 10k frames`);
+    assert.ok(held < HEAP_BUDGET, `holding a drag: heap grew ${held} bytes over 10k frames`);
+  } finally {
+    resetArCollab(xr);
+    ctl.session.disconnect();
+  }
+});

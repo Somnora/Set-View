@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { computeViewfinderFocalLength, evaluateViewfinderGesture } from '../../src/viewfinder.ts';
 import { DirectorSmartwatch } from '../../src/smartwatch.ts';
-import { autoVillageLayoutMode, calculateLetterboxRect, computeVillageLayout } from '../../src/plan.ts';
+import { autoVillageLayoutMode, calculateLetterboxRect, computeVillageLayout } from '../../src/villageLayout.ts';
 import {
   addCameraKeyframe,
   applyCameraMarkOp,

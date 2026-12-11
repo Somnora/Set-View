@@ -30,6 +30,8 @@ import type { ContextQuickAction } from '../spatialInteraction.ts';
 import { commitPlan, endPlanPick } from './arPlan.ts';
 import { appRoomConversion } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
+import { LET_GO_FIRST, lightAimActive } from './arLights.ts';
+import { armPing, cancelPing, captureTargetId, deleteTargetId, editBlocked } from './arCollab.ts';
 
 /**
  * Builds the AR tools on the App, once (later sessions reuse them), and wires
@@ -58,7 +60,9 @@ export function installXrTools(app: App): XrApp {
   // above is in place when anything reads App.xr.
   app.input = new InputManager(app.renderer, app.scene3);
   const xr = app.xr!;
-  xr.alignment = new AlignmentController(alignmentHost(xr));
+  const alignHost = alignmentHost(xr);
+  xr.alignment = new AlignmentController(alignHost);
+  wireAlignLanLine(xr.alignment, alignHost, () => xr.collab.controller?.lanLive ?? false);
   xr.scanner = new ScanController(scanHost(xr));
   xr.surfaces = new SurfaceQueryRuntime();
   xr.build = new BuildController(buildHost(xr));
@@ -88,8 +92,11 @@ export function installXrTools(app: App): XrApp {
   return xr;
 }
 
-/** Controller buttons and the wrist panel (was boot wiring in hudSetup.ts). */
-function wireXrInput(app: XrApp): void {
+/**
+ * Controller buttons and the wrist panel (was boot wiring in hudSetup.ts).
+ * Exported for test/unit/controls.test.ts, which drives the B chain.
+ */
+export function wireXrInput(app: XrApp): void {
   app.input.events = {
     onTriggerDown: (hand) => app.onTriggerDown(hand),
     // No new grabs under system UI (P2.8); a release still lands.
@@ -108,11 +115,18 @@ function wireXrInput(app: XrApp): void {
       else if (button === 'b' && app.planPick) endPlanPick(app, 'Plan scale cancelled.');
       else if (button === 'b' && app.propNudgeId) app.endPropNudge();
       else if (button === 'b' && app.alignment.state) app.alignment.back();
+      // An armed ping (P2) is cancelled before the Dress finish and the Block Mark.
+      else if (button === 'b' && cancelPing(app)) { /* ping disarmed */ }
       else if (button === 'b' && app.interactionMode === 'dress' && app.build.active) {
         app.build.finish();
         app.refreshWristState();
       }
-      else if (button === 'b' && app.interactionMode === 'block') app.captureKeyframe();
+      // A light aim hold (P3, D24) owns the controller: no Mark mid-hold.
+      else if (button === 'b' && lightAimActive()) app.noteStatus(LET_GO_FIRST);
+      // The Mark goes on the selected actor or the active camera: not while someone else in the room holds it (P2).
+      else if (button === 'b' && app.interactionMode === 'block') {
+        if (!editBlocked(app, captureTargetId(app))) app.captureKeyframe();
+      }
       else if (button === 'a') app.onButtonA();
       else if (button === 'thumbclick' && hand === app.input.pointerHand()) app.tryTeleport();
       // The off-hand stick click toggles snapping (docs/controls.md: R6).
@@ -131,6 +145,9 @@ function wireXrInput(app: XrApp): void {
 
 /** A radial button: its action, on the entity the radial was opened for. */
 export function handleContextQuickAction(app: XrApp, action: ContextQuickAction, entityId: string): void {
+  // P2: nothing on the radial of something another person in the room is moving
+  // (Nudge, wall actions, the size card; its studio buttons too, which is harmless).
+  if (editBlocked(app, entityId)) return;
   const actionType = action.actionType || action.id;
   const run = contextActionFor(actionType);
   // Not "executed": nothing ran. The unit tests keep every action the
@@ -166,24 +183,42 @@ export function createMenuHost(app: XrApp): MenuHost {
     get scanner() { return app.scanner; },
     get location() { return app.location; },
     get views() { return app.views; },
+    get lanLiveSync() { return app.collab.controller?.lanLive ?? false; },
     setInteractionMode: (mode) => app.setInteractionMode(mode),
     setPlaceMode: (mode) => app.setPlaceMode(mode),
     cycleView: () => app.cycleView(),
     setView: (mode) => app.setView(mode),
-    captureKeyframe: () => app.captureKeyframe(),
+    // P2: the edits below are refused (told, with an error haptic) while another
+    // person in the room holds what they act on.
+    captureKeyframe: () => {
+      if (!editBlocked(app, captureTargetId(app))) app.captureKeyframe();
+    },
     refreshWristState: () => app.refreshWristState(),
     guideCtx: () => app.guideCtx(),
     toggleMenuInFront: () => app.toggleMenuInFront(),
     openNoteEditor: () => app.openNoteEditor(),
-    deleteTarget: () => app.deleteTarget(),
-    duplicateTarget: () => app.duplicateTarget(),
+    deleteTarget: () => {
+      if (!editBlocked(app, deleteTargetId(app))) app.deleteTarget();
+    },
+    duplicateTarget: () => {
+      if (!editBlocked(app, deleteTargetId(app))) app.duplicateTarget();
+    },
     undo: () => app.undo(),
     redo: () => app.redo(),
     adjustPace: (delta) => app.adjustPace(delta),
-    cycleSelectedStance: (dir) => app.cycleSelectedStance(dir),
-    setSelectedStance: (stance) => app.setSelectedStance(stance),
-    adjustSelectedActorScale: (delta) => app.adjustSelectedActorScale(delta),
-    setSelectedActorScale: (scale) => app.setSelectedActorScale(scale),
+    cycleSelectedStance: (dir) => {
+      if (!editBlocked(app, app.selectedActorId)) app.cycleSelectedStance(dir);
+    },
+    setSelectedStance: (stance) => {
+      if (!editBlocked(app, app.selectedActorId)) app.setSelectedStance(stance);
+    },
+    adjustSelectedActorScale: (delta) => {
+      if (!editBlocked(app, app.selectedActorId)) app.adjustSelectedActorScale(delta);
+    },
+    setSelectedActorScale: (scale) => {
+      if (!editBlocked(app, app.selectedActorId)) app.setSelectedActorScale(scale);
+    },
+    armPing: () => armPing(app),
     runSpaceSetup: () => app.runSpaceSetup(),
     cycleLocationMode: () => app.cycleLocationMode(),
     capturePhoto: () => app.capturePhoto(),
@@ -238,6 +273,38 @@ async function convertRoomInAr(app: XrApp): Promise<void> {
     app.noteStatus(res.message);
   }
   app.refreshWristState();
+}
+
+/** What Align adds to its lines while it moves the whole set in a live LAN room (amendment 11.2 (8)). */
+export const ALIGN_LAN_LINE = ' LAN Live Sync is on: everyone in the room sees the set move.';
+
+/**
+ * Amendment 11.2 (8), review INT-6: Align's first line of a session and its Apply line say the move reaches everyone
+ * whenever the scope is Everything (kept between uses of Align) and LAN Live Sync is live, not only the scope toggle.
+ * Wraps `align.say`; an Everything Apply is the one path that calls `host.restoreScene`, so that call marks the next
+ * line as the Apply's. The scope toggle's own line (menuActions 'align-scope') already carries the sentence.
+ */
+export function wireAlignLanLine(
+  align: Pick<AlignmentController, 'say' | 'state' | 'scope' | 'target'>,
+  host: Pick<AlignmentHost, 'restoreScene'>,
+  lanLive: () => boolean,
+): void {
+  let applied = false;
+  let seenState: unknown = null;
+  const restore = host.restoreScene.bind(host);
+  host.restoreScene = (data) => {
+    applied = true;
+    restore(data);
+  };
+  const say = align.say.bind(align);
+  align.say = (msg: string) => {
+    const st = align.state;
+    const sessionStart = st !== null && st !== seenState;
+    seenState = st;
+    const add = (sessionStart || applied) && align.target === 'location' && align.scope === 'everything' && lanLive();
+    applied = false;
+    say(add && !msg.endsWith(ALIGN_LAN_LINE) ? `${msg}${ALIGN_LAN_LINE}` : msg);
+  };
 }
 
 /** The App as Align sees it (getters: undo, loads and re-bases replace these). */

@@ -21,7 +21,7 @@
 // src/main.ts through static runtime imports. The AR ones load with the XR
 // runtime at Enter AR (xrRuntimeLoader.ts), so the 2D landing page never
 // downloads them; the others load on first use (a package import or export,
-// a splat cloud read or written).
+// a splat cloud read or written, the desktop preview).
 //
 // Usage: node scripts/check-boundaries.mjs [--list]
 
@@ -57,6 +57,7 @@ export const PURE_MODULES = [
   'setKit',
   'props',
   'collab',
+  'collabProtocol',
   'units',
   'keypad',
   'dimensions',
@@ -66,10 +67,17 @@ export const PURE_MODULES = [
   'lightRig',
   'surfaceQuery',
   'scanGrid',
+  // The desktop blocking editor's maths and the snap candidates it shares with the AR build tools (P1)
+  'previewEdit',
+  'snapContext',
   // Scanned room to editable walls (P3.3)
   'planeConvert',
   // Set blockout solver and offline grammar (P4.7)
   'layoutSolver',
+  // Starter scene templates for the New Scene picker (P3)
+  'templates',
+  // Video Village layout, split from plan.ts so plan.ts can leave the entry
+  'villageLayout',
   'guide',
   'wheel',
   'floor',
@@ -82,6 +90,8 @@ export const PURE_MODULES = [
   'uniforms',
   'escape',
   'audioCues',
+  // The Audio Cues Studio's cue edits, patches and listeners (P3)
+  'audioCueEdit',
   'generated/importSetviewPy',
   // Engine configuration (what the scene model needs without the engines)
   'dmxConfig',
@@ -117,6 +127,8 @@ export const PURE_MODULES = [
   'dailiesEngine',
   'performanceGovernor',
   'nleExport',
+  // The Shot Book print packet (P3), built in the exporters chunk
+  'shotBook',
   'characterRig',
   'characterRigBvh',
   'livelink',
@@ -291,7 +303,6 @@ const AR_ONLY_MODULES = [
   'contextualRadialView',
   'guideView',
   'guide',
-  'spatialInteraction',
   'xrPerformance',
   'ui/performanceHud',
   'keypadView',
@@ -306,9 +317,8 @@ const AR_ONLY_MODULES = [
   'controllers/myModels',
   'controllers/arLights',
   'controllers/arPlan',
-  'controllers/surfaceQuery',
-  'surfaceQuery',
-  'scanGrid',
+  'controllers/arCollab',
+  'smartwatch',
 ];
 
 /** Loaded on first use (dynamic import), never at boot. */
@@ -323,6 +333,45 @@ const ON_DEMAND_MODULES = [
   // Set blockout (P4.7): loaded with the Set Dressing Studio, the preview or the XR runtime.
   'layoutSolver',
   'controllers/blockout',
+  // Moved out of the entry to make room under the 450 kB cap (2026-12-10):
+  // Align and plan maths, the floor-plan and shot-list exporters, and the modal shell.
+  'registration',
+  'plan',
+  'ui/modalShell',
+  // Snapping and the surface query: the XR runtime and the desktop blocking editor (P1).
+  'spatialInteraction',
+  'snapContext',
+  'surfaceQuery',
+  'scanGrid',
+  'controllers/surfaceQuery',
+  'lightRig',
+  // The desktop preview and its blocking editor (P1): loaded on the first Preview.
+  'preview',
+  'previewEdit',
+  'previewEditTypes',
+  'previewEditor',
+  'ui/previewInspector',
+  'controllers/previewEditHost',
+  // P3: Shot Book, Audio Cues Studio, templates, landing actions, the landing prep panel
+  'shotBook',
+  'exporters',
+  'audioCueEdit',
+  'cueTakes',
+  'controllers/audioCuesController',
+  'ui/modals/audioCuesStudio',
+  'templates',
+  'controllers/landingActions',
+  'ui/modals/templatePicker',
+  'ui/landingPrep',
+  // Collaboration (P2): loaded with the Collaboration dialog, a ?room= link, or the dev hooks.
+  'collab',
+  'collabProtocol',
+  'network',
+  'avatars',
+  'controllers/collabController',
+  'controllers/collabAppHost',
+  'controllers/remotePatch',
+  'ui/modals/collab',
 ];
 
 const pureFiles = new Set(PURE_MODULES.map(fileOf));

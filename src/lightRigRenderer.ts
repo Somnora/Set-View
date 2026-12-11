@@ -73,6 +73,17 @@ export class LightRigRenderer {
     this.applyHighlights();
   }
 
+  /**
+   * Turns one fixture's head to the light's current aim (the right-stick
+   * re-aim, P3, runs this every held frame): a Map lookup and an Euler set,
+   * nothing rebuilt and nothing allocated. It takes the light object, not two
+   * doubles (V8 boxes double arguments it does not inline).
+   */
+  aimFixture(light: LightData): void {
+    const f = this.fixtures.get(light.id);
+    if (f) f.head.rotation.set(light.rotationX, light.rotationY, 0, 'YXZ');
+  }
+
   dispose(): void {
     for (const f of this.fixtures.values()) f.lensMat.dispose();
     this.fixtures.clear();

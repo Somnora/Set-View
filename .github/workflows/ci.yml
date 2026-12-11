@@ -35,8 +35,8 @@ jobs:
         run: npm run test:unit
       - name: Lint (unused variables, any, unescaped HTML sinks)
         run: npm run lint
-      - name: Typecheck and production build
-        run: npm run build # tsc --noEmit + vite build
+      - name: Typecheck, production build and the 450 kB startup entry cap
+        run: npm run build # tsc --noEmit + vite build + scripts/check-entry-size.mjs
       - name: Python byte-compile (Content/Python)
         run: python3 -m py_compile Content/Python/*.py
       - name: Unreal importer coordinate oracle

@@ -8,8 +8,10 @@ import { importLocationBytes, type UnitChoice, type UpAxisChoice } from '../loca
 import { createFloorPlanData, type SceneData, type ScanSourceFile } from '../model.ts';
 import { sniffSceneFile } from '../sceneImport.ts';
 import { looksLikePackage } from '../packageSniff.ts';
-import { sceneDropName } from '../dropBox.ts';
 import { migrateEmbeddedGeminiKey } from '../geminiKeyMigration.ts';
+
+/** Send to computer and the Scene card's Remove plan (P3): loaded on first use. */
+const loadLandingActions = () => import('./landingActions.ts');
 
 /** Downloads a scene as .setview.json. The live scene is passed so Export hands out
  *  what is in memory, not an older localStorage copy (or nothing) after a failed save. */
@@ -55,6 +57,7 @@ export async function importFloorPlanFile(app: App, sceneId: string, file: Blob,
   if (live) {
     app.layers.refresh('floorPlan');
     app.contentVersion++;
+    app.collab.broadcast({ type: 'floor_plan_update', plan });
     app.markDirty();
   } else {
     app.persistence.saveNow(scene);
@@ -260,29 +263,25 @@ export async function importLocationFile(app: App, sceneId: string, file: { name
 }
 
 /**
- * Posts a scene's .setview.json (the same file Export downloads, with no API
- * key inside since P0.15) to the LAN drop box, so another device can open it
- * from "Files on your computer". Dev server only.
+ * Posts a scene to the LAN drop box (its .setview.json, or a .setviewpkg when
+ * it holds files the JSON cannot carry): landingActions.ts, loaded on first use.
  */
-export async function sendSceneToComputer(app: App, sceneId: string): Promise<boolean> {
-  const live = sceneId === app.sceneData.id ? app.sceneData : null;
-  const file = await app.persistence.sceneFileText(sceneId, live);
-  if (!file) return false;
-  const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
-  const name = sceneDropName(file.name);
-  try {
-    const r = await fetch(`${base}drop/upload?name=${encodeURIComponent(name)}`, {
-      method: 'POST',
-      body: new Blob([file.text], { type: 'application/json' }),
-    });
-    const body = (await r.json().catch(() => ({}))) as { name?: string; error?: string };
-    if (r.status !== 201) throw new Error(body.error ?? `the computer answered ${r.status}`);
-    app.landing.showBanner(`Sent "${file.name}" to the computer as ${body.name ?? name}.`, 'info', 'drop');
-    return true;
-  } catch (e) {
-    app.reportDataIssue(`Could not send "${file.name}" to the computer: ${(e as Error).message}`, 'drop');
-    return false;
-  }
+export function sendSceneToComputer(app: App, sceneId: string): Promise<boolean> {
+  return loadLandingActions().then(
+    (m) => m.sendSceneToComputer(app, sceneId),
+    (e: unknown) => {
+      app.reportDataIssue(`Could not send the scene to the computer: ${(e as Error)?.message ?? e}`, 'drop');
+      return false;
+    },
+  );
+}
+
+/** The 2D Scene card's Remove plan (landingActions.ts, loaded on first use). */
+export function removePlan(app: App, sceneId: string): void {
+  void loadLandingActions().then(
+    (m) => m.removePlan(app, sceneId),
+    (e: unknown) => app.reportDataIssue(`Could not remove the floor plan: ${(e as Error)?.message ?? e}`, 'plan'),
+  );
 }
 
 /** On the first heavy import, asks once for persistent storage and says what the browser decided. */

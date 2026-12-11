@@ -1,13 +1,13 @@
 /**
  * The App as each controller sees it: every host object main.ts hands a
- * controller (Align, Scan Room, build, studios, collab, the studio layers,
- * location sync, the wheel and wrist actions, the radial). Getters read the
- * App's fields each time, because loads, undo and re-bases replace them.
+ * controller (Align, Scan Room, build, studios, the studio layers, location
+ * sync, the wheel and wrist actions, the radial). Getters read the App's
+ * fields each time, because loads, undo and re-bases replace them. The collab
+ * controller's host loads with it (collabAppHost.ts), out of the startup bundle.
  */
 import type { App } from '../main.ts';
 import type { StudioLayersHost } from './studioLayers.ts';
 import type { LocationSyncHost } from './locationSync.ts';
-import type { CollabHost } from './collabController.ts';
 import type { StudioHost } from './studioModalController.ts';
 
 /** The App as the studio layers see it (getters: loads replace these). */
@@ -49,18 +49,6 @@ export function locationSyncHost(app: App): LocationSyncHost {
       app.contentVersion++;
     },
     refreshWristState: () => app.refreshWristState(),
-  };
-}
-
-/** The App as the collab controller sees it. */
-export function collabHost(app: App): CollabHost {
-  return {
-    get sceneData() { return app.sceneData; },
-    log: (msg) => app.debug.log(msg),
-    loadScene: (scene) => app.loadScene(scene),
-    refreshForRemotePatch: (patch) => app.refreshForRemotePatch(patch),
-    // Persist, but deliberately do NOT record history (see CollabController.applyRemotePatch).
-    persistRemoteEdit: () => app.persistence.markDirty(app.sceneData),
   };
 }
 

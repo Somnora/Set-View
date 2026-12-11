@@ -1,0 +1,215 @@
+<!doctype html>
+<!-- New Scene with the starter templates (P3) through the real app, on empty
+     storage (this origin's SetView storage is put back on pagehide):
+       1. "+ New Scene" opens the template picker (ui/modals/templatePicker.ts,
+          loaded on first use): one overlay on top of the page, four cards in
+          order, the Empty Passthrough Stage card focused. Escape closes it
+          and nothing is created.
+       2. The 3-Wall Interview Set card: a new current scene named "Scene 2"
+          with 3 walls, 2 actors, 2 cameras and 3 lights, and no undo step.
+       3. The keyboard path: a keydown N on window opens the picker with the
+          Empty card focused. A keydown Enter and a keydown N on that card stop
+          at the dialog: 500 ms later no XR session was requested, no scene was
+          created and the same picker is still open. Enter AR is armed for
+          this (navigator.xr is a stub that says immersive-ar is supported and
+          counts requestSession calls). A synthetic Enter never activates a
+          button, so the card is then clicked, as the browser's own Enter
+          would: an empty scene.
+       4. The 4-Wall Interior Room (4 walls, a door, a window) and the ICVFX
+          LED Volume (on, latched to the camera), each without an undo step.
+       5. Two quick opens leave one picker; at no time are there two.
+       6. Control: with no picker up, Enter on the landing does request a
+          session (the stub rejects it), so step 3's zero means something.
+     The real Enter and Space keys (native activation, no reopen) are a
+     manual step in TESTING.md.
+     Serve: npm run smoke:headless -- new-scene (starts vite.http.config.ts) -->
+<html>
+  <head><meta charset="utf-8" /><title>New Scene smoke</title></head>
+  <body>
+    <div id="landing"></div>
+    <div id="overlay" hidden></div>
+    <pre id="out" style="position:fixed;top:4px;right:8px;z-index:100001;color:#9f6;background:#000c;max-width:60vw;white-space:pre-wrap;font-size:11px;pointer-events:none">running…</pre>
+    <script type="module">
+      const out = document.getElementById('out');
+      const lines = [];
+      let failed = false;
+      const check = (cond, msg) => {
+        lines.push(`${cond ? 'ok  ' : 'FAIL'} ${msg}`);
+        if (!cond) failed = true;
+      };
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, ms = 8000) => {
+        const end = performance.now() + ms;
+        for (;;) {
+          const v = fn();
+          if (v || performance.now() > end) return v;
+          await sleep(50);
+        }
+      };
+      const IDS = ['empty-stage', 'three-wall-interview', 'four-wall-room', 'icvfx-volume'];
+      const overlays = () => document.querySelectorAll('.template-picker-overlay');
+      const card = (id) => document.querySelector(`button.template-picker-card[data-template-id="${id}"]`);
+      const sceneCount = () => JSON.parse(localStorage.getItem('setview.sceneIndex') || '[]').length;
+      const key = (target, k) => target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+
+      // Enter AR armed: immersive-ar "supported", and a session request is counted and refused.
+      const xrCalls = { requestSession: 0 };
+      Object.defineProperty(navigator, 'xr', {
+        configurable: true,
+        value: {
+          isSessionSupported: async (mode) => mode === 'immersive-ar',
+          requestSession: async () => {
+            xrCalls.requestSession++;
+            throw new DOMException('new-scene smoke: no headset here', 'NotSupportedError');
+          },
+        },
+      });
+
+      // Never two pickers at once, whatever happens in between.
+      let maxOverlays = 0;
+      new MutationObserver(() => {
+        maxOverlays = Math.max(maxOverlays, overlays().length);
+      }).observe(document.body, { childList: true, subtree: true });
+
+      try {
+        // --- empty storage, restored afterwards ---
+        const saved = {};
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('setview.')) saved[k] = localStorage.getItem(k);
+        }
+        for (const k of Object.keys(saved)) localStorage.removeItem(k);
+        addEventListener('pagehide', () => {
+          for (const k of Object.keys(localStorage)) if (k.startsWith('setview.') && !(k in saved)) localStorage.removeItem(k);
+          for (const [k, v] of Object.entries(saved)) localStorage.setItem(k, v);
+        });
+
+        await import('../src/main.ts');
+        const hook = await waitFor(() => window.__setviewTest, 8000);
+        check(!!hook, 'dev test hook installed');
+        const newBtn = await waitFor(() => Array.from(document.querySelectorAll('#landing button')).find((b) => b.textContent === '+ New Scene'));
+        check(!!newBtn, 'the landing has + New Scene');
+        const enterBtn = document.querySelector('#landing button.enter');
+        const armed = await waitFor(() => enterBtn && !enterBtn.disabled, 5000);
+        check(!!armed, 'Enter AR is armed (the navigator.xr stub says immersive-ar is supported)');
+        const firstId = hook.currentSceneId();
+        check(sceneCount() === 1, `boot made one scene on empty storage (${sceneCount()})`);
+
+        /** Opens the picker with `open` and checks what every opening must show. */
+        const openPicker = async (open, how) => {
+          open();
+          const ov = await waitFor(() => (overlays().length ? overlays()[0] : null));
+          check(!!ov, `${how}: the picker opens`);
+          if (!ov) return null;
+          check(overlays().length === 1, `${how}: exactly one picker overlay (${overlays().length})`);
+          const focused = await waitFor(() => document.activeElement === card('empty-stage'), 2000);
+          check(!!focused, `${how}: the Empty Passthrough Stage card has focus (${document.activeElement?.className || document.activeElement?.tagName})`);
+          return ov;
+        };
+
+        // --- 1. + New Scene, then Escape ---
+        const ov1 = await openPicker(() => newBtn.click(), '+ New Scene');
+        if (ov1) {
+          check(ov1.parentElement === document.body, 'the picker mounts on body');
+          const cards = Array.from(ov1.querySelectorAll('button.template-picker-card'));
+          check(cards.map((c) => c.dataset.templateId).join() === IDS.join(), `4 cards in order: ${cards.map((c) => c.dataset.templateId).join(', ')}`);
+          check(cards.every((c) => c.type === 'button' && c.textContent.trim().length > 0), 'each card is a button with its copy');
+          check(getComputedStyle(ov1).zIndex === '10000', `the overlay rule from style.css applies (z-index ${getComputedStyle(ov1).zIndex})`);
+          const dialog = ov1.querySelector('.template-picker-dialog');
+          const r = dialog?.getBoundingClientRect();
+          const hit = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+          check(!!hit && dialog.contains(hit), `a hit at the dialog's centre lands in it (${hit?.className || hit?.tagName})`);
+          check(r && r.width > 300 && cards[0].getBoundingClientRect().width > 0, `the dialog and its cards are laid out (${Math.round(r?.width ?? 0)} px wide)`);
+          key(document.activeElement, 'Escape');
+          await sleep(300);
+          check(overlays().length === 0, 'Escape closes the picker');
+          check(hook.currentSceneId() === firstId && sceneCount() === 1, `Escape creates nothing (${sceneCount()} scene)`);
+        }
+
+        // --- 2. 3-Wall Interview Set ---
+        const ov2 = await openPicker(() => newBtn.click(), 'Interview');
+        if (ov2) {
+          card('three-wall-interview').click();
+          check(overlays().length === 0, 'a card click closes the picker');
+          const changed = await waitFor(() => hook.currentSceneId() !== firstId);
+          check(!!changed, 'the interview set is the current scene');
+          const s = hook.sceneSnapshot();
+          check(s.name === 'Scene 2', `named like any new scene: "${s.name}"`);
+          const n = { walls: s.architecture?.walls?.length ?? 0, actors: s.actors.length, cameras: s.cameras.length, lights: s.lights?.length ?? 0 };
+          check(n.walls === 3 && n.actors === 2 && n.cameras === 2 && n.lights === 3, `3 walls, 2 actors, 2 cameras, 3 lights: ${JSON.stringify(n)}`);
+          check(hook.canUndo() === false, 'not an undo step');
+          check(sceneCount() === 2, `saved (${sceneCount()} scenes)`);
+        }
+
+        // --- 3. N, then Enter and N on the focused card, then a click ---
+        const idBefore = hook.currentSceneId();
+        const ov3 = await openPicker(() => key(window, 'n'), 'N key');
+        if (ov3) {
+          const countBefore = sceneCount();
+          key(document.activeElement, 'Enter');
+          key(document.activeElement, 'n');
+          await sleep(500);
+          check(xrCalls.requestSession === 0, `Enter on the card did not reach Enter AR (${xrCalls.requestSession} session requests)`);
+          check(sceneCount() === countBefore && hook.currentSceneId() === idBefore, 'Enter on the card created no scene (a synthetic key activates nothing)');
+          check(ov3.isConnected && overlays().length === 1, 'N on the card did not reopen the picker (the same one is still up)');
+          card('empty-stage').click();
+          const changed = await waitFor(() => hook.currentSceneId() !== idBefore);
+          check(!!changed, 'the Empty card makes a new scene');
+          const s = hook.sceneSnapshot();
+          const n = { walls: s.architecture?.walls?.length ?? 0, actors: s.actors.length, cameras: s.cameras.length, lights: s.lights?.length ?? 0, props: s.props?.length ?? 0 };
+          check(Object.values(n).every((v) => v === 0) && !s.icvfx?.enabled, `an empty stage: ${JSON.stringify(n)}, LED volume ${s.icvfx?.enabled ? 'on' : 'off'}`);
+          check(s.name === 'Scene 3' && hook.canUndo() === false, `"${s.name}", no undo step`);
+        }
+
+        // --- 4. 4-Wall Interior Room and ICVFX LED Volume ---
+        let id = hook.currentSceneId();
+        if (await openPicker(() => newBtn.click(), 'Room')) {
+          card('four-wall-room').click();
+          await waitFor(() => hook.currentSceneId() !== id);
+          const s = hook.sceneSnapshot();
+          const walls = s.architecture?.walls ?? [];
+          const doors = walls.reduce((k, w) => k + (w.doors?.length ?? 0), 0);
+          const windows = walls.reduce((k, w) => k + (w.windows?.length ?? 0), 0);
+          check(hook.currentSceneId() !== id && walls.length === 4 && doors === 1 && windows === 1, `4-Wall Interior Room: ${walls.length} walls, ${doors} door, ${windows} window`);
+          check(s.actors.length === 2 && s.cameras.length === 2 && (s.lights?.length ?? 0) === 2, `with ${s.actors.length} actors, ${s.cameras.length} cameras, ${s.lights?.length ?? 0} lights`);
+          check(hook.canUndo() === false, 'not an undo step');
+        }
+        id = hook.currentSceneId();
+        if (await openPicker(() => newBtn.click(), 'ICVFX')) {
+          card('icvfx-volume').click();
+          await waitFor(() => hook.currentSceneId() !== id);
+          const s = hook.sceneSnapshot();
+          check(hook.currentSceneId() !== id && s.icvfx?.enabled === true && !!s.icvfx.latchedCameraId && s.icvfx.latchedCameraId === s.cameras[0]?.id, `ICVFX LED Volume: on, latched to ${s.cameras[0]?.name} (${s.icvfx?.latchedCameraId})`);
+          check(s.actors.length === 1 && s.cameras.length === 1 && (s.lights?.length ?? 0) === 1, `with ${s.actors.length} actor, ${s.cameras.length} camera, ${s.lights?.length ?? 0} light`);
+          check(hook.canUndo() === false, 'not an undo step');
+        }
+        check(sceneCount() === 5, `five scenes in all (${sceneCount()})`);
+
+        // --- 5. Two quick opens: one picker ---
+        newBtn.click();
+        newBtn.click();
+        await waitFor(() => overlays().length === 1);
+        await sleep(300);
+        check(overlays().length === 1, `two quick opens leave one picker (${overlays().length})`);
+        key(document.activeElement ?? document, 'Escape');
+        await sleep(300);
+        check(overlays().length === 0, 'and Escape closes it');
+        check(maxOverlays === 1, `never two pickers at once (most at one time: ${maxOverlays})`);
+
+        // --- 6. Control: Enter on the landing itself does try to enter AR ---
+        document.activeElement?.blur?.();
+        key(window, 'Enter');
+        const requested = await waitFor(() => xrCalls.requestSession === 1, 3000);
+        check(!!requested, `control: Enter with no picker up requests a session (${xrCalls.requestSession})`);
+        check(sceneCount() === 5, 'and creates no scene');
+
+        out.textContent = `NEWSCENE-SMOKE ${failed ? 'FAIL' : 'PASS'}\n${lines.join('\n')}`;
+        if (failed) out.style.color = '#f66';
+      } catch (e) {
+        out.textContent = `NEWSCENE-SMOKE ERROR ${e.message}\n${lines.join('\n')}`;
+        out.style.color = '#f66';
+        console.error(e);
+      }
+    </script>
+  </body>
+</html>

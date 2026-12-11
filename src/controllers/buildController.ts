@@ -34,7 +34,6 @@ import { type SnapSurface,
   createSnapOutput,
   resetSnapState,
   resolveSnap,
-  setSnapSegment,
   SNAP_GRID_IMPERIAL_M,
   SNAP_GRID_METRIC_M,
   type SnapContext,
@@ -42,7 +41,8 @@ import { type SnapSurface,
   type SnapKind,
   type SnapOutput,
 } from '../spatialInteraction.ts';
-import { getBuiltinPropDefinition, type PropData } from '../props.ts';
+import { fillSnapContext } from '../snapContext.ts';
+import type { PropData } from '../props.ts';
 import { formatLength, type UnitSystem } from '../units.ts';
 import { makeLabel, type Label } from '../ui/spatialPrimitives.ts';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
@@ -723,59 +723,9 @@ export class BuildController {
     this.ctxWallCount = walls.length;
     this.ctxProps = props;
     this.ctxPropCount = props.length;
-    const ctx = this.snapCtx;
-    let pi = 0;
-    let si = 0;
-    for (const w of walls) {
-      if (si < ctx.segments.length) {
-        setSnapSegment(ctx.segments[si++], w.start.x, w.start.z, w.end.x, w.end.z, w.thicknessM / 2);
-      }
-      for (const end of [w.start, w.end]) {
-        if (pi >= ctx.points.length) break;
-        const p = ctx.points[pi++];
-        p.x = end.x;
-        p.y = end.y;
-        p.z = end.z;
-      }
-    }
-    ctx.segmentCount = si;
-    ctx.pointCount = pi;
-    // Surfaces: the floor, and the top of every platform (and apple box).
-    let fi = 0;
-    const floor = ctx.surfaces[fi++];
-    floor.y = 0;
-    floor.minX = -1e6;
-    floor.maxX = 1e6;
-    floor.minZ = -1e6;
-    floor.maxZ = 1e6;
-    for (const prop of props) {
-      if (fi >= ctx.surfaces.length) break;
-      const piece = findKitPiece(prop.assetId);
-      if (!piece || (piece.kind !== 'platform' && piece.kind !== 'apple_box')) continue;
-      const def = getBuiltinPropDefinition(prop.assetId);
-      if (!def) continue;
-      const sx = prop.scale?.x ?? 1;
-      const sz = prop.scale?.z ?? 1;
-      const half = Math.max(def.dimensions.width * sx, def.dimensions.depth * sz) / 2;
-      const s = ctx.surfaces[fi++];
-      s.y = prop.position.y + def.dimensions.height * (prop.scale?.y ?? 1);
-      s.minX = prop.position.x - half;
-      s.maxX = prop.position.x + half;
-      s.minZ = prop.position.z - half;
-      s.maxZ = prop.position.z + half;
-    }
-    // Detected room planes (R10): the scan's tables, desks and counters.
-    for (const plane of planes) {
-      if (fi >= ctx.surfaces.length) break;
-      const s = ctx.surfaces[fi++];
-      s.y = plane.y;
-      s.minX = plane.minX;
-      s.maxX = plane.maxX;
-      s.minZ = plane.minZ;
-      s.maxZ = plane.maxZ;
-    }
-    ctx.surfaceCount = fi;
-    resetSnapState(ctx);
+    // Wall faces and ends, the floor, platform and apple-box tops, the scan's planes (snapContext.ts,
+    // shared with the desktop blocking editor).
+    fillSnapContext(this.snapCtx, walls, props, planes);
   }
 
   /** The aimed floor point (scene space): the surface hit within reach, else where the ray meets the floor. */

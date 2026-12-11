@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { createActor, createScene, type SceneData } from '../../src/model.ts';
 import { createPropData } from '../../src/props.ts';
 import { generateSyntheticScoutSplatCloud } from '../../src/gaussianSplatTools.ts';
-import { readZip } from '../../src/bundle.ts';
+import { parsePackageManifest, readZip } from '../../src/bundle.ts';
+import { createAudioCue } from '../../src/audioCues.ts';
 import { makeScan } from '../helpers/shared.ts';
 import { memoryPersistence, withMemoryStorage } from '../helpers/memStores.ts';
 import type { Persistence } from '../../src/persistence.ts';
@@ -144,4 +145,91 @@ test('P4.1: a damaged or foreign file is refused before anything is written', as
     const notZip = await fresh.p.importPackage(new File(['{"actors":[]}'], 'x.setviewpkg'));
     assert.ok(!notZip.ok && notZip.reason === 'invalid');
   });
+});
+
+// --- Audio Cues Studio (P3): recorded takes travel in packages (manifest role 'audio-take') ---
+
+/** A plain scene with one dialogue cue that references a recorded take. */
+function sceneWithTake(name: string, blobId: string): SceneData {
+  const scene = createScene(name);
+  scene.audioCues = [createAudioCue({ id: 'cue-take', name: 'Scratch line', type: 'dialogue', durationS: 1.2, audioBlobId: blobId })];
+  return scene;
+}
+
+test('P3: a recorded take travels in the package and is restored on another device', async () => {
+  let pkgBlob: Blob | null = null;
+  let sceneId = '';
+  await withMemoryStorage(async () => {
+    const { p } = memoryPersistence();
+    const scene = sceneWithTake('Take Scene', 'blob-take-1');
+    sceneId = scene.id;
+    await p.blobs.putBlob({ id: 'blob-take-1', data: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 9, 8, 7]), format: 'webm', name: 'Scratch line.webm' });
+    p.saveNow(scene);
+    const pkg = (await p.exportPackage(scene.id, scene))!;
+    assert.deepEqual(pkg.missing, []);
+    const zip = readZip(new Uint8Array(await pkg.blob.arrayBuffer()));
+    assert.ok(zip.entries.some((e) => e.name === 'blobs/blob-take-1.webm'), 'the take is an entry');
+    const manifest = parsePackageManifest(JSON.parse(new TextDecoder().decode(zip.read('manifest.json')!)));
+    const item = manifest?.items.find((i) => i.kind === 'blob' && i.blobId === 'blob-take-1');
+    assert.ok(item && item.kind === 'blob');
+    assert.equal(item.role, 'audio-take');
+    assert.equal(item.path, 'blobs/blob-take-1.webm');
+    assert.equal(item.name, 'Scratch line.webm');
+    // Two cues sharing one take: one entry.
+    const shared = sceneWithTake('Shared', 'blob-take-1');
+    shared.audioCues!.push({ ...shared.audioCues![0], id: 'cue-take-2', name: 'Same take' });
+    const sharedZip = readZip(new Uint8Array(await (await p.exportPackage(shared.id, shared))!.blob.arrayBuffer()));
+    assert.equal(sharedZip.entries.filter((e) => e.name === 'blobs/blob-take-1.webm').length, 1);
+    pkgBlob = pkg.blob;
+  });
+  await withMemoryStorage(async () => {
+    const { p, blobs } = memoryPersistence();
+    const res = await p.importPackage(await fileOf(pkgBlob!, 'take-scene.setviewpkg'));
+    assert.ok(res.ok, res.ok ? '' : res.message);
+    if (!res.ok) return;
+    assert.deepEqual(res.missing, []);
+    assert.equal(res.scene.id, sceneId);
+    assert.equal(res.scene.audioCues?.[0]?.audioBlobId, 'blob-take-1', 'the cue keeps its take id through import');
+    const rec = blobs.records.get('blob-take-1');
+    assert.ok(rec, 'the take bytes are back in the blob store');
+    assert.deepEqual([...new Uint8Array(await rec.data.arrayBuffer())], [0x1a, 0x45, 0xdf, 0xa3, 9, 8, 7]);
+    assert.equal(rec.format, 'webm');
+  });
+});
+
+test('P3: a take this device lost is reported missing on export, and on import when the package lacks it', async () => {
+  let pkgBlob: Blob | null = null;
+  await withMemoryStorage(async () => {
+    const { p } = memoryPersistence();
+    const scene = sceneWithTake('Lost Take', 'blob-gone');
+    p.saveNow(scene);
+    const pkg = (await p.exportPackage(scene.id, scene))!;
+    assert.deepEqual(pkg.missing, ['recorded take of the cue "Scratch line"']);
+    const zip = readZip(new Uint8Array(await pkg.blob.arrayBuffer()));
+    assert.ok(!zip.entries.some((e) => e.name.startsWith('blobs/')), 'nothing to carry');
+    pkgBlob = pkg.blob;
+  });
+  await withMemoryStorage(async () => {
+    const { p } = memoryPersistence();
+    const res = await p.importPackage(await fileOf(pkgBlob!, 'lost-take.setviewpkg'));
+    assert.ok(res.ok, res.ok ? '' : res.message);
+    if (!res.ok) return;
+    assert.deepEqual(res.missing, ['the recorded take of "Scratch line"']);
+    assert.equal(res.scene.audioCues?.[0]?.audioBlobId, 'blob-gone', 'the reference stays (the cue plays its synth here)');
+  });
+});
+
+test('P3: parsePackageManifest accepts an audio-take item and still drops an unknown role', () => {
+  const m = parsePackageManifest({
+    format: 'setviewpkg',
+    version: 1,
+    sceneId: 's1',
+    items: [
+      { kind: 'blob', path: 'blobs/t.webm', blobId: 't', format: 'webm', name: 'Line.webm', role: 'audio-take' },
+      { kind: 'blob', path: 'blobs/u.bin', blobId: 'u', format: 'bin', name: 'x', role: 'mystery' },
+    ],
+  });
+  assert.ok(m);
+  assert.equal(m.items.length, 1);
+  assert.deepEqual(m.items[0], { kind: 'blob', path: 'blobs/t.webm', blobId: 't', format: 'webm', name: 'Line.webm', role: 'audio-take' });
 });

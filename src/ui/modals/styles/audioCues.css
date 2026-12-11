@@ -1,0 +1,376 @@
+/* Audio Cues Studio styles: loaded with the modal (imported by its module), never at boot.
+   Every selector carries a class only this modal's markup uses (the rules
+   are in the header of src/style.css). The overlay's own rule (background,
+   z-index, padding) and its #overlay pointer-events entry are in style.css,
+   with the other studio roots. */
+
+.audio-cues-modal-dialog {
+  background: #090e17;
+  border: var(--sv-modal-border);
+  border-radius: var(--sv-modal-radius);
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+  width: 1040px;
+  max-width: 96vw;
+  max-height: var(--sv-modal-max-height);
+  overflow: hidden;
+  color: #e2e8f0;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 13px;
+}
+
+.audio-cues-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 20px;
+  background: #0c1322;
+  border-bottom: 1px solid #1e293b;
+}
+
+.audio-cues-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.audio-cues-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-cues-scope {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.audio-cues-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 18px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+
+.audio-cues-close:hover,
+.audio-cues-close:focus-visible {
+  color: #f8fafc;
+  background: #1e293b;
+}
+
+.audio-cues-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 20px;
+  background: #080d1a;
+  border-bottom: 1px solid #1e293b;
+}
+
+.audio-cues-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.audio-cues-btn {
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.audio-cues-btn:hover:not(:disabled),
+.audio-cues-btn:focus-visible {
+  background: #273449;
+  border-color: #475569;
+}
+
+.audio-cues-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.audio-cues-btn.audio-cues-btn-primary {
+  background: #0c4a6e;
+  border-color: #0369a1;
+  color: #e0f2fe;
+}
+
+.audio-cues-btn.audio-cues-btn-primary:hover:not(:disabled) {
+  background: #075985;
+}
+
+.audio-cues-btn.audio-cues-btn-danger {
+  border-color: #7f1d1d;
+  color: #fecaca;
+}
+
+.audio-cues-btn.audio-cues-btn-rec {
+  border-color: #b91c1c;
+  color: #fca5a5;
+}
+
+.audio-cues-btn.audio-cues-btn-small {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.audio-cues-select,
+.audio-cues-input,
+.audio-cues-textarea {
+  background: #040711;
+  color: #f8fafc;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.audio-cues-select:focus,
+.audio-cues-input:focus,
+.audio-cues-textarea:focus {
+  outline: 2px solid #0369a1;
+  outline-offset: 0;
+}
+
+.audio-cues-number {
+  width: 90px;
+}
+
+.audio-cues-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.audio-cues-range {
+  width: 160px;
+  accent-color: #38bdf8;
+}
+
+.audio-cues-listen {
+  gap: 8px;
+}
+
+.audio-cues-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.audio-cues-list {
+  overflow: auto;
+  padding: 12px 16px;
+  border-right: 1px solid #1e293b;
+}
+
+.audio-cues-editor {
+  overflow: auto;
+  padding: 12px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .audio-cues-body {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: auto;
+  }
+
+  .audio-cues-list {
+    border-right: none;
+    border-bottom: 1px solid #1e293b;
+  }
+}
+
+.audio-cues-empty {
+  color: #94a3b8;
+  margin: 12px 0;
+}
+
+.audio-cues-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.audio-cues-table th {
+  text-align: left;
+  font-weight: 600;
+  color: #94a3b8;
+  padding: 4px 6px;
+  border-bottom: 1px solid #1e293b;
+  white-space: nowrap;
+}
+
+.audio-cues-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid #111a2b;
+  vertical-align: middle;
+}
+
+.audio-cues-row {
+  cursor: pointer;
+}
+
+.audio-cues-row:hover {
+  background: #0f1a2e;
+}
+
+.audio-cues-row.audio-cues-row-selected {
+  background: #10243d;
+}
+
+.audio-cues-name {
+  font-weight: 600;
+  color: #f8fafc;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-cues-source {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-cues-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.audio-cues-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.audio-cues-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.audio-cues-actions .audio-cues-btn {
+  margin-left: 3px;
+}
+
+.audio-cues-editor-title {
+  margin: 0 0 4px;
+  font-size: 14px;
+  color: #f8fafc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-cues-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.audio-cues-label {
+  width: 92px;
+  flex: 0 0 auto;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.audio-cues-field > .audio-cues-input:not(.audio-cues-number),
+.audio-cues-field > .audio-cues-select {
+  flex: 1 1 160px;
+}
+
+.audio-cues-field > .audio-cues-textarea {
+  flex: 1 1 100%;
+}
+
+.audio-cues-readout {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.audio-cues-toggles {
+  display: flex;
+  gap: 18px;
+  padding-left: 100px;
+}
+
+.audio-cues-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.audio-cues-xyz {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0 6px 12px;
+  border-left: 2px solid #1e293b;
+}
+
+.audio-cues-take {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid #1e293b;
+  margin-top: 4px;
+}
+
+.audio-cues-note {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.audio-cues-rec {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.audio-cues-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 20px;
+  border-top: 1px solid #1e293b;
+  background: #0c1322;
+  color: #cbd5e1;
+  font-size: 12px;
+  min-height: 20px;
+}
+
+.audio-cues-status-text {
+  min-width: 0;
+}

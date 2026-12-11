@@ -33,7 +33,8 @@ import { createGripRigConfig as p1Grip } from '../../src/cameraGripConfig.ts';
 import { createLedVolumeConfig as p1Led } from '../../src/icvfxConfig.ts';
 import { calculateSolarVector as p1Sun } from '../../src/solarEngine.ts';
 import { createSolarEnvironmentConfig as p1Solar } from '../../src/solarConfig.ts';
-import { applyRigidToScan, meshFootprintCenter as p1FootprintCenter } from '../../src/scan.ts';
+import { meshFootprintCenter as p1FootprintCenter } from '../../src/scan.ts';
+import { applyRigidToScan } from '../../src/registration.ts';
 
 
 

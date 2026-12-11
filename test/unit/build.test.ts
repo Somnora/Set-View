@@ -253,6 +253,14 @@ test('P8 architecture P2.4: openings where you point, finish cycle, wild walls',
   const wildAll = p8Arch.toggleWallWild(wall, null);
   assert.equal(p8Arch.isWallHiddenForCamera(wildAll, 'anything'), true);
   assert.equal(p8Arch.isWallHiddenForCamera(p8Arch.toggleWallWild(wildAll, null), 'x'), false);
+  // Wild for every camera, then toggled once a camera exists: unmarked for that camera (the AR wall menu's
+  // "Unmark Wild"), even when an older toggle had also listed it; other listed cameras keep hiding it.
+  const unwild = p8Arch.toggleWallWild({ ...wildAll, hiddenForCameraIds: ['cam-1', 'cam-2'] }, 'cam-1');
+  assert.equal(unwild.wild, undefined, 'the every-camera flag goes');
+  assert.equal(p8Arch.isWallHiddenForCamera(unwild, 'cam-1'), false, 'the active camera sees the wall');
+  assert.equal(p8Arch.isWallHiddenForCamera(unwild, 'cam-2'), true, 'a camera listed on its own keeps hiding it');
+  assert.equal(p8Arch.isWallHiddenForCamera(p8Arch.toggleWallWild(wildAll, 'cam-3'), 'cam-3'), false);
+  assert.equal(p8Arch.toggleWallWild(wildAll, 'cam-3').hiddenForCameraIds, undefined);
   // The validator and normalizer accept and clean the new fields.
   assert.equal(isWallData({ ...wall, wild: true, hiddenForCameraIds: ['a'], kitId: 'flat_4x8' }), true);
   assert.equal(isWallData({ ...wall, hiddenForCameraIds: [1] }), false);

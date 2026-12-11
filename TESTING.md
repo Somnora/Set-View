@@ -237,7 +237,7 @@ Branch `p1/bring-a-location-in`. Plan and review notes: `docs/roadmap-scan-impor
 - `npm test`: the `P1.1` to `P1.8` domain tests (file sniffing, conversion, blob store, adapter, drop box rules and its middleware on a real local server, Photo mode, the Align solver and baking, the whole-scene move and its schema coverage, the scan flow, plane collection and triangulation).
 - Headed smokes, served with `npx vite --config vite.http.config.ts` (5174) and opened in a normal desktop Chrome window (headless Chrome never runs the animation loop these pages report from):
   - `test/location-import-smoke.html`: textured GLB import through the landing card, Photo mode with the texture capped at 2048 px, a Draco GLB through the served decoders, a refused splat. `?preview` stops after the textured import and opens the desktop preview to look at Photo mode.
-  - `test/drop-box-smoke.html`: an extensionless upload listed as glTF, imported as the location, the scene sent to the computer and reopened from it.
+  - `test/drop-box-smoke.html`: an extensionless upload listed as glTF, imported as the location, the scene sent to the computer and reopened from it. Since P3 the scene is sent twice: as a `.setview.json` while it holds no files, then as a `.setviewpkg` once it has the scan, and the package is opened as a copy (Open package, Import as copy) that has the scan.
   - `test/align-smoke.html`: an Align apply (scan rebuilt, bounds within 1 mm, the Photo original re-placed without re-parsing, rest pose, undo) and an "Everything" apply that carries an actor.
   - `test/preview-smoke.html` and `test/location-mode-smoke.html` now also fail when any preview toolbar button is off-screen.
 
@@ -274,15 +274,111 @@ Branch `p2/build-a-set`. Plan and review notes: `docs/roadmap-scan-import-build.
 
 ## Phases 3 and 4 so far, and the Unreal handoff (roadmap P3.1, P3.3, P3.5, P4.1, P4.5, P4.6, P4.7)
 
-Branch `p2/build-a-set` (uncommitted as of 2026-12-10). Item status and what is not done: `docs/roadmap-scan-import-build.md`.
+Branch `p2/build-a-set`. Item status and what is not done: `docs/roadmap-scan-import-build.md`.
 
 ### Verified headset-free
 
 - `npm test`: unit tests for each item (`surfaceGrid`, `planeConvert`, `layoutSolver`, `lightsAndPlan`, `packages`, `splatStorage` and the rest), and allocation tests (`test/alloc/`) for the per-frame paths: the scan grid raycast, the surface query, the frame-time window, and the earlier snap and preview paths. Wall-clock time budgets were taken out of the unit tests on 2026-12-10 (they flaked under load); the allocation tests and deterministic checks replaced them.
-- Headless smokes (`npm run smoke:headless`): `occlude` (an actor behind an Occlude wall is not drawn, Camera View films the wall), `plan-light` (the plan reads the right way round, picks map back to pixels, scale calibration keeps point A and makes A to B the typed distance, light fixtures aim with their beams), `studio-modal` (Set Blockout through the real app: Generate, the ghost, Accept, one undo), and `ar-tools` (the AR tools in the real app with no headset: Place: Light and every Lights sector, each one undo step; Convert room from the Build ring, ghost, Apply, one undo, a pending ghost dropped by arming Walls; a blockout from the Build ring, Show C, Accept, one undo).
+- Headless smokes (`npm run smoke:headless`): `occlude` (an actor behind an Occlude wall is not drawn, Camera View films the wall), `plan-light` (the plan reads the right way round, picks map back to pixels, scale calibration keeps point A and makes A to B the typed distance, light fixtures aim with their beams), `studio-modal` (Set Blockout through the real app: Generate, the ghost, Accept, one undo), and `ar-tools` (the AR tools in the real app with no headset: Place: Light and every Lights sector, each one undo step; Convert room from the Build ring, ghost, Apply, one undo, a pending ghost dropped by arming Walls; a blockout from the Build ring, Show C, Accept, one undo; since P3 also Remove plan on the Plan ring, one `floor_plan_update` with no plan and one undo, and a light aimed through a grip hold, a quarter turn for the stick full right for 0.5 s, one `light_update` and one undo; B pressed halfway through a hold sets no camera mark, and the hold stays one `light_update` and one undo).
 - Headed smokes (`npm run smoke:headless -- --headed`): `package` (a 200k-splat cloud stored and read back; a package exported and imported as an update and a copy; a full set, with lights of all three types, actors in four stances, walls with openings, a kit flat, kit and catalog props, a scan with a moved table, a calibrated plan image and an uploaded model, comes back equal, bytes included) and `preview?set` (walls, the camera cut in orbit, lens and Video Village views, lights, the plan opacity, Convert room, a pending blockout's toolbar buttons and Accept, the frame-stats chip, and everything put back on close).
-- Unreal (`npm run verify:unreal`, needs UE 5.8): the sample scene and a `.setviewpkg` of it import headless and every camera, actor, light, wall, prop, the scan's bounds and facing, and the moved furniture match SetView (195 and 207 values on 2026-12-10). This run found the scan landing mirrored in Unreal; fixed the same day (UNREAL-HANDOFF.md).
+- Unreal (`npm run verify:unreal`, needs UE 5.8): the sample scene and two `.setviewpkg` files of it (a GLB and a PLY location original) import headless and every camera, actor, light, wall, prop, the scan's bounds and facing, and the moved furniture match SetView (236, 439 and 439 values on 2026-12-10; the steps are stepped geometry in all three, and the packages add two uploaded models and a textured Photo original). This run found the scan landing mirrored in Unreal; fixed the same day (UNREAL-HANDOFF.md).
+- Unreal import without Unreal (`python3 test/import-test.py`, in CI): the real importer runs against a fake `unreal` module for the same three scenes and its reports pass the checker, with injected failures (a steps import that fails, a model or Photo original that imports but cannot be placed, a damaged `manifest.json`); the checker catches read-back geometry that is off while every actor transform is right.
 
 ### On a headset
 
 - [ ] Everything in [docs/quest3-checklist.md](docs/quest3-checklist.md), sections 2 to 10.
+
+## Desktop blocking editor (P1)
+
+The 3D preview edits the scene with the mouse and keyboard (controls: [docs/controls.md](docs/controls.md), "Desktop blocking editor (P1)").
+
+### Verified headset-free
+
+- `npm test`: `previewEdit` (keys on QWERTY, QWERTZ, AZERTY and non-Latin layouts, nudges, turns, the gesture rules, the drag maths, kit tops, picking per view, the inspector model), `snapContext` (the same snap candidates as the AR build tools), `previewEditor` (picking, drags over the floor, a Ghost scan, deck tops and walls, keys, undo and redo, Match Cam to View, Place, the inspector, lost locks), `previewEditHost` (one undo step and the right patch per edit, playback stopped first), `surfaceGrid` (the desktop rule for the set's shell), `collab` (an actor's height goes out as `actor_move` with `scale`) and `entrySize` (the 450 kB check). Allocation tests: a drag move (the grid's edge check included), an R+drag move, a frame of the editor (idle, a wall selected, and during a drag with the content version bumped every frame), the App-side drag handles, and the desktop surface query.
+- `npm run build` ends with `scripts/check-entry-size.mjs`, which fails when the startup entry reaches 450,000 bytes (`npm run check:entry` runs it alone).
+- Headed smoke `preview?edit` (`npm run smoke:headless -- --headed 'preview?edit'`; passed headed on 2026-12-10, four runs out of four), through the real app: click-select an actor (the inspector lists 16 stances), drag it 1 m onto the 10 cm grid without moving the orbit, Ctrl+Z and Ctrl+Shift+Z (one step each way), R+drag (-30 degrees), a held ArrowRight (one undo step), Match Cam to View (CAM A at the view, `camera_add`, the view backs off 0.75 m), click a seated realistic actor through its pick proxy and Delete it (`actor_remove`), the light's Kelvin in the inspector (`light_update`), Place: Actor, and the Escape cascade.
+
+### At a laptop
+
+- [ ] Click each kind; drag an actor, a camera, a prop and a light, with and without Shift; R+drag; arrows (a held key is one undo); [ and ]; Delete; Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z.
+- [ ] Every inspector control for each kind; Match Cam to View with and without a camera; Place each of Actor, Camera, Prop and Light; Look Through; the Esc cascade; undo and redo while a studio is open over the preview do nothing.
+- [ ] A seated and a lying realistic actor can be clicked; a drag over a Ghost scan follows the floor inside the room; a prop and an actor dragged onto a platform and an apple box ride their tops.
+- [ ] With the orbit Cut on a camera, its wild wall cannot be clicked and does not stop a drag; Space during a drag does nothing.
+- [ ] Grab an actor by the head while a desk, a table or a wall hides its feet: it moves with the pointer and does not jump onto what hides it. Near a platform's edge the grid neither floats an actor off the deck nor sinks it into it.
+- [ ] In a lens view with the Cut on and Room: Hidden, a drag onto a scanned table lands on its top. After an undo or redo there, the View button shows the camera's lens again.
+- [ ] Hold Esc during a drag: the move is cancelled and the preview stays open. Hold R, press Cmd+Z, let go of R before Cmd: a click on the floor then clears the selection instead of turning it.
+- [ ] Type into Lens mm while a collaborator edits the scene: the field keeps its focus and your digits. A wall made wild with no camera, then a camera added: Wild for every camera, and one press clears it.
+- [ ] Edit locks with a collaborator in LAN Live Sync: drag an actor in one browser while the other holds it (see "LAN collaboration (P2)" below).
+
+## Shot Book and Audio Cues Studio (P3)
+
+Controls: [docs/controls.md](docs/controls.md), "Shot Book (P3)" and "Audio Cues Studio (P3)".
+
+### Verified headset-free
+
+- `npm test`: `shotBook` (shot card values on the sample scene, the pull list's counts and sizes in both systems, the fixture schedule with DMX addresses, both plans, the sun and audio sections and their gates, every scene string escaped, a self-contained document with page breaks, the same bytes for the same scene, units, an empty scene, and the download with the Prop Library read raced against 1.5 s), `audioCuesStudio` (new cues, field edits, an edit or a take never bringing back a removed cue, the patches, the studio host for the open scene, a stored one and a deleted one, a take attached with its cue or scene gone before or during storage, the take loader with eviction and its generation guard (a studio's or a preview's load included), the studio on another scene dropping the takes it decoded when it closes (after a take still being attached), the bounded preview wait, the engine's clip cache and preview voice, the recorder with a refused, missing or self-stopping microphone), `audio` (the DAW stem CSV is RFC 4180 and neutralizes a cue named like `=SUM(A1)`; `audioBlobId` survives normalizing) and `packages` (a take travels in a package and comes back; a missing take is reported).
+- Headless smoke `shot-book` (`npm run smoke:headless -- shot-book`): through the real app, the prep bar's Shot Book and the NLE dialog's Shot Book (HTML) each download `<slug>-shotbook.html` (text/html), with print CSS and page breaks, both plans, a card per camera and the pull list, every hostile name escaped and no script; the dialog's button is disabled while the packet builds.
+- Headed smoke `audio-cues` (`npm run smoke:headless -- audio-cues --headed`; IndexedDB): through the real app, + Dialogue, a rename (one patch, one undo step), attach to a camera then the actor, ▶ preview (resolves within 1 s with no user gesture), a 1.2 s take stored, decoded and attached in one patch, the DAW stem CSV with the cue name quoted, delete and undo, Escape, and the scene loader dropping the decoded take when another scene opens and decoding it again from storage when the scene comes back. Since the P3 review fixes also: World keeps the sound where it is heard (a camera, then an actor), keys stay in the studio (no Enter AR or New Scene behind it), a held press on + SFX right after a transcript edit still adds the cue, focus stays in the studio when Record take turns into Stop, Clear take and Restore take on the open scene, a scene switch while a take is still decoding (only the scene loader's takesLoaded condition keeps that take out of the cache), and a stored scene's studio (Clear take asks first, Restore take, nothing sent, its decoded take dropped when it closes). The microphone and `MediaRecorder` are page fakes (an empty `MediaStream`, and a recorder that hands back a WAV of a 440 Hz tone as long as it ran), so real capture is the laptop step below; storing, decoding, committing and reloading run on real bytes.
+
+### At a laptop
+
+- [ ] Shot Book: open the downloaded file in Chrome and print it (or save as PDF): each section starts a new page, each plan fits one page and no shot card splits. Once with Units: ft-in and once with Units: m (the other system prints second).
+- [ ] Audio Cues, real microphone: in Chrome on `localhost` (or the HTTPS dev URL), add a dialogue cue, ● Record take, allow the microphone, speak for about 2 s, ■ Stop: the cue lasts about 2 s and ▶ plays your voice. Reload the page: the take still plays.
+- [ ] Refuse the microphone once: the studio says it is unavailable and nothing is recorded. Close the studio during a take: the browser's microphone indicator goes off and no take is kept.
+- [ ] DAW stem CSV opens in a spreadsheet with one row per cue, a scene name with a comma included.
+
+### On a headset
+
+- [ ] [docs/quest3-checklist.md](docs/quest3-checklist.md), section 11.
+
+## New Scene templates and the four polish items (P3)
+
+Controls: [docs/controls.md](docs/controls.md), "New Scene templates and Send to computer (P3)", "Lights in AR" (Re-aim), "Smartwatch (P3)", "Floor-plan underlay" (Remove plan) and "Placing on the scan" (releasing a prop).
+
+### Verified headset-free
+
+- `npm test`: `templates` (the four templates in picker order, each already normalized with fresh ids, the walled ones clean under the continuity audit with everything inside the walls), `scenePatches` (`floor_plan_update` stored, replaced and removed, malformed plans refused; `audio_cue_update` validated), `lightsAndPlan` (the stick's deadzone, rates, directions, clamp and wrap; a hold is one `light_update` and one undo step, a tap or a replaced scene records nothing, the Lights ring refused mid-hold; the dimmer reaching 0.1; the Plan ring's Remove plan), `xrWiring` (a real `InputManager` behind the XR wiring: the light hold, letting go with the stick still pushed does not snap-turn after a hold, a carry or an actor drag, a missed squeeze-up and a dropped controller commit once, a left-only controller and a tracked right hand only select, the trigger order card then watch then wrist, B's Mark refused mid-hold, and a released prop settling on what the scan grid finds, else the floor or the hit under it, again where a grid snap moved it, and at a platform snap's height), `smartwatch` (ray hover, presses, scrubbing, back side and off-glass rays, and a resting fingertip never repainting the face), `surfaceGrid` (the prop settle in Solid and Photo, never on a steep face, Ghost unchanged) and `dropBox` (package names, which scenes need a package, a recorded take included, and Send to computer's refusals). Allocation tests: the stick aim, a held light frame, the held-stick frame and the watch ray.
+- Headless smoke `new-scene` (`npm run smoke:headless -- new-scene`): on empty storage through the real landing page, + New Scene opens the picker with the Empty card focused and Escape creates nothing; the interview set (3 walls, 2 actors, 2 cameras, 3 lights), the empty stage through the N key, the interior room (4 walls, a door, a window) and the LED volume (on, latched) are each a new saved "Scene N" with no undo step; a keydown Enter or N on the focused card does not reach the landing (no session request, no new scene, the same picker), while Enter with no picker up does request a session (a `navigator.xr` stub); two quick opens leave one picker.
+- `ar-tools` (headless) and `drop-box` (headed) cover Remove plan in AR, the light aim and Send to computer's JSON and package paths (above).
+
+### At a laptop
+
+- [ ] The picker with the real keys in desktop Chrome: click + New Scene, then press Enter: one empty scene, and the picker does not open again. Press N, ArrowRight, then Space: the interview set. Press N, then Escape: nothing is created. A synthetic key cannot trigger the browser's own button activation, so this check is manual.
+- [ ] Scene card plan row: Add plan... on a scene, then Remove plan asks first, takes the plan off, and the row reads No floor plan.
+- [ ] Send to computer on a scene with a scan or a recorded take: the drop box gets a `.setviewpkg`; open it on a second browser profile or device with Open package, and the scan and the take are there.
+
+### On a headset
+
+- [ ] [docs/quest3-checklist.md](docs/quest3-checklist.md), section 12.
+
+## LAN collaboration (P2)
+
+Setup and limits: README, "LAN collaboration". AR controls: [docs/controls.md](docs/controls.md), "Collaboration in AR (P2)".
+
+### Verified headset-free
+
+- `npm test`: `collab` (room codes, the lock mirror, the peer-input guards and stored copies, every patch type with junk fields never leaving a scene a load would refuse, the entity diff for props, lights, cues, walls, the floor plan and the studio configs Align Everything moves, moves that carry only the fields that changed, the patch scope table, the full-state re-send of a refused edit and the merge that keeps it through a holder's patches, the History fold), `collabLan` (the wire parser and presence codec; a session against a fake relay socket: chunked snapshots, reconnect with backoff and the resume token, the heartbeat rule for hidden tabs, This Device Only; the controller: joining and resyncing, one more try for a snapshot that fails validation, unsent and refused edits, a refused change kept on both devices through the holder's real patches, the too-large notice, a malformed peer patch contained, sequenced locks, pings), `history` (`amend`: a collaborator's edit during a drag, undo and redo around it, and Align Everything after a received wall patch undone exactly), `remotePatch` (the targeted refreshes, with a fake App, including a stale drag flag), `collabPatchQueue`, `arCollab` (AR locks, grabs refused in the real squeeze handler, a lost lock putting the item back, pings and presence in content space) and `controls` (the Ping sector, the Align line in a live room at the scope toggle, at the start and at Apply, the B button chain). Allocation tests: the AR collaboration tick, idle and holding a drag, on a fake and on the real controller.
+- `npm run test:bridge`: the relay with fake connections (host, snapshots and the patch queue, host hand-over and a reconnecting host keeping its seat, a hello reusing a member's peer id without its resume token refused, locks and their sequence numbers, rate limits, caps, timeouts) and over loopback sockets (two clients, the snapshot handoff, lock contention, a 1009 close for an oversize message, a full room, `collab: false`, a slow upload), plus two real `CollabSession` clients against the relay.
+- Headless smoke `collab-lan` (`npm run smoke:headless -- collab-lan`; the runner starts its own bridge): through the real app and the dev server's proxy, a path with no relay falls back to This Device Only and says why; the App joins as host in LAN Live Sync; a second session joins and gets the App's scene; a placed light and a moved actor reach it, and its actor move reaches the App with a targeted refresh; its lock refuses the App's request, and a refused move is sent once it lets go; pings both ways and an avatar; leaving clears the peer and the room.
+
+### At a laptop
+
+- [ ] Two browsers on one computer (`npm run dev:lan`; a normal and a private window): Collab Session in both, the same code, Connect: both say LAN Live Sync and list each other, the first as host.
+- [ ] Stop the bridge with both connected: "reconnecting" with a countdown; start it again: both are back in the room, the host's scene kept and the other resynced.
+- [ ] `npm run dev` alone (no bridge), Connect: This Device Only, and the dialog says no LAN bridge answered.
+
+### LAN collaboration on hardware
+
+- [ ] Laptop preview plus a Quest join: Copy link on the laptop (its Wi-Fi address), open it on the Quest's 2D page, Connect: both in LAN Live Sync, the Quest has the laptop's scene.
+- [ ] Patches both ways: an actor moved in the preview moves on the Quest, and one carried on the Quest moves in the preview.
+- [ ] Grab on the Quest while the laptop drags the same actor: refused, with a wrist note naming the laptop user and an error haptic.
+- [ ] Pings both ways between two headsets (the desktop preview shows pings but does not send them): a marker at the spot, a tick, a click and a wrist line on the receiver.
+- [ ] Wi-Fi off and on on the Quest: "reconnecting", then synced.
+- [ ] The laptop's bridge stopped and restarted: both reconnect.
+- [ ] Headset asleep for 60 s: back in the room and synced.
+- [ ] A laptop tab hidden for 10 minutes in a quiet room stays connected (no resync notice when it is shown again).
+- [ ] Three devices in one room: everyone lists everyone; the host leaving makes the earliest other member host.
+- [ ] A scene over 512 KB (a long screenplay or a mocap clip, say): the joiner gets it (sent in parts).
+- [ ] Room full: a 13th tab is told "The room is full (12 people)." and stays out.
+- [ ] Undo on the laptop right after a Quest edit keeps the Quest edit.
+- [ ] Align Everything on the Quest in a live room: the Align line says everyone in the room sees the set move (when Align starts and when it applies), and the set moves for every device, LED walls, boom mics, dressing and the floor plan included (camera grip rigs and actor IK targets do not travel). Undo on the Quest moves it back everywhere.

@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
-// Deliverable exports: a printable top-down floorplan PNG and a Markdown shot
-// list. Drawing/DOM only — all projection & text come from the pure plan.ts.
+// Deliverable exports: a printable top-down floorplan PNG, a Markdown shot
+// list and the Shot Book (print HTML packet). Drawing/DOM only: projection and
+// text come from the pure plan.ts and shotBook.ts.
 // ---------------------------------------------------------------------------
 
 import { isWallWildAnywhere } from './architecture.ts';
@@ -20,6 +21,11 @@ import {
 import { depthOfFieldFor, frameSizeAtDistance, hFovDeg, vFovDeg } from './lens.ts';
 import { moveStats } from './timeline.ts';
 import { escapeHtml, sanitizeCssColor } from './escape.ts';
+import { buildShotBookHtml, type ShotBookOptions } from './shotBook.ts';
+import { globalPropStore } from './propStore.ts';
+import type { PropDimensions } from './props.ts';
+
+export type { ShotBookOptions } from './shotBook.ts';
 
 function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'scene';
@@ -532,6 +538,47 @@ export function downloadShotList(scene: SceneData): void {
   const header = `Exported ${new Date().toLocaleString()}`;
   const md = buildShotList(scene, header);
   download(`${slug(scene.name)}-shotlist.md`, new Blob([md], { type: 'text/markdown' }));
+}
+
+/** How long the Shot Book waits for the Prop Library before printing "size from model". */
+const SHOT_BOOK_PROP_META_TIMEOUT_MS = 1500;
+
+/**
+ * Sizes of the uploaded models a scene places, by customModelKey, from the Prop Library.
+ * One meta read per distinct key (served from the store's cache once seen), each failure
+ * read as unknown, all raced against one timer: IndexedDB can hang, and the book must not.
+ * Never listAssetMeta(), which walks every stored asset with its model bytes.
+ */
+async function customPropDimsFor(scene: SceneData): Promise<Record<string, PropDimensions>> {
+  const keys = [
+    ...new Set(
+      (scene.props ?? [])
+        .map((p) => p.customModelKey)
+        .filter((k): k is string => typeof k === 'string' && k.length > 0),
+    ),
+  ];
+  if (keys.length === 0) return {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), SHOT_BOOK_PROP_META_TIMEOUT_MS);
+  });
+  const reads = Promise.all(keys.map((k) => globalPropStore.getAssetMeta(k).catch(() => null)));
+  const metas = await Promise.race([reads, timeout]);
+  clearTimeout(timer);
+  // fromEntries makes own properties, so a key such as "__proto__" is a plain entry.
+  return Object.fromEntries(
+    (metas ?? []).flatMap((m, i) => (m?.dimensions ? [[keys[i], m.dimensions] as const] : [])),
+  );
+}
+
+/** Builds and downloads the Shot Book (`<slug>-shotbook.html`). Unless opts.customPropDims is given, fills it from the
+ *  Prop Library: globalPropStore.getAssetMeta(key) for each distinct prop customModelKey (each .catch(() => null)),
+ *  all raced as one Promise.all against a single 1,500 ms timer (timeout or failure: no dims, "size from model").
+ *  Throws only if building fails. */
+export async function downloadShotBook(scene: SceneData, opts?: ShotBookOptions): Promise<void> {
+  const customPropDims = opts?.customPropDims ?? (await customPropDimsFor(scene));
+  const html = buildShotBookHtml(scene, { ...opts, customPropDims });
+  download(`${slug(scene.name)}-shotbook.html`, new Blob([html], { type: 'text/html;charset=utf-8' }));
 }
 
 /** Generates a detailed cinematic AI prompt for Midjourney / Sora / Flux based on scene blocking & camera optics. */

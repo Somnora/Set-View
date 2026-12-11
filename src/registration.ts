@@ -6,7 +6,7 @@
 // camera anchors are created and read back in reference space (actors.ts
 // reanchor, updateFromAnchors), so an offset there would misplace every
 // anchored object. Alignment is baked into the scene data instead
-// (applyRigidToScan in scan.ts, transformSceneRigid for the whole set), as a
+// (applyRigidToScan below, transformSceneRigid for the whole set), as a
 // rigid delta: a turn about world up (+Y) followed by a translation.
 //
 // Rotation convention (three.js Object3D.rotation.y / Matrix4.makeRotationY):
@@ -14,7 +14,11 @@
 //   z' = -x sin(a) + z cos(a)
 // ---------------------------------------------------------------------------
 
-import type { FloorPlanData, Vec3 } from './model.ts';
+import { uid, type FloorPlanData, type FurniturePlacement, type Vec3 } from './model.ts';
+// Runtime import of scan.ts is safe: scan.ts no longer imports this module, so
+// registration.ts stays out of the startup bundle (it loads with Align and the
+// floor-plan layer).
+import { meshFootprintCenter, type LocationScan } from './scan.ts';
 
 /** A rigid move in scene space: turn rotY (radians) about world up through the origin, then translate. */
 export interface RigidDelta {
@@ -556,3 +560,53 @@ export function nextPlanOpacity(opacity: number): number {
   return steps[(i + 1) % steps.length];
 }
 
+// --- the scan half of a rigid move (moved from scan.ts) ----------------------
+
+/**
+ * Bakes a rigid move (turn about world up, then translate) into a scan: every
+ * position moves, the result gets a new id (the blob store never rewrites a
+ * blob under its id, so undo can return to the old one), and furniture
+ * placements are rewritten so each moved piece lands exactly where the same
+ * move takes it. A placement is relative to its mesh's footprint centre (an
+ * axis-aligned box centre, which does not turn with the mesh), so the offset
+ * picks up a correction: with R the turn, c and c' the centre before and
+ * after, and e = R c + t - c', the new offset is R d + e - Ry(rotY_f) e and the
+ * piece's own yaw is unchanged. Input is not mutated.
+ */
+export function applyRigidToScan(
+  scan: LocationScan,
+  furniture: readonly FurniturePlacement[] | undefined,
+  d: RigidDelta,
+): { scan: LocationScan; furniture: FurniturePlacement[] | undefined } {
+  const c = Math.cos(d.rotY);
+  const s = Math.sin(d.rotY);
+  const meshes = scan.meshes.map((m) => {
+    const p = new Float32Array(m.positions.length);
+    for (let i = 0; i + 2 < m.positions.length; i += 3) {
+      const x = m.positions[i];
+      const z = m.positions[i + 2];
+      p[i] = x * c + z * s + d.dx;
+      p[i + 1] = m.positions[i + 1] + d.dy;
+      p[i + 2] = -x * s + z * c + d.dz;
+    }
+    return { label: m.label, positions: p, indices: m.indices };
+  });
+  let placed: FurniturePlacement[] | undefined;
+  if (furniture && furniture.length) {
+    placed = [];
+    for (const f of furniture) {
+      const before = scan.meshes[f.meshIndex];
+      const after = meshes[f.meshIndex];
+      if (!before || !after) continue;
+      const c0 = meshFootprintCenter(before.positions);
+      const c1 = meshFootprintCenter(after.positions);
+      const rc = rotateXZ(d.rotY, c0.x, c0.z);
+      const ex = rc.x + d.dx - c1.x;
+      const ez = rc.z + d.dz - c1.z;
+      const rd = rotateXZ(d.rotY, f.dx, f.dz);
+      const re = rotateXZ(f.rotY, ex, ez);
+      placed.push({ meshIndex: f.meshIndex, dx: rd.x + ex - re.x, dz: rd.z + ez - re.z, rotY: wrapAngle(f.rotY) });
+    }
+  }
+  return { scan: { version: 1, id: uid(), capturedAt: scan.capturedAt, meshes }, furniture: placed };
+}

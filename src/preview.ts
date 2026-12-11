@@ -12,22 +12,54 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   aspectValue,
   computeFocusDistance,
+  type Quat,
   type SceneData,
+  type Vec3,
 } from './model.ts';
-import { computeVillageLayout } from './plan.ts';
+import { computeVillageLayout } from './villageLayout.ts';
 import { createAtmosphereConfig } from './atmosphere.ts';
 import type { LocationDisplayMode } from './model.ts';
 import { classifyShotSize, vFovDeg } from './lens.ts';
 import { buildCameraTimeline, buildTimeline, sampleCameraTimeline, sampleTimeline } from './timeline.ts';
 import type { KeyframeSystem } from './keyframes.ts';
 import { generateDawStemManifest } from './audioCues.ts';
-import { STUDIO_MODAL_ROOT_CLASSES } from './ui/modalShell.ts';
+import { STUDIO_MODAL_ROOT_CLASSES } from './ui/modalRoots.ts';
 import { studioModals } from './ui/lazyModals.ts';
 import { VolumetricManager } from './volumetrics.ts';
 import { createDefaultVRThresholds } from './profilerConfig.ts';
+// The desktop blocking editor (P1) as types only: its code loads with
+// controllers/previewHooks.ts (PreviewHooks.edit), never with this chunk.
+import type { PreviewEditController, PreviewEditView } from './previewEditTypes.ts';
+import type { PreviewSelection } from './previewEdit.ts';
 
 /** Matches any open studio, library or exporter modal (they mount on body here). */
 const STUDIO_MODAL_SELECTOR = STUDIO_MODAL_ROOT_CLASSES.map((c) => `.${c}`).join(', ');
+
+/**
+ * Keys the focused timeline scrub keeps from the blocking editor (P1): the
+ * arrows (they step frames), Delete, Backspace, [ ] { } and R. Undo, redo and
+ * Escape still reach the editor.
+ */
+function scrubKeepsKey(e: KeyboardEvent): boolean {
+  if (e.ctrlKey || e.metaKey) return false;
+  switch (e.key) {
+    case 'ArrowLeft':
+    case 'ArrowRight':
+    case 'ArrowUp':
+    case 'ArrowDown':
+    case 'Delete':
+    case 'Backspace':
+    case '[':
+    case ']':
+    case '{':
+    case '}':
+    case 'r':
+    case 'R':
+      return true;
+    default:
+      return e.code === 'BracketLeft' || e.code === 'BracketRight';
+  }
+}
 
 /** Plan underlay opacities the Plan button steps through. */
 const PLAN_OPACITY_STEPS: readonly number[] = [0, 0.25, 0.5, 0.75, 1];
@@ -70,6 +102,10 @@ export interface PreviewHooks {
     accept(): string | null;
     discard(): void;
   };
+  /** The live scene (P1): undo, redo and loads replace App.sceneData, so it is read every frame. Absent: the scene open() got. */
+  scene?: () => SceneData;
+  /** The desktop blocking editor (P1), built for each open. Absent: the preview stays view-only (the smoke harness). */
+  edit?: (view: PreviewEditView) => PreviewEditController;
 }
 
 export class DesktopPreview {
@@ -166,6 +202,18 @@ export class DesktopPreview {
   private clock: HTMLSpanElement | null = null;
   private letterbox: [HTMLDivElement, HTMLDivElement] | null = null;
   private keyHandler = (e: KeyboardEvent) => this.onKey(e);
+  /** The blocking editor for this open (PreviewHooks.edit), or null (view-only). */
+  private editor: PreviewEditController | null = null;
+  /** Camera and light counts the toolbar and labels last showed (an add or delete changes them). */
+  private shownCameraCount = 0;
+  private shownLightCount = 0;
+  /** The lens and cut cameras by id, so a replaced or reordered camera list keeps the view. */
+  private lensCamId: string | null = null;
+  private cutCamId: string | null = null;
+  /** Scratch for the test seams (user-paced). */
+  private readonly seamV = new THREE.Vector3();
+  private readonly seamRc = new THREE.Raycaster();
+  private readonly seamNdc = new THREE.Vector2();
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -239,8 +287,14 @@ export class DesktopPreview {
     this.convertState = 'idle';
     this.convertWalls = 0;
     this.lastStatsT = -Infinity;
+    this.lensCamId = null;
+    this.cutCamId = null;
+    this.shownCameraCount = scene.cameras.length;
+    this.shownLightCount = scene.lights?.length ?? 0;
+    this.editor = this.hooks.edit?.(this.editView()) ?? null;
 
     this.buildBar();
+    this.editor?.viewChanged();
     window.addEventListener('keydown', this.keyHandler);
     this.renderer.setAnimationLoop((t) => this.tick(t));
   }
@@ -249,6 +303,8 @@ export class DesktopPreview {
     if (!this.active) return;
     this.active = false;
     this.renderer.setAnimationLoop(null);
+    this.editor?.dispose();
+    this.editor = null;
     this.keyframes.stop();
     window.removeEventListener('keydown', this.keyHandler);
 
@@ -281,11 +337,17 @@ export class DesktopPreview {
     this.hooks.floorPlan?.()?.setViewOpacity(null);
     this.renderer.info.autoReset = this.savedInfoAutoReset;
     window.clearTimeout(this.msgTimer);
-    this.statsEl?.remove();
-    this.statsEl = null;
     this.msgEl?.remove();
     this.msgEl = null;
+    this.removeBarDom();
+    this.sceneData = null;
+    this.onClose();
+  }
 
+  /** Removes the toolbar, the stats chip and the letterbox bars, and forgets their buttons. */
+  private removeBarDom(): void {
+    this.statsEl?.remove();
+    this.statsEl = null;
     this.bar?.remove();
     this.bar = null;
     this.roomBtn = null;
@@ -304,13 +366,90 @@ export class DesktopPreview {
       this.letterbox[1].remove();
       this.letterbox = null;
     }
-    this.sceneData = null;
-    this.onClose();
+  }
+
+  /**
+   * Builds the toolbar again (P1: the first camera added or the last one deleted changes which set
+   * toggles exist, the Cut button among them). Transient bar state (a paused scrub position) resets.
+   */
+  private rebuildBar(): void {
+    this.removeBarDom();
+    this.buildBar();
+    this.syncSetLabels();
+    this.syncLensLabel();
+    this.syncBlockoutButtons();
+  }
+
+  /** Per frame, integer compares only: the camera and light counts the toolbar and labels show. */
+  private syncSceneStructure(): void {
+    const s = this.sceneData;
+    if (!s) return;
+    const n = s.cameras.length;
+    if (n !== this.shownCameraCount) {
+      const hadCams = this.shownCameraCount > 0;
+      this.shownCameraCount = n;
+      this.resolveViewCameras();
+      if (hadCams !== n > 0 && this.hooks.walls) this.rebuildBar();
+      else {
+        this.syncLensLabel();
+        this.syncSetLabels();
+      }
+      this.editor?.viewChanged();
+    }
+    const lights = s.lights?.length ?? 0;
+    if (lights !== this.shownLightCount) {
+      this.shownLightCount = lights;
+      this.syncSetLabels();
+    }
+  }
+
+  /**
+   * After the camera list changed (an add, a delete, undo, a replaced scene): the lens and cut views
+   * follow their cameras by id; a camera that is gone falls back to the orbit view and Cut: Off, and
+   * Video Village needs two cameras.
+   */
+  private resolveViewCameras(): void {
+    const cams = this.sceneData?.cameras ?? [];
+    const prevLens = this.lensIndex;
+    if (this.lensIndex !== null && this.lensIndex >= 0) {
+      const id = this.lensCamId;
+      const i = id === null ? -1 : cams.findIndex((c) => c.id === id);
+      this.lensIndex = i >= 0 ? i : null;
+    } else if (this.lensIndex === -1 && cams.length < 2) {
+      this.lensIndex = null;
+    }
+    if (this.cutIndex !== null) {
+      const id = this.cutCamId;
+      const i = id === null ? -1 : cams.findIndex((c) => c.id === id);
+      this.cutIndex = i >= 0 ? i : null;
+    }
+    if (this.lensIndex !== prevLens) {
+      if (this.controls) this.controls.enabled = this.lensIndex === null;
+      this.syncLensLabel();
+    }
+  }
+
+  /** Remembers the lens and cut cameras by id (after cycleLens, cycleCut and setLensCamera). */
+  private noteViewCameras(): void {
+    this.lensCamId = this.lensCameraId();
+    this.cutCamId = this.cutCameraId();
   }
 
   // --- per-frame -------------------------------------------------------------
 
   private tick(t: number): void {
+    // P1: follow the live scene (undo, redo and loads replace it) and its camera and light lists.
+    const live = this.hooks.scene?.();
+    if (live && live !== this.sceneData) {
+      this.sceneData = live;
+      this.resolveViewCameras();
+      // The View label reads the camera's lens, shot size and aspect: an undo or redo can change them with
+      // the same camera looked through (the editor relabelled against the replaced scene). On a swap only.
+      this.syncLensLabel();
+      this.syncSetLabels();
+    }
+    this.syncSceneStructure();
+    this.editor?.frame();
     const dt = this.lastT ? Math.min((t - this.lastT) / 1000, 0.1) : 0;
     this.lastT = t;
     this.keyframes.tick(dt);
@@ -550,6 +689,8 @@ export class DesktopPreview {
       return b;
     };
     this.lensBtn = btn('View: Orbit', () => this.cycleLens());
+    // The blocking editor's Match Cam to View and Place picker sit right after View (P1).
+    this.editor?.buildToolbar(bar, btn);
     if (this.onCycleLocationMode && this.getLocationMode?.()) {
       this.roomBtn = btn(this.roomLabel(), () => {
         this.onCycleLocationMode?.();
@@ -668,6 +809,7 @@ export class DesktopPreview {
       return d;
     };
     this.letterbox = [mkBar(), mkBar()];
+    this.syncLensLabel();
   }
 
   /**
@@ -770,6 +912,7 @@ export class DesktopPreview {
       this.cutIndex = this.cutIndex === null ? 0 : this.cutIndex + 1 < n ? this.cutIndex + 1 : null;
     }
     this.syncSetLabels();
+    this.noteViewCameras();
   }
 
   private cyclePlanOpacity(): void {
@@ -987,18 +1130,135 @@ export class DesktopPreview {
       this.cutIndex = this.lensIndex;
       this.syncSetLabels();
     }
-    if (this.lensBtn) {
-      if (this.lensIndex === null) {
-        this.lensBtn.textContent = 'View: Orbit';
-      } else if (this.lensIndex === -1) {
-        this.lensBtn.textContent = `View: 🎬 Video Village (${n} Cams)`;
-      } else {
-        const d = s!.cameras[this.lensIndex];
-        const focus = computeFocusDistance(d, s!.actors);
-        const shot = classifyShotSize(d.lensFocalLength, d.aspect, d.formatId, focus);
-        this.lensBtn.textContent = `View: ${d.name} · ${Math.round(d.lensFocalLength)}mm [${shot.shotSize}] · ${d.aspect}`;
-      }
+    this.syncLensLabel();
+    this.noteViewCameras();
+    this.editor?.viewChanged();
+  }
+
+  /** The View button's label: Orbit, Video Village, or the camera looked through with its lens, shot size and aspect. */
+  private syncLensLabel(): void {
+    if (!this.lensBtn) return;
+    const s = this.sceneData;
+    const n = s?.cameras.length ?? 0;
+    const d = s && this.lensIndex !== null && this.lensIndex >= 0 ? s.cameras[this.lensIndex] : undefined;
+    if (this.lensIndex === -1) {
+      this.lensBtn.textContent = `View: 🎬 Video Village (${n} Cams)`;
+    } else if (s && d) {
+      const focus = computeFocusDistance(d, s.actors);
+      const shot = classifyShotSize(d.lensFocalLength, d.aspect, d.formatId, focus);
+      this.lensBtn.textContent = `View: ${d.name} · ${Math.round(d.lensFocalLength)}mm [${shot.shotSize}] · ${d.aspect}`;
+    } else {
+      this.lensBtn.textContent = 'View: Orbit';
     }
+  }
+
+  /**
+   * Looks through camera `id`, or goes back to the orbit view (null or an unknown id). The blocking
+   * editor's Look Through and a delete of the camera looked through use it (P1).
+   */
+  private setLensCamera(id: string | null): void {
+    const cams = this.sceneData?.cameras ?? [];
+    const i = id === null ? -1 : cams.findIndex((c) => c.id === id);
+    this.lensIndex = i >= 0 ? i : null;
+    if (this.controls) this.controls.enabled = this.lensIndex === null;
+    // The cut follows the camera being looked through, as in cycleLens.
+    if (this.cutIndex !== null && this.lensIndex !== null) this.cutIndex = this.lensIndex;
+    this.syncLensLabel();
+    this.syncSetLabels();
+    this.noteViewCameras();
+    this.editor?.viewChanged();
+  }
+
+  /** What the blocking editor sees of this preview (P1): one object per open. */
+  private editView(): PreviewEditView {
+    const self = this; // the getters below read the live preview
+    return {
+      get canvas() {
+        return self.renderer.domElement;
+      },
+      get camera() {
+        return self.camera;
+      },
+      get controls() {
+        return self.controls;
+      },
+      lensIndex: () => self.lensIndex,
+      lensCameraId: () => self.lensCameraId(),
+      // The camera the render's cut hides wild walls for (renderPass): the lens camera in a lens view, the
+      // Cut button's camera in orbit; null while the cut is off.
+      cutCameraId: () => (self.cutIndex === null ? null : self.lensIndex === null ? self.cutCameraId() : self.lensCameraId()),
+      wallsShown: () => self.wallsShown,
+      // A single lens view with the cut on films the scan (renderPass: location.beginCameraPass), Hidden included.
+      scanFilmed: () => self.cutIndex !== null && self.lensIndex !== null && self.lensIndex >= 0 && self.hooks.location !== undefined,
+      setLensCamera: (id) => self.setLensCamera(id),
+      showMessage: (text) => self.showMessage(text),
+      toolbarTop: () => self.bar?.getBoundingClientRect().top ?? self.renderer.domElement.clientHeight,
+      refreshLabels: () => {
+        self.syncLensLabel();
+        self.syncSetLabels();
+      },
+    };
+  }
+
+  // --- test seams (smokes, dev hooks; user-paced) -----------------------------------
+
+  /** The editor's selection, or null (tests, dev hooks). */
+  get editSelection(): PreviewSelection | null {
+    return this.editor?.selection ?? null;
+  }
+
+  /** A scene point in client px through the preview camera, or null behind it. */
+  projectToClient(p: Vec3): { x: number; y: number } | null {
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    const v = this.seamV.set(p.x, p.y, p.z).applyMatrix4(cam.matrixWorldInverse);
+    if (!(v.z < 0)) return null;
+    v.applyMatrix4(cam.projectionMatrix);
+    const r = this.renderer.domElement.getBoundingClientRect();
+    return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+  }
+
+  /** Where a client pixel's ray meets the y = 0 floor, or null. */
+  floorPointAtClient(clientX: number, clientY: number): Vec3 | null {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    this.seamNdc.set(((clientX - r.left) / Math.max(1, r.width)) * 2 - 1, -((clientY - r.top) / Math.max(1, r.height)) * 2 + 1);
+    this.camera.updateMatrixWorld();
+    this.seamRc.setFromCamera(this.seamNdc, this.camera);
+    const { origin: o, direction: d } = this.seamRc.ray;
+    if (!(d.y < -1e-9)) return null;
+    const t = -o.y / d.y;
+    if (!(t > 0)) return null;
+    return { x: o.x + d.x * t, y: 0, z: o.z + d.z * t };
+  }
+
+  /** The preview camera's pose now. */
+  viewPose(): { position: Vec3; quaternion: Quat } {
+    const p = this.camera.position;
+    const q = this.camera.quaternion;
+    return { position: { x: p.x, y: p.y, z: p.z }, quaternion: { x: q.x, y: q.y, z: q.z, w: q.w } };
+  }
+
+  /** Orbit view from `position` looking at `target` (leaves a lens view first). */
+  setOrbitView(position: Vec3, target: Vec3): void {
+    if (this.lensIndex !== null) this.setLensCamera(null);
+    this.camera.position.set(position.x, position.y, position.z);
+    if (this.controls) {
+      this.controls.target.set(target.x, target.y, target.z);
+      this.controls.update();
+    } else {
+      this.camera.lookAt(target.x, target.y, target.z);
+    }
+    this.camera.updateMatrixWorld();
+  }
+
+  /** Whether OrbitControls takes input now. */
+  orbitEnabled(): boolean {
+    return this.controls?.enabled ?? false;
+  }
+
+  /** Ends the editor's gesture without committing it (tests, dev hooks; a lost lock is handled inside the editor, D19). */
+  cancelEdit(message?: string): void {
+    this.editor?.cancelGesture(message);
   }
 
   private togglePlay(): void {
@@ -1021,8 +1281,12 @@ export class DesktopPreview {
     // Nothing reaches the timeline behind an open studio either (Escape would
     // close the preview under it).
     if (document.querySelector(STUDIO_MODAL_SELECTOR)) return;
+    // The blocking editor first (P1): it takes only what it acts on. The
+    // focused scrub keeps the keys it steps frames with.
+    if (this.editor && !(t !== null && t === this.scrub && scrubKeepsKey(e)) && this.editor.handleKey(e)) return;
     if (e.key === 'Escape') {
-      this.close();
+      // A held Escape's auto-repeats close nothing: only a press does.
+      if (!e.repeat) this.close();
     } else if (e.key === ' ') {
       e.preventDefault();
       this.togglePlay();

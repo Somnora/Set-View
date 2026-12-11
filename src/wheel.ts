@@ -248,6 +248,8 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
     { id: 'sub-props', label: 'Props ▸', submenu: 'props' },
     { id: 'sub-stance', label: 'Stance ▸', submenu: 'stance' },
     { id: 'help', label: 'Help ?' },
+    // Collab (P2): arms a one-shot laser ping for the people in the room; the next trigger sends it.
+    { id: 'ping', label: 'Ping\na spot' },
   ],
   stance: () => [
     { id: 'stance', label: 'Cycle\nStance' },
@@ -271,12 +273,14 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
     { id: 'light-dup', label: 'Duplicate' },
     { id: 'light-delete', label: 'Delete' },
   ],
-  // The floor-plan underlay (P4.6): opacity, two-point scale, two-point Align, bring it here.
+  // The floor-plan underlay (P4.6): opacity, two-point scale, two-point Align,
+  // bring it here, remove it (P3: one undo step; without a plan the press says so).
   plan: (ctx) => [
     { id: 'plan-opacity', label: !ctx.plan ? 'Plan:\n(none)' : ctx.plan.opacity > 0 ? `Plan:\n${Math.round(ctx.plan.opacity * 100)}%` : 'Plan:\nHidden' },
     { id: 'plan-scale', label: ctx.plan?.picking ? 'Scale ●\n2 points' : ctx.plan?.calibrated ? 'Scale ✓\n2 points' : 'Scale\n2 points' },
     { id: 'plan-align', label: 'Align\nplan' },
     { id: 'plan-here', label: 'Bring\nhere' },
+    { id: 'plan-remove', label: 'Remove\nplan' },
   ],
   props: () => [
     { id: 'prop-chair', label: "Director's\nChair" },
@@ -435,6 +439,7 @@ export const WHEEL_SECTOR_HANDLERS: Readonly<Record<string, WheelSectorRoute>> =
   'plan-scale': 'plan',
   'plan-align': 'plan',
   'plan-here': 'plan',
+  'plan-remove': 'plan',
   'model-0': 'model',
   'model-1': 'model',
   'model-2': 'model',
@@ -498,6 +503,7 @@ export const WHEEL_SECTOR_HANDLERS: Readonly<Record<string, WheelSectorRoute>> =
   redo: 'wrist',
   dup: 'wrist',
   delete: 'wrist',
+  ping: 'wheel',
   // Stance
   stance: 'wrist',
   'height-down': 'wrist',

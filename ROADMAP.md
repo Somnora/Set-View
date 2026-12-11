@@ -42,4 +42,4 @@ The goal: keep SetView as the fast, in-location blocking tool, and hand a shot t
 
 - Photoreal rendering inside SetView (that's the Unreal path, WebXR + 72 fps Quest budget shouldn't try to render photoreal pixels).
 - Capturing passthrough/real-world pixels (the platform never exposes them).
-- Multi-user / networked sessions (WebRTC multi-user is a candidate v2).
+- Internet or cloud multi-user sessions (accounts, WebRTC, voice). LAN Live Sync through the local bridge is built (P2).

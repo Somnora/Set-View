@@ -452,6 +452,8 @@ export function collectBlobRefs(scenes: Iterable<SceneData | null | undefined>):
     for (const cloud of s?.gaussianClouds ?? []) if (cloud?.blobId) refs.add(cloud.blobId);
     // The floor-plan image (P4.6).
     if (s?.floorPlan?.blobId) refs.add(s.floorPlan.blobId);
+    // Recorded cue takes (Audio Cues Studio).
+    for (const cue of s?.audioCues ?? []) if (cue?.audioBlobId) refs.add(cue.audioBlobId);
   }
   return refs;
 }

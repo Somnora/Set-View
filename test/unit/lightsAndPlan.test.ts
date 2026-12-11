@@ -14,11 +14,17 @@ import {
   type LightData,
 } from '../../src/model.ts';
 import {
+  LIGHT_AIM_DEADZONE,
+  LIGHT_AIM_PAN_RATE_RAD_S,
+  LIGHT_AIM_TILT_RATE_RAD_S,
   LIGHT_DEFAULT_TILT_RAD,
   LIGHT_STAND_HEIGHT_M,
+  applyLightAimStick,
   duplicateLightPosition,
+  lightAimDegrees,
   lightAimFromDirection,
   lightDirectionInto,
+  lightFieldsPatch,
   lightUpdatePatch,
   nextKelvinPreset,
   nextLightType,
@@ -42,9 +48,19 @@ import {
 import { History } from '../../src/history.ts';
 import { dropActionsFor } from '../../src/dropBox.ts';
 import { parsePackageManifest } from '../../src/bundle.ts';
-import { wheelMenu } from '../../src/wheel.ts';
+import { wheelMenu, wheelSectorRoute } from '../../src/wheel.ts';
 import { VolumetricManager } from '../../src/volumetrics.ts';
-import { activeLight, onLightPress } from '../../src/controllers/arLights.ts';
+import {
+  LET_GO_FIRST,
+  activeLight,
+  aimHeldLight,
+  beginLightAim,
+  endLightAim,
+  lightAimActive,
+  lightAimTarget,
+  onLightPress,
+} from '../../src/controllers/arLights.ts';
+import { onPlanPress } from '../../src/controllers/arPlan.ts';
 import { WHEEL_BASE } from '../helpers/shared.ts';
 import type { XrApp } from '../../src/xrRuntimeLoader.ts';
 
@@ -140,24 +156,63 @@ test('P4.5: a light_update patch carries type and aim, and a peer applying it en
   assert.equal(peer.rotationX, -0.2);
 });
 
-/** Just what arLights.onLightPress touches. */
+test('P2 review protocol-1: lightFieldsPatch carries the position plus the named fields, and a peer keeps every other field', () => {
+  const here = createScene('here');
+  const light = createLight(here, [1, 2, 3], 0.4, -0.2, 'spot');
+  light.colorKelvin = 3200;
+  light.intensity = 2;
+  light.coneAngleDeg = 60;
+  const keys = (p: object): string[] => Object.keys(p).sort();
+  assert.deepEqual(keys(lightFieldsPatch(light, [])), ['lightId', 'position', 'type']);
+  assert.deepEqual(keys(lightFieldsPatch(light, ['yaw'])), ['lightId', 'position', 'rotationY', 'type'], 'yaw: the pan alone');
+  assert.deepEqual(keys(lightFieldsPatch(light, ['aim'])), ['lightId', 'position', 'rotationX', 'rotationY', 'type'], 'aim: pan and tilt');
+  assert.deepEqual(
+    keys(lightFieldsPatch(light, ['intensity', 'kelvin', 'coneAngleDeg', 'lightType'])),
+    ['coneAngleDeg', 'intensity', 'kelvin', 'lightId', 'lightType', 'position', 'type'],
+  );
+  // Every value it does carry is lightUpdatePatch's.
+  const full = lightUpdatePatch(light);
+  const all = lightFieldsPatch(light, ['intensity', 'kelvin', 'coneAngleDeg', 'lightType', 'aim']);
+  assert.deepEqual(all, full);
+  // A peer whose copy has another field changed keeps it: only the named field and the position are written.
+  const there = createScene('there');
+  there.lights.push({ ...JSON.parse(JSON.stringify(light)), colorKelvin: 5600, rotationX: -0.5 });
+  light.position[0] = 1.5;
+  light.rotationY = 1.2;
+  assert.ok(applyScenePatch(there, lightFieldsPatch(light, ['yaw'])));
+  const peer = there.lights[0];
+  assert.deepEqual(peer.position, [1.5, 2, 3]);
+  assert.equal(peer.rotationY, 1.2);
+  assert.equal(peer.colorKelvin, 5600, 'the peer kept its own Kelvin');
+  assert.equal(peer.rotationX, -0.5, 'and its own tilt');
+});
+
+/** Just what arLights (the Lights sub-wheel, the grip hold) and arPlan's ring presses touch. */
 function fakeApp() {
   const scene = createScene('lights');
   const patches: { type: string }[] = [];
   let dirty = 0;
   const status: string[] = [];
+  /** Lights whose fixture head was turned (LightRigRenderer.aimFixture), and selections. */
+  const aimed: LightData[] = [];
+  const selected: (string | null)[] = [];
   const app = {
     sceneData: scene,
     selectedLightId: null as string | null,
+    planPick: null,
+    alignment: { state: null },
     contentVersion: 0,
     collab: { broadcast: (p: { type: string }) => patches.push(p) },
     markDirty: () => dirty++,
-    layers: { refresh: () => {}, lightRig: null },
+    layers: {
+      refresh: () => {},
+      lightRig: { aimFixture: (l: LightData) => aimed.push(l), setSelected: (id: string | null) => selected.push(id) },
+    },
     noteStatus: (m: string) => status.push(m),
     refreshWristState: () => {},
     debug: { log: () => {} },
   } as unknown as XrApp;
-  return { app, scene, patches, dirty: () => dirty, status };
+  return { app, scene, patches, dirty: () => dirty, status, aimed, selected };
 }
 
 test('P4.5: each Lights sub-wheel press is one undo step and one patch, on the selected light', () => {
@@ -330,4 +385,221 @@ test('P4.6: the drop box offers PNG and JPEG as floor plans; the Plan ring reads
   assert.match(hidden.sectors[0].label, /Hidden/);
   assert.match(hidden.sectors[1].label, /●/);
   assert.match(wheelMenu({ ...WHEEL_BASE, mode: 'dress' }, 'root').sectors.find((s) => s.id === 'sub-plan')!.label, /none/);
+});
+
+// --- P3: re-aiming a held light, the dimmer's bottom half stops, Remove plan ----------------
+
+test('P3: applyLightAimStick: per-axis deadzone, stick right turns the beam clockwise from above, forward tilts it up', () => {
+  const l = { rotationY: 0.2, rotationX: -0.3 };
+  assert.equal(applyLightAimStick(l, { x: LIGHT_AIM_DEADZONE * 0.9, y: -LIGHT_AIM_DEADZONE * 0.9 }, 0.5), false, 'inside the deadzone');
+  assert.deepEqual(l, { rotationY: 0.2, rotationX: -0.3 }, 'nothing changed');
+  assert.equal(applyLightAimStick(l, { x: 1, y: 0 }, 0.5), true);
+  assert.ok(close(l.rotationY, 0.2 - Math.PI / 4, 1e-12), 'full right for half a second lowers rotationY by pi/4');
+  assert.equal(l.rotationX, -0.3, 'y in its deadzone: no tilt');
+  assert.equal(applyLightAimStick(l, { x: 0, y: -1 }, 0.5), true);
+  assert.ok(close(l.rotationX, -0.3 + Math.PI / 6, 1e-12), 'pushed forward for half a second raises rotationX by pi/6');
+  assert.equal(LIGHT_AIM_PAN_RATE_RAD_S, Math.PI / 2);
+  assert.equal(LIGHT_AIM_TILT_RATE_RAD_S, Math.PI / 3);
+  // The speed follows the deflection.
+  const half = { rotationY: 0, rotationX: 0 };
+  applyLightAimStick(half, { x: 0.5, y: 0.5 }, 1);
+  assert.ok(close(half.rotationY, -Math.PI / 4, 1e-12) && close(half.rotationX, -Math.PI / 6, 1e-12), 'pulled back tilts down');
+  // Clockwise seen from above (plan view: +X right, +Z down the page): from -Z the beam swings toward +X.
+  const turned = { rotationY: 0, rotationX: 0 };
+  applyLightAimStick(turned, { x: 1, y: 0 }, 0.1);
+  const dir = lightDirectionInto(turned, { x: 0, y: 0, z: 0 });
+  assert.ok(dir.x > 0 && dir.z < 0, `stick right swings the beam right (${dir.x}, ${dir.z})`);
+  // Tilt clamps at straight up and straight down.
+  const up = { rotationY: 0, rotationX: 0 };
+  applyLightAimStick(up, { x: 0, y: -1 }, 10);
+  assert.equal(up.rotationX, Math.PI / 2, 'clamped at straight up');
+  assert.equal(applyLightAimStick(up, { x: 0, y: -1 }, 0.1), false, 'already there: no change reported');
+  applyLightAimStick(up, { x: 0, y: 1 }, 10);
+  assert.equal(up.rotationX, -Math.PI / 2, 'clamped at straight down');
+  // Pan wraps into (-pi, pi].
+  const wrapR = { rotationY: -3.1, rotationX: 0 };
+  applyLightAimStick(wrapR, { x: 1, y: 0 }, 0.1);
+  assert.ok(close(wrapR.rotationY, -3.1 - Math.PI / 20 + 2 * Math.PI, 1e-9), `wrapped past -pi (${wrapR.rotationY})`);
+  const wrapL = { rotationY: 3.1, rotationX: 0 };
+  applyLightAimStick(wrapL, { x: -1, y: 0 }, 0.1);
+  assert.ok(close(wrapL.rotationY, 3.1 + Math.PI / 20 - 2 * Math.PI, 1e-9), `wrapped past pi (${wrapL.rotationY})`);
+  for (const dt of [3, 17.3, 100, 1234.5]) {
+    const spun = { rotationY: 0.4, rotationX: 0 };
+    applyLightAimStick(spun, { x: 1, y: 0 }, dt);
+    assert.ok(spun.rotationY > -Math.PI && spun.rotationY <= Math.PI, `dt ${dt}: ${spun.rotationY}`);
+    const expected = 0.4 - (Math.PI / 2) * dt;
+    const turns = (expected - spun.rotationY) / (2 * Math.PI);
+    assert.ok(close(turns, Math.round(turns), 1e-9), `dt ${dt}: the same heading, whole turns apart`);
+  }
+});
+
+test('P3: lightAimDegrees rounds to whole degrees, pan in (-180, 180], no negative zero', () => {
+  assert.deepEqual(lightAimDegrees({ rotationY: 0.7, rotationX: -0.35 }), { panDeg: 40, tiltDeg: -20 });
+  assert.equal(lightAimDegrees({ rotationY: Math.PI, rotationX: 0 }).panDeg, 180);
+  assert.equal(lightAimDegrees({ rotationY: -Math.PI, rotationX: 0 }).panDeg, 180, '-180 reads as 180');
+  assert.equal(lightAimDegrees({ rotationY: 2 * Math.PI - 0.1, rotationX: 0 }).panDeg, -6, 'a stored heading past pi wraps');
+  const tiny = lightAimDegrees({ rotationY: -0.001, rotationX: -0.001 });
+  assert.ok(Object.is(tiny.panDeg, 0) && Object.is(tiny.tiltDeg, 0), `${tiny.panDeg} ${tiny.tiltDeg}`);
+});
+
+test('P3: a grip hold selects the light, aims it per frame without steps, and commits one light_update and one undo step', () => {
+  const { app, scene, patches, dirty, status, aimed, selected } = fakeApp();
+  const light = createLight(scene, [0, 2, -1], 0, -0.2, 'spot');
+  assert.equal(beginLightAim(app, 'no-such-light'), false, 'a light that is gone starts nothing');
+  assert.equal(lightAimActive(), false);
+  assert.equal(beginLightAim(app, light.id), true);
+  assert.equal(app.selectedLightId, light.id, 'grip down selects it');
+  assert.deepEqual(selected, [light.id], 'and rings it');
+  assert.equal(lightAimTarget(), light.id);
+  assert.equal(lightAimActive(), true);
+  assert.equal(dirty(), 0, 'no undo step at the start');
+  assert.match(status.at(-1)!, /right stick turns and tilts it/);
+  aimHeldLight(app, { x: 1, y: 0 }, 0.1);
+  assert.equal(aimed.length, 1);
+  assert.equal(aimed[0], light, 'the fixture head follows the light object itself');
+  aimHeldLight(app, { x: 0, y: -1 }, 0.1);
+  aimHeldLight(app, { x: 0, y: 0 }, 0.1);
+  assert.equal(aimed.length, 2, 'no fixture work for a centred stick');
+  assert.equal(patches.length, 0, 'no patch per frame');
+  assert.equal(dirty(), 0, 'no undo step per frame');
+  endLightAim(app);
+  assert.equal(dirty(), 1, 'one undo step');
+  assert.equal(patches.length, 1, 'one patch');
+  const p = patches[0] as ReturnType<typeof lightUpdatePatch>;
+  assert.equal(p.type, 'light_update');
+  assert.equal(p.lightId, light.id);
+  assert.equal(p.rotationY, light.rotationY);
+  assert.equal(p.rotationX, light.rotationX);
+  assert.ok(close(light.rotationY, -Math.PI / 20, 1e-12) && close(light.rotationX, -0.2 + Math.PI / 30, 1e-12));
+  assert.equal(status.at(-1), `${light.name} aimed: pan -9 degrees, tilt -5 degrees`);
+  assert.equal(lightAimTarget(), null);
+  assert.equal(lightAimActive(), false);
+  endLightAim(app);
+  assert.equal(dirty(), 1, 'a second end records nothing (idempotent)');
+  assert.equal(patches.length, 1);
+});
+
+test('P3: a hold records nothing for a grip tap, a replaced scene or a removed light', () => {
+  // A tap: no stick input, only the selection.
+  {
+    const { app, scene, patches, dirty } = fakeApp();
+    const light = createLight(scene, [0, 2, -1], 0.3, -0.2, 'spot');
+    beginLightAim(app, light.id);
+    aimHeldLight(app, { x: 0.1, y: 0.1 }, 0.5);
+    endLightAim(app);
+    assert.equal(dirty(), 0);
+    assert.equal(patches.length, 0);
+    assert.equal(light.rotationY, 0.3);
+    assert.equal(app.selectedLightId, light.id);
+  }
+  // A load, undo, redo or peer snapshot replaced the scene mid-hold.
+  {
+    const { app, scene, patches, dirty } = fakeApp();
+    const light = createLight(scene, [0, 2, -1], 0, -0.2, 'spot');
+    beginLightAim(app, light.id);
+    aimHeldLight(app, { x: 1, y: 0 }, 0.2);
+    (app as unknown as { sceneData: unknown }).sceneData = JSON.parse(JSON.stringify(scene));
+    endLightAim(app);
+    assert.equal(dirty(), 0);
+    assert.equal(patches.length, 0);
+    assert.equal(lightAimActive(), false);
+  }
+  // The same, noticed by the next held frame: the hold drops itself.
+  {
+    const { app, scene, aimed } = fakeApp();
+    const light = createLight(scene, [0, 2, -1], 0, -0.2, 'spot');
+    beginLightAim(app, light.id);
+    (app as unknown as { sceneData: unknown }).sceneData = createScene('loaded');
+    aimHeldLight(app, { x: 1, y: 0 }, 0.2);
+    assert.equal(lightAimActive(), false, 'dropped');
+    assert.equal(aimed.length, 0, 'the old light was not touched');
+    assert.equal(light.rotationY, 0);
+  }
+  // The light was removed mid-hold (Delete, a peer's light_remove).
+  {
+    const { app, scene, patches, dirty } = fakeApp();
+    const light = createLight(scene, [0, 2, -1], 0, -0.2, 'spot');
+    beginLightAim(app, light.id);
+    aimHeldLight(app, { x: 1, y: 0 }, 0.2);
+    scene.lights.splice(0, 1);
+    endLightAim(app);
+    assert.equal(dirty(), 0);
+    assert.equal(patches.length, 0);
+  }
+});
+
+test('P3 (amendment): during a hold the Lights ring records nothing; the release records the one step', () => {
+  const { app, scene, patches, dirty, status } = fakeApp();
+  const light = createLight(scene, [0, 2, -1], 0, -0.2, 'spot');
+  beginLightAim(app, light.id);
+  aimHeldLight(app, { x: 1, y: 0 }, 0.1);
+  for (const id of ['light-dim', 'light-bright', 'light-kelvin', 'light-type', 'light-dup', 'light-delete']) {
+    onLightPress(app, id);
+    assert.equal(status.at(-1), LET_GO_FIRST, id);
+  }
+  assert.equal(dirty(), 0, 'no mid-hold undo step');
+  assert.equal(patches.length, 0, 'no mid-hold patch');
+  assert.equal(scene.lights.length, 1, 'nothing duplicated or deleted');
+  assert.equal(light.intensity, 1);
+  endLightAim(app);
+  assert.equal(dirty(), 1);
+  assert.deepEqual(patches.map((p) => p.type), ['light_update']);
+  onLightPress(app, 'light-bright');
+  assert.equal(dirty(), 2, 'after the release the ring works again');
+});
+
+test('P3: the dimmer steps every half stop from full to the minimum and back (0.18 no longer sticks)', () => {
+  const down = [10];
+  for (let i = 0; i < 16; i++) down.push(stepLightIntensity(down[down.length - 1], -1));
+  assert.deepEqual(down, [10, 8, 5.66, 4, 2.83, 2, 1.41, 1, 0.71, 0.5, 0.35, 0.25, 0.18, 0.13, 0.1, 0.1, 0.1]);
+  const up = [0.1];
+  for (let i = 0; i < 15; i++) up.push(stepLightIntensity(up[up.length - 1], 1));
+  assert.deepEqual(up, [0.1, 0.13, 0.18, 0.25, 0.35, 0.5, 0.71, 1, 1.41, 2, 2.83, 4, 5.66, 8, 10, 10]);
+  assert.equal(stepLightIntensity(0.18, -1), 0.13, 'the step that used to stick');
+  // An unrounded grid value reads as its grid point (it shows as 1.41).
+  assert.equal(stepLightIntensity(Math.SQRT2, 1), 2);
+  assert.equal(stepLightIntensity(Math.SQRT2, -1), 1);
+  // Through the AR Lights ring: Dim from 1x reaches the 0.1x floor, then says so.
+  const { app, scene, status } = fakeApp();
+  const light = createLight(scene, [0, 2, -1], 0, -0.2, 'spot');
+  app.selectedLightId = light.id;
+  const seen: number[] = [];
+  for (let i = 0; i < 7; i++) {
+    onLightPress(app, 'light-dim');
+    seen.push(light.intensity);
+  }
+  assert.deepEqual(seen, [0.71, 0.5, 0.35, 0.25, 0.18, 0.13, 0.1]);
+  onLightPress(app, 'light-dim');
+  assert.match(status.at(-1)!, /already at its dimmest/);
+});
+
+test('P3: the Plan ring ends with Remove plan (routed plan); it removes the plan as one undo step and one floor_plan_update', () => {
+  for (const ctx of [{ ...WHEEL_BASE, mode: 'dress' as const }, { ...WHEEL_BASE, mode: 'dress' as const, plan: { opacity: 0.6, calibrated: false, picking: false } }]) {
+    const ring = wheelMenu(ctx, 'plan');
+    assert.equal(ring.sectors.length, 5, 'with or without a plan');
+    assert.equal(ring.sectors[4].id, 'plan-remove');
+    assert.ok(!/[\u2013\u2014]/.test(ring.sectors[4].label));
+  }
+  assert.equal(wheelSectorRoute('plan-remove'), 'plan');
+
+  const { app, scene, patches, dirty, status } = fakeApp();
+  // Every plan edit broadcasts the plan it wrote (commitPlan).
+  scene.floorPlan = plan();
+  onPlanPress(app, 'plan-opacity');
+  assert.equal(dirty(), 1);
+  assert.deepEqual(patches.map((p) => p.type), ['floor_plan_update']);
+  assert.equal((patches[0] as unknown as { plan: { opacity: number } }).plan.opacity, scene.floorPlan.opacity);
+  // Remove: gone, one step, one patch with plan: null, and a picked Scale point goes with it.
+  (app as unknown as { planPick: unknown }).planPick = { a: { px: 1, py: 2 } };
+  onPlanPress(app, 'plan-remove');
+  assert.equal('floorPlan' in scene, false);
+  assert.equal(app.planPick, null);
+  assert.equal(dirty(), 2);
+  assert.deepEqual(patches[1], { type: 'floor_plan_update', plan: null });
+  assert.match(status.at(-1)!, /Floor plan removed/);
+  // Without a plan nothing is recorded and the ring says why.
+  onPlanPress(app, 'plan-remove');
+  assert.equal(dirty(), 2);
+  assert.equal(patches.length, 2);
+  assert.match(status.at(-1)!, /No floor plan/);
 });

@@ -25,10 +25,11 @@ import { applyRigidToPlan,
   twoPointBack,
   twoPointInitial,
   twoPointPrompt,
+  applyRigidToScan,
   type RigidDelta,
   type TwoPointState,
 } from '../registration.ts';
-import { applyRigidToScan, summarizeScan } from '../scan.ts';
+import { summarizeScan } from '../scan.ts';
 import { multiplyMat4 } from '../sceneImport.ts';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
 

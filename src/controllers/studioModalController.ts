@@ -13,7 +13,7 @@ import { createSetDressingConfig } from '../setDressingConfig.ts';
 import { globalPropStore } from '../propStore.ts';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
 import { studioModals } from '../ui/lazyModals.ts';
-import { STUDIO_MODAL_ROOT_CLASSES } from '../ui/modalShell.ts';
+import { STUDIO_MODAL_ROOT_CLASSES } from '../ui/modalRoots.ts';
 import type { DebugLog } from '../ui/spatialPrimitives.ts';
 import type { Persistence } from '../persistence.ts';
 import type { SessionManager } from '../session.ts';

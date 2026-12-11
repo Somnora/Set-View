@@ -8,6 +8,7 @@
  * never fetches it, and App's stubs reach it through App.xr.
  */
 import type { XrApp } from '../xrRuntimeLoader.ts';
+import type { HitInfo } from '../session.ts';
 import * as THREE from 'three';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
 import { ANCHOR_RECHECK_GRACE_MS, LOCOMOTION_DEADZONE, LOCOMOTION_SPEED, NO_INPUT_SOURCES, SMARTWATCH_STATE_HZ, SNAP_TURN_RAD, SPACE_SETUP_CONFIRM_MS, WHEEL_FRONT_POS, WHEEL_MAX_REACH_M, _anchorProbe, _fwd, _miniGrip, _pt, _radialPos, _right, _tip, _up, drainInPlace, type Hover } from '../appShared.ts';
@@ -37,11 +38,12 @@ import { DirectorSmartwatch } from '../smartwatch.ts';
 import { studioModals } from '../ui/lazyModals.ts';
 import { createCameraSetup } from '../model.ts';
 import { syncDimensionCard } from './dimensionCard.ts';
-import { activeLight, onLightPress, placeLight, selectLight } from './arLights.ts';
+import { LET_GO_FIRST, activeLight, aimHeldLight, beginLightAim, endLightAim, lightAimActive, onLightPress, placeLight, selectLight } from './arLights.ts';
 import { pointerSurface, surfaceToolArmed } from './surfaceQuery.ts';
 import { appRoomGhost, cancelAppRoomConversion, pendingRoomWalls } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
 import { endPlanPick, onPlanPress, planPickTrigger, syncPlanMarker } from './arPlan.ts';
+import { firePing, grabBlocked, lensRingBlocked, noteDragStart, pingArmed, resetArCollab, tickArCollab } from './arCollab.ts';
 export { openDimensionCard } from './dimensionCard.ts';
 export { myModelsPage, onMyModelsPress, refreshMyModels } from './myModels.ts';
 export { installXrTools } from './xrTools.ts';
@@ -125,7 +127,17 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   app.pointerOnWheel = onWheel;
   syncDimensionCard(app);
   const onCard = app.dimensionCard?.update(rc, app.input.triggerHeld(pointer)) ?? false;
-  const onPanel = app.wrist.update(rc, app.input.triggerHeld(pointer)) || onWheel || onCard;
+  const onWrist = app.wrist.update(rc, app.input.triggerHeld(pointer));
+  // The wrist smartwatch takes the right CONTROLLER's ray (P3, D26), after the
+  // wheel, the size card and the wrist panel (they share its mount), and only
+  // while the left hand is tracked (the watch rides the left grip). Hand
+  // tracking keeps its fingertip taps (smartwatch.update below).
+  const watchRay =
+    !paused && pointer === 'right' && !app.input.isHand('right') && app.input.connected('left') && !onWheel && !onCard && !onWrist
+      ? rc
+      : null;
+  const onWatch = app.smartwatch?.updateRay(watchRay, app.input.triggerHeld(pointer)) ?? false;
+  const onPanel = onWrist || onWheel || onCard || onWatch;
   // P3.5: the surface an armed tool lands on (the scan and walls first in
   // Solid or Photo, else the real hit-test, then the floor). Asked only while
   // a placing or build tool is armed or an actor is dragged, never idle.
@@ -213,28 +225,8 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   const axes = app.input.axes(pointer);
   if (paused) {
     // System UI is up: the sticks belong to it.
-  } else if (app.draggedActor) {
-    if (surface) {
-      const local = app.contentRoot.worldToLocal(_pt.copy(surface.point));
-      app.actors.applyPose(
-        app.draggedActor,
-        { x: local.x, y: local.y, z: local.z },
-        app.draggedActor.data.rotationY,
-      );
-    }
-    if (Math.abs(axes.x) > 0.15) {
-      const rotY = app.draggedActor.data.rotationY - axes.x * dt * 3.0;
-      app.actors.applyPose(app.draggedActor, app.draggedActor.data.position, rotY);
-    }
-  } else if (app.draggedFurniture || app.draggedProp || app.draggedCamera) {
-    // Yaw the carried piece (scanned furniture, a prop or a camera) about the
-    // world up-axis, whatever the hand ray's pitch (carry.ts), with the same
-    // stick gesture as rotating a dragged actor. Being a branch of this
-    // chain, a carry also keeps the stick from snap-turning the set.
-    const held = app.draggedFurniture ?? app.draggedProp?.root ?? app.draggedCamera!.root;
-    if (Math.abs(axes.x) > 0.15) {
-      spinAboutWorldUp(held, -axes.x * dt * 3.0);
-    }
+  } else if (heldStickFrame(app, pointer, dt, surface)) {
+    // A held object (a dragged actor, a carry, a light aim hold) owns the stick.
   } else if (app.propNudgeId) {
     // Prop Nudge (radial): one step per stick push; trigger or B ends it.
     const sx = app.input.stickStepX(pointer);
@@ -352,31 +344,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   app.actors.updateAnimations(time * 0.001);
   app.driftMarker.update(time);
 
-  // Multi-user tab sync: presence (~30 Hz) and stale-peer pruning while connected.
-  app.collab.updatePresence(time, () => ({
-    headPose: {
-      position: { x: app.camera.position.x, y: app.camera.position.y, z: app.camera.position.z },
-      rotation: {
-        x: app.camera.quaternion.x,
-        y: app.camera.quaternion.y,
-        z: app.camera.quaternion.z,
-        w: app.camera.quaternion.w,
-      },
-    },
-    pointerRay: app.session.reticle.visible
-      ? {
-          origin: { x: app.camera.position.x, y: app.camera.position.y - 0.2, z: app.camera.position.z },
-          direction: { x: 0, y: -1, z: 0 },
-          hitPoint: {
-            x: app.session.reticle.position.x,
-            y: app.session.reticle.position.y,
-            z: app.session.reticle.position.z,
-          },
-        }
-      : undefined,
-    activeCameraId: app.cams.active?.data.id,
-    lockedEntityId: app.draggedActor?.data.id ?? app.draggedCamera?.data.id ?? undefined,
-  }));
+  // Collaboration (P2): the edit lock for what is held, presence in scene space
+  // at 15 Hz, an armed ping's timeout. Allocation-free while idle.
+  tickArCollab(app, time);
 
   // Stream LiveLink telemetry to Unreal Engine (once the streamer has loaded)
   const liveLink = app.layers.liveLink;
@@ -521,6 +491,55 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
 }
 
 /**
+ * The held-object branches of the stick chain: a dragged actor, a carry
+ * (scanned furniture, a prop or a camera) and a light aim hold (D24). A held
+ * object owns the pointer stick: no snap-turn, no focal step. Every held frame
+ * first reads both stick steps and discards them: InputManager.stickStepX/Y
+ * update their latch only when called, so a grip released with the stick
+ * still past 0.7 would otherwise snap-turn the set on the next frame. False
+ * when nothing is held (the chain goes on). Allocation-free for the light
+ * hold; dt is the loop's own value, passed on unchanged.
+ */
+export function heldStickFrame(app: XrApp, pointer: Hand, dt: number, surface: HitInfo | null): boolean {
+  const aiming = lightAimActive();
+  if (!app.draggedActor && !app.draggedFurniture && !app.draggedProp && !app.draggedCamera && !aiming) return false;
+  app.input.stickStepX(pointer);
+  app.input.stickStepY(pointer);
+  const axes = app.input.axes(pointer);
+  if (app.draggedActor) {
+    if (surface) {
+      const local = app.contentRoot.worldToLocal(_pt.copy(surface.point));
+      app.actors.applyPose(
+        app.draggedActor,
+        { x: local.x, y: local.y, z: local.z },
+        app.draggedActor.data.rotationY,
+      );
+    }
+    if (Math.abs(axes.x) > 0.15) {
+      const rotY = app.draggedActor.data.rotationY - axes.x * dt * 3.0;
+      app.actors.applyPose(app.draggedActor, app.draggedActor.data.position, rotY);
+    }
+  } else if (app.draggedFurniture || app.draggedProp || app.draggedCamera) {
+    // Yaw the carried piece (scanned furniture, a prop or a camera) about the
+    // world up-axis, whatever the hand ray's pitch (carry.ts), with the same
+    // stick gesture as rotating a dragged actor. Being a branch of this
+    // chain, a carry also keeps the stick from snap-turning the set.
+    const held = app.draggedFurniture ?? app.draggedProp?.root ?? app.draggedCamera!.root;
+    if (Math.abs(axes.x) > 0.15) {
+      spinAboutWorldUp(held, -axes.x * dt * 3.0);
+    }
+  } else if (pointer !== 'right' || app.input.isHand('right') || !app.input.squeezeHeld('right')) {
+    // The grip is no longer held by the right controller and its squeeze-up
+    // never came (the controller dropped out or became a tracked hand):
+    // commit the hold like a release.
+    endLightAim(app);
+  } else {
+    aimHeldLight(app, axes, dt);
+  }
+  return true;
+}
+
+/**
  * Runs once per frame, right after the anchor refresh, while a recheck is
  * armed. Anchors are world-locked: after a reset a surviving anchor reports
  * its pose in the new origin, and updateFromAnchors has already moved its
@@ -631,6 +650,13 @@ export function runSpaceSetup(app: XrApp): void {
 
 export function onTriggerDown(app: XrApp, hand: Hand): void {
   if (app.noteEditor.isOpen || hand !== app.input.pointerHand() || app.inputPaused()) return;
+  // A light aim hold (D24) owns the controller until the grip opens: no menu
+  // press, placement or selection meanwhile, so nothing records an undo step
+  // or sends a patch mid-hold (the release records the one step).
+  if (lightAimActive()) {
+    app.noteStatus(LET_GO_FIRST);
+    return;
+  }
   // Pointer on the wheel (ray hovering a sector, or fingertip on the disc) =
   // MENU intent: press the hovered sector and swallow the rest. Nothing here
   // may reach the world — on hands a palm tap doubles as a pinch, and QA
@@ -644,6 +670,8 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
   }
   // The size card or keypad (P2.8) takes a press on it.
   if (app.dimensionCard?.handleTriggerDown()) return;
+  // Then the smartwatch, under the controller ray (P3): a button, the scrub bar, or the glass.
+  if (app.smartwatch?.handleTriggerDown()) return;
   // Plan > Scale is picking its two points (P4.6): the trigger picks on the plan.
   if (app.planPick) {
     planPickTrigger(app, app.input.raycaster(hand, app.raycaster));
@@ -658,6 +686,8 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
 
   const rc = app.input.raycaster(hand, app.raycaster);
   if (rc && app.contextualRadial.handlePointer(rc, true)) return;
+  // An armed ping (Edit > Ping, P2) takes the next trigger: what the ray is on.
+  if (pingArmed() && firePing(app, hand)) return;
 
   // While aligning, the trigger picks Align points (or applies), never content.
   if (app.alignment.state) {
@@ -794,17 +824,22 @@ export function onSqueezeDown(app: XrApp, hand: Hand): void {
     }
     return;
   }
+  // P2: a grab of what someone else in the room is moving is refused (told,
+  // with an error haptic); arCollab's per-frame reconcile locks what is held.
   if (app.hover?.kind === 'actor') {
     const obj = app.actors.get(app.hover.id);
     if (obj) {
+      if (grabBlocked(app, obj.data.id, obj.data.name)) return;
       app.draggedActor = obj;
       obj.overridden = true;
       app.selectActor(obj.data.id);
+      noteDragStart(app);
     }
   } else if (app.hover?.kind === 'prop') {
     const obj = app.props.get(app.hover.id);
     const ray = app.input.raySpace(hand);
     if (obj && ray) {
+      if (grabBlocked(app, obj.data.id, obj.data.name)) return;
       app.draggedProp = obj;
       // Same as the actor path: what you carry is the selection (and no
       // stale actor stays selected behind it).
@@ -816,11 +851,21 @@ export function onSqueezeDown(app: XrApp, hand: Hand): void {
     const obj = app.cams.get(app.hover.id);
     const ray = app.input.raySpace(hand);
     if (obj && ray) {
+      if (grabBlocked(app, obj.data.id, obj.data.name)) return;
       app.draggedCamera = obj;
       ray.attach(obj.root); // free 6-DOF carry; re-parented on release
     }
+  } else if (app.hover?.kind === 'light') {
+    // The right controller's grip on a fixture holds it: the right stick aims
+    // it until the grip opens (D24). Any other grip on a light only selects it,
+    // so one stick never both aims and glides. Only the hold is lock-checked:
+    // selecting is not an edit.
+    if (hand === 'right' && !app.input.isHand('right')) {
+      if (!grabBlocked(app, app.hover.id)) beginLightAim(app, app.hover.id);
+    } else selectLight(app, app.hover.id);
   } else if (app.hover?.kind === 'furniture' && app.views.mode === 'full') {
     // Carry a scanned furniture piece; release settles it on the floor.
+    // Device-local: never synced, never locked.
     const idx = Number(app.hover.id);
     const mesh = app.location.furnitureTargets().find((m) => m.userData.scanMeshIndex === idx);
     const ray = app.input.raySpace(hand);
@@ -831,6 +876,7 @@ export function onSqueezeDown(app: XrApp, hand: Hand): void {
     }
   } else if (app.views.mode === 'camera' && app.cams.monitor.visible) {
     // Grab the parked director's monitor to re-park it wherever you like.
+    // Device-local: never synced, never locked.
     const rc = app.input.raycaster(hand, app.raycaster);
     const ray = app.input.raySpace(hand);
     if (rc && ray && rc.intersectObject(app.cams.monitor, true).length > 0) {
@@ -850,6 +896,8 @@ export function onSqueezeUp(app: XrApp, hand: Hand): void {
     app.alignment.say('Moved. Right stick turns it, push it up or down to lift 1 cm. Apply to keep it.');
     return;
   }
+  // A light aim hold (D24): the aim it reached is one undo step and one light_update.
+  if (lightAimActive()) endLightAim(app);
   if (app.miniGrabbing) {
     app.views.miniGrabEnd();
     app.miniGrabbing = false;
@@ -871,16 +919,20 @@ export function onSqueezeUp(app: XrApp, hand: Hand): void {
     // Back under the props group (content space), world pose kept.
     app.props.group.attach(obj.root);
     // Settle like released furniture (location.ts commitFurniture): pure
-    // yaw, no pitch/roll from the free carry, and down onto the real surface
-    // under the prop or the floor (props.ts settlePropY). The ray hit only
-    // counts when it is under the prop, not wherever the ray happens to end.
+    // yaw, no pitch/roll from the free carry, and down onto the surface under
+    // the prop. In Solid or Photo with a scan that is the scan (or a scene
+    // wall top) straight under its base (P3, D25: settleY); otherwise, or when
+    // nothing walkable is under it there, the real surface under the prop or
+    // the floor (props.ts settlePropY). The ray hit only counts when it is
+    // under the prop, not wherever the ray happens to end.
     const q = obj.root.quaternion;
     const rotY = quatYaw(q.x, q.y, q.z, q.w);
     const pos = obj.root.position;
     const hit = app.session.lastHit
       ? app.props.group.worldToLocal(_pt.copy(app.session.lastHit.point))
       : null;
-    obj.data.position = { x: pos.x, y: settlePropY(pos, hit), z: pos.z };
+    const settled = app.surfaces.settleY(app, pos.x, pos.y, pos.z);
+    obj.data.position = { x: pos.x, y: settled ?? settlePropY(pos, hit), z: pos.z };
     obj.data.rotationY = rotY;
     // Snap stack (P2.6): flush to walls, onto wall ends and platform tops,
     // to the grid and a square heading. Off when snapping is off, or while
@@ -890,9 +942,15 @@ export function onSqueezeUp(app: XrApp, hand: Hand): void {
       const halfDepth = ((def?.dimensions.depth ?? 0.5) * (obj.data.scale?.z ?? 1)) / 2;
       const snap = app.build.snapRelease(obj.data.position.x, obj.data.position.y, obj.data.position.z, rotY, halfDepth);
       if (snap.kind !== 'none') {
+        const movedXZ = snap.x !== obj.data.position.x || snap.z !== obj.data.position.z;
         obj.data.position.x = snap.x;
         obj.data.position.z = snap.z;
-        if (snap.positionKind === 'plane' || snap.positionKind === 'endpoint') obj.data.position.y = snap.y;
+        if (snap.positionKind === 'plane' || snap.positionKind === 'endpoint') {
+          obj.data.position.y = snap.y;
+        } else if (settled !== null && movedXZ) {
+          // A wall or grid snap moved it off the spot it settled on: settle again there.
+          obj.data.position.y = app.surfaces.settleY(app, snap.x, settled, snap.z) ?? settlePropY({ x: snap.x, y: settled, z: snap.z }, hit);
+        }
         obj.data.rotationY = snap.yaw;
       }
     }
@@ -939,7 +997,23 @@ export function onSqueezeUp(app: XrApp, hand: Hand): void {
   }
 }
 
+/**
+ * App.captureKeyframe (B in Block, the wheel's Mark) asks this first: during a light aim hold (D24) the Mark is
+ * refused with LET_GO_FIRST, so the release stays the hold's one undo step (a Mark would record the half-aimed
+ * light as a step of its own) and no mark is set by accident. True when refused.
+ */
+export function refuseMarkMidAim(app: XrApp): boolean {
+  if (!lightAimActive()) return false;
+  app.noteStatus(LET_GO_FIRST);
+  return true;
+}
+
 export function onButtonA(app: XrApp): void {
+  // No camera commit mid-hold (D24): the hold's release records the one step.
+  if (lightAimActive()) {
+    app.noteStatus(LET_GO_FIRST);
+    return;
+  }
   if (app.cams.eyesMode) {
     const obj = app.cams.placeAtPose(app.lastViewerPos.clone(), app.lastViewerQuat.clone());
     app.contentVersion++;
@@ -968,7 +1042,8 @@ export function tryTeleport(app: XrApp): void {
 
 export function updateHover(app: XrApp, rc: THREE.Raycaster | null): void {
   let next: Hover = null;
-  if (rc && !app.draggedActor && !app.draggedCamera && !app.draggedProp && !app.draggedFurniture && !app.miniGrabbing) {
+  // Nothing hovers while anything is held, a light aim hold included (its selected ring stays).
+  if (rc && !app.draggedActor && !app.draggedCamera && !app.draggedProp && !app.draggedFurniture && !app.miniGrabbing && !lightAimActive()) {
     // Keyed on the mode as well as the content (appState.ts HoverTargetKey).
     if (app.hoverTargetKey.isStale(app.contentVersion, app.interactionMode)) {
       // The mode decides what the ray can touch: blocking never hovers the
@@ -1201,9 +1276,12 @@ export function onWheelPress(app: XrApp, id: string): void {
     // A wrist-panel action verbatim.
     app.onWristPress(id);
   } else if (route === 'wheel') {
-    const run = wheelActionFor(id);
-    if (run) run(app.menuHost);
-    else app.debug.log(`wheel: no handler for "${id}"`);
+    // The lens ring edits the active camera: not while someone else holds it (P2).
+    if (!lensRingBlocked(app, id)) {
+      const run = wheelActionFor(id);
+      if (run) run(app.menuHost);
+      else app.debug.log(`wheel: no handler for "${id}"`);
+    }
   } else {
     app.debug.log(`wheel: no handler for "${id}"`);
   }
@@ -1535,10 +1613,14 @@ export function onSessionEnd(app: XrApp): void {
   // End an in-flight take and save it — the download lands on the 2D page.
   app.stopRecording(true);
   app.keyframes.stop();
+  // A light aim hold the session cut short keeps the aim it reached, like a release.
+  endLightAim(app);
   // A session can end mid-grip (headset removed / OS-ended) with no
   // squeezeend, leaving a dragged camera root parented to the controller.
   // Reparent it now so it isn't orphaned across the next load/session.
   app.cancelActiveManipulation();
+  // Then the edit lock it held goes (P2), after the aim above was committed under it.
+  resetArCollab(app);
   app.scanner.pending = null;
   app.build.disarm(); // drops an unbuilt wall run and a Convert room preview (P3.3)
   cancelAppRoomConversion(app);

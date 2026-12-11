@@ -29,7 +29,8 @@ export interface SceneSummary {
 
 export interface LandingCallbacks {
   onEnter: () => void;
-  onNew: () => void;
+  /** New Scene: with a factory (the template picker), else an empty scene. main.ts names and saves it. */
+  onNew: (make?: (name: string) => SceneData) => void;
   onSelect: (id: string) => void;
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
@@ -40,6 +41,8 @@ export interface LandingCallbacks {
   onImport: (file: File) => void;
   /** A PNG or JPEG floor plan for a scene (P4.6), picked or taken from the drop box. */
   onImportFloorPlan?: (sceneId: string, file: File) => void;
+  /** Removes a scene's floor plan (the Scene card's Remove plan). */
+  onRemovePlan?: (sceneId: string) => void;
   onRename: (id: string, name: string) => void;
   onExportFloorplan: (id: string) => void;
   onExportShotList: (id: string) => void;
@@ -88,7 +91,7 @@ export interface LandingCallbacks {
   onSetScale?: (sceneId: string, actorId: string, scale: number) => void;
   /** Desktop blocking editor: one mark-list operation (see model.MarkOp). */
   onEditMarks: (sceneId: string, actorId: string, op: MarkOp) => void;
-  /** Opens the collaborative session modal (same-device tab sync over BroadcastChannel). */
+  /** Opens the collaborative session modal (LAN Live Sync through the bridge, else this device only). */
   onCollab?: () => void;
   /** Opens the 3D Set & Prop Asset Library modal. */
   onPropsLibrary?: () => void;
@@ -104,6 +107,8 @@ export interface LandingCallbacks {
   onOpenIcvfxStudio?: (sceneId: string) => void;
   /** Opens the Soundstage Acoustics & Multi-Track Spatial Dialogue Studio modal. */
   onOpenAcousticsStudio?: (sceneId: string) => void;
+  /** Opens the Audio Cues Studio (cue authoring, scratch takes, DAW stem CSV). */
+  onOpenAudioCuesStudio?: (sceneId: string) => void;
   /** Opens the Physical Solar Ephemeris & Natural Environment Simulator Studio modal. */
   onOpenSolarStudio?: (sceneId: string) => void;
   /** Opens the Screenplay Beat Breakdown & AI Cinematography Continuity Suite modal. */
@@ -425,7 +430,7 @@ export class Landing {
 
     const bar = el('div', 'bar', wrap);
     const newBtn = el('button', 'small', bar, '+ New Scene') as HTMLButtonElement;
-    newBtn.onclick = () => this.cb.onNew();
+    newBtn.onclick = () => this.openNewScene();
     const importBtn = el('button', 'small', bar, 'Import Scene') as HTMLButtonElement;
     importBtn.title = 'Open a .setview.json or a .setviewpkg package';
     const file = document.createElement('input');
@@ -500,6 +505,8 @@ export class Landing {
     // Keyboard shortcuts (desktop prep): Enter = Enter AR, N = new scene.
     window.addEventListener('keydown', (e) => {
       if (this.root.style.display === 'none') return;
+      // Not while a studio or dialog is open, even with focus on the page behind it (an Audio Cues take holds the mic).
+      if (document.querySelector('.sv-modal-overlay')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return; // let Cmd/Ctrl+N etc. through
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable))
@@ -508,7 +515,7 @@ export class Landing {
         e.preventDefault();
         this.cb.onEnter();
       } else if (e.key.toLowerCase() === 'n') {
-        this.cb.onNew();
+        this.openNewScene();
       }
     });
   }
@@ -858,6 +865,11 @@ export class Landing {
     return placeholder;
   }
 
+  /** "+ New Scene" and N: the starter template picker (loaded on first use); an empty scene if it cannot load. */
+  openNewScene(): void {
+    void loadLandingPrep().then((m) => m.openNewScenePicker(this), () => this.cb.onNew());
+  }
+
   /** Resolves once the prep panel module has loaded and the list shows real panels. */
   whenPrepReady(): Promise<void> {
     if (landingPrep) return Promise.resolve();
@@ -917,7 +929,9 @@ RIGHT controller (pointer)
   Grip (hold) ..... carry an actor, camera or prop (Block), furniture or a prop
                     (Dress), the miniature (Mini), the monitor (Cam View)
   Stick L/R ....... spin what you hold · focal (Cam View / frame lines) · turn
+  Grip on a light . hold it: stick L/R turns, up/down tilts the beam
   Stick click ..... teleport to the reticle (full view)
+  Watch ........... point at it: trigger presses, hold on the bar to scrub
   A ............... commit camera (frame lines on) · capture PNG (Cam View)
   B ............... mark a move for the selected actor (max 5), else a camera mark;
                     in Dress with Walls armed: finish the wall run
@@ -935,8 +949,8 @@ ON THE SET
                     last Props preset, Cam drops a camera at your head
   Selected item ... a ring of quick actions appears beside it (props: Snap to
                     Floor, Snap to Grid, Duplicate, Delete)
-  Release a prop .. it stands upright on the floor, or on the real surface
-                    right under it
+  Release a prop .. it stands upright on the floor, on the real surface right
+                    under it, or on the scan (Room: Solid or Photo)
   Room (Dress) .... scanned room display: Hidden > Ghost > Solid > Wireframe
                     > Photo (textured scans) > Occlude (real walls hide the set)
   Walls (Dress) ... trigger each corner on the floor; trigger the first corner to
@@ -951,5 +965,6 @@ Hands (no controllers): pinch = trigger (place / select / press); tap the palm
 
 Desktop prep (no headset)
   Rename scenes · set each actor's stance · edit each camera's lens / format /
-  aspect / T-stop / height · export a floorplan PNG or Markdown shot list
-  Keys: Enter = Enter AR · N = New Scene`;
+  aspect / T-stop / height · export a floorplan PNG, a Markdown shot list or the
+  Shot Book · Audio Cues studio · starter templates on New Scene
+  Keys: Enter = Enter AR · N = New Scene (templates)`;

@@ -10,25 +10,36 @@
 //       packet (checked); it goes out as one UDP datagram to H:P.
 //   /livelink?mode=tcp|udp&host=H&port=P
 //       tcp: one TCP connection to setview_livelink_server.py. Text messages
-//            go out as JSON lines; lines Unreal sends back (pong, tally) come
-//            back as text messages. The WebSocket opens only after the TCP
+//            go out as lines, unchecked (the page sends JSON); lines Unreal
+//            sends back (pong, tally) come back as text messages. The WebSocket opens only after the TCP
 //            connection does, so "connected" in the studio means Unreal
 //            answered.
 //       udp: camera frames (JSON with protocol "setview_livelink") go out as
 //            one datagram each to the C++ ASetViewLiveLinkReceiver. Commands
 //            and pings are not forwarded: that receiver would read them as
 //            frames. UDP has no answer, so delivery is not confirmed.
+//   /collab
+//       LAN collaboration relay (scripts/collabRelay.mjs, "LAN Live Sync"):
+//       rooms of up to 12 devices share scene patches, presence, laser pings
+//       and entity locks; a joiner gets the room host's scene in parts. JSON
+//       text frames of at most 512 KiB. No host or port query. A plain
+//       GET /collab answers a JSON probe ({ setview: 'bridge', collab: 1, ...,
+//       lanHosts }) that the page reads before it connects.
 //
-// Opt-in: `npm run bridge`. Binds 127.0.0.1 by default. The Vite dev server
-// proxies /__setview_bridge to it, so a headset on the HTTPS dev server
-// reaches it as wss:// on the page's own origin.
+// Opt-in: `npm run bridge` (or `npm run dev:lan`, which also starts Vite).
+// Binds 127.0.0.1 by default. The Vite dev server proxies /__setview_bridge
+// to it, so a headset on the HTTPS dev server reaches it as wss:// on the
+// page's own origin. That proxy is how other devices on the Wi-Fi reach the
+// collab relay, and it forwards every path: while the bridge runs, any device
+// that can reach the dev server can use /dmx and /livelink too.
 //
 // Any web page can try to open a WebSocket to 127.0.0.1, so the bridge
 // accepts only pages whose Origin is on this computer (loopback, its own
 // interface addresses or host name) or listed with --allow-origin. Ports
 // below 1024 are refused.
 //
-// No dependencies: a minimal RFC 6455 server (no extensions, 1 MiB messages).
+// No dependencies: a minimal RFC 6455 server (no extensions; 1 MiB messages,
+// 512 KiB on /collab).
 //
 //   node scripts/bridge.mjs [--host 127.0.0.1] [--port 8765]
 //                           [--allow-origin https://example:5173]... [--verbose]
@@ -40,6 +51,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
+import { createCollabRelay } from './collabRelay.mjs';
 
 export const DEFAULT_BRIDGE_PORT = 8765;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -97,8 +109,9 @@ function localHostNames() {
 }
 
 /**
- * No Origin (a non-browser client on this computer, which could send UDP
- * itself) or an Origin on this computer or explicitly allowed.
+ * No Origin (a non-browser client: on this computer, or on any device that
+ * reaches the bridge through the dev server's proxy) or an Origin on this
+ * computer or explicitly allowed.
  */
 export function originAllowed(origin, allowList) {
   if (origin === undefined) return true;
@@ -135,10 +148,14 @@ function encodeFrame(opcode, payload) {
 }
 
 class WsConnection {
-  constructor(socket, onMessage, onClose) {
+  /** `maxMessageBytes`: larger messages close the socket with 1009 (default 1 MiB; /collab passes 512 KiB). */
+  constructor(socket, onMessage, onClose, { maxMessageBytes = MAX_MESSAGE_BYTES } = {}) {
     this.socket = socket;
     this.onMessage = onMessage;
     this.onClose = onClose;
+    this.maxMessageBytes = maxMessageBytes;
+    /** Date.now() of the last received bytes, frames or not (the collab idle check). */
+    this.lastFrameAt = Date.now();
     this.buffer = Buffer.alloc(0);
     this.fragments = [];
     this.fragmentOpcode = 0;
@@ -150,6 +167,8 @@ class WsConnection {
   }
 
   receive(chunk) {
+    // Any bytes count as activity: a large frame still arriving slowly is not silence.
+    this.lastFrameAt = Date.now();
     this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
     for (;;) {
       if (this.closed || this.buffer.length < 2) return;
@@ -168,11 +187,11 @@ class WsConnection {
       } else if (len === 127) {
         if (this.buffer.length < 10) return;
         const big = this.buffer.readBigUInt64BE(2);
-        if (big > BigInt(MAX_MESSAGE_BYTES)) return this.close(1009, 'message too big');
+        if (big > BigInt(this.maxMessageBytes)) return this.close(1009, 'message too big');
         len = Number(big);
         offset = 10;
       }
-      if (len > MAX_MESSAGE_BYTES) return this.close(1009, 'message too big');
+      if (len > this.maxMessageBytes) return this.close(1009, 'message too big');
       if (this.buffer.length < offset + 4 + len) return;
       const mask = this.buffer.subarray(offset, offset + 4);
       const payload = Buffer.from(this.buffer.subarray(offset + 4, offset + 4 + len));
@@ -199,7 +218,7 @@ class WsConnection {
     }
     this.fragments.push(payload);
     this.fragmentBytes += payload.length;
-    if (this.fragmentBytes > MAX_MESSAGE_BYTES) return this.close(1009, 'message too big');
+    if (this.fragmentBytes > this.maxMessageBytes) return this.close(1009, 'message too big');
     if (!fin) return;
     const message = this.fragments.length === 1 ? this.fragments[0] : Buffer.concat(this.fragments);
     const isText = this.fragmentOpcode === 0x1;
@@ -216,6 +235,17 @@ class WsConnection {
 
   sendText(text) {
     return this.write(0x1, Buffer.from(text, 'utf8'));
+  }
+
+  /** A frame encoded once (encodeFrame) and shared by several sockets. */
+  writeFrame(frame) {
+    if (this.closed || this.socket.destroyed) return false;
+    return this.socket.write(frame);
+  }
+
+  /** Browsers and Node answer with a pong, which moves lastFrameAt. */
+  ping() {
+    this.write(0x9, Buffer.alloc(0));
   }
 
   close(code = 1000, reason = '') {
@@ -258,21 +288,53 @@ function accept(req, socket, head) {
 
 // --- the bridge ----------------------------------------------------------------
 
+function requestPath(rawUrl) {
+  try {
+    return new URL(rawUrl ?? '/', 'http://bridge').pathname;
+  } catch {
+    return '';
+  }
+}
+
 /**
- * Starts the bridge. Resolves with { port, close() } once it is listening.
+ * Starts the bridge. Resolves with { port, stats, close() } once it is listening.
  * `log` receives one line per event (default: console.log).
+ * `collab`: overrides for the relay's COLLAB_LIMITS (tests use small caps), or
+ * false to turn /collab off (the upgrade then answers 404, GET the text line).
  */
-export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, allowOrigins = [], verbose = false, log = console.log } = {}) {
+export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, allowOrigins = [], verbose = false, log = console.log, collab = {} } = {}) {
   const allowList = new Set(allowOrigins);
   const live = new Set();
+  let relay = null;
+  try {
+    relay = collab === false ? null : createCollabRelay({ log, verbose, limits: collab === true ? undefined : collab ?? undefined });
+  } catch (e) {
+    return Promise.reject(e);
+  }
   const stats = { dmxPackets: 0, dmxRefused: 0, livelinkLines: 0 };
+  // The collab counters mirror the relay's on every read.
+  Object.defineProperties(stats, {
+    collabRooms: { enumerable: true, get: () => relay?.stats.rooms ?? 0 },
+    collabPeers: { enumerable: true, get: () => relay?.stats.peers ?? 0 },
+    collabMessages: { enumerable: true, get: () => relay?.stats.messages ?? 0 },
+    collabRefused: { enumerable: true, get: () => relay?.stats.refused ?? 0 },
+  });
+  let sweepTimer = null;
   const debug = (line) => {
     if (verbose) log(line);
   };
 
   const server = http.createServer((req, res) => {
+    if (relay && (req.method === 'GET' || req.method === 'HEAD') && requestPath(req.url) === '/collab') {
+      // The page's pre-join probe (through the dev server's proxy): JSON, so a
+      // static host's index.html fallback can never pass for a bridge.
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify(relay.probe()));
+      return;
+    }
+    const collabLine = relay ? `, ${stats.collabRooms} collab room(s), ${stats.collabPeers} peer(s)` : '';
     res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end(`SetView bridge: ${live.size} stream(s), ${stats.dmxPackets} DMX packets sent, ${stats.livelinkLines} LiveLink messages relayed.\n`);
+    res.end(`SetView bridge: ${live.size} stream(s), ${stats.dmxPackets} DMX packets sent, ${stats.livelinkLines} LiveLink messages relayed${collabLine}.\n`);
   });
 
   server.on('upgrade', (req, socket, head) => {
@@ -288,12 +350,14 @@ export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, al
     } catch {
       return refuse(socket, 400, 'bad url');
     }
+    // /collab takes no host or port: routed before the target check.
+    if (url.pathname === '/collab') return openCollab(req, socket, head);
     const target = validTarget(url.searchParams.get('host'), url.searchParams.get('port'));
     if (target.error) return refuse(socket, 400, target.error);
 
     if (url.pathname === '/dmx') return openDmx(req, socket, head, url, target);
     if (url.pathname === '/livelink') return openLiveLink(req, socket, head, url, target);
-    return refuse(socket, 404, 'use /dmx or /livelink');
+    return refuse(socket, 404, relay ? 'use /dmx, /livelink or /collab' : 'use /dmx or /livelink');
   });
 
   function track(cleanup) {
@@ -303,6 +367,45 @@ export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, al
       if (!live.delete(entry)) return;
       cleanup();
     };
+  }
+
+  // Room-level refusals (room full, bad hello, version) happen after the
+  // upgrade, as an error message and a 4xxx close: a refused upgrade looks
+  // exactly like "no bridge" to a browser, which would then fall back to This
+  // Device Only. Only the Origin check (above) refuses before accepting.
+  function openCollab(req, socket, head) {
+    if (!relay) return refuse(socket, 404, 'collab is off on this bridge');
+    if (!accept(req, socket, head)) return;
+    let handlers = null;
+    let release = () => {};
+    const ws = new WsConnection(
+      socket,
+      (msg, isText) => handlers?.message(msg, isText),
+      () => {
+        handlers?.closed();
+        release();
+      },
+      { maxMessageBytes: relay.limits.maxMessageBytes },
+    );
+    release = track(() => ws.close(1001, 'bridge closing'));
+    handlers = relay.open({
+      send(m) {
+        m.frame ??= encodeFrame(0x1, Buffer.from(m.text, 'utf8'));
+        ws.writeFrame(m.frame);
+      },
+      close(code, reason) {
+        ws.close(code, reason);
+      },
+      bufferedBytes() {
+        return socket.writableLength;
+      },
+      lastActivity() {
+        return ws.lastFrameAt;
+      },
+      ping() {
+        ws.ping();
+      },
+    });
   }
 
   function openDmx(req, socket, head, url, target) {
@@ -439,12 +542,26 @@ export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, al
     server.once('error', reject);
     server.listen(port, host, () => {
       server.off('error', reject);
+      if (relay) {
+        // The relay has no timers of its own. unref: never keeps the process alive.
+        sweepTimer = setInterval(() => {
+          try {
+            relay.sweep();
+          } catch (e) {
+            log(`collab: sweep failed: ${e?.message ?? e}`);
+          }
+        }, relay.limits.sweepIntervalMs);
+        sweepTimer.unref();
+      }
       const addr = server.address();
       resolve({
         port: typeof addr === 'object' && addr ? addr.port : port,
         stats,
         close: () =>
           new Promise((done) => {
+            if (sweepTimer) clearInterval(sweepTimer);
+            sweepTimer = null;
+            relay?.closeAll();
             for (const entry of [...live]) {
               live.delete(entry);
               entry.cleanup();
@@ -493,7 +610,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   startBridge(opts).then(
     (bridge) => {
-      console.log(`SetView bridge on ws://${opts.host}:${bridge.port} (/dmx, /livelink). The dev server proxies /__setview_bridge here. Ctrl+C to stop.`);
+      console.log(`SetView bridge on ws://${opts.host}:${bridge.port} (/dmx, /livelink, /collab). The dev server proxies /__setview_bridge here. Ctrl+C to stop.`);
       const stop = () => bridge.close().then(() => process.exit(0));
       process.on('SIGINT', stop);
       process.on('SIGTERM', stop);

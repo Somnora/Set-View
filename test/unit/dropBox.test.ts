@@ -233,3 +233,112 @@ test('P1.5: drop box middleware, offline (no TCP port): routing, same-origin wri
     probeFs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// --- Send to computer (P3, D22): a .setviewpkg for scenes with files the JSON cannot carry ---
+
+import { sceneNeedsPackage } from '../../src/controllers/landingActions.ts';
+import { collectBlobRefs, createFloorPlanData, createScene } from '../../src/model.ts';
+import { summarizeScan } from '../../src/scan.ts';
+import { createSyntheticLocationScan } from '../../src/scanExporters.ts';
+import { createGaussianCloud } from '../../src/gaussianSplat.ts';
+import type { PropData } from '../../src/props.ts';
+
+test('P3: sceneDropName names a package; the .setview.json name is unchanged', () => {
+  assert.equal(drop.sceneDropName('Act 2: Kitchen', '.setviewpkg'), 'Act 2_ Kitchen.setviewpkg');
+  assert.equal(drop.sceneDropName('Act 2: Kitchen'), 'Act 2_ Kitchen.setview.json', 'the default is byte-identical to before');
+  assert.equal(drop.sceneDropName('Act 2: Kitchen', '.setview.json'), 'Act 2_ Kitchen.setview.json');
+  assert.equal(drop.sceneDropName('x.setview.json'), 'x.setview.json');
+  assert.equal(drop.sceneDropName('x.setviewpkg', '.setviewpkg'), 'x.setviewpkg', 'no doubled extension');
+  assert.equal(drop.sceneDropName('x.SETVIEWPKG'), 'x.setview.json', 'either suffix is stripped first');
+  assert.equal(drop.sceneDropName('..', '.setviewpkg'), 'scene.setviewpkg', 'nothing usable left: "scene"');
+  assert.equal(drop.sanitizeDropName(drop.sceneDropName('Act 2: Kitchen', '.setviewpkg')), 'Act 2_ Kitchen.setviewpkg', 'the server keeps the name');
+});
+
+test('P3: sceneNeedsPackage: a scan, a plan, splat clouds or an uploaded prop model need a package; a bare scene does not', () => {
+  assert.equal(sceneNeedsPackage(createScene('bare')), false);
+  const withScan = createScene('scan');
+  withScan.scan = summarizeScan(createSyntheticLocationScan());
+  assert.equal(sceneNeedsPackage(withScan), true, 'a scan');
+  const withPlan = createScene('plan');
+  withPlan.floorPlan = createFloorPlanData({ blobId: 'blob-plan-1', format: 'png', name: 'plan.png', widthPx: 100, heightPx: 80 });
+  assert.equal(sceneNeedsPackage(withPlan), true, 'a floor plan image');
+  assert.ok(collectBlobRefs([withPlan]).has('blob-plan-1'));
+  const withSplats = createScene('splats');
+  withSplats.gaussianClouds = [createGaussianCloud('cloud-1', 'Room splats')];
+  assert.equal(sceneNeedsPackage(withSplats), true, 'a splat cloud');
+  const withUpload = createScene('upload');
+  withUpload.props = [{ id: 'p1', assetId: 'custom-chair', name: 'Chair', customModelKey: 'custom-1' } as unknown as PropData];
+  assert.equal(sceneNeedsPackage(withUpload), true, 'an uploaded prop model');
+  const withCatalogProp = createScene('catalog');
+  withCatalogProp.props = [{ id: 'p2', assetId: 'directors_chair', name: "Director's Chair" } as unknown as PropData];
+  assert.equal(sceneNeedsPackage(withCatalogProp), false, 'a catalog prop travels in the JSON');
+});
+
+test('P3: Send to computer routes by sceneNeedsPackage and refuses, without uploading, a package it cannot send', async () => {
+  const { sendSceneToComputer } = await import('../../src/controllers/landingActions.ts');
+  const issues: string[] = [];
+  const calls = { exportPackage: 0, sceneFileText: 0, fetch: 0 };
+  let pkg: () => Promise<{ blob: Blob; fileName: string; missing: string[] } | null> = async () => null;
+  const scene = createScene('Big set');
+  const app = {
+    sceneData: scene,
+    persistence: {
+      sceneForExport: (id: string, live: unknown) => (live && id === scene.id ? live : null),
+      exportPackage: () => {
+        calls.exportPackage++;
+        return pkg();
+      },
+      sceneFileText: async () => {
+        calls.sceneFileText++;
+        return null; // the JSON path stops here (nothing to send) before any upload
+      },
+    },
+    reportDataIssue: (m: string) => issues.push(m),
+    landing: { showBanner: (m: string) => issues.push(`banner: ${m}`) },
+  } as unknown as import('../../src/main.ts').App;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    calls.fetch++;
+    throw new Error('no upload expected in this test');
+  }) as typeof fetch;
+  try {
+    // A bare scene goes the .setview.json way: no package is built.
+    assert.equal(await sendSceneToComputer(app, scene.id), false);
+    assert.deepEqual([calls.exportPackage, calls.sceneFileText], [0, 1]);
+    // With a plan it needs a package. Over the drop box's 1 GiB cap: refused, pointing at Package.
+    scene.floorPlan = createFloorPlanData({ blobId: 'blob-plan-1', format: 'png', name: 'plan.png', widthPx: 100, heightPx: 80 });
+    pkg = async () => ({ blob: { size: drop.DROP_MAX_BYTES + 1 } as Blob, fileName: 'big-set.setviewpkg', missing: [] });
+    assert.equal(await sendSceneToComputer(app, scene.id), false);
+    assert.equal(calls.exportPackage, 1);
+    assert.equal(calls.sceneFileText, 1, 'the JSON path was not taken');
+    assert.match(issues.at(-1)!, /"Big set" packs to \d+ MB, more than the drop box takes \(1 GB per file\)\. Use Package/);
+    // A package that cannot be built (a ZipError past 2 GB, a failed read): the message is reported.
+    pkg = async () => {
+      throw new Error('the package would pass 2 GB');
+    };
+    assert.equal(await sendSceneToComputer(app, scene.id), false);
+    assert.equal(issues.at(-1), 'Could not send "Big set" to the computer: the package would pass 2 GB');
+    // The scene vanished meanwhile.
+    pkg = async () => null;
+    assert.equal(await sendSceneToComputer(app, scene.id), false);
+    assert.match(issues.at(-1)!, /no longer in storage/);
+    assert.equal(calls.fetch, 0, 'nothing was uploaded');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// --- I-11 (P3 integrator): a recorded take (Audio Cues Studio, B) reaches Send to computer (C) through collectBlobRefs ---
+
+import { normalizeAudioCue, type AudioCueData } from '../../src/audioCues.ts';
+
+test('P3: a scene whose cue holds a recorded take needs a package; the same cue without one does not', () => {
+  const cue: AudioCueData = { id: 'cue-take-1', name: 'Line one', type: 'dialogue', timestampS: 0, durationS: 2, volume: 1, pitch: 1, loop: false, spatial: true };
+  const scene = createScene('take');
+  scene.audioCues = [normalizeAudioCue({ ...cue })];
+  assert.equal(sceneNeedsPackage(scene), false, 'a synth-tone cue travels in the JSON');
+  scene.audioCues = [normalizeAudioCue({ ...cue, audioBlobId: 'blob-take-1' })];
+  assert.equal(scene.audioCues[0].audioBlobId, 'blob-take-1', 'normalizeAudioCue keeps the take');
+  assert.equal(sceneNeedsPackage(scene), true, 'a recorded take');
+  assert.ok(collectBlobRefs([scene]).has('blob-take-1'));
+});

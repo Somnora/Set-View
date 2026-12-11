@@ -18,10 +18,13 @@
 // The dev server is started with vite.http.config.ts on port 5174 (automation
 // browsers reject basic-ssl's self-signed cert; http://localhost is still a
 // secure context). Pass --base <url> to use a server that is already running.
+// collab-lan (P2) also needs the LAN bridge behind that server's proxy: the
+// runner starts one on a free port (with --base, run npm run bridge yourself).
 //
 // Pages left out of the default set, and why:
-//  - IndexedDB pages (scan-store, storage-late-open, location-import): on some
-//    machines headless Chrome never completes indexedDB.open.
+//  - IndexedDB pages (scan-store, storage-late-open, location-import,
+//    audio-cues): on some machines headless Chrome never completes
+//    indexedDB.open.
 //  - Pages whose verdict is written inside requestAnimationFrame (preview,
 //    location-mode, drop-box, align, furniture, ghost-opacity): headless Chrome
 //    may never run their frame loop. Run them with --headed.
@@ -37,12 +40,17 @@ import { openDriver, PORT, ROOT, sleep, startServer, waitForServer } from './lib
 const VERDICT = /\b([A-Z][A-Z-]*(?:SMOKE|CHECK)) (PASS|FAIL|ERROR)\b/;
 
 /** Headless-safe: no IndexedDB wait, verdict outside requestAnimationFrame. */
-const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'storage-banner', 'studio-modal', 'xr-probe', 'keypad', 'plan-light', 'occlude', 'ar-tools'];
+const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'storage-banner', 'studio-modal', 'xr-probe', 'keypad', 'plan-light', 'occlude', 'ar-tools', 'shot-book', 'new-scene', 'collab-lan'];
+/** Pages that need the LAN bridge behind the dev server's proxy (started here, on a free port). */
+const BRIDGE_PAGES = new Set(['collab-lan']);
 /** Need a visible window (rAF verdicts, layout, IndexedDB). */
 const HEADED_SET = [
   'preview',
   // The P3.3 preview upgrade: walls, camera cut, lights, plan, Convert room, stats chip.
   'preview?set',
+  // The desktop blocking editor (P1) through the real app: select, drag, undo and redo, rotate, nudge,
+  // Match Cam to View, delete, the inspector, Place.
+  'preview?edit',
   'location-mode',
   'location-import',
   'drop-box',
@@ -52,6 +60,8 @@ const HEADED_SET = [
   'dof',
   'storage-late-open',
   'package',
+  // The Audio Cues Studio (P3): IndexedDB for the take; the mic and MediaRecorder are page fakes.
+  'audio-cues',
 ];
 
 function parseArgs(argv) {
@@ -113,6 +123,17 @@ async function main() {
 
   let server = null;
   const base = opts.base ?? `http://localhost:${PORT}`;
+  let bridge = null;
+  if (!opts.base && pages.some((p) => BRIDGE_PAGES.has(p.split('?')[0]))) {
+    try {
+      const { startBridge } = await import('./bridge.mjs');
+      bridge = await startBridge({ port: 0, log: () => {} });
+      // vite.bridgeProxy.ts reads this when the dev server loads its config.
+      process.env.SETVIEW_BRIDGE_PORT = String(bridge.port);
+    } catch (e) {
+      console.log(`note: no LAN bridge for collab-lan (${e.message}); that page will report ERROR`);
+    }
+  }
   if (!opts.base) server = startServer();
   let driver = null;
   const results = [];
@@ -134,6 +155,7 @@ async function main() {
     }
   } finally {
     await driver?.close().catch(() => {});
+    await bridge?.close().catch(() => {});
     if (server) {
       server.child.kill();
       if (results.some((r) => r.verdict !== 'PASS') && /reloading/.test(server.log())) {

@@ -1,7 +1,9 @@
 // ---------------------------------------------------------------------------
-// SetView Spatial Sound Engine — Web Audio 3D spatialization & synth playback
+// SetView Spatial Sound Engine: Web Audio 3D spatialization and synth playback.
 // Manages real-time 3D sound positioning, procedural audio synthesizers,
-// scratch microphone recording, and timeline-synchronized cue playback.
+// decoded recorded takes, cue previews and timeline-synchronized cue playback.
+// Recording a scratch take from the mic is in cueTakes.ts (loaded with the
+// Audio Cues Studio), which also decodes takes into this engine's cache.
 // ---------------------------------------------------------------------------
 
 import type { Vec3 } from './model.ts';
@@ -34,13 +36,21 @@ export class SpatialSoundEngine {
   private masterGain: GainNode | null = null;
   private activeVoices = new Map<string, ActiveVoice>();
   private lastEvaluatedTimeS = -1;
+  /** Decoded clips by key: a cue's audioBlobId (recorded takes), or its audioUrl. */
   private audioBufferCache = new Map<string, AudioBuffer>();
-  private mediaRecorder: MediaRecorder | null = null;
-  private recordedChunks: Blob[] = [];
-  /** performance.now() when the current scratch take began. */
-  private scratchStartedAtMs = 0;
-  /** A scratch start is waiting on the mic prompt; stop() during it cancels. */
-  private scratchStart: { cancelled: boolean } | null = null;
+  /** The one-shot preview playing, if any (playCuePreview). Not a timeline voice. */
+  private previewVoice: ActiveVoice | null = null;
+  /** A scratch take is recording (cueTakes.ts sets it; the AR smartwatch shows REC SCRATCH). */
+  isRecordingScratch = false;
+  /**
+   * A recorded take was loaded or decoded into this engine at some point in this
+   * page (cueTakes.ts sets it when a take load starts). From then on every scene
+   * load runs the evicting take loader (main.ts), so a take still decoding when
+   * the scene changes is not cached, and the open scene's takes are all that
+   * stay. The Audio Cues Studio on another scene keeps that scene's takes only
+   * while it is open (it runs the evicting loader when it closes).
+   */
+  takesLoaded = false;
 
   constructor() {
     // AudioContext will be initialized on first user interaction or explicit start
@@ -175,53 +185,67 @@ export class SpatialSoundEngine {
 
   /** Starts a procedural or sampled audio voice. */
   private startVoice(cue: AudioCueData, offsetS: number, worldPos: Vec3, playbackRate: number): void {
+    const voice = this.buildVoice(cue, offsetS, worldPos, playbackRate);
+    if (voice) this.activeVoices.set(cue.id, voice);
+  }
+
+  /** The cue's HRTF panner (its distances, rolloff and cones) at `pos`, connected to the master gain. */
+  private makePanner(ctx: AudioContext, master: AudioNode, cue: AudioCueData, pos: Vec3): PannerNode {
+    const panner = ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = cue.refDistanceM ?? 1.0;
+    panner.maxDistance = cue.maxDistanceM ?? 20.0;
+    panner.rolloffFactor = cue.rolloffFactor ?? 1.0;
+    panner.coneInnerAngle = cue.coneInnerAngleDeg ?? 360;
+    panner.coneOuterAngle = cue.coneOuterAngleDeg ?? 360;
+    panner.coneOuterGain = cue.coneOuterGain ?? 0.0;
+    this.updatePannerPosition(panner, pos);
+    panner.connect(master);
+    return panner;
+  }
+
+  /**
+   * One voice: source (take or synth), then gain (the cue's volume, 0..1), then
+   * the cue's panner when it is spatial and has a position, then the master
+   * gain. Null when there is no context or the nodes cannot be built.
+   */
+  private buildVoice(cue: AudioCueData, offsetS: number, worldPos: Vec3 | undefined, playbackRate: number): ActiveVoice | null {
     const ctx = this.ensureContext();
-    if (!ctx || !this.masterGain) return;
-
+    const master = this.masterGain;
+    if (!ctx || !master) return null;
+    let panner: PannerNode | null = null;
+    let gain: GainNode | null = null;
     try {
-      let panner: PannerNode | null = null;
-      let targetNode: AudioNode = this.masterGain;
-
-      if (cue.spatial) {
-        panner = ctx.createPanner();
-        panner.panningModel = 'HRTF';
-        panner.distanceModel = 'inverse';
-        panner.refDistance = cue.refDistanceM ?? 1.0;
-        panner.maxDistance = cue.maxDistanceM ?? 20.0;
-        panner.rolloffFactor = cue.rolloffFactor ?? 1.0;
-        panner.coneInnerAngle = cue.coneInnerAngleDeg ?? 360;
-        panner.coneOuterAngle = cue.coneOuterAngleDeg ?? 360;
-        panner.coneOuterGain = cue.coneOuterGain ?? 0.0;
-        this.updatePannerPosition(panner, worldPos);
-        panner.connect(this.masterGain);
-        targetNode = panner;
-      }
-
-      const gain = ctx.createGain();
+      panner = cue.spatial && worldPos ? this.makePanner(ctx, master, cue, worldPos) : null;
+      gain = ctx.createGain();
       gain.gain.setValueAtTime(Math.max(0, Math.min(1, cue.volume)), ctx.currentTime);
-      gain.connect(targetNode);
-
+      gain.connect(panner ?? master);
       const created = this.createAudioSource(cue, offsetS, playbackRate);
-      if (!created) return;
-      const sourceNode = created.output;
-
-      sourceNode.connect(gain);
-
-      const voice: ActiveVoice = {
-        cueId: cue.id,
-        sourceNode,
-        scheduledSource: created.source,
-        pannerNode: panner,
-        gainNode: gain,
-        startedAtContextTime: ctx.currentTime,
-        durationS: cue.durationS,
-        offsetS,
-      };
-
-      this.activeVoices.set(cue.id, voice);
+      if (created) {
+        created.output.connect(gain);
+        return {
+          cueId: cue.id,
+          sourceNode: created.output,
+          scheduledSource: created.source,
+          pannerNode: panner,
+          gainNode: gain,
+          startedAtContextTime: ctx.currentTime,
+          durationS: cue.durationS,
+          offsetS,
+        };
+      }
     } catch {
-      // Audio node construction failure safely handled
+      // Audio node construction failed.
     }
+    // Nothing plays: leave nothing connected.
+    try {
+      gain?.disconnect();
+      panner?.disconnect();
+    } catch {
+      /* not connected */
+    }
+    return null;
   }
 
   /** Creates the audio oscillator / synth / buffer source for the cue. */
@@ -235,8 +259,10 @@ export class SpatialSoundEngine {
 
     const remainingS = Math.max(0.05, (cue.durationS - offsetS) / Math.max(0.1, playbackRate));
 
-    if (cue.audioUrl && this.audioBufferCache.has(cue.audioUrl)) {
-      const buffer = this.audioBufferCache.get(cue.audioUrl)!;
+    // A recorded take (cueTakes.ts decodes it under its blob id), else a decoded audioUrl.
+    const key = cue.audioBlobId ?? cue.audioUrl;
+    if (key && this.audioBufferCache.has(key)) {
+      const buffer = this.audioBufferCache.get(key)!;
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.playbackRate.setValueAtTime((cue.pitch ?? 1.0) * playbackRate, ctx.currentTime);
@@ -322,33 +348,31 @@ export class SpatialSoundEngine {
     return { output: env, source: osc };
   }
 
-  /** Plays an instant one-shot preview of a cue at a given 3D position. */
+  /**
+   * One-shot preview of a cue at a scene-space point, with the cue's panner
+   * distances, rolloff and cones and its volume clamped to 0..1, as a timeline
+   * voice would play it. Replaces (stops) a preview already playing; stopPreview()
+   * and stopAll() stop it. A suspended context plays it once it starts.
+   */
   public playCuePreview(cue: AudioCueData, worldPos?: Vec3): void {
-    const ctx = this.ensureContext();
-    if (!ctx || !this.masterGain) return;
-
-    try {
-      let targetNode: AudioNode = this.masterGain;
-      if (cue.spatial && worldPos) {
-        const panner = ctx.createPanner();
-        panner.panningModel = 'HRTF';
-        panner.distanceModel = 'inverse';
-        this.updatePannerPosition(panner, worldPos);
-        panner.connect(this.masterGain);
-        targetNode = panner;
-      }
-
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(cue.volume, ctx.currentTime);
-      gain.connect(targetNode);
-
-      const src = this.createAudioSource(cue, 0, 1.0);
-      if (src) {
-        src.output.connect(gain);
-      }
-    } catch {
-      // preview failure handled gracefully
+    this.stopPreview();
+    const voice = this.buildVoice(cue, 0, worldPos, 1.0);
+    if (!voice) return;
+    this.previewVoice = voice;
+    // Ended on its own: release the nodes (and a take's buffer) now, not at the next preview.
+    if (voice.scheduledSource) {
+      voice.scheduledSource.onended = () => {
+        if (this.previewVoice === voice) this.stopPreview();
+      };
     }
+  }
+
+  /** Stops the preview voice, if any. */
+  public stopPreview(): void {
+    const voice = this.previewVoice;
+    if (!voice) return;
+    this.previewVoice = null;
+    this.stopVoice(voice);
   }
 
   private stopVoice(voice: ActiveVoice): void {
@@ -372,121 +396,31 @@ export class SpatialSoundEngine {
     }
   }
 
-  /** Stops all actively playing sound voices. */
+  /** Stops all actively playing sound voices, the preview included. */
   public stopAll(): void {
     for (const voice of this.activeVoices.values()) {
       this.stopVoice(voice);
     }
     this.activeVoices.clear();
+    this.stopPreview();
+  }
+
+  /** Puts a decoded clip in the playback cache under `key` (a cue's audioBlobId, or its audioUrl); null drops it. */
+  public setClip(key: string, buffer: AudioBuffer | null): void {
+    if (buffer) this.audioBufferCache.set(key, buffer);
+    else this.audioBufferCache.delete(key);
+  }
+
+  public hasClip(key: string): boolean {
+    return this.audioBufferCache.has(key);
   }
 
   /**
-   * Starts recording a live scratch voice clip from the headset/system
-   * microphone. Resolves true once recording. Refuses (false) while a clip is
-   * already recording or starting, so two presses cannot open two mics.
+   * Decoded clips held. Only cueTakes.ts calls setClip, so this is the number of
+   * cached recorded takes.
    */
-  public async startScratchVoiceRecording(): Promise<boolean> {
-    if (this.scratchStart || (this.mediaRecorder && this.mediaRecorder.state !== 'inactive')) return false;
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      return false;
-    }
-    const pending = { cancelled: false };
-    this.scratchStart = pending;
-    let stream: MediaStream | null = null;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (pending.cancelled) {
-        // stopScratchVoiceRecording() ran while the prompt was up.
-        for (const t of stream.getTracks()) t.stop();
-        return false;
-      }
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : 'audio/webm';
-
-      const recorder = new MediaRecorder(stream, { mimeType });
-      const chunks: Blob[] = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
-      };
-      this.recordedChunks = chunks;
-      this.mediaRecorder = recorder;
-      this.scratchStartedAtMs = performance.now();
-      recorder.start(100);
-      return true;
-    } catch {
-      // Permission denied, or MediaRecorder refused the stream: release the mic.
-      if (stream) for (const t of stream.getTracks()) t.stop();
-      this.mediaRecorder = null;
-      return false;
-    } finally {
-      if (this.scratchStart === pending) this.scratchStart = null;
-    }
-  }
-
-  /**
-   * Stops the scratch clip. Resolves with { blob, url, durationS }, or null
-   * when nothing was recording (a start still at the mic prompt is cancelled)
-   * or the clip came out empty. The caller owns `url`: revoke it with
-   * releaseScratchClip() when the clip is no longer needed.
-   */
-  public async stopScratchVoiceRecording(): Promise<{ blob: Blob; url: string; durationS: number } | null> {
-    if (this.scratchStart) this.scratchStart.cancelled = true;
-    const recorder = this.mediaRecorder;
-    if (!recorder || recorder.state === 'inactive') {
-      this.mediaRecorder = null;
-      return null;
-    }
-    const chunks = this.recordedChunks;
-    const startedAtMs = this.scratchStartedAtMs;
-    const stoppedAtMs = performance.now();
-    return new Promise((resolve) => {
-      recorder.onstop = () => {
-        for (const t of recorder.stream.getTracks()) t.stop();
-        if (this.mediaRecorder === recorder) this.mediaRecorder = null;
-        if (chunks.length === 0) {
-          // Nothing captured: no blob, so no object URL to leak.
-          resolve(null);
-          return;
-        }
-        const mimeType = recorder.mimeType || 'audio/webm';
-        const blob = new Blob(chunks, { type: mimeType });
-        const url = URL.createObjectURL(blob);
-        const durationS = Math.max(0.5, (stoppedAtMs - startedAtMs) / 1000);
-
-        // Pre-cache buffer for instant playback. Either step can reject (a
-        // revoked blob, undecodable audio): the clip still plays from its URL.
-        if (this.ctx) {
-          const ctx = this.ctx;
-          blob
-            .arrayBuffer()
-            .then((buf) => ctx.decodeAudioData(buf))
-            .then((decoded) => {
-              this.audioBufferCache.set(url, decoded);
-            })
-            .catch(() => {});
-        }
-
-        resolve({ blob, url, durationS });
-      };
-      try {
-        recorder.stop();
-      } catch {
-        for (const t of recorder.stream.getTracks()) t.stop();
-        if (this.mediaRecorder === recorder) this.mediaRecorder = null;
-        resolve(null);
-      }
-    });
-  }
-
-  /** Revokes a scratch clip's object URL and drops its decoded buffer. */
-  public releaseScratchClip(url: string): void {
-    this.audioBufferCache.delete(url);
-    if (url.startsWith('blob:')) URL.revokeObjectURL(url);
-  }
-
-  public get isRecordingScratch(): boolean {
-    return this.mediaRecorder?.state === 'recording';
+  public get clipCount(): number {
+    return this.audioBufferCache.size;
   }
 }
 

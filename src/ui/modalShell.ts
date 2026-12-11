@@ -2,35 +2,13 @@
 // Shared lifecycle for the full-screen DOM modals (studios, libraries,
 // exporters): one instance per root class, Escape to close, focus moved into
 // the dialog and handed back on close, a Tab trap, tab-bar wiring and the one
-// Blob download helper. Small and static: the modals themselves are loaded on
-// demand (see lazyModals.ts), this module is not.
+// Blob download helper. Loaded on demand with the first modal (lazyModals.ts);
+// the root class list it re-exports is in modalRoots.ts.
 // ---------------------------------------------------------------------------
 
-/**
- * Root classes of the full-screen DOM modals (studios, libraries, exporters).
- * They mount on document.body on the 2D page and in #overlay during an AR
- * session with dom-overlay. Keep in sync with the `#overlay > ...` rule in
- * style.css that gives these roots pointer events back.
- */
-export const STUDIO_MODAL_ROOT_CLASSES: readonly string[] = [
-  'ai-modal-overlay',
-  'collab-modal-overlay',
-  'props-modal-overlay',
-  'livelink-modal-overlay',
-  'actor-studio-overlay',
-  'grip-studio-overlay',
-  'splat-modal-overlay',
-  'perf-modal-overlay',
-  'dailies-modal-overlay',
-  'dmx-modal-overlay',
-  'icvfx-modal-overlay',
-  'acoustics-modal-overlay',
-  'solar-modal-overlay',
-  'screenplay-modal-overlay',
-  'profiler-modal-overlay',
-  'comfort-modal-overlay',
-  'dressing-modal-overlay',
-];
+// The modal root classes live in modalRoots.ts (read at startup without this
+// module); re-exported for the modals and older imports.
+export { STUDIO_MODAL_ROOT_CLASSES } from './modalRoots.ts';
 
 /** Shared classes every shell adds next to the modal's own (see style.css). */
 export const SV_MODAL_OVERLAY_CLASS = 'sv-modal-overlay';

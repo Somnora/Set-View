@@ -58,8 +58,10 @@ const screenplayBreakdown = () => import('./modals/screenplayBreakdown.ts');
 const webxrProfiler = () => import('./modals/webxrProfiler.ts');
 const vrComfort = () => import('./modals/vrComfort.ts');
 const setDressingStudio = () => import('./modals/setDressingStudio.ts');
+// The Audio Cues Studio opens through its controller (it takes the App and commits through app.studios).
+const audioCuesController = () => import('../controllers/audioCuesController.ts');
 
-/** Lazy openers for all 19 studio modals, plus the LiveLink script download. */
+/** Lazy openers for all 20 studio modals, plus the LiveLink script download. */
 export const studioModals = {
   openAiAnalysisModal: lazy('AI Shot Analysis', aiAnalysis, 'openAiAnalysisModal'),
   openNleExportModal: lazy('NLE export', nleExport, 'openNleExportModal'),
@@ -81,6 +83,7 @@ export const studioModals = {
   openWebXRProfilerModal: lazy('WebXR Profiler', webxrProfiler, 'openWebXRProfilerModal'),
   openVRComfortModal: lazy('VR Comfort', vrComfort, 'openVRComfortModal'),
   openSetDressingStudioModal: lazy('Set Dressing', setDressingStudio, 'openSetDressingStudioModal'),
+  openAudioCuesStudio: lazy('Audio Cues Studio', audioCuesController, 'openAudioCuesStudio'),
 } as const;
 
 export type StudioModals = typeof studioModals;

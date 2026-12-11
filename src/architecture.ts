@@ -1385,13 +1385,24 @@ export function isWallHiddenForCamera(wall: WallData, cameraId: string | null | 
 
 /**
  * Mark Wild: toggles the wall for `cameraId` (that camera's view only), or for
- * every camera when there is no camera to name. Returns the new wall.
+ * every camera when there is no camera to name. A wall wild for every camera
+ * (marked while the scene had no camera) is hidden for `cameraId` too, so the
+ * toggle then unmarks it: the every-camera flag goes, and so does `cameraId`'s
+ * own entry, so that camera sees the wall. Returns the new wall.
  */
 export function toggleWallWild(wall: WallData, cameraId: string | null | undefined): WallData {
   if (!cameraId) {
     const next = { ...wall };
     if (wall.wild) delete next.wild;
     else next.wild = true;
+    return next;
+  }
+  if (wall.wild) {
+    const next = { ...wall };
+    delete next.wild;
+    const rest = (wall.hiddenForCameraIds ?? []).filter((id) => id !== cameraId);
+    if (rest.length) next.hiddenForCameraIds = rest;
+    else delete next.hiddenForCameraIds;
     return next;
   }
   const ids = wall.hiddenForCameraIds ?? [];

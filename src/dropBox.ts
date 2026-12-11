@@ -110,10 +110,10 @@ export function uniqueDropName(name: string, taken: { has(name: string): boolean
   return fitDropName(stem, ` (${Date.now()})${ext}`);
 }
 
-/** File name for a scene sent to the drop box. */
-export function sceneDropName(sceneName: string): string {
-  const base = sanitizeDropName(sceneName.replace(/\.setview\.json$/i, '')) ?? 'scene';
-  return `${base}.setview.json`;
+/** File name for a scene sent to the drop box: `<name>.setview.json`, or `<name>.setviewpkg` for a package. */
+export function sceneDropName(sceneName: string, ext: '.setview.json' | '.setviewpkg' = '.setview.json'): string {
+  const base = sanitizeDropName(sceneName.replace(/\.(?:setview\.json|setviewpkg)$/i, '')) ?? 'scene';
+  return `${base}${ext}`;
 }
 
 export type DropAction = 'location' | 'scene' | 'prop' | 'plan';

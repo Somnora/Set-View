@@ -119,10 +119,11 @@ export function guideItems(ctx: GuideContext): GuideItem[] {
                 ? 'Place a light on a stand at the ring'
                 : 'Place prop on the ring',
     });
-    items.push({ hand: 'right', anchor: 'grip', label: 'Hold: grab an actor or camera' });
+    // A grip held on a light fixture makes the right stick aim it (P3).
+    items.push({ hand: 'right', anchor: 'grip', label: 'Hold: grab (stick aims a held light)' });
     items.push({ hand: 'right', anchor: 'upper', label: 'B: mark a move for the actor' });
     if (ctx.eyesMode) items.push({ hand: 'right', anchor: 'lower', label: 'A: commit camera at your eyes' });
-    items.push({ hand: 'right', anchor: 'stick', label: 'Snap turn' });
+    items.push({ hand: 'right', anchor: 'stick', label: 'Snap turn (aims a held light)' });
     items.push({ hand: 'right', anchor: 'stick-click', label: 'Click: teleport to the ring' });
   } else if (ctx.mode === 'mini') {
     items.push({ hand: 'right', anchor: 'trigger', label: 'Select' });

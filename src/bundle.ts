@@ -340,7 +340,7 @@ export const SCAN_ENTRY_EXT = 'svscan';
 /** What one packaged file is, and the store it goes back into. */
 export type PackageItem =
   | { kind: 'scan'; path: string; scanId: string }
-  | { kind: 'blob'; path: string; blobId: string; format: string; name: string; role: 'location-original' | 'splats' | 'floor-plan' }
+  | { kind: 'blob'; path: string; blobId: string; format: string; name: string; role: 'location-original' | 'splats' | 'floor-plan' | 'audio-take' }
   | {
       kind: 'prop';
       path: string;
@@ -436,7 +436,7 @@ function parseItem(raw: unknown): PackageItem | null {
   const r = raw as Record<string, unknown>;
   if (!isStr(r.path) || !isSafeEntryName(r.path)) return null;
   if (r.kind === 'scan' && isStr(r.scanId) && r.scanId) return { kind: 'scan', path: r.path, scanId: r.scanId };
-  if (r.kind === 'blob' && isStr(r.blobId) && r.blobId && isStr(r.format) && (r.role === 'location-original' || r.role === 'splats' || r.role === 'floor-plan')) {
+  if (r.kind === 'blob' && isStr(r.blobId) && r.blobId && isStr(r.format) && (r.role === 'location-original' || r.role === 'splats' || r.role === 'floor-plan' || r.role === 'audio-take')) {
     return { kind: 'blob', path: r.path, blobId: r.blobId, format: r.format, name: isStr(r.name) ? r.name : '', role: r.role };
   }
   if (r.kind === 'prop' && isStr(r.assetId) && r.assetId) {

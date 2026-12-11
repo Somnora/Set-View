@@ -19,6 +19,31 @@ import { ASPECT_NAMES, MAX_KEYFRAMES, SENSOR_FORMATS, TRIPOD_HEIGHTS, computeFoc
 import { STANCES, type StanceId } from '../pose.ts';
 import { studioModals } from './lazyModals.ts';
 
+/** Shot Book: the print packet, built in the exporters chunk from a snapshot of the scene. */
+async function exportShotBook(app: Landing, sceneId: string): Promise<void> {
+  const live = app.cb.getScene(sceneId);
+  if (!live) return;
+  // Snapshot before the first await: an undo or a peer patch during the chunk load must not mix two scenes.
+  const scene = JSON.parse(JSON.stringify(live)) as SceneData;
+  try {
+    const { downloadShotBook } = await import('../exporters.ts');
+    await downloadShotBook(scene, { units: app.units, exportedAt: Date.now() });
+  } catch (e) {
+    app.showBanner(`Could not build the Shot Book: ${(e as Error)?.message ?? e}`, 'error', 'shot-book');
+  }
+}
+
+/** "+ New Scene" and N (landing.ts openNewScene): the template picker, loaded on first use. */
+export function openNewScenePicker(app: Landing): void {
+  void import('./modals/templatePicker.ts').then(
+    (m) => m.openTemplatePicker((make) => app.cb.onNew(make)),
+    (e: unknown) => {
+      console.error('[setview] could not load the template picker', e);
+      app.cb.onNew(); // an empty scene, as before
+    },
+  );
+}
+
 /** Export buttons + responsive grid for Scene, Cast/Actors, Cameras, and Lighting. */
 export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
   const panel = document.createElement('div');
@@ -38,11 +63,13 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
 
   btn('⬇ Floorplan PNG', app.cb.onExportFloorplan);
   btn('⬇ Shot List MD', app.cb.onExportShotList);
+  btn('📖 Shot Book', (id) => void exportShotBook(app, id));
   btn('🎬 NLE & EDL Export', app.cb.onExportNleTimeline);
   btn('🎬 Dailies Video Reel', app.cb.onOpenDailiesStudio);
   btn('💡 DMX Bridge', app.cb.onOpenDmxBridge ? () => app.cb.onOpenDmxBridge!(sceneId) : undefined);
   btn('🎬 ICVFX Volume', app.cb.onOpenIcvfxStudio ? () => app.cb.onOpenIcvfxStudio!(sceneId) : undefined);
   btn('🎙️ Acoustics Studio', app.cb.onOpenAcousticsStudio ? () => app.cb.onOpenAcousticsStudio!(sceneId) : undefined);
+  btn('🔊 Audio Cues', app.cb.onOpenAudioCuesStudio ? () => app.cb.onOpenAudioCuesStudio!(sceneId) : undefined);
   btn('☀️ Solar Studio', app.cb.onOpenSolarStudio ? () => app.cb.onOpenSolarStudio!(sceneId) : undefined);
   btn('📜 Screenplay Breakdown', app.cb.onOpenScreenplayStudio ? () => app.cb.onOpenScreenplayStudio!(sceneId) : undefined);
   btn('⚡ Quest 3 Profiler', app.cb.onOpenWebXRProfiler ? () => app.cb.onOpenWebXRProfiler!(sceneId) : undefined);
@@ -198,6 +225,39 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
     }
   }
   envCard.appendChild(splatRow);
+
+  // The floor plan (P4.6): add, replace or remove it here too (P3, D23). The 2D page has no undo, so Remove asks.
+  const planRow = document.createElement('div');
+  planRow.className = 'cam-edit';
+  const planInfo = document.createElement('span');
+  planInfo.className = 'scan-info';
+  const plan = scene.floorPlan;
+  if (plan) {
+    const size = formatDims(plan.widthPx * plan.metersPerPixel, plan.heightPx * plan.metersPerPixel, undefined, { system: app.units, fractionIn: 1, decimals: 1 });
+    planInfo.textContent = `Floor plan: ${plan.name} (${size}, ${plan.calibrated ? 'to scale' : 'not scaled yet'}, ${Math.round(plan.opacity * 100)}%)`;
+  } else {
+    planInfo.textContent = 'No floor plan';
+  }
+  planRow.appendChild(planInfo);
+  if (app.cb.onImportFloorPlan) {
+    const pick = document.createElement('button');
+    pick.className = 'small';
+    pick.style.marginLeft = '8px';
+    pick.textContent = plan ? 'Replace plan...' : 'Add plan...';
+    pick.onclick = () => app.pickFloorPlan(sceneId, scene.name);
+    planRow.appendChild(pick);
+  }
+  if (plan && app.cb.onRemovePlan) {
+    const rm = document.createElement('button');
+    rm.className = 'small';
+    rm.style.marginLeft = '8px';
+    rm.textContent = 'Remove plan';
+    rm.onclick = () => {
+      if (confirm(`Remove the floor plan "${plan.name}" from "${scene.name}"?`)) app.cb.onRemovePlan!(sceneId);
+    };
+    planRow.appendChild(rm);
+  }
+  envCard.appendChild(planRow);
 
   // New scenes start without the LED volume; this turns an existing scene's off
   // (or back on) without a trip through ICVFX Studio.
@@ -362,6 +422,34 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
     }
   }
   grid.appendChild(lightCard);
+
+  // --- Audio Cues (the Audio Cues Studio: dialogue, SFX and ambience cues, scratch takes, DAW stems) ---
+  if (app.cb.onOpenAudioCuesStudio) {
+    const cues = scene.audioCues ?? [];
+    const cueCard = document.createElement('div');
+    cueCard.className = 'manager-card';
+    const cueTitle = document.createElement('div');
+    cueTitle.className = 'card-title';
+    cueTitle.innerHTML = `<span>🔊 Audio Cues (${cues.length})</span>`;
+    cueCard.appendChild(cueTitle);
+    const ofType = (type: string) => cues.filter((c) => c.type === type).length;
+    const other = cues.length - ofType('dialogue') - ofType('sfx') - ofType('ambience');
+    const takes = cues.filter((c) => c.audioBlobId).length;
+    const cueRow = document.createElement('div');
+    cueRow.className = 'cam-edit';
+    const cueInfo = document.createElement('span');
+    cueInfo.className = 'scan-info';
+    cueInfo.textContent = `${ofType('dialogue')} dialogue, ${ofType('sfx')} SFX, ${ofType('ambience')} ambience, ${other} other; ${takes} recorded take${takes === 1 ? '' : 's'}`;
+    cueRow.appendChild(cueInfo);
+    const openCues = document.createElement('button');
+    openCues.className = 'small';
+    openCues.style.marginLeft = '8px';
+    openCues.textContent = 'Open Audio Cues Studio';
+    openCues.onclick = () => app.cb.onOpenAudioCuesStudio?.(sceneId);
+    cueRow.appendChild(openCues);
+    cueCard.appendChild(cueRow);
+    grid.appendChild(cueCard);
+  }
 
   // --- Card 5: ICVFX LED Volume Stage ---
   const icvfxCard = document.createElement('div');

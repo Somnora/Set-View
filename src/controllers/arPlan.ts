@@ -1,10 +1,10 @@
 /**
  * The floor-plan underlay in AR (roadmap P4.6): the Plan sub-wheel (opacity,
- * two-point scale, two-point Align, bring it here) and the Scale picks. Scale
- * takes two points on the plan, then the real distance between them on the
- * P2.8 keypad (dimensionCard.ts openPlanScaleKeypad), and keeps the first
- * point where it lies. Each change is one undo step. Loaded with the XR
- * runtime.
+ * two-point scale, two-point Align, bring it here, remove it) and the Scale
+ * picks. Scale takes two points on the plan, then the real distance between
+ * them on the P2.8 keypad (dimensionCard.ts openPlanScaleKeypad), and keeps
+ * the first point where it lies. Each change is one undo step and one
+ * floor_plan_update collab patch. Loaded with the XR runtime.
  */
 import * as THREE from 'three';
 import type { App } from '../main.ts';
@@ -17,10 +17,29 @@ import { openPlanScaleKeypad } from './dimensionCard.ts';
 const _p = new THREE.Vector3();
 let marker: THREE.Mesh | null = null;
 
-/** Writes a changed plan as one undo step and redraws it. */
+/** Writes a changed plan as one undo step and one floor_plan_update patch, and redraws it. */
 export function commitPlan(app: App, next: FloorPlanData, message: string): void {
   app.sceneData.floorPlan = next;
   app.layers.refresh('floorPlan');
+  app.collab.broadcast({ type: 'floor_plan_update', plan: next });
+  app.markDirty();
+  app.contentVersion++;
+  app.noteStatus(message);
+  app.refreshWristState();
+}
+
+/**
+ * Removes the live scene's plan: one undo step and one floor_plan_update
+ * { plan: null }. The image stays in storage until the next launch, so undo
+ * restores it (as with Remove scan). Ends a Scale pick and a plan Align first.
+ */
+export function removePlanLive(app: XrApp, message: string): void {
+  if (!app.sceneData.floorPlan) return;
+  endPlanPick(app);
+  if (app.alignment.state && app.alignment.target === 'plan') app.alignment.exit();
+  delete app.sceneData.floorPlan;
+  app.layers.refresh('floorPlan');
+  app.collab.broadcast({ type: 'floor_plan_update', plan: null });
   app.markDirty();
   app.contentVersion++;
   app.noteStatus(message);
@@ -69,6 +88,9 @@ export function onPlanPress(app: XrApp, id: string): void {
       commitPlan(app, movePlanCenterTo(plan, { x: _p.x, y: _p.y, z: _p.z }), 'Floor plan centred on the ring. Align plan lines it up exactly.');
       return;
     }
+    case 'plan-remove':
+      removePlanLive(app, 'Floor plan removed. Undo brings it back.');
+      return;
     default:
       app.debug.log(`plan: no handler for "${id}"`);
   }

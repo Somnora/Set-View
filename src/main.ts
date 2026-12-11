@@ -45,7 +45,6 @@ import type { DirectorSmartwatch } from './smartwatch.ts';
 import { TakeLibrary } from './dailies.ts';
 import { escapeHtml } from './escape.ts';
 import { globalSpatialSoundEngine } from './soundEngine.ts';
-import type { CollabScenePatch } from './collab.ts';
 import { PropsManager, type PropObject } from './propsManager.ts';
 import { globalPropRenderer } from './propRenderer.ts';
 import { getBuiltinPropDefinition } from './props.ts';
@@ -71,7 +70,6 @@ import type { ContextualRadialView } from './contextualRadialView.ts';
 import type { AlignmentController } from './controllers/alignmentController.ts';
 import type { ScanController } from './controllers/scanController.ts';
 import { CollabFacade } from './controllers/collabFacade.ts';
-import type { CollabHost } from './controllers/collabController.ts';
 import { StudioModalController, type StudioHost } from './controllers/studioModalController.ts';
 import type { BuildController } from './controllers/buildController.ts';
 import type { SurfaceQueryRuntime } from './controllers/surfaceQuery.ts';
@@ -95,7 +93,6 @@ import * as wallsCtl from './controllers/walls.ts';
 import * as sceneFilesCtl from './controllers/sceneFiles.ts';
 import * as selectionCtl from './controllers/selection.ts';
 import * as studioOpenersCtl from './controllers/studioOpeners.ts';
-import * as remotePatchCtl from './controllers/remotePatch.ts';
 import * as sessionLifecycleCtl from './controllers/sessionLifecycle.ts';
 import * as hudSetupCtl from './controllers/hudSetup.ts';
 import * as recordingCtl from './controllers/recording.ts';
@@ -270,9 +267,9 @@ export class App {
   /** Prop models already reported as not shown or incomplete in this scene (appState.ts). */
   readonly propLoadReports = new PropLoadReports();
 
-  // Multi-user session: same-device tab sync over BroadcastChannel (network.ts).
+  // Multi-user session: LAN Live Sync through the bridge relay, else this device only (network.ts).
   // See controllers/collabController.ts.
-  collab = new CollabFacade(this.collabHost());
+  collab = new CollabFacade(this);
   /** Studio modals: see controllers/studioModalController.ts. */
   studios = new StudioModalController(this.studioControllerHost());
   /** Build tools (P2.3 to P2.6): see controllers/buildController.ts and docs/controls.md. */
@@ -322,10 +319,6 @@ export class App {
 
   locationSyncHost(): LocationSyncHost {
     return appHostsCtl.locationSyncHost(this);
-  }
-
-  collabHost(): CollabHost {
-    return appHostsCtl.collabHost(this);
   }
 
   addBuiltWalls(walls: WallData[], what: string): void {
@@ -455,9 +448,9 @@ export class App {
 
     this.landing = new Landing(document.getElementById('landing')!, {
       onEnter: () => void this.startAR(),
-      onNew: () => {
+      onNew: (make) => {
         this.persistence.saveNow(this.sceneData);
-        this.newScene(`Scene ${this.persistence.listScenes().length + 1}`);
+        this.newScene(`Scene ${this.persistence.listScenes().length + 1}`, make);
       },
       onSelect: (id) => {
         const data = this.persistence.loadScene(id);
@@ -477,6 +470,7 @@ export class App {
       onExport: (id) => this.exportSceneFile(id),
       onExportPackage: (id) => sceneFilesCtl.exportScenePackage(this, id),
       onImportFloorPlan: (id, file) => void sceneFilesCtl.importFloorPlanFile(this, id, file, file.name),
+      onRemovePlan: (id) => sceneFilesCtl.removePlan(this, id),
       onImport: (file) => void sceneFilesCtl.importSceneFile(this, file),
       onRename: (id, name) => {
         this.persistence.renameScene(id, name);
@@ -589,6 +583,7 @@ export class App {
             : (this.persistence.loadScene(sceneId) ?? this.sceneData);
         this.studios.openAcousticsStudio(sc);
       },
+      onOpenAudioCuesStudio: (id) => void studioModals.openAudioCuesStudio(this, id),
       onOpenSolarStudio: (sceneId) => {
         const sc =
           sceneId === this.sceneData.id
@@ -696,8 +691,8 @@ export class App {
 
   // --- scene management -------------------------------------------------------
 
-  newScene(name: string): void {
-    const scene = createScene(name);
+  newScene(name: string, make?: (name: string) => SceneData): void {
+    const scene = make ? make(name) : createScene(name);
     this.persistence.saveNow(scene);
     this.loadScene(scene);
   }
@@ -830,6 +825,12 @@ export class App {
     );
     // The studio layers this scene uses: loaded if needed, then configured.
     this.layers.refreshAll();
+    // Recorded cue takes (Audio Cues Studio) decode into the sound engine's cache. Once any take was loaded in this page
+    // (takesLoaded), every scene load runs the evicting loader, so an earlier scene's takes (about 20 MB per 120 s take),
+    // one still decoding included, are dropped. The chunk loads the takes of the scene live when it resolves.
+    if (data.audioCues?.some((c) => c.audioBlobId) || globalSpatialSoundEngine.takesLoaded) {
+      void import('./cueTakes.ts').then((m) => m.loadCueTakes(this.sceneData.audioCues ?? [], this.persistence.blobs, { evict: true }), () => {});
+    }
     // Clouds still held inside the scene (saved before P3.1) move to the blob store.
     if (data.gaussianClouds?.some(cloudHasInlineSplats)) void this.migrateSplats(data);
   }
@@ -1137,6 +1138,9 @@ export class App {
   }
 
   captureKeyframe(): void {
+    // Not during a light aim hold (B, the wheel's Mark): its release is the one undo step.
+    const x = this.xr;
+    if (x && xrRuntime && xrRuntime.refuseMarkMidAim(x)) return;
     selectionCtl.captureKeyframe(this);
   }
 
@@ -1462,10 +1466,6 @@ export class App {
   updateHover(rc: THREE.Raycaster | null): void {
     const x = this.xr;
     if (x && xrRuntime) xrRuntime.updateHover(x, rc);
-  }
-
-  refreshForRemotePatch(patch: CollabScenePatch): void {
-    remotePatchCtl.refreshForRemotePatch(this, patch);
   }
 
 

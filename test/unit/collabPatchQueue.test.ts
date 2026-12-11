@@ -35,9 +35,10 @@ test('Collab: engine-dependent set dressing patches wait for the engine; peer pa
       return scene;
     },
     log: () => {},
-    loadScene: () => {},
+    note: () => {},
+    adoptRoomScene: () => 'loaded',
     refreshForRemotePatch: (p) => applied.push(p.type),
-    persistRemoteEdit: () => {},
+    persistRemoteEdit: (_patch) => {},
   });
   ctl.applyRemotePatch(scatter);
   ctl.applyRemotePatch({ type: 'actor_stance', actorId: actor.id, stance: 'seated-chair' });

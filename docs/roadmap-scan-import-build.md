@@ -16,7 +16,7 @@ How SetView gets from today to letting a user scan a location, bring it into a s
 - P2.8: the keypad and size card, with input paused under system UI.
 
 Review notes R6, R8 and R10 are resolved (see `docs/controls.md`). Still open in P2.8 is the system keyboard for names (a hidden `<input>`), which waits on spike S3. Nothing of P2.3 to P2.8 has been tried on a headset, and the 72 fps check on a Quest is still to do.
-- **Phases 3 and 4 are under way** on `p2/build-a-set` (uncommitted as of 2026-12-10): P3.1, P3.3, P3.5, P4.1, P4.5, P4.6 and P4.7 are built and unit-tested, and the import side of P4.2 is verified headless against UE 5.8 (`npm run verify:unreal`). None has been tried on a headset; the one-page list for that is `docs/quest3-checklist.md`. The rest of Phases 3 and 4 has not started.
+- **Phases 3 and 4 are under way** on `p2/build-a-set`: P3.1, P3.3, P3.5, P4.1, P4.5, P4.6 and P4.7 are built and unit-tested, and the import side of P4.2 is verified headless against UE 5.8 (`npm run verify:unreal`). None has been tried on a headset; the one-page list for that is `docs/quest3-checklist.md`. The rest of Phases 3 and 4 has not started.
 - **Before building any Phase 1 to 4 item, read its review notes** in [Review corrections](#review-corrections). An independent review found design problems the item text below does not yet reflect.
 - File and line references are as of commit `cd82a8e`, before Phase 0. Phase 0 moved many of them, so find each site by its content before editing.
 
@@ -68,7 +68,7 @@ This plan was merged from three candidate plans: a fastest-value plan (used as t
 ### Desktop prep handed to the headset and back
 
 1. On the desktop landing page, import a location (P1.2) or use 3DGS, ICVFX and Set Dressing Studio, which now open on the 2D page (P0.1). Save or quota failures appear as a banner (P0.9).
-2. Press Send to computer on the scene row, which posts the .setview.json, with no API key inside, to the drop box (P0.15, P1.5).
+2. Press Send to computer on the scene row, which posts the .setview.json, with no API key inside, to the drop box (P0.15, P1.5), or since P3 a .setviewpkg when the scene holds a scan, splats, uploaded models, a floor-plan image or recorded cue takes.
 3. On the Quest 2D page, import it from 'Files on your computer'. Furniture moves survive the round trip (P0.8).
 4. Later, a .setviewpkg carries scan, splats and custom model binaries and re-imports in place (P4.1). A hosted relay with a pairing code and Meta Web Launch replaces the LAN step if the owner approves a backend (P4.3).
 
@@ -111,7 +111,7 @@ Implemented on branch `p1/bring-a-location-in` (2026-11-06). Where the build dif
 | **P1.4** Photo mode | Done. Unlit `MeshBasicMaterial` needs owner sign-off (R13). The source transform composes with every Align (R1). |
 | **P1.5** LAN drop box | Done (`public/drop.html`, dev-server plugin). Phones save to Files and upload with the page's picker (no share-sheet target). Uploaded files are served as inert downloads and never as pages on the app's origin. |
 | **P1.6** Align tool | Done: Grab & Turn and two-point on the Dress ring, previewed and baked on Apply. Guards for view, shift and floor (R2). The two real survey points are not stored on the scene: nothing reads them yet. |
-| **P1.7** Re-register everything | Done: "Moves: Everything" with an explicit field schema and a coverage test (R5). Collaborators are not sent the move. |
+| **P1.7** Re-register everything | Done: "Moves: Everything" with an explicit field schema and a coverage test (R5). Collaborators were not sent the move until LAN Live Sync (P2); in a live room they now get it. |
 | **P1.8** Guided capture | Done. Plane pieces use a `plane:` label prefix instead of a codec bump (R3); re-reads are throttled to 2 Hz (R12). A completely empty scene opens in Dress (stricter than the item text: no actors or cameras either). |
 
 ### P1.1 Pure ingest core: identify by content, convert to LocationScan
@@ -170,7 +170,7 @@ Track: infra. Effort: M. Depends on: P1.1, P0.15.
 
 **Outcome.** From a phone or laptop on the same Wi-Fi, the user uploads a scan or scene to the Mac running SetView, and the Quest landing page lists it for one-tap import. The headset can send a scene back the same way, with no file picker involved.
 
-**Implementation.** Add a Vite plugin with apply:'serve' to vite.config.ts and vite.http.config.ts, using configureServer middleware. POST /drop/upload?name= streams the body to ./drop/ (gitignored) under a sanitized basename, with a size cap. GET /drop/list returns name, size and mtime. GET /drop/file/:name streams a file, and DELETE removes one. Put sanitizeDropName in a pure module so it can be tested. public/drop.html is a phone upload page with progress. The Landing (src/ui.ts) shows a 'Files on your computer' panel only when GET /drop/list answers, so a static build hides it. Each file is fetched as an ArrayBuffer (no picker, no blob URL) and routed by sniffSceneFile: meshes to P1.2, .setview.json to persistence.importScene, prop GLB and OBJ files to globalPropStore, and splats refused with a message until P3.2. 'Send to computer' on each scene row POSTs the exported .setview.json.
+**Implementation.** Add a Vite plugin with apply:'serve' to vite.config.ts and vite.http.config.ts, using configureServer middleware. POST /drop/upload?name= streams the body to ./drop/ (gitignored) under a sanitized basename, with a size cap. GET /drop/list returns name, size and mtime. GET /drop/file/:name streams a file, and DELETE removes one. Put sanitizeDropName in a pure module so it can be tested. public/drop.html is a phone upload page with progress. The Landing (src/ui.ts) shows a 'Files on your computer' panel only when GET /drop/list answers, so a static build hides it. Each file is fetched as an ArrayBuffer (no picker, no blob URL) and routed by sniffSceneFile: meshes to P1.2, .setview.json to persistence.importScene, prop GLB and OBJ files to globalPropStore, and splats refused with a message until P3.2. 'Send to computer' on each scene row POSTs the exported .setview.json (since P3: a .setviewpkg instead when the scene holds files the JSON cannot carry, refused over the 1 GB cap with a pointer to Package).
 
 **Risks.** It exists only under npm run dev, not in vite build output; P4.3 is the hosted path. There is no auth on the LAN, so keep the size cap and never serve anything outside ./drop. The phone must accept the self-signed certificate once. Large bodies must stream to disk. Storage is per origin (localhost vs the LAN IP), which the drop box sidesteps.
 
@@ -448,7 +448,7 @@ Goal: Make environments portable away from the dev machine, carry them into Unre
 - The landing Import, a Package button and the LAN drop box handle packages.
 - `import_setview.py` opens packages with `zipfile`, checked by `test/import-test.py` against a package from the app's own exporter.
 
-Not done: the relay (P4.4 does not exist yet), a headless UnrealEditor-Cmd import of a package, and packages over the drop box's 1 GB upload cap.
+Not done: the hosted relay (P4.3 has not started) and packages over the drop box's 1 GB upload cap. A headless UnrealEditor-Cmd import of a package is now checked: `npm run verify:unreal` imports two packages of the sample scene.
 
 Track: infra. Effort: M. Depends on: P1.3, P3.1, P0.15.
 
@@ -475,11 +475,11 @@ Review notes: R3.
 
 **Status (2026-12-10): verified headless against UE 5.8 on the volume project; the import side of this item is in place.**
 
-- The importer builds walls with openings (as sized cube pieces), kit flats (walls with a kit id), props and kit pieces (sized proxies from `propDimensionsM`), and the scan with moved furniture, from a `.setview.json` or a `.setviewpkg`.
+- The importer builds walls with openings (as sized cube pieces), kit flats (walls with a kit id), catalog props and kit boxes (sized proxies from `propDimensionsM`), steps as stepped geometry, uploaded GLB, glTF and OBJ models from a package as real meshes, a textured location's original (GLB, or PLY converted to GLB) beside the scan, and the scan with moved furniture, from a `.setview.json` or a `.setviewpkg`.
 - `import_report.json` now records what Unreal built, read back from the actors and components: lights (class, location, rotation, intensity and units, temperature, cones), walls (counts, openings, bounds per wall and overall), props (location, rotation, scale), the scan (bounds, and which way Unreal's normals point) and each moved furniture piece.
-- `npm run verify:unreal` imports the sample scene and a `.setviewpkg` of it with UnrealEditor-Cmd, and `test/check-import-report.py` compares the reports with SetView's expected transforms: 195 and 207 values matched. The sample scene now carries a kit flat, a platform and steps, and a table moved past the floor's edge.
+- `npm run verify:unreal` imports the sample scene and two `.setviewpkg` files of it with UnrealEditor-Cmd, and `test/check-import-report.py` compares the reports with SetView's expected transforms: 236, 439 and 439 values matched (2026-12-10). The sample scene now carries a kit flat, a platform and steps, and a table moved past the floor's edge.
 - Found and fixed: Unreal's OBJ import negates Y, so the scan used to land mirrored across Y (its faces already pointed the right way). The OBJ now writes Y negated and keeps SetView's winding. The importer also deletes its temporary OBJ. The volume project's `Content/Python` was synced (the previous importer kept as `import_setview.py.pre-2026-12-10.bak`) and a stale August scan OBJ removed.
-- Not done: kit pieces are still sized boxes, not modelled flats, decks and steps; the imported location's textured original is not imported (geometry only); the Unity side is untouched.
+- Not done: kit flats and platforms are still sized boxes (since the P4 importer upgrade, steps are stepped geometry and a package's textured location original is imported beside the scan); the Unity side is untouched.
 
 ### P4.3 Hosted relay with pairing code and Meta Web Launch
 
@@ -626,7 +626,7 @@ Sequencing: P0.5 and P0.6 shipped before spikes S6 and S1, so treat their behavi
 - Do not make persistent anchors the only registration path, use more than one per scene, store their handles in exports, or attempt them on Android XR Chrome.
 - Do not load user files through blob: URLs, trust extensions or MIME types, or restrict pickers with a narrow accept list. Read ArrayBuffers inside try/catch and identify formats by magic bytes.
 - Do not treat MDN browser-compat-data 'mirror' entries for Quest (domOverlayState, XRCamera, SpeechRecognition) as evidence of support. Probe on the device.
-- Do not build a cloud backend, accounts, cross-device collab or environment collab sync before the LAN drop-box loop has been used on a headset and the owner has decided.
+- Do not build a cloud backend, accounts, cross-device collab or environment collab sync before the LAN drop-box loop has been used on a headset and the owner has decided. Superseded for LAN use by the owner's P2 decision (2026-12-10): LAN Live Sync through scripts/bridge.mjs. No cloud backend or accounts.
 - Do not export, drop, package or relay scenes until the Gemini API key is out of SceneData (P0.15).
 - Do not show inert controls: the unwired TransformGizmo, the Light arm and sector before P4.5, or a Snap to Grid that does nothing.
 - Do not store imperial values, or present wall heights above 12 ft or theatre flat thickness as verified soundstage standards.

@@ -598,7 +598,7 @@ body {
 /* Studio modals mount inside #overlay during an AR session with dom-overlay
    (on the 2D page they mount on body). #overlay stays click-through so the
    AR view keeps its input; each full-screen modal root takes input back.
-   Keep this list in sync with STUDIO_MODAL_ROOT_CLASSES in ui.ts. */
+   Keep this list in sync with STUDIO_MODAL_ROOT_CLASSES in ui/modalRoots.ts. */
 
 #overlay > .ai-modal-overlay,
 #overlay > .collab-modal-overlay,
@@ -616,7 +616,8 @@ body {
 #overlay > .screenplay-modal-overlay,
 #overlay > .profiler-modal-overlay,
 #overlay > .comfort-modal-overlay,
-#overlay > .dressing-modal-overlay {
+#overlay > .dressing-modal-overlay,
+#overlay > .audio-cues-modal-overlay {
   pointer-events: auto;
 }
 
@@ -785,6 +786,70 @@ body {
   font-size: 14px;
   z-index: 101;
 }
+
+/* Desktop blocking editor (P1): the selection inspector (bottom left, above the toolbar; bottom is set
+   from the toolbar's top edge) and the toolbar's Place picker. */
+.preview-inspector {
+  position: fixed;
+  left: 16px;
+  bottom: 96px;
+  max-width: min(400px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(10, 13, 20, 0.92);
+  border: 1px solid var(--border-accent);
+  color: var(--text-primary);
+  font-size: 12px;
+  z-index: 101;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.preview-inspector .pi-head { display: flex; align-items: baseline; gap: 8px; }
+.preview-inspector .pi-kind { color: #93c5fd; font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; }
+.preview-inspector .pi-name { font-weight: 600; }
+.preview-inspector .pi-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.preview-inspector label { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); }
+.preview-inspector select,
+.preview-inspector input[type='number'] {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+.preview-inspector input[type='number'] { width: 64px; }
+.preview-inspector input[type='range'] { width: 110px; accent-color: var(--accent-blue); }
+.preview-inspector button {
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(26, 35, 54, 0.8);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.preview-inspector button:hover:not(:disabled) { background: var(--accent-blue); border-color: var(--accent-blue); color: #ffffff; }
+.preview-inspector button:disabled { opacity: 0.45; cursor: default; }
+.preview-inspector button.pi-on { color: #38bdf8; border-color: #38bdf8; }
+.preview-inspector button.pi-danger:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
+.preview-inspector .pi-value { font-family: var(--font-mono); color: #93c5fd; min-width: 48px; }
+.preview-inspector .pi-hint { color: var(--text-muted); font-size: 11px; }
+.preview-bar select.preview-place {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: rgba(26, 35, 54, 0.8);
+  color: var(--text-primary);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.preview-bar button:disabled { opacity: 0.45; cursor: default; }
+.preview-bar button:disabled:hover { background: rgba(26, 35, 54, 0.8); border-color: var(--border-color); color: var(--text-primary); box-shadow: none; }
 
 /* --- Shared studio modal layer (every studio modal; src/ui/modalShell.ts) ---
    createModalShell gives each modal's overlay and dialog these classes next to
@@ -1374,6 +1439,20 @@ body {
 .dressing-modal-overlay {
   background: rgba(4, 7, 15, 0.88);
   backdrop-filter: blur(10px);
+  z-index: 10000;
+  padding: var(--sv-modal-overlay-padding);
+}
+
+.audio-cues-modal-overlay {
+  background: rgba(4, 7, 15, 0.88);
+  backdrop-filter: blur(10px);
+  z-index: 10000;
+  padding: var(--sv-modal-overlay-padding);
+}
+
+/* New Scene template picker (ui/modals/templatePicker.ts): landing page only, never in AR. */
+.template-picker-overlay {
+  background: rgba(4, 6, 10, 0.85);
   z-index: 10000;
   padding: var(--sv-modal-overlay-padding);
 }

@@ -161,6 +161,14 @@ export class PropsManager {
     return obj;
   }
 
+  /** Builds the object of a prop already in the scene (a peer's prop_add): resolves the existing or in-flight build
+   *  when there is one, so a prop is never built twice. */
+  adopt(data: PropData): Promise<PropObject | null> {
+    const have = this.objects.get(data.id);
+    if (have) return Promise.resolve(have);
+    return this.pending.get(data.id) ?? this.buildLive(data);
+  }
+
   /** Starts a build and records it as the newest one for that prop id. */
   private build(data: PropData): Promise<PropObject | null> {
     const p = this.buildObject(data);
