@@ -125,3 +125,27 @@ export function bridgeEndpoint(base: string, path: '/dmx' | '/livelink', params:
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
   return { ok: true, url: url.toString() };
 }
+
+/**
+ * The only target ports scripts/bridge.mjs relays to unless it was started
+ * with --allow-port (or SETVIEW_BRIDGE_ALLOW_PORTS). Must match
+ * DEFAULT_TARGET_PORTS there; test/bridge.test.ts checks it.
+ */
+export const BRIDGE_DEFAULT_TARGET_PORTS = {
+  artnet: 6454,
+  sacn: 5568,
+  livelinkTcp: 8088,
+  livelinkUdp: 8000,
+} as const;
+
+export type BridgeTargetKind = keyof typeof BRIDGE_DEFAULT_TARGET_PORTS;
+
+/**
+ * '' when `port` is the bridge's default for `kind`, else a sentence for a
+ * failed connection: a refused port looks like "no bridge" to a browser.
+ */
+export function bridgePortNote(kind: BridgeTargetKind, port: number): string {
+  const expected = BRIDGE_DEFAULT_TARGET_PORTS[kind];
+  if (port === expected) return '';
+  return ` The bridge sends only to port ${expected} here unless it was started with --allow-port ${port} (npm run dev:lan: SETVIEW_BRIDGE_ALLOW_PORTS=${port}).`;
+}

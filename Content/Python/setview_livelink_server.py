@@ -9,7 +9,9 @@ Wire format: newline-delimited JSON over TCP, one SetView LiveLink packet
 (src/livelink.ts encodeLiveLinkCameraPacket) per line. A browser cannot open
 a TCP socket, so SetView reaches this server through its local bridge:
 run `npm run bridge` next to the dev server and pick "TCP relay" in the
-LiveLink panel, with this machine's address and the port below.
+LiveLink panel, with this machine's address and the port below. The bridge
+relays TCP only to port 8088 and only lines that are one JSON object; for
+another port, start it with `--allow-port <port>`.
 
 Threads: network threads only read sockets and queue packets and log lines.
 Everything that touches Unreal runs on the game thread, in a Slate

@@ -7,17 +7,23 @@
 //
 //   /dmx?host=H&port=P&protocol=artnet|sacn
 //       Each binary message must be one Art-Net ArtDmx or sACN E1.31 data
-//       packet (checked); it goes out as one UDP datagram to H:P.
+//       packet (checked); it goes out as one UDP datagram to H:P. P must be
+//       6454 for Art-Net or 5568 for sACN.
 //   /livelink?mode=tcp|udp&host=H&port=P
-//       tcp: one TCP connection to setview_livelink_server.py. Text messages
-//            go out as lines, unchecked (the page sends JSON); lines Unreal
-//            sends back (pong, tally) come back as text messages. The WebSocket opens only after the TCP
+//       tcp: one TCP connection to setview_livelink_server.py (P 8088). Each
+//            line of a text message must be one JSON object (checked; the
+//            page sends JSON) and goes out as one line; other lines are
+//            dropped. Lines Unreal sends back (pong, tally) come back as
+//            text messages. The WebSocket opens only after the TCP
 //            connection does, so "connected" in the studio means Unreal
 //            answered.
 //       udp: camera frames (JSON with protocol "setview_livelink") go out as
-//            one datagram each to the C++ ASetViewLiveLinkReceiver. Commands
-//            and pings are not forwarded: that receiver would read them as
-//            frames. UDP has no answer, so delivery is not confirmed.
+//            one datagram each to the C++ ASetViewLiveLinkReceiver (P 8000).
+//            Commands and pings are not forwarded: that receiver would read
+//            them as frames. UDP has no answer, so delivery is not confirmed.
+//       Another port needs --allow-port P (or SETVIEW_BRIDGE_ALLOW_PORTS=P),
+//       which allows P on /dmx and /livelink; --allow-port any allows every
+//       port from 1024 up.
 //   /collab
 //       LAN collaboration relay (scripts/collabRelay.mjs, "LAN Live Sync"):
 //       rooms of up to 12 devices share scene patches, presence, laser pings
@@ -31,18 +37,24 @@
 // to it, so a headset on the HTTPS dev server reaches it as wss:// on the
 // page's own origin. That proxy is how other devices on the Wi-Fi reach the
 // collab relay, and it forwards every path: while the bridge runs, any device
-// that can reach the dev server can use /dmx and /livelink too.
+// that can reach the dev server can use /dmx and /livelink too. What they can
+// send is therefore limited by content and port, not by who sends it: checked
+// DMX packets to the DMX ports, LiveLink frames to 8000, and JSON lines to
+// 8088, on any host, including this computer's 127.0.0.1 (where Unreal's
+// LiveLink server usually runs).
 //
 // Any web page can try to open a WebSocket to 127.0.0.1, so the bridge
 // accepts only pages whose Origin is on this computer (loopback, its own
-// interface addresses or host name) or listed with --allow-origin. Ports
-// below 1024 are refused.
+// interface addresses or host name) or listed with --allow-origin. A client
+// that is not a browser can send any Origin or none, so that check stops
+// other web pages, not other programs. Ports below 1024 are always refused.
 //
 // No dependencies: a minimal RFC 6455 server (no extensions; 1 MiB messages,
 // 512 KiB on /collab).
 //
 //   node scripts/bridge.mjs [--host 127.0.0.1] [--port 8765]
-//                           [--allow-origin https://example:5173]... [--verbose]
+//                           [--allow-origin https://example:5173]...
+//                           [--allow-port 9000|any]... [--verbose]
 // ---------------------------------------------------------------------------
 
 import { createHash } from 'node:crypto';
@@ -60,6 +72,76 @@ const MAX_LINE_BYTES = 64 * 1024;
 const MAX_TCP_BACKLOG_BYTES = 4 * 1024 * 1024;
 const TCP_CONNECT_TIMEOUT_MS = 3000;
 const MIN_TARGET_PORT = 1024;
+
+/**
+ * The only target ports each endpoint relays to, unless allowPorts
+ * (--allow-port) adds more: the receivers' defaults. src/bridgeUrl.ts keeps a
+ * copy for the page's error messages (test/bridge.test.ts checks they match).
+ */
+export const DEFAULT_TARGET_PORTS = Object.freeze({
+  artnet: 6454, // Art-Net 4
+  sacn: 5568, // ANSI E1.31
+  livelinkTcp: 8088, // setview_livelink_server.py
+  livelinkUdp: 8000, // ASetViewLiveLinkReceiver (C++)
+});
+
+const PORT_LABELS = { artnet: 'Art-Net', sacn: 'sACN', livelinkTcp: 'LiveLink TCP', livelinkUdp: 'LiveLink UDP' };
+
+/**
+ * Checks --allow-port values (numbers or numeric strings from 1024 to 65535,
+ * or 'any') and returns them as numbers and 'any'. Throws on anything else.
+ */
+export function parseAllowPorts(values) {
+  const out = [];
+  for (const v of values) {
+    const text = String(v).trim();
+    if (text === 'any') {
+      out.push('any');
+      continue;
+    }
+    const n = Number(text);
+    if (!/^\d+$/.test(text) || !Number.isInteger(n) || n < MIN_TARGET_PORT || n > 65535) {
+      throw new Error(`--allow-port takes a port from ${MIN_TARGET_PORT} to 65535 or "any", got "${text}"`);
+    }
+    out.push(n);
+  }
+  return out;
+}
+
+/** SETVIEW_BRIDGE_ALLOW_PORTS: a comma-separated list for --allow-port (npm run dev:lan reads it too). */
+export function allowPortsFromEnv(env = process.env) {
+  const raw = env.SETVIEW_BRIDGE_ALLOW_PORTS;
+  if (!raw || !raw.trim()) return [];
+  return parseAllowPorts(raw.split(',').filter((part) => part.trim()));
+}
+
+/**
+ * null when `kind` ('artnet', 'sacn', 'livelinkTcp' or 'livelinkUdp') may
+ * send to `port`, else why not. `allowed` is a Set of extra ports and 'any'.
+ */
+export function targetPortError(kind, port, allowed) {
+  const expected = DEFAULT_TARGET_PORTS[kind];
+  if (port === expected || allowed.has('any') || allowed.has(port)) return null;
+  return `${PORT_LABELS[kind]} goes only to port ${expected} on this bridge, not ${port}; start the bridge with --allow-port ${port} (or SETVIEW_BRIDGE_ALLOW_PORTS=${port}) to allow it`;
+}
+
+/**
+ * One LiveLink TCP line, trimmed, when it is a single JSON object (what the
+ * page sends: frames, commands and pings); else null. Keeps the relay to
+ * JSON, so it cannot carry an HTTP request or other text to whatever listens
+ * on the target port.
+ */
+export function liveLinkTcpLine(line) {
+  const text = String(line).trim();
+  if (!text.startsWith('{') || Buffer.byteLength(text) > MAX_LINE_BYTES) return null;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? text : null;
+}
 
 // --- target and packet checks ----------------------------------------------
 
@@ -302,8 +384,14 @@ function requestPath(rawUrl) {
  * `collab`: overrides for the relay's COLLAB_LIMITS (tests use small caps), or
  * false to turn /collab off (the upgrade then answers 404, GET the text line).
  */
-export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, allowOrigins = [], verbose = false, log = console.log, collab = {} } = {}) {
+export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, allowOrigins = [], allowPorts = [], verbose = false, log = console.log, collab = {} } = {}) {
   const allowList = new Set(allowOrigins);
+  let portAllow;
+  try {
+    portAllow = new Set(parseAllowPorts(allowPorts));
+  } catch (e) {
+    return Promise.reject(e);
+  }
   const live = new Set();
   let relay = null;
   try {
@@ -311,7 +399,7 @@ export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, al
   } catch (e) {
     return Promise.reject(e);
   }
-  const stats = { dmxPackets: 0, dmxRefused: 0, livelinkLines: 0 };
+  const stats = { dmxPackets: 0, dmxRefused: 0, livelinkLines: 0, livelinkRefused: 0, targetsRefused: 0 };
   // The collab counters mirror the relay's on every read.
   Object.defineProperties(stats, {
     collabRooms: { enumerable: true, get: () => relay?.stats.rooms ?? 0 },
@@ -408,9 +496,20 @@ export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, al
     });
   }
 
+  /** Refuses the upgrade (403) when the port is outside the policy. */
+  function portRefused(socket, kind, target) {
+    const error = targetPortError(kind, target.port, portAllow);
+    if (!error) return false;
+    stats.targetsRefused++;
+    log(`refused ${PORT_LABELS[kind]} to ${target.host}:${target.port}: ${error}`);
+    refuse(socket, 403, error);
+    return true;
+  }
+
   function openDmx(req, socket, head, url, target) {
     const protocol = url.searchParams.get('protocol') === 'sacn' ? 'sacn' : 'artnet';
     const check = protocol === 'sacn' ? isSacnDataPacket : isArtDmxPacket;
+    if (portRefused(socket, protocol, target)) return;
     if (!accept(req, socket, head)) return;
     const udp = dgram.createSocket(net.isIPv6(target.host) ? 'udp6' : 'udp4');
     udp.on('error', (e) => log(`dmx udp error: ${e.message}`));
@@ -451,6 +550,7 @@ export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, al
 
   function openLiveLink(req, socket, head, url, target) {
     const mode = url.searchParams.get('mode') === 'udp' ? 'udp' : 'tcp';
+    if (portRefused(socket, mode === 'udp' ? 'livelinkUdp' : 'livelinkTcp', target)) return;
     if (mode === 'udp') {
       if (!accept(req, socket, head)) return;
       const udp = dgram.createSocket(net.isIPv6(target.host) ? 'udp6' : 'udp4');
@@ -525,8 +625,17 @@ export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, al
           if (!isText) return;
           // Unreal not keeping up: drop rather than buffer without bound.
           if (tcp.writableLength > MAX_TCP_BACKLOG_BYTES) return;
-          tcp.write(msg.endsWith('\n') ? msg : `${msg}\n`);
-          stats.livelinkLines++;
+          for (const raw of msg.split('\n')) {
+            if (!raw.trim()) continue;
+            const line = liveLinkTcpLine(raw);
+            if (line === null) {
+              stats.livelinkRefused++;
+              if (stats.livelinkRefused === 1 || stats.livelinkRefused % 1000 === 0) log(`livelink: dropped ${stats.livelinkRefused} TCP line(s) that were not one JSON object`);
+              continue;
+            }
+            tcp.write(`${line}\n`);
+            stats.livelinkLines++;
+          }
         },
         () => release(),
       );
@@ -574,10 +683,19 @@ export function startBridge({ host = '127.0.0.1', port = DEFAULT_BRIDGE_PORT, al
   });
 }
 
+/** The startup line that says where /dmx and /livelink may send. */
+export function targetPortsLine(allowPorts) {
+  const d = DEFAULT_TARGET_PORTS;
+  const base = `Targets: Art-Net ${d.artnet}, sACN ${d.sacn}, LiveLink TCP ${d.livelinkTcp} (JSON lines) and UDP ${d.livelinkUdp}`;
+  if (allowPorts.includes('any')) return `${base}, and any port from ${MIN_TARGET_PORT} up (--allow-port any).`;
+  if (allowPorts.length) return `${base}, plus ${allowPorts.join(', ')} (--allow-port).`;
+  return `${base}. Others need --allow-port.`;
+}
+
 // --- CLI ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const opts = { host: '127.0.0.1', port: Number(process.env.SETVIEW_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT, allowOrigins: [], verbose: false };
+  const opts = { host: '127.0.0.1', port: Number(process.env.SETVIEW_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT, allowOrigins: [], allowPorts: allowPortsFromEnv(), verbose: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -588,9 +706,10 @@ function parseArgs(argv) {
     if (a === '--host') opts.host = next();
     else if (a === '--port') opts.port = Number(next());
     else if (a === '--allow-origin') opts.allowOrigins.push(next());
+    else if (a === '--allow-port') opts.allowPorts.push(...parseAllowPorts([next()]));
     else if (a === '--verbose') opts.verbose = true;
     else if (a === '--help' || a === '-h') {
-      console.log('usage: node scripts/bridge.mjs [--host 127.0.0.1] [--port 8765] [--allow-origin ORIGIN]... [--verbose]');
+      console.log('usage: node scripts/bridge.mjs [--host 127.0.0.1] [--port 8765] [--allow-origin ORIGIN]... [--allow-port PORT|any]... [--verbose]');
       process.exit(0);
     } else throw new Error(`unknown argument ${a}`);
   }
@@ -611,6 +730,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   startBridge(opts).then(
     (bridge) => {
       console.log(`SetView bridge on ws://${opts.host}:${bridge.port} (/dmx, /livelink, /collab). The dev server proxies /__setview_bridge here. Ctrl+C to stop.`);
+      console.log(targetPortsLine(opts.allowPorts));
       const stop = () => bridge.close().then(() => process.exit(0));
       process.on('SIGINT', stop);
       process.on('SIGTERM', stop);

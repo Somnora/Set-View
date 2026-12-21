@@ -21,7 +21,7 @@ import {
 } from './dmxEngine.ts';
 import { type DmxBridgeConfig, type DmxCue, createDmxBridgeConfig, normalizeDmxBridgeConfig } from './dmxConfig.ts';
 import type { LightData, SceneData } from './model.ts';
-import { bridgeEndpoint, DEFAULT_BRIDGE_ORIGIN, isValidTargetHost, mixedContentBlocked } from './bridgeUrl.ts';
+import { bridgeEndpoint, bridgePortNote, DEFAULT_BRIDGE_ORIGIN, isValidTargetHost, mixedContentBlocked } from './bridgeUrl.ts';
 
 /**
  * disconnected: output off. connecting: opening the bridge socket.
@@ -271,7 +271,9 @@ export class DmxStreamer {
     // Never 'streaming' here: without the bridge nothing reaches a fixture.
     socket.onerror = () => {
       if (this.socket !== socket) return;
-      this.lastErrorMessage = 'No bridge at ' + this.bridgeUrl + ' (run npm run bridge): simulating, nothing is sent';
+      this.lastErrorMessage =
+        'No bridge at ' + this.bridgeUrl + ' (run npm run bridge): simulating, nothing is sent.' +
+        bridgePortNote(this.config.protocol === 'sacn' ? 'sacn' : 'artnet', this.config.targetPort);
     };
     socket.onclose = () => {
       if (this.socket !== socket) return;

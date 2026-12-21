@@ -9,14 +9,14 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import net from 'node:net';
-import { BRIDGE_PROXY_PATH } from '../src/bridgeUrl.ts';
+import { BRIDGE_DEFAULT_TARGET_PORTS, BRIDGE_PROXY_PATH, bridgePortNote } from '../src/bridgeUrl.ts';
 import { COLLAB_ROLES as CLIENT_ROLES, generatePeerId } from '../src/collab.ts';
 import { encodeArtDmxPacket, encodeSacnPacket } from '../src/dmxEngine.ts';
 import { encodeLiveLinkCameraPacket } from '../src/livelink.ts';
 import { createScene, isSceneData } from '../src/model.ts';
 import { listenLoopback } from './helpers/mockHttp.ts';
 // @ts-expect-error plain .mjs script without type declarations
-import { startBridge, isArtDmxPacket, isSacnDataPacket, originAllowed, validTarget } from '../scripts/bridge.mjs';
+import { allowPortsFromEnv, DEFAULT_TARGET_PORTS, isArtDmxPacket, isSacnDataPacket, liveLinkTcpLine, originAllowed, parseAllowPorts, startBridge, targetPortError, targetPortsLine, validTarget } from '../scripts/bridge.mjs';
 // @ts-expect-error plain .mjs script without type declarations
 import * as relayModule from '../scripts/collabRelay.mjs';
 
@@ -27,6 +27,8 @@ type Bridge = {
     dmxPackets: number;
     dmxRefused: number;
     livelinkLines: number;
+    livelinkRefused: number;
+    targetsRefused: number;
     collabRooms: number;
     collabPeers: number;
     collabMessages: number;
@@ -398,6 +400,39 @@ await test('packet and target checks', () => {
   assert.equal(originAllowed('https://evil.example', new Set()), false);
   assert.equal(originAllowed('https://evil.example', new Set(['https://evil.example'])), true);
   assert.equal(originAllowed('null', new Set()), false);
+});
+
+await test('bridge target policy: receiver ports, --allow-port, JSON-only LiveLink TCP lines', () => {
+  assert.deepEqual({ ...DEFAULT_TARGET_PORTS }, { ...BRIDGE_DEFAULT_TARGET_PORTS }, 'src/bridgeUrl.ts keeps the same ports');
+  const none = new Set();
+  assert.equal(targetPortError('artnet', 6454, none), null);
+  assert.equal(targetPortError('sacn', 5568, none), null);
+  assert.equal(targetPortError('livelinkTcp', 8088, none), null);
+  assert.equal(targetPortError('livelinkUdp', 8000, none), null);
+  assert.match(targetPortError('artnet', 5568, none), /^Art-Net goes only to port 6454 .*--allow-port 5568/);
+  assert.ok(targetPortError('sacn', 6454, none));
+  assert.ok(targetPortError('livelinkTcp', 8000, none), 'TCP is not let through to the UDP receiver port');
+  assert.ok(targetPortError('livelinkUdp', 8088, none));
+  assert.ok(targetPortError('livelinkTcp', 22, new Set([9000])));
+  assert.equal(targetPortError('livelinkTcp', 9000, new Set([9000])), null);
+  assert.equal(targetPortError('sacn', 40000, new Set(['any'])), null);
+  assert.deepEqual(parseAllowPorts(['9000', 8001, ' any ']), [9000, 8001, 'any']);
+  for (const bad of ['80', '1023', '65536', '9000x', '', '-1', '1e4', 'all']) assert.throws(() => parseAllowPorts([bad]), /--allow-port/, bad);
+  assert.deepEqual(allowPortsFromEnv({}), []);
+  assert.deepEqual(allowPortsFromEnv({ SETVIEW_BRIDGE_ALLOW_PORTS: ' ' }), []);
+  assert.deepEqual(allowPortsFromEnv({ SETVIEW_BRIDGE_ALLOW_PORTS: '9000, 9001,' }), [9000, 9001]);
+  assert.throws(() => allowPortsFromEnv({ SETVIEW_BRIDGE_ALLOW_PORTS: '22' }), /--allow-port/);
+  assert.match(targetPortsLine([]), /Others need --allow-port\.$/);
+  assert.match(targetPortsLine([9000]), /plus 9000 \(--allow-port\)/);
+  assert.match(targetPortsLine(['any']), /any port from 1024 up/);
+  assert.equal(liveLinkTcpLine(' {"a":1} \r'), '{"a":1}');
+  for (const bad of ['GET / HTTP/1.1', 'Host: 127.0.0.1', '[1]', 'null', '"x"', '42', '{', '{"a":1} trailing', '']) {
+    assert.equal(liveLinkTcpLine(bad), null, bad);
+  }
+  assert.equal(liveLinkTcpLine(`{"s":"${'x'.repeat(70_000)}"}`), null, 'over the 64 KiB line cap');
+  assert.equal(bridgePortNote('livelinkTcp', 8088), '');
+  assert.equal(bridgePortNote('artnet', 6454), '');
+  assert.match(bridgePortNote('livelinkUdp', 9000), /only to port 8000 .*--allow-port 9000/);
 });
 
 // --- the /collab relay with fake connections (no sockets) ---------------------------
@@ -1107,7 +1142,9 @@ await test('collab: lanAddresses orders candidates', () => {
   }
 }
 
-const bridge: Bridge = await startBridge({ port: 0, log: () => {} });
+// Receivers here listen on ephemeral ports, so this bridge allows any port
+// (--allow-port any); the default port policy has its own bridge below.
+const bridge: Bridge = await startBridge({ port: 0, log: () => {}, allowPorts: ['any'] });
 const base = `ws://127.0.0.1:${bridge.port}`;
 
 await test('dmx: an Art-Net packet arrives as one UDP datagram; junk is refused', async () => {
@@ -1198,6 +1235,115 @@ await test('livelink udp: camera frames go out, commands and pings do not', asyn
   assert.equal(receiver.count(), 1);
   ws.close();
   receiver.close();
+});
+
+await test('livelink tcp: only lines that are one JSON object go out', async () => {
+  const lines: string[] = [];
+  const server = net.createServer((sock) => {
+    let buf = '';
+    sock.on('data', (d) => {
+      buf += d.toString('utf8');
+      const parts = buf.split('\n');
+      buf = parts.pop() ?? '';
+      lines.push(...parts);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as net.AddressInfo).port;
+  const refusedBefore = bridge.stats.livelinkRefused;
+  const ws = await withTimeout(openWs(`${base}/livelink?mode=tcp&host=127.0.0.1&port=${port}`), 3000, 'open /livelink tcp');
+  ws.send('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+  ws.send('[1,2]');
+  ws.send('null');
+  ws.send('  {"type":"ping","payload":{"n":1}}  ');
+  ws.send('{"type":"command","command":"a"}\n{"type":"command","command":"b"}\nnot json\n');
+  await until(() => lines.length >= 3, 3000, 'three JSON lines');
+  await until(() => bridge.stats.livelinkRefused - refusedBefore === 5, 3000, 'five dropped lines');
+  await sleep(50);
+  assert.deepEqual(lines, ['{"type":"ping","payload":{"n":1}}', '{"type":"command","command":"a"}', '{"type":"command","command":"b"}']);
+  ws.close();
+  await new Promise<void>((r) => server.close(() => r()));
+});
+
+/** Sends a WebSocket upgrade request that the bridge refuses; returns the status and the reason. */
+async function upgradeRefusal(port: number, path: string): Promise<{ status: number; body: string }> {
+  const sock = net.connect({ port, host: '127.0.0.1' });
+  const chunks: Buffer[] = [];
+  const done = new Promise<void>((resolve, reject) => {
+    sock.on('data', (c: Buffer) => chunks.push(c));
+    sock.on('end', () => resolve());
+    sock.on('close', () => resolve());
+    sock.on('error', reject);
+  });
+  sock.write(
+    `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+      `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+  );
+  try {
+    await withTimeout(done, 3000, `refusal of ${path}`);
+  } finally {
+    sock.destroy();
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  return { status: Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0), body: text.slice(text.indexOf('\r\n\r\n') + 4) };
+}
+
+await test('target policy: ports other than the receivers\' are refused before anything is sent', async () => {
+  const strict: Bridge = await startBridge({ port: 0, log: () => {} });
+  const tcpHits: number[] = [];
+  const server = net.createServer((sock) => {
+    tcpHits.push(1);
+    sock.destroy();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const tcpPort = (server.address() as net.AddressInfo).port;
+  const node = await udpListener();
+  try {
+    const cases: [string, RegExp][] = [
+      [`/dmx?host=127.0.0.1&port=${node.port}&protocol=artnet`, new RegExp(`^Art-Net goes only to port 6454 on this bridge, not ${node.port}`)],
+      ['/dmx?host=127.0.0.1&port=6454&protocol=sacn', /^sACN goes only to port 5568/],
+      [`/livelink?mode=tcp&host=127.0.0.1&port=${tcpPort}`, new RegExp(`^LiveLink TCP goes only to port 8088 .*--allow-port ${tcpPort}`)],
+      ['/livelink?mode=tcp&host=127.0.0.1&port=8000', /^LiveLink TCP goes only to port 8088/],
+      ['/livelink?mode=udp&host=127.0.0.1&port=8088', /^LiveLink UDP goes only to port 8000/],
+    ];
+    for (const [path, reason] of cases) {
+      const reply = await upgradeRefusal(strict.port, path);
+      assert.equal(reply.status, 403, path);
+      assert.match(reply.body, reason, path);
+    }
+    assert.equal(strict.stats.targetsRefused, cases.length);
+    await sleep(50);
+    assert.equal(tcpHits.length, 0, 'no TCP connection was opened for a refused port');
+    assert.equal(node.count(), 0);
+    // The browser sees a refusal as a failed open.
+    await assert.rejects(withTimeout(openWs(`ws://127.0.0.1:${strict.port}/livelink?mode=tcp&host=127.0.0.1&port=${tcpPort}`), 3000, 'refusal'));
+  } finally {
+    node.close();
+    await new Promise<void>((r) => server.close(() => r()));
+    await strict.close();
+  }
+});
+
+await test('target policy: --allow-port lets that port through, and only that one', async () => {
+  const node = await udpListener();
+  const other = net.createServer((sock) => sock.destroy());
+  await new Promise<void>((r) => other.listen(0, '127.0.0.1', () => r()));
+  const otherPort = (other.address() as net.AddressInfo).port;
+  const allowing: Bridge = await startBridge({ port: 0, log: () => {}, allowPorts: [node.port] });
+  try {
+    const ws = await withTimeout(openWs(`ws://127.0.0.1:${allowing.port}/dmx?host=127.0.0.1&port=${node.port}&protocol=artnet`), 3000, 'open /dmx on an allowed port');
+    const packet = encodeArtDmxPacket(1, new Uint8Array(512).fill(3), 1, 0);
+    ws.send(packet);
+    assert.deepEqual(new Uint8Array(await withTimeout(node.next(), 3000, 'udp datagram')), packet);
+    ws.close();
+    const reply = await upgradeRefusal(allowing.port, `/livelink?mode=tcp&host=127.0.0.1&port=${otherPort}`);
+    assert.equal(reply.status, 403);
+    await assert.rejects(startBridge({ port: 0, log: () => {}, allowPorts: ['22'] }), /--allow-port/);
+  } finally {
+    node.close();
+    await new Promise<void>((r) => other.close(() => r()));
+    await allowing.close();
+  }
 });
 
 // --- the /collab relay over loopback ----------------------------------------------------

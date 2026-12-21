@@ -8,7 +8,10 @@
 // bridge. Every device opens the dev server's Network URL. The bridge's own
 // port stays on loopback, but the proxy forwards every bridge path, so any
 // device that can reach the dev server can use DMX and LiveLink as well as
-// the relay. Arguments go to Vite, for example
+// the relay, within the bridge's checks: DMX packets to 6454 or 5568,
+// LiveLink frames to 8000 and JSON lines to 8088. SETVIEW_BRIDGE_ALLOW_PORTS
+// (comma-separated, or "any") allows other ports, as --allow-port does for
+// npm run bridge. Arguments go to Vite, for example
 // `npm run dev:lan -- --port 5180`. Ctrl+C stops both.
 //
 // `npm run dev` does not start the bridge: DMX and LiveLink send to studio
@@ -19,7 +22,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_BRIDGE_PORT, startBridge } from './bridge.mjs';
+import { allowPortsFromEnv, DEFAULT_BRIDGE_PORT, startBridge, targetPortsLine } from './bridge.mjs';
 
 const port = Number(process.env.SETVIEW_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
 const viteBin = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url));
@@ -55,10 +58,19 @@ if (!existsSync(viteBin)) {
   process.exit(1);
 }
 
+let allowPorts;
+try {
+  allowPorts = allowPortsFromEnv();
+} catch (e) {
+  console.error(`SETVIEW_BRIDGE_ALLOW_PORTS: ${e.message}`);
+  process.exit(2);
+}
+
 let bridge = null;
 let found = 'collab';
 try {
-  bridge = await startBridge({ port });
+  bridge = await startBridge({ port, allowPorts });
+  console.log(targetPortsLine(allowPorts));
 } catch (e) {
   if (e?.code !== 'EADDRINUSE') {
     console.error(`bridge failed to start: ${e?.message ?? e}`);

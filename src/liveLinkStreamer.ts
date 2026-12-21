@@ -29,7 +29,7 @@ import {
   type Vec3,
 } from './livelink.ts';
 import { createLiveLinkConfig, normalizeLiveLinkConfig, type LiveLinkConfig } from './livelinkConfig.ts';
-import { bridgeEndpoint, DEFAULT_BRIDGE_ORIGIN, isValidTargetHost, mixedContentBlocked, resolveWsUrl, type ResolvedUrl } from './bridgeUrl.ts';
+import { bridgeEndpoint, bridgePortNote, DEFAULT_BRIDGE_ORIGIN, isValidTargetHost, mixedContentBlocked, resolveWsUrl, type ResolvedUrl } from './bridgeUrl.ts';
 
 export interface VcamCameraParameters {
   focalLengthMm: number;
@@ -253,7 +253,8 @@ export class LiveLinkStreamer {
     ws.onerror = () => {
       if (this.ws !== ws) return;
       this.lastError = liveLinkUsesBridge(this.config.protocolMode)
-        ? `No bridge at ${this.bridgeUrl} (run npm run bridge), or the bridge could not reach Unreal`
+        ? `No bridge at ${this.bridgeUrl} (run npm run bridge), or the bridge could not reach Unreal.` +
+          bridgePortNote(this.config.protocolMode === 'udp_relay' ? 'livelinkUdp' : 'livelinkTcp', this.config.port)
         : `No WebSocket server at ${endpoint.url}`;
       this.setState('error');
       this.notifyDiagnostics();
