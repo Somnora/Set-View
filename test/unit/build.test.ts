@@ -426,7 +426,7 @@ test('P8 build tools through the runtime controller', async (suite) => {
     } as unknown as import('../../src/input.ts').InputManager;
     type WallData = p8Arch.WallData;
     const added: { walls: WallData[]; what: string }[] = [];
-    const spawned: string[] = [];
+    const placed: { id: string; pos: { x: number; y: number; z: number }; rotationY: number }[] = [];
     const said: string[] = [];
     let planes: { y: number; minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
     const host = {
@@ -441,7 +441,11 @@ test('P8 build tools through the runtime controller', async (suite) => {
         if (!scene.architecture) scene.architecture = createArchitecturalSet('set');
         scene.architecture.walls.push(...walls);
       },
-      spawnProp: (id: string) => spawned.push(id),
+      placeProp: (id: string, pos: { x: number; y: number; z: number }, rotationY: number) => {
+        placed.push({ id, pos, rotationY });
+        // As the app does: into the live array, in place.
+        scene.props!.push({ id: `kit-${placed.length}`, assetId: id, name: id, position: { ...pos }, rotationY, scale: { x: 1, y: 1, z: 1 } } as NonNullable<typeof scene.props>[number]);
+      },
       say: (m: string) => said.push(m),
       planeSurfaces: () => planes,
     };
@@ -525,11 +529,73 @@ test('P8 build tools through the runtime controller', async (suite) => {
       const toViewer = { x: 0 - 8, z: -5 - 2 };
       assert.ok(Math.abs(n.x * toViewer.x + n.z * toViewer.z) > 0, 'faces along the view line');
     });
-    // Kit props spawn through the props path.
-    build.pickKit('apple_box_pancake');
-    build.pickKit('steps_16');
-    await suite.test('P8 build: platforms, steps and boxes spawn as props', () => {
-      assert.deepEqual(spawned, ['apple_box_pancake', 'steps_16']);
+    // Platforms, steps and boxes go where the ray points, one per trigger, like flats.
+    await suite.test('set pieces: a deck and steps land where each trigger points, not on one spot', () => {
+      const walls = added.length;
+      build.pickKit('platform_4x8_16');
+      assert.equal(build.tool, 'kit');
+      assert.equal(placed.length, 0, 'picking it places nothing yet');
+      click(20, 2);
+      click(24, 2);
+      build.pickKit('steps_16');
+      click(20, 6);
+      assert.deepEqual(placed.map((p) => p.id), ['platform_4x8_16', 'platform_4x8_16', 'steps_16']);
+      for (const [i, x, z] of [[0, 20, 2], [1, 24, 2], [2, 20, 6]]) {
+        const p = placed[i].pos;
+        assert.ok(Math.abs(p.x - x) <= 0.1525 && Math.abs(p.z - z) <= 0.1525, `${placed[i].id} within half a grid step of the ray (${p.x}, ${p.z})`);
+        assert.equal(p.y, 0, 'on the floor');
+      }
+      // Facing the viewer at (0, -5), within the 15 degree heading step.
+      const want = Math.atan2(0 - 20, -5 - 2);
+      assert.ok(Math.abs(Math.atan2(Math.sin(placed[0].rotationY - want), Math.cos(placed[0].rotationY - want))) <= Math.PI / 24 + 1e-9);
+      assert.equal(added.length, walls, 'and no wall is built');
+    });
+    await suite.test('set pieces: a box stands on the deck the ray lands on, exactly where aimed; beside it, on the floor', () => {
+      const deck = placed[0];
+      const n = placed.length;
+      const topY = 16 * 0.0254;
+      build.pickKit('apple_box_full');
+      // The ray at the top's near edge (the floor hit lies behind the deck).
+      const eye = host.lastViewerPos;
+      const onTop = new THREE.Vector3(deck.pos.x + 0.21, topY, deck.pos.z + 0.17);
+      const down = onTop.clone().sub(eye).normalize();
+      const k = -eye.y / down.y;
+      click(eye.x + down.x * k, eye.z + down.z * k);
+      const box = placed[n];
+      assert.ok(Math.abs(box.pos.y - topY) < 1e-9, `on the 16 in top (${box.pos.y})`);
+      assert.ok(Math.abs(box.pos.x - onTop.x) < 1e-6 && Math.abs(box.pos.z - onTop.z) < 1e-6, 'the grid does not push it over the edge');
+      // The deck is 4 x 8 ft: past its short side is floor, though the snap stack's square top reaches there.
+      const side = { x: Math.cos(deck.rotationY), z: -Math.sin(deck.rotationY) };
+      click(deck.pos.x + side.x * 1.0, deck.pos.z + side.z * 1.0);
+      assert.equal(placed[n + 1].pos.y, 0, 'beside the deck it stands on the floor');
+      // A deck that was carried off in place is not stood on where it used to be.
+      const live = scene.props!.find((p) => p.assetId === 'platform_4x8_16')!;
+      live.position = { x: 40, y: 0, z: 40 };
+      build.pickKit('apple_box_full');
+      build.pickKit('apple_box_full');
+      click(eye.x + down.x * k, eye.z + down.z * k);
+      assert.equal(placed[n + 2].pos.y, 0, 'the old spot is floor again');
+      build.disarm();
+    });
+    await suite.test('set pieces: a wall hit at eye level does not lift a deck off the floor, a table hit does', () => {
+      const n = placed.length;
+      build.pickKit('platform_2x4_8');
+      const hitAt = (y: number) => {
+        hitPoint.set(-20, y, 2);
+        rc.set(host.lastViewerPos, hitPoint.clone().sub(host.lastViewerPos).normalize());
+        t += 200;
+        build.update(rc, t);
+        build.trigger('right');
+      };
+      host.lastViewerPos.set(-20, 1.6, 0);
+      hitAt(1.3);
+      hitAt(0.74);
+      host.lastViewerPos.set(0, 1.6, -5);
+      assert.equal(placed[n].pos.y, 0);
+      assert.ok(Math.abs(placed[n + 1].pos.y - 0.74) < 1e-9);
+      build.finish();
+      assert.equal(build.active, false, 'B puts a deck away too');
+      scene.props!.length = 0;
     });
     // An armed flat can be put away without leaving Dress: its own sector again, or B (finish).
     await suite.test('P8 build: the armed flat goes away on its own sector again, and on B', () => {

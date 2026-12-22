@@ -229,12 +229,13 @@
           const from = app.views.teleportOffset.clone();
           stick('left', 0, -1);
           await sleep(900);
-          const held = comfort().getVignetteIntensity(), shown = comfort().vignetteMesh.visible;
+          const held = comfort().getVignetteIntensity(), shown = comfort().vignetteMesh.visible, dark = comfort().vignetteMesh.material.uniforms.uStrength.value;
           stick('left', 0, 0);
           await sleep(900);
           const moved = app.views.teleportOffset.distanceTo(from);
           check(moved > 0.8, `the left stick glides the set (${f2(moved)} m)`);
           check(held > 0.3 && shown, `the glide closes the vignette (${f2(held)})`);
+          check(dark > 0.2 && dark <= 0.6, `and dims the room by ${Math.round(dark * 100)}%, never to black`);
           check(!comfort().vignetteMesh.visible, 'and it opens again after the stick is let go');
           const yaw = app.contentRoot.rotation.y;
           stick('right', 1, 0); await settle(120); stick('right', 0, 0); await settle();
@@ -285,7 +286,15 @@
           await mode('dress');
           if (box) { // 12.5: carry an apple box over the scanned table and let go
             await press('sub-build'); await press('sub-kit'); await press('kit-applebox');
+            const top = box.getCenter(new THREE.Vector3()).setY(box.max.y);
+            await aim(top); await trigger();
             await waitFor(() => scene().props.length === 1);
+            const b = scene().props[0] && world(scene().props[0].position);
+            check(b && Math.abs(b.y - box.max.y) < 0.02 && Math.hypot(b.x - top.x, b.z - top.z) < 0.03, `an apple box aimed at the scanned table stands on it (${b && f2(b.y)} m)`);
+            await undo();
+            await pick(at(0, 0, 0)); await button('right', 'b-button');
+            await waitFor(() => scene().props.length === 1);
+            check(scene().props[0]?.position.y === 0 && !app.build.active, 'still armed, the next one goes on the floor, and B puts the tool away');
             const root = app.props.get(scene().props[0].id).root;
             await aim(centerOf(root));
             const reach = centerOf(root).distanceTo(HEAD.clone().add(RIGHT));
@@ -323,14 +332,32 @@
           await pick(at(-0.8, 0, 0.2)); await pick(at(0.7, 0, -1.8));
           check(walls().length === 4, `Room box builds four walls (${walls().length})`);
           await undo();
-          // Decks, steps and boxes land ahead of you as soon as they are picked; flats arm the trigger.
+          // Every set piece arms the trigger and lands where the ray points; its sector again puts it away.
+          const near = (p, x, z) => Math.abs(p.position.x - x) < 0.16 && Math.abs(p.position.z - z) < 0.16; // half a 1 ft grid step
           await press('sub-build'); await press('sub-kit');
           await press('kit-platform');
+          check(app.build.active && scene().props.length === 0, 'Deck 4x8 arms the trigger');
+          await pick(at(-0.1, 0, -1.0));
           await waitFor(() => scene().props.length === 1);
-          check(scene().props[0]?.assetId === 'platform_4x8_16', 'Deck 4x8 lands ahead');
-          await press('kit-steps');
+          const d0 = scene().props[0];
+          check(d0?.assetId === 'platform_4x8_16' && near(d0, -0.1, -1.0) && d0.position.y === 0, `the trigger places it where the ray points (${d0 && f2(d0.position.x)}, ${d0 && f2(d0.position.z)})`);
+          await press('kit-applebox');
+          const topY = 16 * 0.0254;
+          await pick(at(d0.position.x + 0.25, topY, d0.position.z + 0.1));
           await waitFor(() => scene().props.length === 2);
-          check(scene().props[1]?.assetId === 'steps_16', 'and Steps');
+          const b0 = scene().props[1];
+          check(b0?.position.y > topY - 0.001 && Math.hypot(b0.position.x - d0.position.x - 0.25, b0.position.z - d0.position.z - 0.1) < 0.02, `an apple box stands on the deck, where aimed (${b0 && f2(b0.position.y)} m up)`);
+          await undo();
+          await press('sub-build'); await press('sub-kit'); await press('kit-steps');
+          await pick(at(0.5, 0, 0.5));
+          await waitFor(() => scene().props.length === 2);
+          check(scene().props[1]?.assetId === 'steps_16' && near(scene().props[1], 0.5, 0.5), 'Steps go to a spot of their own');
+          await press('kit-steps');
+          check(!app.build.active, 'the Steps sector again puts them away');
+          await press('hub');
+          check(app.wheelPath === 'build', `Back from Set pieces opens Build (${app.wheelPath})`);
+          await press('hub');
+          check(app.wheelPath === 'root', 'and Back from Build the main ring');
           await undo();
           check(scene().props.length === 1, 'one Undo removes the steps');
           await press('sub-build'); await press('sub-kit'); await press('kit-flat-4x8');
@@ -537,8 +564,50 @@
           const onPress = watch.onPress, onScrub = watch.onScrub;
           watch.onPress = (id) => { presses.push(id); };
           watch.onScrub = (t) => { scrubs.push(t); };
-          // Wrist raised and tilted to the face: in many other holds the wrist panel is in front of the watch, and wins.
-          poseHand('left', at(HEAD.x - 0.12, 1.2, HEAD.z - 0.32), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.9, 0, 0))); await settle();
+          // The wrist tilted to the face and looked at, in 12 holds: the watch is on show, its tab under it, the panel out of the way.
+          const euler = (x, y = 0, z = 0) => new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z));
+          const look = (target) => { const q = target ? lookFrom(HEAD, target) : euler(0); xr.quaternion.set(q.x, q.y, q.z, q.w); };
+          const wristUp = async (dx, y, dz, pitch, yaw) => {
+            const p = at(HEAD.x + dx, y, HEAD.z - dz);
+            poseHand('left', p, euler(pitch, yaw)); look(p.clone().add(at(0, 0.08, 0.05))); await settle();
+          };
+          const eyeRay = new THREE.Raycaster();
+          /** Share of the watch face the eyes see (a 7 by 7 grid): nothing else on the wrist in front of it. */
+          const watchSeen = () => {
+            const eye = app.lastViewerPos.clone(), blockers = [app.wrist.mesh, app.wrist.tab, app.wheel.mesh].filter((m) => m.visible);
+            let n = 0;
+            for (let i = 1; i < 8; i++) for (let j = 1; j < 8; j++) {
+              const q = uvPoint(watch.screenMesh, i / 8, j / 8), d = q.distanceTo(eye);
+              eyeRay.set(eye, q.sub(eye).normalize());
+              if (!eyeRay.intersectObjects(blockers, false).some((h) => h.distance < d - 0.001)) n++;
+            }
+            return n / 49;
+          };
+          check(!app.wrist.isAside && app.wrist.mesh.visible, 'hand low: the wrist panel is there');
+          const seen = []; let behind = 0;
+          for (const [dx, y, dz] of [[-0.12, 1.2, 0.32], [-0.05, 1.3, 0.4], [-0.2, 1.25, 0.3]]) for (const pitch of [-0.4, -0.8]) for (const yaw of [0, -0.25]) {
+            look(null); restLeft(); await settle();
+            await wristUp(dx, y, dz, pitch, yaw);
+            const { isAside, mesh } = app.wrist, now = watchSeen();
+            mesh.visible = true; behind = Math.max(behind, watchSeen()); mesh.visible = !isAside;
+            seen.push(isAside ? now : -1);
+          }
+          check(seen.length === 12 && seen.every((v) => v >= 0.95), `tilted to the face in 12 holds, the watch shows (${seen.map((v) => (v < 0 ? 'panel' : Math.round(v * 100))).join(' ')}%; behind the panel at most ${Math.round(behind * 100)}%)`);
+          look(null); restLeft(); await settle();
+          await wristUp(-0.12, 1.2, 0.32, 0.1, 0);
+          check(!app.wrist.isAside, 'held level, the panel stays');
+          await wristUp(-0.12, 1.2, 0.32, -0.5, 0);
+          await aim(app.wrist.tab.getWorldPosition(new THREE.Vector3()));
+          await trigger();
+          check(!app.wrist.isAside && app.wrist.mesh.visible, 'the trigger on the tab brings the panel back');
+          const panelPress = app.wrist.onPress, pressed = [];
+          app.wrist.onPress = (id) => { pressed.push(id); };
+          for (const id of ['space-setup', 'exit']) await tapPanel(app.wrist, id); // one that lies over the watch, one at the far end
+          app.wrist.onPress = panelPress;
+          check(pressed.join() === 'space-setup,exit' && presses.length === 0, `its buttons work, over the watch too (${pressed.join()})`);
+          look(null); restLeft(); await settle(1300);
+          await wristUp(-0.12, 1.2, 0.32, -0.5, 0);
+          check(app.wrist.isAside, 'the next raise shows the watch again');
           await aim(facePoint(212, 431));
           check(watch.hoverButtonId === 'play', `the ray lights the watch's Play button (${watch.hoverButtonId})`);
           await trigger();
@@ -549,7 +618,8 @@
           xr.controllers.right.updateButtonValue('trigger', 0); await settle();
           check(scrubs.length >= 3 && scrubs.at(-1) > scrubs[0] + 0.4, `dragging along the bar scrubs (${scrubs.slice(0, 1).concat(scrubs.slice(-1)).map(f2).join(' to ')})`);
           watch.onPress = onPress; watch.onScrub = onScrub;
-          restLeft(); await settle();
+          look(null); restLeft(); await settle();
+          check(!app.wrist.isAside, 'hand down: the panel is back by itself');
         });
 
         await run('7b camera view', async () => {

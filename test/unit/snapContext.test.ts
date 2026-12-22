@@ -153,7 +153,7 @@ test('fillSnapContext: the AR build tools snap a release exactly as resolveSnap 
       },
       unitSystem: () => 'metric' as const,
       addWalls: () => {},
-      spawnProp: () => {},
+      placeProp: () => {},
       say: () => {},
       planeSurfaces: () => planes,
     });

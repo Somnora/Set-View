@@ -376,7 +376,7 @@ export function buildHost(app: XrApp): BuildHost {
     get sceneData() { return app.sceneData; },
     unitSystem: () => app.landing.units,
     addWalls: (walls, what) => app.addBuiltWalls(walls, what),
-    spawnProp: (assetId) => app.spawnWheelProp(assetId),
+    placeProp: (assetId, pos, rotationY) => app.placeKitProp(assetId, pos, rotationY),
     say: (msg) => {
       app.debug.log(msg);
       app.noteStatus(msg);

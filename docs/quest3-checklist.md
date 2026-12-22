@@ -25,7 +25,7 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **4.2** Tape one wall's length and the door width; compare with the size card.
 
 **5. Build a set (P2.3 to P2.8)**
-- [ ] **5.1** Build > Walls: trace three corners, finish; Room box; a 4x8 flat; a platform and steps; snapping on and off.
+- [ ] **5.1** Build > Walls: trace three corners, finish; Room box; a 4x8 flat; a platform and steps, each where the ray points, and an apple box on top of the platform; snapping on and off; Back from Set pieces opens Build.
 - [ ] **5.2** Size card and keypad: type a wall length in feet and inches; the wall changes, one Undo reverts it. The keypad is readable and every key is in easy reach.
 - [ ] **5.3** Trigger on a wall: the radial offers Add Door, Add Window, Cycle Finish, Mark Wild and Delete. Each works, and one Undo reverts each.
 - [ ] **5.4** Prop radial: Scale (+ and -), Nudge and Size. While carrying a prop, the snap preview shows where it will land, and the release lands there.
@@ -61,7 +61,7 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **12.1** On the Quest browser's 2D page: + New Scene opens the picker; each of the four templates makes a new scene, and N then Enter (if a keyboard is paired) makes an empty one. Enter AR in the 3-Wall Interview Set: the walls, actors, cameras and lights stand where the picker card says.
 - [ ] **12.2** Block: point at a light's head and hold the right grip, push the right stick: right turns the beam clockwise seen from above, forward tilts it up. Let go with the stick still pushed: the set does not snap-turn. Glide with the left stick while holding. One Undo puts the old aim back. Press B while holding: no camera mark, the wrist says to let go first, and still one Undo for the whole hold. A light selected with the trigger plus the right stick still snap-turns.
 - [ ] **12.3** The same let-go check after carrying a prop and after dragging an actor: no snap-turn.
-- [ ] **12.4** Point the right controller at the watch on the left wrist: a button lights up under the ray and the trigger presses it once; trigger on the scrub bar and drag along it to scrub. Where the wheel or the wrist panel overlaps the watch, they win. With hand tracking, a fingertip resting on a watch button does not make the face flicker.
+- [ ] **12.4** Point the right controller at the watch on the left wrist: a button lights up under the ray and the trigger presses it once; trigger on the scrub bar and drag along it to scrub. Tilting the watch to your face moves the wrist panel aside (level hand: the panel; tilted: the watch), and the **Wrist panel** tab under the watch brings it back. Judge whether that switch comes when you expect it. With hand tracking, a fingertip resting on a watch button does not make the face flicker.
 - [ ] **12.5** Room: Solid, release a prop over a scanned table: it settles on the table top. The first release after loading a large scan may hitch once while the surface grid builds; note how long.
 - [ ] **12.6** Dress > Plan ▸ Remove plan takes the plan off; Undo brings it back.
 

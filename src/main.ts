@@ -1173,6 +1173,10 @@ export class App {
     selectionCtl.spawnWheelProp(this, assetId);
   }
 
+  placeKitProp(assetId: string, pos: Vec3, rotationY: number): void {
+    selectionCtl.placeKitProp(this, assetId, pos, rotationY);
+  }
+
   deleteTarget(): void {
     selectionCtl.deleteTarget(this);
   }

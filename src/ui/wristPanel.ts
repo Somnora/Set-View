@@ -21,6 +21,8 @@ const PANEL_W = 480;
 const ROW_H = 56;
 const GAP = 10;
 const PAD = 14;
+/** The tab's hover id (setAside). */
+const TAB_ID = 'panel-tab';
 
 export class UIPanel {
   readonly group: THREE.Group;
@@ -42,6 +44,9 @@ export class UIPanel {
   private debugLines: string[] = [];
   private dirty = true;
   private raycastHits: THREE.Intersection[] = [];
+  /** Stands in for the panel while it is aside (addTab), or null. */
+  private tab: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
+  private aside = false;
 
   constructor(rows: PanelItem[][]) {
     this.rows = rows;
@@ -72,6 +77,51 @@ export class UIPanel {
     this.group = new THREE.Group();
     this.group.add(this.mesh);
     this.draw();
+  }
+
+  /**
+   * A tab that is on show, and takes the ray, while the panel is aside. It
+   * lies on the watch's plane, not the panel's: `at` is in the panel's space.
+   */
+  addTab(text: string, at: THREE.Vector3): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = 352;
+    canvas.height = 112;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = 'rgba(13, 16, 22, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(0, 0, canvas.width, canvas.height, 28);
+    ctx.fill();
+    ctx.fillStyle = '#d7dce4';
+    ctx.font = '600 44px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    this.tab = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.11, 0.035),
+      new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    this.tab.position.copy(at);
+    this.tab.renderOrder = 30;
+    this.tab.visible = false;
+    this.group.add(this.tab);
+  }
+
+  /** Aside: the panel is off and only its tab shows. A slider being dragged keeps it. */
+  setAside(on: boolean): void {
+    if (!this.tab || on === this.aside || (on && this.sliderDrag)) return;
+    this.aside = on;
+    this.hover = null;
+    this.dirty = true;
+    this.mesh.visible = !on;
+    this.tab.visible = on;
+    this.tab.material.color.setHex(0xffffff);
+  }
+
+  get isAside(): boolean {
+    return this.aside;
   }
 
   setToggle(id: string, on: boolean): void {
@@ -117,6 +167,15 @@ export class UIPanel {
    * interactions behind it.
    */
   update(ray: THREE.Raycaster | null, triggerHeld: boolean): boolean {
+    if (this.aside && this.tab) {
+      this.raycastHits.length = 0;
+      const onTab = !!ray && this.group.visible && ray.intersectObject(this.tab, false, this.raycastHits).length > 0;
+      if (onTab !== (this.hover === TAB_ID)) {
+        this.hover = onTab ? TAB_ID : null;
+        this.tab.material.color.setHex(onTab ? 0x8ab4ff : 0xffffff);
+      }
+      return onTab;
+    }
     let onPanel = false;
     let newHover: string | null = null;
     if (ray && this.group.visible) {
@@ -150,6 +209,7 @@ export class UIPanel {
   /** Route a trigger-down here first; returns true if the panel consumed it. */
   handleTriggerDown(): boolean {
     if (!this.hover || !this.group.visible) return false;
+    if (this.hover === TAB_ID) return true; // the caller brings the panel back (wristGlance.ts askForPanel)
     const region = this.regions.find((r) => r.item.id === this.hover);
     if (!region) return false;
     if (region.item.slider) {

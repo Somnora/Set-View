@@ -152,7 +152,18 @@ export function spawnWheelProp(app: App, assetId: string): void {
     return;
   }
   const pos = app.propSpawnPoint();
-  void app.props.addProp(assetId, pos, { rotationY: app.faceViewerYaw(pos) }).then((obj) => {
+  addPropAt(app, assetId, pos, app.faceViewerYaw(pos));
+}
+
+/** A deck, steps or a box from Set pieces, where the build tool's preview stood (content space). */
+export function placeKitProp(app: App, assetId: string, pos: Vec3, rotationY: number): void {
+  app.lastPropPreset = assetId; // as spawnWheelProp: Place: Prop drops the last one picked
+  addPropAt(app, assetId, pos, rotationY);
+}
+
+/** Adds a catalog prop, selects it, and records and shares it. */
+function addPropAt(app: App, assetId: string, pos: Vec3, rotationY: number): void {
+  void app.props.addProp(assetId, pos, { rotationY }).then((obj) => {
     if (!obj) return;
     app.contentVersion++;
     app.selectProp(obj.data.id);

@@ -80,6 +80,7 @@ export const PURE_MODULES = [
   'villageLayout',
   'guide',
   'wheel',
+  'wristGlance',
   'floor',
   'registration',
   'scanFlow',

@@ -151,7 +151,7 @@ test('alloc: the wall-trace preview frame allocates nothing', async () => {
         if (!scene.architecture) scene.architecture = createArchitecturalSet('set');
         scene.architecture.walls.push(...walls);
       },
-      spawnProp: () => {},
+      placeProp: () => {},
       say: () => {},
       // A stable array, as LocationRenderer.planeSurfaces is (a new one would rebuild the snap context).
       planeSurfaces: () => NO_PLANES,
@@ -182,6 +182,75 @@ test('alloc: the wall-trace preview frame allocates nothing', async () => {
   }
 });
 
+test('alloc: the set-piece preview (a box over a deck and beside it) allocates nothing per frame', async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const hadDocument = 'document' in g;
+  const noop: unknown = new Proxy(function () {}, {
+    get: (_t, k) => (k === 'measureText' ? () => ({ width: 10 }) : noop),
+    apply: () => noop,
+    set: () => true,
+  });
+  if (!hadDocument) g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => noop, style: {} }) };
+  try {
+    const { BuildController } = await import('../../src/controllers/buildController.ts');
+    const scene = createScene('alloc kit');
+    scene.props = [{ id: 'deck', assetId: 'platform_4x8_16', name: 'deck', position: { x: 0, y: 0, z: 0 }, rotationY: 0.3, scale: { x: 1, y: 1, z: 1 } } as NonNullable<typeof scene.props>[number]];
+    const contentRoot = new THREE.Group();
+    contentRoot.updateMatrixWorld(true);
+    const hitPoint = new THREE.Vector3();
+    const eye = new THREE.Vector3(0, 1.6, -3);
+    const build = new BuildController({
+      contentRoot,
+      session: { lastHit: { point: hitPoint } } as unknown as import('../../src/session.ts').SessionManager,
+      input: { pointerHand: () => 'right', isHand: () => false, triggerHeld: () => false } as unknown as import('../../src/input.ts').InputManager,
+      lastViewerPos: eye,
+      get sceneData() {
+        return scene;
+      },
+      unitSystem: () => 'imperial' as const,
+      addWalls: () => {},
+      placeProp: () => {},
+      say: () => {},
+      planeSurfaces: () => NO_PLANES,
+    });
+    build.pickKit('apple_box_full');
+    const rc = new THREE.Raycaster();
+    const dirs = [new THREE.Vector3(0.05, 0.4064, 0.1), new THREE.Vector3(2.2, 0, 0.1)].map((p) => p.sub(eye).normalize());
+    let k = 0;
+    let t = 0;
+    const d = heapDelta(() => {
+      const dir = dirs[(k++ >> 6) & 1];
+      const s = -eye.y / dir.y;
+      hitPoint.set(eye.x + dir.x * s, 0, eye.z + dir.z * s);
+      rc.ray.origin.copy(eye);
+      rc.ray.direction.copy(dir);
+      build.update(rc, (t += 14));
+    });
+    build.disarm();
+    assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+  } finally {
+    if (!hadDocument) delete g.document;
+  }
+});
+
+test('alloc: the wrist glance (watch or panel) allocates nothing per frame', async () => {
+  const { createWristGlance, panelStandsAside } = await import('../../src/wristGlance.ts');
+  const w = createWristGlance();
+  w.tracked = true;
+  let k = 0;
+  let aside = 0;
+  const d = heapDelta(() => {
+    k++;
+    w.facing = 0.8 + (k & 7) * 0.01;
+    w.gaze = 0.7 + ((k >> 5) & 7) * 0.03;
+    w.distanceM = 0.45 + (k & 3) * 0.01;
+    w.dtS = 0.0139;
+    if (panelStandsAside(w)) aside++;
+  });
+  assert.ok(aside > 0);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+});
+
 test('alloc: the carry snap preview (P2.6) allocates nothing per frame, with a detected plane in the stack', async () => {
   const g = globalThis as unknown as Record<string, unknown>;
   const hadDocument = 'document' in g;
@@ -209,7 +278,7 @@ test('alloc: the carry snap preview (P2.6) allocates nothing per frame, with a d
       },
       unitSystem: () => 'imperial' as const,
       addWalls: () => {},
-      spawnProp: () => {},
+      placeProp: () => {},
       say: () => {},
       planeSurfaces: () => planes,
     });

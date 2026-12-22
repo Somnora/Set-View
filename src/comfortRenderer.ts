@@ -26,6 +26,11 @@ const VIGNETTE_MIN_VISIBLE_INTENSITY = 0.01;
  * hint of motion blacked them out at once.
  */
 const VIGNETTE_FADE_IN_INTENSITY = 0.15;
+/**
+ * How dark the tunnel gets, 0 to 1. Never black: in AR it covers the real room,
+ * and the wearer has to see what they are standing next to while they glide.
+ */
+export const VIGNETTE_MAX_DARKNESS = 0.5;
 
 /**
  * How far the thumbstick moved the set since the last frame (views.ts). An
@@ -352,7 +357,7 @@ export class SpatialComfortRenderer {
       const span = v.maxVignetteRadius - v.minVignetteRadius;
       const intensity = span > 1e-6 ? (v.maxVignetteRadius - this.currentVignetteRadius) / span : 0;
       this.vignetteMaterial.uniforms.uRadius.value = this.currentVignetteRadius;
-      this.vignetteMaterial.uniforms.uStrength.value = Math.min(1, Math.max(0, intensity / VIGNETTE_FADE_IN_INTENSITY));
+      this.vignetteMaterial.uniforms.uStrength.value = VIGNETTE_MAX_DARKNESS * Math.min(1, Math.max(0, intensity / VIGNETTE_FADE_IN_INTENSITY));
       this.vignetteMesh.visible = this.vignetteVisibleNow();
     } else {
       this.currentVignetteRadius = this.config.vignette.maxVignetteRadius;

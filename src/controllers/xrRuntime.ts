@@ -28,13 +28,14 @@ import { check30DegreeRule, checkEyelineMatch } from '../continuity.ts';
 import { secondsToSmpte } from '../timecode.ts';
 import { sampleActiveAudioCues } from '../audioCues.ts';
 import { globalSpatialSoundEngine } from '../soundEngine.ts';
-import { submenuForSector, wheelKitPreset, wheelMenu, wheelPropPreset, wheelSectorRoute, type WheelContext } from '../wheel.ts';
+import { submenuForSector, wheelBackPath, wheelKitPreset, wheelMenu, wheelPropPreset, wheelSectorRoute, type WheelContext } from '../wheel.ts';
 import { wheelActionFor, wristActionFor } from './menuActions.ts';
 import { GUIDE_AUTO_SHOW_S } from '../guide.ts';
 import { scanSectorLabel } from '../scanFlow.ts';
 import { poseFor } from '../pose.ts';
 import { ViewfinderRig } from '../viewfinder.ts';
 import { DirectorSmartwatch } from '../smartwatch.ts';
+import { askForPanel, createWristGlance, panelStandsAside } from '../wristGlance.ts';
 import { studioModals } from '../ui/lazyModals.ts';
 import { createCameraSetup } from '../model.ts';
 import { syncDimensionCard } from './dimensionCard.ts';
@@ -53,6 +54,30 @@ export { installXrTools } from './xrTools.ts';
 /** Half-depth of the carried prop (looked up once per carry, not per frame). */
 let carryHalfDepthFor: string | null = null;
 let carryHalfDepth = 0.25;
+
+/** The watch or the panel on the left wrist (wristGlance.ts). */
+const _glance = createWristGlance();
+const _toEyes = new THREE.Vector3();
+const _ahead = new THREE.Vector3();
+
+/** Whether the wearer is reading the watch, so the panel in front of it should stand aside. Allocation-free. */
+function watchGlance(app: XrApp, dt: number): boolean {
+  const g = _glance;
+  const watch = app.smartwatch?.group;
+  g.tracked = !!watch && app.wheelShown && app.input.connected('left');
+  g.dtS = dt;
+  if (watch && g.tracked) {
+    watch.updateWorldMatrix(true, false);
+    const m = watch.matrixWorld.elements; // no scale on the wrist: column 2 is the face's normal
+    _toEyes.set(app.lastViewerPos.x - m[12], app.lastViewerPos.y - m[13], app.lastViewerPos.z - m[14]);
+    g.distanceM = Math.sqrt(_toEyes.x * _toEyes.x + _toEyes.y * _toEyes.y + _toEyes.z * _toEyes.z);
+    const inv = g.distanceM > 1e-4 ? 1 / g.distanceM : 0;
+    g.facing = (_toEyes.x * m[8] + _toEyes.y * m[9] + _toEyes.z * m[10]) * inv;
+    _ahead.set(0, 0, -1).applyQuaternion(app.lastViewerQuat);
+    g.gaze = -(_toEyes.x * _ahead.x + _toEyes.y * _ahead.y + _toEyes.z * _ahead.z) * inv;
+  }
+  return panelStandsAside(g);
+}
 
 export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   app.performanceGovernor.beginFrame(time);
@@ -200,8 +225,10 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
     app.refreshWristState();
   }
   app.wheel.group.visible = app.wheelShown;
-  // The wrist panel is always accessible on the left wrist when hand is tracked.
+  // The wrist panel is on the left wrist whenever that hand is tracked, or its
+  // tab is, while the wrist is raised to read the watch behind it.
   app.wrist.group.visible = app.wheelShown;
+  app.wrist.setAside(watchGlance(app, dt));
 
   // Update Two-Hand Viewfinder gesture
   app.viewfinder?.update(app.input, app.camera, dt);
@@ -682,7 +709,10 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
     app.endPropNudge();
     return;
   }
-  if (app.wrist.handleTriggerDown()) return;
+  if (app.wrist.handleTriggerDown()) {
+    askForPanel(_glance); // its tab, or a button: the panel stays while the wrist is up
+    return;
+  }
 
   const rc = app.input.raycaster(hand, app.raycaster);
   if (rc && app.contextualRadial.handlePointer(rc, true)) return;
@@ -1256,7 +1286,7 @@ export function toggleMenuInFront(app: XrApp): void {
 export function onWheelPress(app: XrApp, id: string): void {
   const route = wheelSectorRoute(id);
   if (route === 'nav') {
-    app.wheelPath = submenuForSector(id) ?? 'root'; // 'wheel-back' -> root
+    app.wheelPath = submenuForSector(id) ?? wheelBackPath(app.wheelPath); // the hub's Back
     // My models lists what is in the prop store now (uploads change on the 2D page).
     if (app.wheelPath === 'models') app.refreshMyModels();
   } else if (route === 'model') {
@@ -1449,6 +1479,11 @@ export function installWristHud(app: XrApp): void {
   app.smartwatch = smartwatch;
   app.scene3.add(viewfinder.group);
   app.wristMount.add(smartwatch.group);
+  // The panel's tab lies just under the watch, on its plane.
+  smartwatch.group.updateMatrix();
+  app.wrist.group.updateMatrix();
+  const under = new THREE.Vector3(0, -0.085, 0.009).applyMatrix4(smartwatch.group.matrix);
+  app.wrist.addTab('Wrist panel', under.applyMatrix4(app.wrist.group.matrix.clone().invert()));
   app.contentVersion++; // the Camera View hide list now includes them
 
   viewfinder.onStampCamera = (pos, dir, focalMm) => {

@@ -105,7 +105,7 @@ const BLOCKOUT_IDS = ['A', 'B', 'C'];
 /** The wheel for a given state + menu level. Sector 0 sits at 12 o'clock. */
 export function wheelMenu(ctx: WheelContext, path: WheelPath): WheelMenu {
   if (path !== 'root') {
-    const sub = path === 'align' && ctx.alignHint ? ctx.alignHint : 'to tools';
+    const sub = path === 'align' && ctx.alignHint ? ctx.alignHint : wheelBackPath(path) === 'build' ? 'to Build' : 'to tools';
     return { hub: { id: 'wheel-back', label: '◂ Back', sub }, sectors: SUBMENUS[path](ctx) };
   }
   const viewLabel = { full: 'Full', mini: 'Mini', camera: 'Cam' }[ctx.viewMode];
@@ -536,6 +536,11 @@ export function wheelSectorRoute(id: string): WheelSectorRoute | null {
 /** Ring a sub-wheel opener leads to, or null for any other id. */
 export function submenuForSector(id: string): Exclude<WheelPath, 'root'> | null {
   return own(SUBMENU_IDS, id);
+}
+
+/** Where the hub's Back goes from a ring: Set pieces belongs to Build, every other ring goes to the root. */
+export function wheelBackPath(path: WheelPath): WheelPath {
+  return path === 'kit' ? 'build' : 'root';
 }
 
 /** Kit piece id for a Set pieces sub-wheel sector, or null. */

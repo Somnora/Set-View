@@ -38,7 +38,7 @@ import {
 import { ANCHOR_RETRY_BASE_MS, ANCHOR_RETRY_MAX_MS, AnchorRetryPolicy, anchorBackoffMs, classifyAnchorError } from '../../src/anchorRetry.ts';
 import { disposeOwnedMaterial, isSharedMaterial, markSharedTexture, sharedLambert } from '../../src/sharedMaterials.ts';
 import { ScreenplayContinuityRenderer } from '../../src/screenplayRenderer.ts';
-import { SpatialComfortRenderer } from '../../src/comfortRenderer.ts';
+import { SpatialComfortRenderer, VIGNETTE_MAX_DARKNESS } from '../../src/comfortRenderer.ts';
 import { ViewManager } from '../../src/views.ts';
 import { createScreenplayConfig as p3ScreenplayConfig } from '../../src/screenplayConfig.ts';
 
@@ -1294,6 +1294,13 @@ test("Quest 3 hardening: GPU/VBO leaks, hot-path allocations (Prompt 1)", async 
     }
     assert.ok(r.getVignetteIntensity() > 0.4, `a glide closes it (${r.getVignetteIntensity()})`);
     assert.equal(r.vignetteMesh.visible, true);
+    // The room stays visible through it, however long the glide.
+    for (let i = 0; i < 144; i++) {
+      stick.glideM = 3 / 72;
+      r.update(cam, 1 / 72, undefined, stick);
+    }
+    const dark = (r.vignetteMesh.material as THREE.ShaderMaterial).uniforms.uStrength.value as number;
+    assert.ok(dark > 0.3 && dark <= VIGNETTE_MAX_DARKNESS && VIGNETTE_MAX_DARKNESS <= 0.6, `it dims to ${dark}, never to black`);
     stick.glideM = 0;
     for (let i = 0; i < 72; i++) r.update(cam, 1 / 72, undefined, stick);
     assert.equal(r.vignetteMesh.visible, false, 'and it opens again within a second of letting go');

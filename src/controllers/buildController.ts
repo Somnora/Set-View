@@ -11,7 +11,7 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { SceneData } from '../model.ts';
+import type { SceneData, Vec3 } from '../model.ts';
 import type { HitInfo, SessionManager } from '../session.ts';
 import type { InputManager, Hand } from '../input.ts';
 import {
@@ -36,13 +36,15 @@ import { type SnapSurface,
   resolveSnap,
   SNAP_GRID_IMPERIAL_M,
   SNAP_GRID_METRIC_M,
+  SNAP_SURFACE_RADIUS_M,
   type SnapContext,
   type SnapInput,
   type SnapKind,
   type SnapOutput,
 } from '../spatialInteraction.ts';
 import { fillSnapContext } from '../snapContext.ts';
-import type { PropData } from '../props.ts';
+import { createKitTops, createRayHit, fillKitTops, rayKitTopsInto } from '../previewEdit.ts';
+import { PROP_SPAWN_HIT_BELOW_EYE_M, type PropData } from '../props.ts';
 import { formatLength, type UnitSystem } from '../units.ts';
 import { makeLabel, type Label } from '../ui/spatialPrimitives.ts';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
@@ -61,8 +63,8 @@ export interface BuildHost {
   unitSystem(): UnitSystem;
   /** Adds walls to the live scene as one undo step: renderer, history, save and one collab patch. */
   addWalls(walls: WallData[], what: string): void;
-  /** Spawns a catalog prop where the user points (the Props sub-wheel path). */
-  spawnProp(assetId: string): void;
+  /** Adds a set piece that is a prop (a platform, steps, a box) at a content-space spot and heading: one undo step. */
+  placeProp(assetId: string, pos: Vec3, rotationY: number): void;
   say(msg: string): void;
   /** The loaded scan's horizontal detected planes (LocationRenderer.planeSurfaces), for R10. */
   planeSurfaces(): readonly SnapSurface[];
@@ -90,6 +92,8 @@ const _o = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _p = new THREE.Vector3();
 const _viewer = new THREE.Vector3();
+/** The aimed ray in scene space (_o, _d), as rayKitTopsInto takes it. */
+const _ray = { origin: _o, direction: _d };
 
 export class BuildController {
   /** The preview (line, cursor, ghost, label), under contentRoot. */
@@ -111,6 +115,11 @@ export class BuildController {
 
   // The aimed floor point this frame (scene space), raw and snapped.
   private readonly raw: FloorPoint = { x: 0, z: 0 };
+  /** Height of the surface aimed at, for the set pieces that are props (0: the floor). */
+  private rawY = 0;
+  /** Platform and apple-box tops, for the ray (refreshSnapContext fills them). */
+  private readonly kitTops = createKitTops();
+  private readonly topHit = createRayHit();
   private rawValid = false;
   private readonly snapped = createWallSnapResult();
   private readonly snapOpts: WallSnapOptions = { enabled: true, lengthStepM: WALL_LENGTH_STEP_IMPERIAL_M };
@@ -241,21 +250,19 @@ export class BuildController {
   }
 
   /**
-   * A Set pieces sector: flats arm placement (one per trigger), and the armed
-   * flat's sector again puts it away, like Walls; platforms, steps and apple
-   * boxes spawn as props right away.
+   * A Set pieces sector arms that piece: one per trigger, where the ray points,
+   * facing the viewer. Its sector again puts it away, like Walls. Flats become
+   * walls; platforms, steps and apple boxes become props, which can also stand
+   * on a platform, a box or a table.
    */
   pickKit(kitId: string): void {
     const piece = findKitPiece(kitId);
     if (!piece) return;
-    if (isPropKitPiece(piece)) {
-      this.host.spawnProp(piece.id);
-      return;
-    }
     if (this.tool === 'kit' && this.kit?.id === piece.id) return this.putAway();
     this.reset();
     this.tool = 'kit';
     this.kit = piece;
+    this.ctxProps = null; // a prop carried since the last look may have moved
     this.host.say(`${piece.label}${piece.standard ? '' : ' (custom size)'}: trigger to place it where you point, facing you.`);
   }
 
@@ -332,6 +339,7 @@ export class BuildController {
       this.group.visible = false;
       return;
     }
+    this.refreshSnapContext();
     this.rawValid = !!rc && this.floorPoint(rc, this.raw);
     if (!this.rawValid) {
       this.group.visible = false;
@@ -344,7 +352,6 @@ export class BuildController {
     this.lastRaw.z = this.raw.z;
 
     this.group.visible = true;
-    this.refreshSnapContext();
     const metric = this.host.unitSystem() === 'metric';
     this.snapOpts.enabled = this.snapping();
     this.snapOpts.lengthStepM = metric ? WALL_LENGTH_STEP_METRIC_M : WALL_LENGTH_STEP_IMPERIAL_M;
@@ -448,15 +455,15 @@ export class BuildController {
     const piece = this.kit;
     if (!piece) return;
     this.line.geometry.setDrawRange(0, 0);
-    this.placeFlat(piece, this.raw);
+    this.placePiece(piece);
     const o = this.snapOut;
-    // Ghost: the flat's box, centred on the placement, turned to its heading.
+    // Ghost: the piece's box, centred on the placement, turned to its heading.
     this.ghost.visible = true;
     this.ghost.scale.set(piece.widthM, piece.heightM, piece.depthM);
-    this.ghost.position.set(o.x, 0, o.z);
+    this.ghost.position.set(o.x, o.y, o.z);
     this.ghost.rotation.set(0, o.yaw, 0);
-    this.cursor.position.set(o.x, 0.005, o.z);
-    this.label.sprite.position.set(o.x, Math.min(piece.heightM, 2) + 0.15, o.z);
+    this.cursor.position.set(o.x, o.y + 0.005, o.z);
+    this.label.sprite.position.set(o.x, o.y + Math.min(piece.heightM, 2) + 0.15, o.z);
     this.updateLabel(piece.widthM, o.kind, metric);
     if (o.kind !== this.lastKind) {
       if (o.kind !== 'none' && o.kind !== 'grid' && o.kind !== 'angle') globalSpatialFeedback.triggerHaptic('both', 'tick');
@@ -464,19 +471,28 @@ export class BuildController {
     }
   }
 
-  /** Snaps a flat centred on `at`, facing the viewer, into this.snapOut. */
-  private placeFlat(piece: KitPiece, at: FloorPoint): void {
+  /** Snaps a piece centred on the aimed spot, facing the viewer, into this.snapOut. Flats stand on the floor. */
+  private placePiece(piece: KitPiece): void {
+    const at = this.raw;
     this.viewerInScene(_viewer);
     const ctx = this.snapCtx;
     ctx.enabled = this.snapOpts.enabled;
     ctx.halfDepthM = piece.depthM / 2;
     const metric = this.host.unitSystem() === 'metric';
-    ctx.gridStepM = metric ? SNAP_GRID_METRIC_M : SNAP_GRID_IMPERIAL_M;
+    // On a platform, a box or a table: exactly where aimed (a grid step could push it over the edge).
+    const raised = this.rawY > 0;
+    ctx.gridStepM = raised ? 0 : metric ? SNAP_GRID_METRIC_M : SNAP_GRID_IMPERIAL_M;
     this.snapIn.x = at.x;
-    this.snapIn.y = 0;
+    this.snapIn.y = this.rawY;
     this.snapIn.z = at.z;
     this.snapIn.yaw = Math.atan2(_viewer.x - at.x, _viewer.z - at.z);
-    resolveSnap(this.snapIn, ctx, this.snapOut);
+    const o = resolveSnap(this.snapIn, ctx, this.snapOut);
+    if (raised && o.positionKind === 'endpoint') {
+      // A wall end is at floor level: not through the platform.
+      o.x = at.x;
+      o.y = this.rawY;
+      o.z = at.z;
+    }
   }
 
   private updateLabel(value: number, kind: string, metric: boolean): void {
@@ -512,7 +528,7 @@ export class BuildController {
   }
 
   /**
-   * Trigger while a tool is armed: a corner, a room corner, or a flat.
+   * Trigger while a tool is armed: a corner, a room corner, or a set piece.
    * Returns false when the trigger should fall through (no floor point).
    */
   trigger(hand: Hand): boolean {
@@ -527,7 +543,8 @@ export class BuildController {
     }
     globalSpatialFeedback.triggerHaptic('both', 'snap');
     if (this.tool === 'kit' && this.kit) {
-      this.placeKitFlat(this.kit);
+      if (isPropKitPiece(this.kit)) this.placeKitProp(this.kit);
+      else this.placeKitFlat(this.kit);
       return true;
     }
     if (this.tool === 'room' || this.tool === 'room3') {
@@ -604,8 +621,16 @@ export class BuildController {
     resetSnapState(this.snapCtx);
   }
 
+  /** A platform, steps or a box: a prop, exactly where the ghost stands. */
+  private placeKitProp(piece: KitPiece): void {
+    this.placePiece(piece);
+    const o = this.snapOut;
+    this.host.placeProp(piece.id, { x: o.x, y: o.y, z: o.z }, o.yaw);
+    resetSnapState(this.snapCtx);
+  }
+
   private placeKitFlat(piece: KitPiece): void {
-    this.placeFlat(piece, this.raw);
+    this.placePiece(piece);
     const o = this.snapOut;
     // A flat facing yaw runs along -yaw (atan2 of dz, dx), centred on o.
     const dir = -o.yaw;
@@ -656,6 +681,7 @@ export class BuildController {
     resolveSnap(this.snapIn, ctx, this.snapOut);
     if (this.snapOut.kind !== 'none' && !previewed) globalSpatialFeedback.triggerHaptic('both', 'tick');
     this.endCarryPreview();
+    this.ctxProps = null; // the released prop moved in place: its top is somewhere else now
     return this.snapOut;
   }
 
@@ -736,29 +762,54 @@ export class BuildController {
     // Wall faces and ends, the floor, platform and apple-box tops, the scan's planes (snapContext.ts,
     // shared with the desktop blocking editor).
     fillSnapContext(this.snapCtx, walls, props, planes);
+    fillKitTops(this.kitTops, props, null);
   }
 
-  /** The aimed floor point (scene space): the surface hit within reach, else where the ray meets the floor. */
+  /**
+   * The aimed spot (scene space): the surface hit within reach, else where the
+   * ray meets the floor. For a set piece that is a prop, also its height
+   * (rawY): a table the ray hit, or the platform or box top in front of it.
+   */
   private floorPoint(rc: THREE.Raycaster, out: FloorPoint): boolean {
     const root = this.host.contentRoot;
+    this.rawY = 0;
+    const onTops = this.tool === 'kit' && this.kit !== null && isPropKitPiece(this.kit);
+    // The ray in scene space.
+    _inv.copy(root.matrixWorld).invert();
+    _o.copy(rc.ray.origin).applyMatrix4(_inv);
+    _d.copy(rc.ray.direction).transformDirection(_inv);
     const hit = this.host.surfaceHit ? this.host.surfaceHit(rc) : this.host.session.lastHit;
+    let found = false;
     if (hit && hit.point.distanceTo(this.host.lastViewerPos) <= MAX_HIT_RANGE_M) {
       _p.copy(hit.point);
       root.worldToLocal(_p);
       out.x = _p.x;
       out.z = _p.z;
-      return true;
+      found = true;
+      // A height counts when it is a surface to stand on: not the floor's own noise, nor a wall at eye level.
+      if (onTops && _p.y > SNAP_SURFACE_RADIUS_M && _p.y <= this.viewerInScene(_viewer).y - PROP_SPAWN_HIT_BELOW_EYE_M) this.rawY = _p.y;
+    } else if (_d.y <= -1e-4) {
+      // Its crossing of the floor plane y = 0.
+      const t = -_o.y / _d.y;
+      if (t > 0 && t <= 30) {
+        out.x = _o.x + _d.x * t;
+        out.z = _o.z + _d.z * t;
+        _p.set(out.x, 0, out.z);
+        found = true;
+      }
     }
-    // The ray in scene space, then its crossing of the floor plane y = 0.
-    _inv.copy(root.matrixWorld).invert();
-    _o.copy(rc.ray.origin).applyMatrix4(_inv);
-    _d.copy(rc.ray.direction).transformDirection(_inv);
-    if (_d.y > -1e-4) return false;
-    const t = -_o.y / _d.y;
-    if (!(t > 0) || t > 30) return false;
-    out.x = _o.x + _d.x * t;
-    out.z = _o.z + _d.z * t;
-    return true;
+    // A platform or box top in front of that takes the piece instead.
+    if (onTops) {
+      const top = this.topHit;
+      top.t = found ? _p.distanceTo(_o) : MAX_HIT_RANGE_M;
+      if (rayKitTopsInto(_ray, this.kitTops, top)) {
+        out.x = top.x;
+        out.z = top.z;
+        this.rawY = top.y;
+        found = true;
+      }
+    }
+    return found;
   }
 
   private viewerInScene(out: THREE.Vector3): THREE.Vector3 {

@@ -54,7 +54,7 @@ Two triggers: the first corner, then the opposite corner. A 3-wall box leaves ou
 
 ### Set pieces
 
-Flats are placed where you point, facing you, and snap flush to walls, onto wall ends and to the grid. The flat stays armed, one per trigger; its sector again, or B, puts it away, and then the trigger selects walls again. Platforms, steps and apple boxes are props: they spawn on the ray like other props and snap when released.
+Every piece is placed where you point, facing you, and snaps flush to walls, onto wall ends and to the grid; a see-through box shows where. The piece stays armed, one per trigger; its sector again, or B, puts it away, and then the trigger selects again. Platforms, steps and apple boxes also stand on a platform, an apple box or a table the ray lands on, exactly where you point (no grid up there), and once placed they are props: carry, scale and nudge them like any other. The hub's Back goes to Build ▸.
 
 While you carry a prop or kit piece (grip), a cyan ring with a heading tick shows where it would land if you let go, labelled with the snap (wall end, flush to wall, square to wall, surface, grid, angle), with one haptic tick when it starts snapping. The release lands exactly there. No ring means no snap.
 
@@ -152,7 +152,11 @@ Each press is one undo step and one collab patch (light_add, light_update with t
 
 ## Smartwatch (P3)
 
-The director's watch rides the left wrist: scene and camera readouts, timecode, transport and quick buttons, and a scrub bar. With hand tracking, tap it with the right index fingertip, as before. With the right controller, point at it: the button under the ray lights up and a trigger press presses it once. A trigger press on the scrub bar jumps there; keep the trigger held and move the ray along the bar to scrub, and let go to stop. A press elsewhere on the watch face does nothing, and while the ray is on the watch nothing behind it is hovered, placed or built. The wheel, the size card and the wrist panel come first where they overlap the watch. The ray reaches the watch only from a right controller, only on the front of the face, and only while the left controller or hand is tracked (the watch follows the left grip).
+The director's watch rides the left wrist: scene and camera readouts, timecode, transport and quick buttons, and a scrub bar. With hand tracking, tap it with the right index fingertip, as before. With the right controller, point at it: the button under the ray lights up and a trigger press presses it once. A trigger press on the scrub bar jumps there; keep the trigger held and move the ray along the bar to scrub, and let go to stop. A press elsewhere on the watch face does nothing, and while the ray is on the watch nothing behind it is hovered, placed or built. The wheel and the size card come first where they overlap the watch.
+
+The wrist panel hangs in front of the watch, so the two take turns. With the hand low or held level, the panel is there. Tilt the watch toward your face and look at it, and the panel steps aside, leaving a **Wrist panel** tab under the watch. Point at the tab and pull the trigger (or pinch) to bring the panel back; it then stays until the wrist has been down for a second. The tool wheel and Y do not depend on any of this.
+
+The ray reaches the watch only from a right controller, only on the front of the face, and only while the left controller or hand is tracked (the watch follows the left grip).
 
 ## Floor-plan underlay (P4.6)
 

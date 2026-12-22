@@ -575,7 +575,7 @@ test('P3.3 build: a held preview (the Convert room ghost) is dropped when a buil
       },
       unitSystem: () => 'metric' as const,
       addWalls: () => {},
-      spawnProp: () => {},
+      placeProp: () => {},
       say: () => {},
       planeSurfaces: () => [],
     };

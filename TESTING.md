@@ -394,4 +394,9 @@ Setup and limits: README, "LAN collaboration". AR controls: [docs/controls.md](d
   - Every new scene had acoustics on, so a wireframe microphone pattern hung overhead. New scenes start with it off; editing a microphone in the Acoustics Studio turns it on. Scenes saved before this keep their setting (untick Enable there).
   - An armed set flat could not be put away without leaving Dress. Its sector again, or B, now does it.
   - Arming Place: Light logged that lights were not available yet.
+- Changed on purpose the same day, and covered by the page:
+  - The comfort tunnel dims the room by half around the clear circle, never to black (`VIGNETTE_MAX_DARKNESS` in `src/comfortRenderer.ts` if it feels too light or too dark on the headset).
+  - The wrist panel hid the whole watch in every hold where the watch can be read. It now steps aside while the watch is tilted to the face and looked at, and a tab under the watch brings it back (`src/wristGlance.ts` holds the angles).
+  - Platforms, steps and apple boxes are placed where the ray points, like flats, on the floor or on a platform, a box or a table. They used to land on one spot, one inside another.
+  - Back from Set pieces goes to Build.
 - Not judged: frame rate, tracking, passthrough, readability, reach, comfort, hand tracking, the microphone, video takes, and Meta's own browser.
