@@ -241,8 +241,9 @@ export class BuildController {
   }
 
   /**
-   * A Set pieces sector: flats arm placement (one per trigger); platforms,
-   * steps and apple boxes spawn as props right away.
+   * A Set pieces sector: flats arm placement (one per trigger), and the armed
+   * flat's sector again puts it away, like Walls; platforms, steps and apple
+   * boxes spawn as props right away.
    */
   pickKit(kitId: string): void {
     const piece = findKitPiece(kitId);
@@ -251,6 +252,7 @@ export class BuildController {
       this.host.spawnProp(piece.id);
       return;
     }
+    if (this.tool === 'kit' && this.kit?.id === piece.id) return this.putAway();
     this.reset();
     this.tool = 'kit';
     this.kit = piece;
@@ -282,6 +284,13 @@ export class BuildController {
   /** The held preview was applied: forget it without cancelling. */
   releasePreview(): void {
     this.heldPreviewCancel = null;
+  }
+
+  /** The armed set piece goes away, so the trigger is free to select again. */
+  private putAway(): void {
+    const label = this.kit?.label ?? 'Set piece';
+    this.disarm();
+    this.host.say(`${label} put away.`);
   }
 
   /** Disarms the tool and drops anything not yet built. */
@@ -576,6 +585,7 @@ export class BuildController {
 
   /** Finishes the wall run in progress (B, the Finish sector, or the last corner again). */
   finish(): void {
+    if (this.tool === 'kit') return this.putAway();
     if (this.tool !== 'wall') return;
     if (this.cornerCount < 2) {
       this.host.say('A wall needs two corners.');

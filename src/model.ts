@@ -674,7 +674,9 @@ export function createScene(name: string): SceneData {
     // scene inside an opaque LED wall over passthrough. ICVFX Studio or the landing
     // Scene card turns it on.
     icvfx: createLedVolumeConfig('horseshoe_270', { enabled: false }),
-    acoustics: createAcousticsConfig('dialogue_soundstage'),
+    // Off by default too: its stock boom mic hung a wireframe pickup pattern over the
+    // wearer's head in an empty scene. Acoustics Studio turns it on.
+    acoustics: { ...createAcousticsConfig('dialogue_soundstage'), enabled: false },
     solar: createSolarEnvironmentConfig('golden_hour_sunset', 'los_angeles'),
     screenplay: createScreenplayConfig(),
     profiler: createVRProfilerConfig(72),
@@ -1490,7 +1492,8 @@ export function normalizeScene(s: SceneData): SceneData {
     s.icvfx = normalizeLedVolumeConfig(s.icvfx);
   }
   if (s.acoustics === undefined) {
-    s.acoustics = createAcousticsConfig('dialogue_soundstage');
+    // Same disabled default as createScene; a saved config keeps its own enabled flag.
+    s.acoustics = { ...createAcousticsConfig('dialogue_soundstage'), enabled: false };
   } else {
     s.acoustics = normalizeAcousticsConfig(s.acoustics);
   }

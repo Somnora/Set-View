@@ -1,0 +1,644 @@
+<!doctype html>
+<!-- The real app in a real immersive-ar session on an emulated Quest 3
+     (Meta's IWER runtime, plus its synthetic environment module playing back a
+     captured living room with planes, meshes and hit tests).
+
+     Every menu press here is a controller ray and a trigger pull, every grab a
+     grip, every glide a thumbstick: nothing calls the app's own actions. That is
+     the difference from ar-tools-smoke.html, which has no session and presses
+     sectors by id. The sections follow docs/quest3-checklist.md.
+
+     What it cannot judge, and a headset still must: frame rate, tracking,
+     passthrough, legibility, comfort, and Meta's own browser. -->
+<html>
+  <head><meta charset="utf-8" /><title>ar emulator smoke</title><link rel="stylesheet" href="/src/style.css" /></head>
+  <body>
+    <div id="landing"></div>
+    <div id="overlay" hidden></div>
+    <pre id="out" style="position:fixed;top:4px;right:8px;z-index:100000;color:#9f6;background:#000c;max-width:60vw;white-space:pre-wrap;font-size:11px">running…</pre>
+    <script type="module">
+      import * as THREE from 'three';
+      import { metaQuest3, XRDevice } from 'iwer';
+      import { SyntheticEnvironmentModule } from '@iwer/sem';
+      import livingRoom from '/node_modules/@iwer/sem/captures/living_room.json';
+      import meetingRoom from '/node_modules/@iwer/sem/captures/meeting_room.json';
+      import { createScene } from '../src/model.ts';
+      import { wheelHit } from '../src/wheel.ts';
+
+      const out = document.getElementById('out');
+      const lines = [];
+      let failed = false;
+      const show = (verdict) => { out.textContent = (verdict ? verdict + '\n' : 'running…\n') + lines.join('\n'); };
+      const check = (cond, msg) => { lines.push(`${cond ? 'ok  ' : 'FAIL'} ${msg}`); if (!cond) failed = true; show(); return !!cond; };
+      const note = (msg) => { lines.push(`     ${msg}`); show(); };
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, ms = 4000) => {
+        const end = performance.now() + ms;
+        for (;;) {
+          const v = fn();
+          if (v || performance.now() > end) return v;
+          await sleep(30);
+        }
+      };
+      const errors = [];
+      let frameCount = 0;
+      const started = performance.now();
+      (function count() { frameCount++; requestAnimationFrame(count); })();
+      addEventListener('error', (e) => errors.push(`error: ${e.message}`));
+      addEventListener('unhandledrejection', (e) => errors.push(`rejection: ${e.reason?.message ?? e.reason}`));
+      const consoleError = console.error;
+      console.error = (...a) => { errors.push(`console.error: ${a.map(String).join(' ').slice(0, 200)}`); consoleError(...a); };
+
+      // --- the emulated headset -------------------------------------------------
+      // Small frames: the emulator sizes the session's canvas to the window, and the test reads the scene, not the
+      // picture, so software GL should not spend its time on pixels.
+      Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: 200, configurable: true });
+      const xr = new XRDevice(metaQuest3);
+      xr.installRuntime({ forceInstall: true }); // desktop Chrome has a navigator.xr of its own
+      xr.installSEM(SyntheticEnvironmentModule);
+      // Its 45,000-triangle mesh would make every emulated hit test slow; the meeting room (section 4) keeps its mesh.
+      xr.sem.loadEnvironment({ ...livingRoom, spatialEntities: livingRoom.spatialEntities.filter((e) => e.semanticLabel_META !== 'GLOBAL_MESH') });
+      xr.sem.draw = () => {}; // the room's picture (update() still poses what the hit tests read); nothing here looks at it
+      const HEAD = new THREE.Vector3(0, 1.65, 1.2); // open floor ahead: x -1 to 0.8, z -2.2 to 0.8
+      xr.position.set(HEAD.x, HEAD.y, HEAD.z);
+
+      let app;
+      const restLeft = () => poseHand('left', HEAD.clone().add(new THREE.Vector3(-0.3, -0.33, -0.42)), new THREE.Quaternion());
+      const _m = new THREE.Matrix4();
+      const _q = new THREE.Quaternion();
+      const UP = new THREE.Vector3(0, 1, 0);
+      const frames = (n) => new Promise((r) => { const step = () => (n-- > 0 ? requestAnimationFrame(step) : r()); step(); });
+      /** At least 3 frames (pose in, ray out, hover drawn), and at least `ms`: a slow machine takes longer, never less. */
+      const settle = (ms = 0) => Promise.all([frames(3), sleep(ms)]);
+
+      const lookFrom = (from, target) => _q.setFromRotationMatrix(_m.lookAt(from, target, Math.abs(target.x - from.x) + Math.abs(target.z - from.z) < 1e-4 ? new THREE.Vector3(0, 0, 1) : UP));
+      const poseHand = (hand, pos, q) => {
+        xr.controllers[hand].position.set(pos.x, pos.y, pos.z);
+        xr.controllers[hand].quaternion.set(q.x, q.y, q.z, q.w);
+      };
+      /** Where the right hand rests, relative to the head; `from` overrides it. */
+      const RIGHT = new THREE.Vector3(0.22, -0.3, -0.12);
+      const aim = async (target, from = HEAD.clone().add(RIGHT)) => { poseHand('right', from, lookFrom(from, target)); await settle(); };
+      const button = async (hand, id) => {
+        xr.controllers[hand].updateButtonValue(id, 1);
+        await frames(2);
+        xr.controllers[hand].updateButtonValue(id, 0);
+        await settle();
+      };
+      const trigger = () => button('right', 'trigger');
+      const stick = (hand, x, y) => xr.controllers[hand].updateAxes('thumbstick', x, y);
+
+      /** The world point of a UV on a panel's plane mesh. */
+      const uvPoint = (mesh, u, v) => {
+        const g = mesh.geometry.parameters;
+        mesh.updateWorldMatrix(true, false);
+        return mesh.localToWorld(new THREE.Vector3((u - 0.5) * g.width, (0.5 - v) * g.height, 0));
+      };
+      const wheelMesh = () => app.wheel.mesh;
+      /** The middle of a sector (or the hub), found by asking the wheel's own hit test. */
+      const sectorUv = (index, n) => {
+        let su = 0, sv = 0, k = 0;
+        for (let u = 0.02; u < 1; u += 0.02) for (let v = 0.02; v < 1; v += 0.02) if (wheelHit(u, v, n) === index) { su += u; sv += v; k++; }
+        return k ? [su / k, sv / k] : null;
+      };
+      /** Points at a wheel sector (or 'hub') and pulls the trigger. */
+      const press = async (id) => {
+        const ring = app.wheel.current;
+        const index = id === 'hub' ? 'hub' : ring.sectors.findIndex((s) => s.id === id);
+        if (index === -1) { check(false, `wheel has no "${id}" (it shows ${ring.sectors.map((s) => s.id).join(', ')})`); return false; }
+        const uv = sectorUv(index, ring.sectors.length);
+        const mesh = wheelMesh();
+        for (let i = 0; i < 2; i++) await aim(uvPoint(mesh, uv[0], uv[1])); // twice: the wheel turns to face the head
+        if (app.wheel.hover !== index) { check(false, `the ray on "${id}" hovers ${app.wheel.hover}, not ${index}`); return false; }
+        await trigger();
+        return true;
+      };
+      const labelOf = (id) => app.wheel.current.sectors.find((s) => s.id === id)?.label.replace('\n', ' ') ?? null;
+      const home = async () => { for (let i = 0; i < 3 && app.wheelPath !== 'root'; i++) await press('hub'); };
+      const mode = async (m) => { await home(); if (app.interactionMode !== m) await press('hub'); check(app.interactionMode === m, `the hub switches to ${m}`); };
+      const undo = async () => { await home(); await press('sub-edit'); await press('undo'); await home(); };
+      const log = (re) => app.debug.lines.findLast?.((l) => re.test(l)) ?? null;
+      const scene = () => app.sceneData;
+      const world = (p) => app.contentRoot.localToWorld(new THREE.Vector3(p.x, p.y, p.z));
+      const f2 = (n) => n.toFixed(2);
+
+      const boxOf = (o) => new THREE.Box3().setFromObject(o);
+      const centerOf = (o) => boxOf(o).getCenter(new THREE.Vector3());
+      const at = (x, y, z) => new THREE.Vector3(x, y, z);
+      /** Points at a scene-space point and pulls the trigger. */
+      const pick = async (p) => { await aim(world(p)); await trigger(); };
+      const radial = async (type) => {
+        const entry = await waitFor(() => app.contextualRadial.isVisible() && app.contextualRadial.buttons.find((b) => b.action.actionType === type), 800);
+        if (!entry) return check(false, `the ring round the selection offers ${type}`);
+        for (let i = 0; i < 2; i++) await aim(entry.mesh.getWorldPosition(new THREE.Vector3()));
+        await trigger();
+        return true;
+      };
+      /** A button on a UIPanel (the wrist panel, the size card, the keypad). */
+      const tapPanel = async (panel, id) => {
+        const r = panel.regions.find((q) => q.item.id === id);
+        if (!r) return check(false, `panel button ${id}`);
+        await aim(uvPoint(panel.mesh, (r.x + r.w / 2) / panel.canvas.width, (r.y + r.h / 2) / panel.canvas.height));
+        await trigger();
+        return true;
+      };
+      const roomTo = async (m) => { // Dress, root ring: the Room sector steps through the display modes
+        await home();
+        for (let i = 0; i < 6 && app.location.mode !== m; i++) await press('location');
+        return app.location.mode === m;
+      };
+      const placeArm = async (m) => { await home(); for (let i = 0; i < 5 && app.placeMode !== m; i++) await press('wheel-place'); return app.placeMode === m; };
+      const walls = () => scene().architecture?.walls ?? [];
+      const wallLen = (w) => Math.hypot(w.end.x - w.start.x, w.end.z - w.start.z);
+      const squeeze = async (on) => { xr.controllers.right.updateButtonValue('squeeze', on ? 1 : 0); await settle(); };
+      const scanPiece = (re) => { const l = []; app.location.group.traverse((o) => { if (o.isMesh && re.test(o.name)) l.push(o); }); return l; };
+
+      // Four parts, so each stays well under a minute on a busy machine (scripts/smoke-headless.mjs runs them all); ?only=5,9 runs chosen sections.
+      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6'], scenes: ['7b', '12b', '4'] };
+      const query = new URLSearchParams(location.search);
+      const only = query.get('only')?.split(',') ?? Object.entries(PARTS).find(([k]) => query.has(k))?.[1] ?? null;
+      const run = async (name, fn, always = false) => {
+        if (only && !always && !only.includes(name.split(' ')[0])) return;
+        lines.push(`-- ${name}`);
+        const before = errors.length, t0 = performance.now();
+        try { await fn(); } catch (e) { check(false, `${name}: ${e?.stack ?? e}`); }
+        for (const e of errors.slice(before)) check(false, `${name}: ${e}`);
+        note(`${((performance.now() - t0) / 1000).toFixed(1)} s`);
+      };
+
+      const enterAr = async () => {
+        const btn = await waitFor(() => { const b = document.querySelector('button.enter'); return b && !b.disabled ? b : null; }, 8000);
+        btn?.click();
+        await waitFor(() => app.session?.session && app.wheel?.group.visible, 8000);
+        restLeft();
+        poseHand('right', HEAD.clone().add(RIGHT), new THREE.Quaternion());
+        await settle(400);
+        return !!app.session?.session;
+      };
+
+      try {
+        const saved = {};
+        for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k?.startsWith('setview.')) saved[k] = localStorage.getItem(k); }
+        for (const k of Object.keys(saved)) localStorage.removeItem(k);
+        const s = JSON.parse(JSON.stringify(createScene('emulated headset')));
+        localStorage.setItem('setview.scene.' + s.id, JSON.stringify(s));
+        localStorage.setItem('setview.currentScene', s.id);
+        localStorage.setItem('setview.sceneIndex', JSON.stringify([{ id: s.id, name: s.name, updatedAt: Date.now(), actors: 0, cameras: 0 }]));
+        addEventListener('pagehide', () => {
+          for (const k of Object.keys(localStorage)) if (k.startsWith('setview.')) localStorage.removeItem(k);
+          for (const [k, v] of Object.entries(saved)) localStorage.setItem(k, v);
+        });
+        await import('../src/main.ts');
+        const hook = await waitFor(() => window.__setviewTest, 8000);
+        app = hook.app();
+
+        await run('1 boot and menu', async () => {
+          check(await enterAr(), 'Enter AR starts a session');
+          const f = app.session.features;
+          check(f.hitTest && f.meshes !== false, `features ${JSON.stringify(f)}`);
+          check(app.wheel.group.parent === app.wristMount, 'the wheel rides the left hand');
+          await button('left', 'y-button');
+          check(app.wheelInFront && app.wheel.group.parent === app.camera, 'Y parks it in front of the head');
+          await press('sub-edit');
+          check(app.wheelPath === 'edit', 'the trigger opens a ring on the parked wheel');
+          await press('hub');
+          check(app.wheelPath === 'root', 'its hub goes back');
+          await button('left', 'y-button');
+          check(app.wheel.group.parent === app.wristMount, 'Y again puts it back on the hand');
+          const stray = [];
+          app.contentRoot.traverseVisible((o) => { if (o.isMesh && [].concat(o.material).some((m) => m.wireframe)) stray.push(o.name || o.type); });
+          check(stray.length === 0, `an empty scene shows no wireframe overlays (${stray.length})`);
+          check(!app.layers.loadedKinds().includes('acoustics'), `layers loaded: ${app.layers.loadedKinds().join(', ') || 'none'}`);
+        }, true);
+
+        await run('1b stick and head', async () => {
+          const comfort = () => app.layers.comfort;
+          check(!!(await waitFor(comfort, 4000)), 'the comfort layer is loaded');
+          let peak = 0, dt = 1200;
+          const t0 = performance.now();
+          while (performance.now() - t0 < dt) { // 120 deg/s
+            const a = ((performance.now() - t0) / 1000) * (120 * Math.PI / 180);
+            xr.quaternion.set(0, Math.sin(a / 2), 0, Math.cos(a / 2));
+            peak = Math.max(peak, comfort().getVignetteIntensity());
+            await sleep(8);
+          }
+          xr.quaternion.set(0, 0, 0, 1);
+          check(peak === 0, `turning the head at 120 deg/s never closes the comfort vignette (peak ${f2(peak)})`);
+          await settle(300);
+          const from = app.views.teleportOffset.clone();
+          stick('left', 0, -1);
+          await sleep(900);
+          const held = comfort().getVignetteIntensity(), shown = comfort().vignetteMesh.visible;
+          stick('left', 0, 0);
+          await sleep(900);
+          const moved = app.views.teleportOffset.distanceTo(from);
+          check(moved > 0.8, `the left stick glides the set (${f2(moved)} m)`);
+          check(held > 0.3 && shown, `the glide closes the vignette (${f2(held)})`);
+          check(!comfort().vignetteMesh.visible, 'and it opens again after the stick is let go');
+          const yaw = app.contentRoot.rotation.y;
+          stick('right', 1, 0); await settle(120); stick('right', 0, 0); await settle();
+          check(Math.abs(Math.abs(app.contentRoot.rotation.y - yaw) - Math.PI / 6) < 0.01, 'one push of the right stick snap-turns 30 degrees');
+          await mode('block');
+          await press('resetview');
+          await waitFor(() => !app.views.isShifted && !app.views.fading);
+          check(!app.views.isShifted, 'Re-align puts the set back');
+        });
+
+        await run('2 room capture', async () => {
+          await mode('dress');
+          await press('scan');
+          await waitFor(() => scene().scan, 15000);
+          const scan = scene().scan;
+          check(!!scan, `Scan Room captured: ${log(/scanned/) ?? app.debug.lines.slice(-3).join(' | ')}`);
+          check(app.location.mode === 'ghost', `the room shows in Ghost (${app.location.mode})`);
+          check(/\d+ ft \d+ in × \d+ ft/.test(log(/scanned/) ?? ''), 'its size reads in feet and inches');
+        }, true);
+
+        await run('3 place on the scan', async () => {
+          check(await roomTo('solid'), 'the Room sector steps to Solid');
+          await mode('block');
+          check(await placeArm('actor'), 'the Place sector arms Actor');
+          const table = scanPiece(/table/i)[0];
+          const box = table && boxOf(table);
+          if (check(!!box, 'the scan has a table')) {
+            const top = box.getCenter(new THREE.Vector3()).setY(box.max.y);
+            await aim(top); await trigger();
+            const actor = scene().actors.at(-1);
+            check(!!actor && Math.abs(world(actor.position).y - top.y) < 0.03, `an actor aimed at the table stands on it (${actor && f2(world(actor.position).y)} m, table top ${f2(top.y)} m)`);
+            await undo();
+            check(scene().actors.length === 0, 'one Undo takes the actor away');
+          }
+          const wall = scanPiece(/^scan:plane:wall$/).map((m) => boxOf(m)).filter((b) => b.max.z < -1.8 && b.max.x - b.min.x > 1)[0];
+          if (check(!!wall, 'the scan has a wall ahead')) {
+            await aim(at(0, 2.1, wall.max.z));
+            const rc = app.input.raycaster('right', new THREE.Raycaster());
+            const hit = rc.intersectObjects(scanPiece(/^scan:/), false)[0];
+            await trigger();
+            const actor = scene().actors.at(-1), p = actor && world(actor.position);
+            const gap = p ? Math.hypot(p.x - hit.point.x, p.z - hit.point.z) : NaN;
+            check(p && Math.abs(gap - 0.15) < 0.04 && p.y < 0.1, `an actor aimed at ${hit?.object.name.replace(/scan:(plane:)?/, 'the ')} stands ${f2(gap)} m in front of it, on the floor (${p && f2(p.y)} m)`);
+            await undo();
+          }
+          check(!!log(/surface grid/), log(/surface grid/) ?? 'the surface grid line is in the log');
+          await placeArm('none');
+          await mode('dress');
+          if (box) { // 12.5: carry an apple box over the scanned table and let go
+            await press('sub-build'); await press('sub-kit'); await press('kit-applebox');
+            await waitFor(() => scene().props.length === 1);
+            const root = app.props.get(scene().props[0].id).root;
+            await aim(centerOf(root));
+            const reach = centerOf(root).distanceTo(HEAD.clone().add(RIGHT));
+            await squeeze(true);
+            check(!!app.draggedProp, 'the grip picks an apple box up');
+            const over = box.getCenter(new THREE.Vector3()).setY(box.max.y + 0.25);
+            await aim(over, over.clone().add(at(0.1, 0.8, 0.9).setLength(reach)));
+            await squeeze(false); await settle();
+            const p = world(scene().props[0].position);
+            check(Math.abs(p.y - box.max.y) < 0.02, `let go over the table, it settles on the top (${f2(p.y)} m, table top ${f2(box.max.y)} m)`);
+            await undo(); await undo();
+            check(scene().props.length === 0, 'two Undos: the carry, then the box');
+          }
+          check(await roomTo('occlude'), 'the Room sector steps to Occlude');
+          const mats = scanPiece(/^scan:/).flatMap((m) => [].concat(m.material));
+          check(mats.length > 0 && mats.every((m) => m.colorWrite === false && m.depthWrite), 'Occlude draws depth and no colour');
+          await roomTo('ghost');
+        });
+
+        await run('5 build a set', async () => {
+          await mode('dress');
+          await roomTo('hidden');
+          await press('sub-build');
+          await press('build-walls');
+          for (const p of [at(-0.8, 0, 0), at(-0.8, 0, -1.8), at(0.6, 0, -1.8)]) await pick(p);
+          check(labelOf('build-finish') === 'Finish (3 pts)', `three corners traced (${labelOf('build-finish')})`);
+          await press('build-finish');
+          check(walls().length === 2, `Finish builds two walls (${walls().length})`);
+          const feet = walls().map((w) => wallLen(w) / 0.3048);
+          check(Math.abs(feet[0] - 6) < 0.01 && Math.abs(feet[1] - 4.5) < 0.01, `snapped to whole and half feet: ${feet.map(f2).join(' and ')} ft for 5.9 and 4.6 aimed`);
+          await undo();
+          check(walls().length === 0, 'one Undo removes the run');
+          await press('sub-build');
+          await press('build-room');
+          await pick(at(-0.8, 0, 0.2)); await pick(at(0.7, 0, -1.8));
+          check(walls().length === 4, `Room box builds four walls (${walls().length})`);
+          await undo();
+          // Decks, steps and boxes land ahead of you as soon as they are picked; flats arm the trigger.
+          await press('sub-build'); await press('sub-kit');
+          await press('kit-platform');
+          await waitFor(() => scene().props.length === 1);
+          check(scene().props[0]?.assetId === 'platform_4x8_16', 'Deck 4x8 lands ahead');
+          await press('kit-steps');
+          await waitFor(() => scene().props.length === 2);
+          check(scene().props[1]?.assetId === 'steps_16', 'and Steps');
+          await undo();
+          check(scene().props.length === 1, 'one Undo removes the steps');
+          await press('sub-build'); await press('sub-kit'); await press('kit-flat-4x8');
+          await pick(at(0, 0, -1.6));
+          const flat = walls()[0];
+          check(flat && Math.abs(wallLen(flat) - 1.2192) < 0.01 && Math.abs(flat.heightM - 2.4384) < 0.01, `a 4x8 flat stands where the ray points (${flat && f2(wallLen(flat))} x ${flat && f2(flat.heightM)} m)`);
+          await home(); await press('sub-build');
+          await press('build-snap');
+          check(labelOf('build-snap') === 'Snap: Off', 'the Snap sector turns snapping off');
+          await press('build-snap');
+          check(labelOf('build-snap') === 'Snap: On', 'and on');
+          await press('sub-kit'); await press('kit-flat-4x8');
+          check(!app.build.active && walls().length === 1, 'the flat sector again puts the flat away');
+          await press('kit-flat-4x8'); await button('right', 'b-button');
+          check(!app.build.active && walls().length === 1, 'and so does B');
+          await home();
+
+          // 5.2, 5.3: the flat's ring, one action and one Undo at a time.
+          let id = flat.id;
+          const now = () => walls().find((w) => w.id === id);
+          const face = () => { const w = now(); return at((w.start.x + w.end.x) / 2, 1.3, (w.start.z + w.end.z) / 2); };
+          const openWall = async () => { await pick(face()); return check(app.contextualRadial.isVisible() && app.contextualRadial.getActiveEntityId() === id, 'the trigger on the flat opens its ring'); };
+          await openWall();
+          await radial('wall_size');
+          check(app.dimensionCard?.isOpen && app.dimensionCard.targetId === id, 'Size opens the card');
+          if (app.dimensionCard?.isOpen) {
+            await tapPanel(app.dimensionCard.card, 'dim-width');
+            check(app.dimensionCard.isTyping, 'a value opens the keypad');
+            for (const k of ['6', 'major', '3', 'minor', 'enter']) await tapPanel(app.dimensionCard.pad, `kp-${k}`);
+            check(Math.abs(wallLen(now()) - 1.905) < 0.005, `typing 6 ft 3 in makes the flat ${(wallLen(now()) / 0.3048).toFixed(3)} ft`);
+            await tapPanel(app.dimensionCard.card, 'dim-close');
+            check(!app.dimensionCard.isOpen, 'Close closes it');
+            await undo();
+            check(Math.abs(wallLen(now()) - 1.2192) < 0.005, 'one Undo gives the old length back');
+          }
+          await undo();
+          check(walls().length === 0, 'one more takes the flat away');
+          await press('sub-build'); await press('build-walls');
+          await pick(at(-0.9, 0, -1.8)); await pick(at(0.95, 0, -1.8));
+          await button('right', 'b-button');
+          check(walls().length === 1 && wallLen(walls()[0]) > 1.7, `B finishes a wall run (${(wallLen(walls()[0]) / 0.3048).toFixed(2)} ft)`);
+          await home(); await press('sub-build'); if (app.build.active) await press('build-walls'); await home();
+          check(!app.build.active, 'Walls again puts the tool away');
+          id = walls()[0].id;
+          const same = (w) => JSON.stringify([w.doors ?? [], w.windows ?? [], w.finish, w.wild ?? null, w.hiddenForCameraIds ?? null]);
+          const before = JSON.stringify(now());
+          for (const [type, test] of [
+            ['wall_add_door', () => (now().doors?.length ?? 0) === 1],
+            ['wall_add_window', () => (now().windows?.length ?? 0) === 1],
+            ['wall_cycle_finish', () => now().finish !== JSON.parse(before).finish],
+            ['wall_toggle_wild', () => JSON.stringify(now()) !== before],
+            ['wall_delete', () => !now()],
+          ]) {
+            await openWall();
+            await radial(type);
+            check(test(), `${type} works`);
+            await undo();
+            check(now() && same(now()) === same(JSON.parse(before)), 'and one Undo reverts it');
+          }
+
+          // 5.4: the deck's ring, then a carry.
+          const deckId = scene().props[0].id;
+          const deck = () => scene().props.find((p) => p.id === deckId);
+          const openDeck = async () => { await aim(centerOf(app.props.get(deckId).root)); await trigger(); return check(app.contextualRadial.isVisible() && app.contextualRadial.getActiveEntityId() === deckId, 'the trigger on the deck opens its ring'); };
+          const s0 = deck().scale.x;
+          await openDeck(); await radial('prop_scale_up');
+          check(deck().scale.x > s0, `Scale + (${f2(s0)} to ${f2(deck().scale.x)})`);
+          if (!app.contextualRadial.isVisible()) await openDeck();
+          await radial('prop_scale_down');
+          check(Math.abs(deck().scale.x - s0) < 0.02, `Scale - (${f2(deck().scale.x)})`);
+          if (!app.contextualRadial.isVisible()) await openDeck();
+          await radial('prop_nudge');
+          const p0 = { ...deck().position };
+          stick('right', 1, 0); await settle(); stick('right', 0, 0); await settle();
+          const step = Math.hypot(deck().position.x - p0.x, deck().position.z - p0.z);
+          check(step > 0.005 && step < 0.2, `Nudge: one stick push moves it ${(step * 100).toFixed(1)} cm`);
+          await trigger();
+          check(!app.propNudgeId, 'the trigger ends Nudge');
+          await aim(centerOf(app.props.get(deckId).root));
+          await squeeze(true);
+          check(app.draggedProp?.data.id === deckId, 'the grip picks the deck up');
+          await aim(at(-0.2, 0.2, -0.4));
+          await settle(200);
+          check(app.build.carryGroup.visible, 'the landing preview shows while it is carried');
+          const ring = app.build.carryRing.getWorldPosition(new THREE.Vector3());
+          stick('right', 1, 0); await settle();
+          const yaw = app.contentRoot.rotation.y;
+          await squeeze(false); await settle();
+          check(app.contentRoot.rotation.y === yaw, '12.3 letting go with the stick still pushed does not turn the set');
+          stick('right', 0, 0); await settle();
+          const land = world(deck().position);
+          check(Math.hypot(land.x - ring.x, land.z - ring.z) < 0.12, `it lands where the preview was (${f2(Math.hypot(land.x - ring.x, land.z - ring.z))} m off)`);
+          check(land.y > -0.02 && land.y < 0.05, `on the floor (${f2(land.y)} m)`);
+        });
+
+        await run('6 lights and plan', async () => {
+          await mode('block');
+          check(await placeArm('light'), 'the Place sector arms Light');
+          await aim(at(0.5, 0, -1.2)); await trigger();
+          await placeArm('none');
+          const light = () => scene().lights[0];
+          check(scene().lights.length === 1, 'the trigger on the floor places a light');
+          for (const [id, read] of [['light-kelvin', () => light().colorKelvin], ['light-dim', () => light().intensity], ['light-cone-wide', () => light().coneAngleDeg], ['light-type', () => light().type], ['light-dup', () => scene().lights.length], ['light-delete', () => scene().lights.length]]) {
+            await home(); await press('sub-light');
+            const was = read();
+            await press(id);
+            const is = read();
+            await undo();
+            check(is !== was && read() === was, `${id}: ${was} to ${is}, and Undo back`);
+          }
+          // 12.2: hold the grip on its head, aim with the right stick.
+          const head = app.layers.lightRig.raycastTargets().map((o) => boxOf(o)).sort((a, b) => b.max.y - a.max.y)[0].getCenter(new THREE.Vector3());
+          await aim(head);
+          check(app.hover?.kind === 'light', `the ray hovers the light (${app.hover?.kind})`);
+          const steps = app.history.undoStack?.length;
+          const y0 = light().rotationY, x0 = light().rotationX;
+          await squeeze(true);
+          stick('right', 1, 0); await settle(300); stick('right', 0, -1); await settle(300);
+          check(light().rotationY < y0 - 0.05, `stick right turns the beam clockwise seen from above (${f2(y0)} to ${f2(light().rotationY)})`);
+          check(light().rotationX > x0 + 0.03, `stick forward tilts it up (${f2(x0)} to ${f2(light().rotationX)})`);
+          const from = app.views.teleportOffset.clone();
+          stick('left', 0, -1); await settle(250); stick('left', 0, 0); await settle();
+          check(app.views.teleportOffset.distanceTo(from) > 0.05, 'the left stick still glides during the hold');
+          const marks = () => JSON.stringify([scene().cameras.map((c) => c.keyframes?.length ?? 0), scene().actors.map((a) => a.keyframes.length)]);
+          const m0 = marks();
+          await button('right', 'b-button');
+          check(marks() === m0 && /Let go of the light/.test(app.statusNote?.text ?? ''), `B during the hold sets no mark (${app.statusNote?.text})`);
+          stick('right', 1, 0); await settle();
+          const turn = app.contentRoot.rotation.y;
+          await squeeze(false); await settle();
+          check(app.contentRoot.rotation.y === turn, 'letting go with the stick pushed does not turn the set');
+          stick('right', 0, 0); await settle();
+          await undo();
+          check(Math.abs(light().rotationY - y0) < 1e-6 && Math.abs(light().rotationX - x0) < 1e-6, 'one Undo puts the old aim back');
+          await home(); await press('resetview'); await waitFor(() => !app.views.isShifted && !app.views.fading);
+          await undo();
+
+          // 6.2, 12.6: a plan on the floor.
+          const c = document.createElement('canvas'); c.width = 400; c.height = 300;
+          c.getContext('2d').fillStyle = '#fff'; c.getContext('2d').fillRect(0, 0, 400, 300);
+          const bytes = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/png'))).arrayBuffer());
+          await app.persistence.blobs.putBlob({ id: 'emu-plan', data: bytes, format: 'png', name: 'plan.png' });
+          hook.setFloorPlan({ blobId: 'emu-plan', format: 'png', name: 'plan.png', widthPx: 400, heightPx: 300, metersPerPixel: 0.01, position: { x: 0, y: 0, z: -0.6 }, rotationY: 0, opacity: 0.6, calibrated: false });
+          await mode('dress');
+          await press('sub-plan');
+          await waitFor(() => app.layers.floorPlan?.pickTargets().length, 3000);
+          check(!!app.layers.floorPlan?.pickTargets().length, 'a plan lies on the floor');
+          await press('plan-scale');
+          await pick(at(-0.8, 0, -0.8)); await pick(at(0.6, 0, -0.8));
+          check(app.dimensionCard?.isOpen, 'two points on the plan open the size card');
+          if (app.dimensionCard?.isOpen) {
+            if (!app.dimensionCard.isTyping) await tapPanel(app.dimensionCard.card, app.dimensionCard.card.regions.find((r) => /dim-(width|depth)/.test(r.item.id)).item.id);
+            for (const k of ['1', '0', 'major', 'enter']) await tapPanel(app.dimensionCard.pad, `kp-${k}`);
+            const mpp = scene().floorPlan.metersPerPixel;
+            check(Math.abs(mpp - 0.01 * 3.048 / 1.4) < 0.0008, `10 ft between them sets the scale (${mpp.toFixed(5)} m per pixel)`);
+            if (app.dimensionCard.isOpen) app.dimensionCard.close();
+          }
+          await home(); await press('sub-plan'); await press('plan-remove');
+          check(!scene().floorPlan, 'Remove plan takes it off');
+          await undo();
+          check(!!scene().floorPlan, 'Undo brings it back');
+          hook.setFloorPlan(null);
+        });
+
+        await run('7 blockout', async () => {
+          await hook.blockout('three-wall office 14 by 12, 10 ft walls, door stage left, window upstage, desk and two chairs');
+          await mode('dress');
+          const n = walls().length;
+          await press('sub-build'); await press('sub-blockout');
+          await press('blockout-2');
+          const ghost = await waitFor(() => (hook.blockoutGhost().walls ? hook.blockoutGhost() : null), 3000);
+          check(!!ghost, `Show C draws it as a ghost (${JSON.stringify(ghost)})`);
+          await press('blockout-accept');
+          await waitFor(() => walls().length > n);
+          check(walls().length > n, `Accept builds ${walls().length - n} walls`);
+          await undo();
+          check(walls().length === n, 'one Undo removes it');
+        });
+
+        await run('9 two-point align', async () => {
+          await mode('dress');
+          await roomTo('ghost');
+          await press('sub-align');
+          await press('align-scope');
+          check(labelOf('align-scope') === 'Moves: Everything', 'Moves: Everything');
+          await press('align-2pt');
+          check(app.alignment.state?.tool === 'two-point', 'Two-point starts');
+          const b0 = { ...scene().scan.boundsMin };
+          for (const p of [at(-0.8, 0, 0), at(-0.5, 0, 0), at(0.3, 0, -1.4), at(0.6, 0, -1.4)]) { await aim(p); await trigger(); } // scan A, real A, scan B, real B
+          check(app.alignment.state?.twoPoint.phase === 'preview', `four picks preview the move (${app.alignment.state?.twoPoint.phase})`);
+          await trigger();
+          await waitFor(() => !app.alignment.state, 4000);
+          const moved = scene().scan.boundsMin.x - b0.x;
+          check(!app.alignment.state && Math.abs(moved - 0.3) < 0.02, `the trigger applies it: the room moved ${f2(moved)} m of 0.30`);
+          await undo();
+          check(Math.abs(scene().scan.boundsMin.x - b0.x) < 0.001, 'Undo moves it back');
+        });
+
+        await run('12 watch and wheel', async () => {
+          await mode('block');
+          const watch = app.smartwatch;
+          const facePoint = (px, py) => uvPoint(watch.screenMesh, px / 512, py / 512);
+          const presses = [], scrubs = [];
+          const onPress = watch.onPress, onScrub = watch.onScrub;
+          watch.onPress = (id) => { presses.push(id); };
+          watch.onScrub = (t) => { scrubs.push(t); };
+          // Wrist raised and tilted to the face: in many other holds the wrist panel is in front of the watch, and wins.
+          poseHand('left', at(HEAD.x - 0.12, 1.2, HEAD.z - 0.32), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.9, 0, 0))); await settle();
+          await aim(facePoint(212, 431));
+          check(watch.hoverButtonId === 'play', `the ray lights the watch's Play button (${watch.hoverButtonId})`);
+          await trigger();
+          check(presses.join() === 'play', `the trigger presses it once (${presses.join()})`);
+          await aim(facePoint(80, 335));
+          xr.controllers.right.updateButtonValue('trigger', 1); await settle();
+          for (const x of [160, 260, 400]) await aim(facePoint(x, 335));
+          xr.controllers.right.updateButtonValue('trigger', 0); await settle();
+          check(scrubs.length >= 3 && scrubs.at(-1) > scrubs[0] + 0.4, `dragging along the bar scrubs (${scrubs.slice(0, 1).concat(scrubs.slice(-1)).map(f2).join(' to ')})`);
+          watch.onPress = onPress; watch.onScrub = onScrub;
+          restLeft(); await settle();
+        });
+
+        await run('7b camera view', async () => {
+          // A wild wall, two actors and a camera; View: Camera. The wall is missing from the camera's picture only.
+          const spots = [at(-0.5, 0, -0.6), at(0.5, 0, -0.6)];
+          await mode('dress'); await press('sub-build'); await press('build-room');
+          await pick(at(-0.8, 0, 0.2)); await pick(at(0.8, 0, -1.8));
+          await home(); await press('sub-build'); while (app.build.active) await press('build-room');
+          await mode('block');
+          await placeArm('actor');
+          for (const p of spots) await pick(p);
+          await placeArm('camera'); await pick(at(0, 0, -0.9)); // a camera goes where the head is, wherever the ray points
+          await placeArm('none');
+          check(scene().actors.length === 2 && scene().cameras.length === 1, `${scene().actors.length} actors and ${scene().cameras.length} camera placed`);
+          const wild = walls().slice().sort((a, b) => b.start.z + b.end.z - a.start.z - a.end.z)[0]; // the one in front of the lens
+          await mode('dress');
+          await pick(at((wild.start.x + wild.end.x) / 2, 2.2, wild.start.z));
+          await radial('wall_toggle_wild');
+          let filmed = null;
+          const end = app.architecture.endCameraPass;
+          app.architecture.endCameraPass = function () { filmed = new Set(); this.group.traverseVisible((o) => { if (o.isMesh && o.userData.wallId) filmed.add(o.userData.wallId); }); return end.call(this); };
+          await home(); for (let i = 0; i < 3 && app.views.mode !== 'camera'; i++) await press('wheel-view');
+          check(app.views.mode === 'camera' && app.cams.monitor.visible, 'View: Camera shows the monitor');
+          await waitFor(() => filmed);
+          delete app.architecture.endCameraPass;
+          const seen = new Set(); app.architecture.group.traverseVisible((o) => { if (o.isMesh && o.userData.wallId) seen.add(o.userData.wallId); });
+          check(filmed && !filmed.has(wild.id) && filmed.size === 3, `the camera films ${filmed?.size} of 4 walls, without the wild one`);
+          check(seen.size === 4, `the headset still shows all ${seen.size}`);
+          await home(); for (let i = 0; i < 3 && app.views.mode !== 'full'; i++) await press('wheel-view');
+          check(app.views.mode === 'full', 'View goes back to Full');
+        });
+
+        await run('12b templates and coming back', async () => {
+          const leave = async () => { await home(); await press('sub-capture'); await press('exit'); return waitFor(() => !app.session.session, 4000); };
+          await mode('block');
+          check(await leave(), 'Exit AR on the wheel ends the session');
+          const byText = (re) => [...document.querySelectorAll('button')].find((b) => re.test(b.textContent));
+          const made = {};
+          for (const id of ['empty-stage', 'four-wall-room', 'icvfx-volume', 'three-wall-interview']) {
+            const was = scene().id;
+            (await waitFor(() => byText(/New Scene/), 3000))?.click();
+            (await waitFor(() => document.querySelector(`[data-template-id="${id}"]`), 3000))?.click();
+            await waitFor(() => scene().id !== was, 3000);
+            made[id] = [walls().length, scene().actors.length, scene().cameras.length, scene().lights.length].join();
+          }
+          check(JSON.stringify(made) === JSON.stringify({ 'empty-stage': '0,0,0,0', 'four-wall-room': '4,2,2,2', 'icvfx-volume': '0,1,1,1', 'three-wall-interview': '3,2,2,3' }), `the four templates (walls, actors, cameras, lights): ${JSON.stringify(made)}`);
+          check(await enterAr(), 'Enter AR starts a second session');
+          await settle(300);
+          check(app.architecture.wallCount === 3 && app.actors.all().length === 2 && app.layers.lightRig.raycastTargets().length > 0, 'the interview set stands in the room');
+          const off = Math.max(...scene().actors.map((a) => app.actors.get(a.id).root.getWorldPosition(new THREE.Vector3()).distanceTo(world(a.position))));
+          check(off < 0.01, `its actors stand where the scene has them (${f2(off)} m off)`);
+          await mode('block');
+          await button('left', 'y-button');
+          check(app.wheelInFront, 'the menu answers in the second session');
+          await button('left', 'y-button');
+        });
+
+        await run('4 convert the room', async () => {
+          // Another room, scanned over the first: this capture has a door.
+          const old = scene().scan?.id;
+          xr.sem.loadEnvironment(meetingRoom);
+          await settle(500);
+          await mode('dress');
+          await press('scan');
+          await waitFor(() => scene().scan && scene().scan.id !== old, 15000);
+          check(scene().scan?.id !== old, `a second room scans over the first: ${log(/scanned/)}`);
+          await press('sub-build');
+          await press('build-convert');
+          await waitFor(() => /Apply/.test(labelOf('build-convert') ?? ''), 6000);
+          const label = labelOf('build-convert');
+          check(/Apply \d+ walls/.test(label), `Convert room previews walls (${label})`);
+          const had = walls().length;
+          await press('build-convert');
+          await waitFor(() => walls().length > had, 3000);
+          const doors = walls().reduce((n, w) => n + (w.doors?.length ?? 0), 0), windows = walls().reduce((n, w) => n + (w.windows?.length ?? 0), 0);
+          check(walls().length - had === Number(/\d+/.exec(label)?.[0]), `Apply builds ${walls().length - had} walls`);
+          check(doors >= 1 && windows >= 1, `with ${doors} door(s) and ${windows} window(s) from the room`);
+          await undo();
+          check(walls().length === had, 'one Undo removes them');
+        });
+
+        const gl = app.renderer.getContext();
+        note(`${gl.drawingBufferWidth}x${gl.drawingBufferHeight}, ${frameCount} frames in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+        check(errors.length === 0, `no errors on the page (${errors.length})`);
+        show(`AR-EMULATOR-SMOKE ${failed ? 'FAIL' : 'PASS'}`);
+      } catch (e) {
+        lines.push(String(e?.stack ?? e));
+        show('AR-EMULATOR-SMOKE ERROR');
+      }
+    </script>
+  </body>
+</html>

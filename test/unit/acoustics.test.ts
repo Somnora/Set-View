@@ -325,7 +325,7 @@ test('Acoustics Engine: Factory, Normalization & Validation Functions', () => {
 test('Acoustics Engine: Data Model & Collab Multi-User Network Sync Patches', () => {
   const scene = createScene('Acoustics Scene Collab Test');
   assert.ok(scene.acoustics);
-  assert.equal(scene.acoustics.enabled, true);
+  assert.equal(scene.acoustics.enabled, false); // new scenes start without the overhead mic pattern
 
   // Collab patch: acoustics_update
   const newConfig = createAcousticsConfig('int_location');

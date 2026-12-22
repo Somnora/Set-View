@@ -382,3 +382,16 @@ Setup and limits: README, "LAN collaboration". AR controls: [docs/controls.md](d
 - [ ] Room full: a 13th tab is told "The room is full (12 people)." and stays out.
 - [ ] Undo on the laptop right after a Quest edit keeps the Quest edit.
 - [ ] Align Everything on the Quest in a live room: the Align line says everyone in the room sees the set move (when Align starts and when it applies), and the set moves for every device, LED walls, boom mics, dressing and the floor plan included (camera grip rigs and actor IK targets do not travel). Undo on the Quest moves it back everywhere.
+
+## Emulated headset (2026-12-22)
+
+`test/ar-emulator-smoke.html` runs the real app in a real `immersive-ar` session on an emulated Quest 3: Meta's IWER runtime and its synthetic environment module (`iwer` and `@iwer/sem`, development dependencies; nothing in `src/` loads them), playing back two captured rooms with planes, meshes and hit tests. Every menu press is a controller ray and a trigger pull, every grab a grip, every glide a stick. `ar-tools` calls the wheel's actions by id, so it cannot see a control that is out of reach; this page can.
+
+- Four parts, each under a minute, in the headless set: `ar-emulator?place` (menu, tunnel, capture, placing, blockout, Align, watch), `ar-emulator?build` (walls, kit, size card, wall and prop rings, carry), `ar-emulator?lights` (the Lights sectors, the aim hold, the floor plan) and `ar-emulator?scenes` (Camera View with a wild wall, templates, a second session, a second room converted). `?only=5,9` runs chosen sections while working on them.
+- Found and fixed with it on 2026-12-22:
+  - The ring on a wall closed one frame after it opened, so Add Door, Add Window, Cycle Finish, Size, Mark Wild and Delete could not be reached in the headset.
+  - The comfort tunnel closed when the head turned and never on a stick glide. It now follows the sticks only. Snap turns do not close it.
+  - Every new scene had acoustics on, so a wireframe microphone pattern hung overhead. New scenes start with it off; editing a microphone in the Acoustics Studio turns it on. Scenes saved before this keep their setting (untick Enable there).
+  - An armed set flat could not be put away without leaving Dress. Its sector again, or B, now does it.
+  - Arming Place: Light logged that lights were not available yet.
+- Not judged: frame rate, tracking, passthrough, readability, reach, comfort, hand tracking, the microphone, video takes, and Meta's own browser.

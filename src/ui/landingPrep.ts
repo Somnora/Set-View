@@ -414,7 +414,7 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
     empty.className = 'empty';
     empty.textContent = app.cb.onAddLight
       ? 'No lights yet. Click "+ Add Light".'
-      : 'No lights yet. Adding lights is not available yet (they arrive only with an imported scene).';
+      : 'No lights yet. Add them in the 3D preview (Place) or in AR (Place: Light).';
     lightCard.appendChild(empty);
   } else {
     for (const light of scene.lights) {

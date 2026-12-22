@@ -20,6 +20,21 @@ const _q1 = new THREE.Quaternion();
 
 /** Below this tunnelling strength the vignette quad is not drawn at all. */
 const VIGNETTE_MIN_VISIBLE_INTENSITY = 0.01;
+/**
+ * The tunnel fades in over this much intensity. Even at its widest radius the
+ * circle does not reach the corners of the view, so without the fade the first
+ * hint of motion blacked them out at once.
+ */
+const VIGNETTE_FADE_IN_INTENSITY = 0.15;
+
+/**
+ * How far the thumbstick moved the set since the last frame (views.ts). An
+ * object, not a number argument: doubles passed to a call that is not inlined
+ * are boxed every frame.
+ */
+export interface StickTravel {
+  glideM: number;
+}
 
 export class SpatialComfortRenderer {
   public readonly group: THREE.Group;
@@ -46,11 +61,6 @@ export class SpatialComfortRenderer {
   private readonly vignetteMaterial: THREE.ShaderMaterial;
   private currentVignetteRadius: number = 1.0;
   private readonly vignetteMotion: VignetteMotion = { linearSpeedMPerSec: 0, angularSpeedDegPerSec: 0, targetRadius: 1 };
-
-  // Previous camera pose for automatic speed & angular velocity tracking
-  private readonly prevCamPos: THREE.Vector3 = new THREE.Vector3();
-  private readonly prevCamQuat: THREE.Quaternion = new THREE.Quaternion();
-  private hasPrevCamPose: boolean = false;
 
   // Out of reach markers pool
   private readonly warningMarkersGroup: THREE.Group;
@@ -81,32 +91,32 @@ export class SpatialComfortRenderer {
       uniforms: {
         uRadius: new FloatUniform(1.0),
         uFeather: new FloatUniform(0.25),
-        uAspect: new FloatUniform(1.0),
+        uStrength: new FloatUniform(0),
         uVignetteColor: { value: new THREE.Color(0x000000) },
       },
       vertexShader: `
-        varying vec2 vUv;
+        varying vec2 vFromAxis;
         void main() {
-          vUv = uv;
+          // Centred on straight ahead for THIS eye, and round in it: a headset
+          // eye's view is neither symmetrical nor the shape of the 2D page.
+          vec2 ahead = -projectionMatrix[2].xy;
+          float aspect = projectionMatrix[1][1] / projectionMatrix[0][0];
+          vFromAxis = (position.xy - ahead) * vec2(aspect, 1.0);
           gl_Position = vec4(position.xy, -0.1, 1.0);
         }
       `,
       fragmentShader: `
         uniform float uRadius;
         uniform float uFeather;
-        uniform float uAspect;
+        uniform float uStrength;
         uniform vec3 uVignetteColor;
-        varying vec2 vUv;
+        varying vec2 vFromAxis;
 
         void main() {
-          vec2 center = vec2(0.5, 0.5);
-          vec2 coord = vUv - center;
-          coord.x *= uAspect;
-
-          float dist = length(coord) * 2.0;
+          float dist = length(vFromAxis);
           float edge0 = max(0.01, uRadius - uFeather);
           float edge1 = uRadius;
-          float factor = smoothstep(edge0, edge1, dist);
+          float factor = smoothstep(edge0, edge1, dist) * uStrength;
 
           if (factor <= 0.001) {
             discard;
@@ -293,7 +303,7 @@ export class SpatialComfortRenderer {
    * out of vignetteGroup, so the group's flag alone never hid it and the
    * full-screen transparent quad was blended over every pixel of every frame.
    * It is also hidden whenever the vignette is at rest (intensity 0), which
-   * is nearly always: it only needs to draw while the wearer is moving.
+   * is nearly always: it only needs to draw while the stick glides the set.
    */
   private updateVisibility(): void {
     this.reachEnvelopeGroup.visible = this.isVisible;
@@ -306,6 +316,13 @@ export class SpatialComfortRenderer {
 
   /**
    * Zero-allocation per-frame update loop.
+   *
+   * The vignette follows `stick`, the distance the thumbstick glided the set
+   * this frame, and never the camera: the camera is the wearer's real head, and
+   * sickness comes from motion the body does not feel. It used to read the
+   * camera, so looking around the room closed the tunnel over the passthrough
+   * while a glide, which moves the set and not the camera, never did. A snap
+   * turn is one instant step with no motion to hide, so it does not close it.
    */
   public update(
     camera: THREE.Camera,
@@ -314,35 +331,16 @@ export class SpatialComfortRenderer {
       | { x: number; y: number; z: number }
       | { position: { x: number; y: number; z: number } }
     >,
+    stick?: StickTravel,
   ): void {
     const effectiveDt = dtSec > 0.0001 ? dtSec : 1 / 72;
-
-    // Read from the world matrix directly: getWorldQuaternion runs
-    // Matrix4.decompose, whose determinant() boxes a double every call. A
-    // camera carries no scale, so its upper 3x3 is a pure rotation.
-    camera.updateWorldMatrix(true, false);
-    _v1.setFromMatrixPosition(camera.matrixWorld);
-    _q1.setFromRotationMatrix(camera.matrixWorld);
-
-    // Calculate linear speed and angular velocity from camera pose delta
-    let linearSpeedMPerSec = 0;
-    let angularSpeedDegPerSec = 0;
-    if (this.hasPrevCamPose && effectiveDt > 0.0001) {
-      linearSpeedMPerSec = _v1.distanceTo(this.prevCamPos) / effectiveDt;
-      const dot = Math.abs(Math.max(-1, Math.min(1, _q1.dot(this.prevCamQuat))));
-      const angleRad = 2 * Math.acos(dot);
-      angularSpeedDegPerSec = (angleRad * (180 / Math.PI)) / effectiveDt;
-    }
-    this.prevCamPos.copy(_v1);
-    this.prevCamQuat.copy(_q1);
-    this.hasPrevCamPose = true;
 
     // 1. Dynamic Comfort Vignette Tunneling Radius
     if (this.isVignetteEnabled && this.config.vignette.enabled) {
       // Through object fields: no boxed call arguments (vignetteTargetRadiusInto).
       const motion = this.vignetteMotion;
-      motion.linearSpeedMPerSec = linearSpeedMPerSec;
-      motion.angularSpeedDegPerSec = angularSpeedDegPerSec;
+      motion.linearSpeedMPerSec = stick ? stick.glideM / effectiveDt : 0;
+      motion.angularSpeedDegPerSec = 0;
       const targetRadius = vignetteTargetRadiusInto(motion, this.config.vignette).targetRadius;
 
       // Smooth exponential decay fade
@@ -350,13 +348,11 @@ export class SpatialComfortRenderer {
       const alpha = 1.0 - Math.exp(-effectiveDt / fadeSpeedFactor);
       this.currentVignetteRadius += (targetRadius - this.currentVignetteRadius) * alpha;
 
+      const v = this.config.vignette;
+      const span = v.maxVignetteRadius - v.minVignetteRadius;
+      const intensity = span > 1e-6 ? (v.maxVignetteRadius - this.currentVignetteRadius) / span : 0;
       this.vignetteMaterial.uniforms.uRadius.value = this.currentVignetteRadius;
-
-      // Update aspect ratio
-      const aspect = (camera as { aspect?: unknown }).aspect;
-      if (typeof aspect === 'number') {
-        this.vignetteMaterial.uniforms.uAspect.value = aspect;
-      }
+      this.vignetteMaterial.uniforms.uStrength.value = Math.min(1, Math.max(0, intensity / VIGNETTE_FADE_IN_INTENSITY));
       this.vignetteMesh.visible = this.vignetteVisibleNow();
     } else {
       this.currentVignetteRadius = this.config.vignette.maxVignetteRadius;
@@ -365,6 +361,13 @@ export class SpatialComfortRenderer {
 
     // 2. Position Reach Envelope at Shoulder/Eye origin
     if (this.isVisible) {
+      // Read from the world matrix directly: getWorldQuaternion runs
+      // Matrix4.decompose, whose determinant() boxes a double every call. A
+      // camera carries no scale, so its upper 3x3 is a pure rotation.
+      camera.updateWorldMatrix(true, false);
+      _v1.setFromMatrixPosition(camera.matrixWorld);
+      _q1.setFromRotationMatrix(camera.matrixWorld);
+
       // Lower origin slightly to shoulder level
       _v1.y -= 0.25;
       this.reachEnvelopeGroup.position.copy(_v1);

@@ -539,7 +539,7 @@
     "cameraOverscanPercent": 10
   },
   "acoustics": {
-    "enabled": true,
+    "enabled": false,
     "presetId": "dialogue_soundstage",
     "ambientNoiseFloorDba": 35,
     "airTemperatureC": 20,

@@ -531,6 +531,22 @@ test('P8 build tools through the runtime controller', async (suite) => {
     await suite.test('P8 build: platforms, steps and boxes spawn as props', () => {
       assert.deepEqual(spawned, ['apple_box_pancake', 'steps_16']);
     });
+    // An armed flat can be put away without leaving Dress: its own sector again, or B (finish).
+    await suite.test('P8 build: the armed flat goes away on its own sector again, and on B', () => {
+      build.disarm();
+      build.pickKit('flat_5x9'); // a custom size: a new piece object each time
+      build.pickKit('flat_5x9');
+      assert.equal(build.active, false, 'a custom size too');
+      build.pickKit('flat_4x8');
+      assert.equal(build.active, true);
+      build.pickKit('door_flat_4x8');
+      assert.equal(build.tool, 'kit', 'another flat replaces it');
+      build.pickKit('door_flat_4x8');
+      assert.equal(build.active, false, 'the same sector again');
+      build.pickKit('flat_4x8');
+      build.finish();
+      assert.equal(build.active, false, 'B');
+    });
 
     // Snap suspend (controllers: hold the off-hand trigger) and hands.
     build.armWalls();

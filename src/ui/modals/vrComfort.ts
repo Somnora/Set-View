@@ -529,12 +529,12 @@ export function openVRComfortModal(
                 <div style="font-size:11px; color:#cbd5e1; text-align:right;">${currentConfig.vignette.minVignetteRadius.toFixed(2)}</div>
               </div>
               <div>
-                <label style="font-size:11px; color:#94a3b8; font-weight:600;">SPEED THRESHOLD (M/S)</label>
+                <label style="font-size:11px; color:#94a3b8; font-weight:600;">STICK GLIDE THRESHOLD (M/S)</label>
                 <input type="range" min="0.1" max="2.5" step="0.1" value="${currentConfig.vignette.speedThresholdMPerSec}" id="rng-vignette-speed" style="width:100%; margin-top:6px;">
                 <div style="font-size:11px; color:#cbd5e1; text-align:right;">${currentConfig.vignette.speedThresholdMPerSec.toFixed(1)} m/s</div>
               </div>
               <div>
-                <label style="font-size:11px; color:#94a3b8; font-weight:600;">TURN THRESHOLD (°/S)</label>
+                <label style="font-size:11px; color:#94a3b8; font-weight:600;">SMOOTH TURN THRESHOLD (°/S, NOT USED BY SNAP TURNS)</label>
                 <input type="range" min="5" max="90" step="5" value="${currentConfig.vignette.turnThresholdDegPerSec}" id="rng-vignette-turn" style="width:100%; margin-top:6px;">
                 <div style="font-size:11px; color:#cbd5e1; text-align:right;">${currentConfig.vignette.turnThresholdDegPerSec.toFixed(0)} °/s</div>
               </div>

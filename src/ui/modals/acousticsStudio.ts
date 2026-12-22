@@ -41,6 +41,19 @@ export function openAcousticsStudioModal(
 
   let activeTab: 'patch' | 'levels' | 'rt60' | 'export' = 'patch';
   let selectedCameraId = scene.cameras[0]?.id || '';
+  /** The user set the checkbox themselves: their choice stands, whatever they edit after. */
+  let toggleTouched = false;
+
+  /**
+   * New scenes start with acoustics off. Setting up a microphone turns them on
+   * (the checkbox ticks as it happens), so what was just set up shows in the scene.
+   */
+  const noteMicEdit = () => {
+    if (activeTab !== 'patch' || toggleTouched || currentConfig.enabled) return;
+    currentConfig.enabled = true;
+    const box = dialog.querySelector<HTMLInputElement>('#acoustics-enable-toggle');
+    if (box) box.checked = true;
+  };
 
 
   const renderModal = () => {
@@ -93,9 +106,17 @@ export function openAcousticsStudioModal(
     const enableToggle = dialog.querySelector<HTMLInputElement>('#acoustics-enable-toggle');
     if (enableToggle) {
       enableToggle.onchange = () => {
+        toggleTouched = true;
         currentConfig.enabled = enableToggle.checked;
       };
     }
+    // Every field, and every button (add, delete, polar pattern), of the Rigging tab.
+    const tabContent = dialog.querySelector<HTMLElement>('#acoustics-tab-content');
+    tabContent?.addEventListener('input', noteMicEdit);
+    tabContent?.addEventListener('change', noteMicEdit);
+    tabContent?.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('button')) noteMicEdit();
+    });
 
     const saveBtn = dialog.querySelector<HTMLButtonElement>('#acoustics-save-btn');
     if (saveBtn) {

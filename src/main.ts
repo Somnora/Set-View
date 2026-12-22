@@ -283,7 +283,7 @@ export class App {
   /** Where the ray met the wall under the hover (scene space), for Add Door / Add Window. */
   readonly wallHoverPoint = new THREE.Vector3();
   /** The wall the radial is open for, and where it was pointed at. */
-  selectedWall: { id: string; x: number; z: number } | null = null;
+  selectedWall: { id: string; x: number; y?: number; z: number } | null = null;
 
   /**
    * DMX and the LiveLink relay modes reach UDP/TCP through the local bridge
@@ -1157,8 +1157,8 @@ export class App {
     selectionCtl.selectProp(this, id);
   }
 
-  radialTargetRoot(): THREE.Object3D | null {
-    return selectionCtl.radialTargetRoot(this);
+  radialAnchor(out: THREE.Vector3): boolean {
+    return selectionCtl.radialAnchor(this, out);
   }
 
   propSpawnPoint(): Vec3 {
@@ -1253,7 +1253,7 @@ export class App {
               ? `ARMED: pinch/trigger on the floor ring places a ${
                   getBuiltinPropDefinition(this.lastPropPreset)?.name ?? 'prop'
                 } (Edit ▸ Props ▸ places another kind and makes it the default)`
-              : 'light placing is not available yet',
+              : 'ARMED: pinch/trigger on the floor ring places a light',
     );
     this.guide?.refresh(this.guideCtx());
     this.refreshWristState();

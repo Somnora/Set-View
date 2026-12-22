@@ -282,19 +282,21 @@ test('alloc: the comfort vignette and reach markers allocate nothing per frame',
     { x: 0, y: 1.35, z: -2 },
     { x: 0, y: 1.35, z: -0.1 },
   ];
-  // A moving, turning head keeps the vignette radius changing every frame.
+  // A gliding stick keeps the vignette radius changing every frame, and a
+  // moving, turning head keeps the reach shells and markers moving.
   // Poses are built up front: setting them in the loop through setters would
   // box the test's own numbers and measure the test, not the renderer.
   const poses = Array.from({ length: 64 }, (_, k) => ({
     p: new THREE.Vector3(Math.sin(k * 0.3), 1.6, 0),
     q: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), k * 0.15),
+    stick: { glideM: (0.5 + 0.5 * Math.sin(k * 0.2)) * 0.05 },
   }));
   const d = heapDelta((i) => {
     const pose = poses[i & 63];
     cam.position.copy(pose.p);
     cam.quaternion.copy(pose.q);
     cam.updateMatrixWorld(true);
-    r.update(cam, 1 / 72, targets);
+    r.update(cam, 1 / 72, targets, pose.stick);
   });
   r.dispose();
   assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);

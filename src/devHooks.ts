@@ -33,6 +33,8 @@ export async function installDevTestHooks(app: App): Promise<void> {
     broadcast(patch);
   };
   (window as unknown as { __setviewTest?: unknown }).__setviewTest = {
+    // test/ar-emulator-smoke.html drives a whole emulated headset session: it aims at whatever the app shows.
+    app: () => app,
     undo: () => app.undo(),
     canUndo: () => app.history.canUndo,
     redo: () => app.redo(),

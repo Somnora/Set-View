@@ -272,7 +272,7 @@ export function calculateDynamicComfortVignetteRadius(
   return vignetteTargetRadiusInto(m, config).targetRadius;
 }
 
-/** Head motion in, vignette target radius out (vignetteTargetRadiusInto). */
+/** Artificial (stick) motion in, vignette target radius out (vignetteTargetRadiusInto). */
 export interface VignetteMotion {
   linearSpeedMPerSec: number;
   angularSpeedDegPerSec: number;

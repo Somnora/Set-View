@@ -165,6 +165,25 @@
         assertUsable('.icvfx-modal-overlay', '.icvfx-modal-dialog', 'landing ICVFX');
         document.querySelector('.icvfx-modal-overlay')?.remove();
 
+        // Acoustics start off (no mic pattern overhead); setting up a mic ticks them on, unless the user unticked it.
+        const openAcoustics = async () => {
+          prepButton('smoke A', '🎙️ Acoustics Studio')?.click();
+          await sleep(100);
+          return opened('.acoustics-modal-overlay');
+        };
+        const acousticsBox = () => document.querySelector('#acoustics-enable-toggle');
+        await openAcoustics();
+        assertUsable('.acoustics-modal-overlay', '.acoustics-modal-dialog', 'landing Acoustics');
+        check(acousticsBox()?.checked === false, 'acoustics start off in a new scene');
+        document.querySelector('#btn-add-boom')?.click();
+        check(acousticsBox()?.checked === true, 'adding a boom mic ticks Enable');
+        acousticsBox().checked = false;
+        acousticsBox().dispatchEvent(new Event('change', { bubbles: true }));
+        document.querySelector('#btn-add-lav')?.click();
+        check(acousticsBox()?.checked === false, 'an Enable the user unticked stays off through later edits');
+        document.querySelector('#acoustics-cancel-btn')?.click();
+        check(stored(a.id).acoustics.enabled === false, 'Cancel leaves the scene as it was');
+
         prepButton('smoke A', '🎲 Set Dressing')?.click();
         await sleep(100);
         await opened('.dressing-modal-overlay');

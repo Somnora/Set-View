@@ -54,7 +54,7 @@ Two triggers: the first corner, then the opposite corner. A 3-wall box leaves ou
 
 ### Set pieces
 
-Flats are placed where you point, facing you, and snap flush to walls, onto wall ends and to the grid. Platforms, steps and apple boxes are props: they spawn on the ray like other props and snap when released.
+Flats are placed where you point, facing you, and snap flush to walls, onto wall ends and to the grid. The flat stays armed, one per trigger; its sector again, or B, puts it away, and then the trigger selects walls again. Platforms, steps and apple boxes are props: they spawn on the ray like other props and snap when released.
 
 While you carry a prop or kit piece (grip), a cyan ring with a heading tick shows where it would land if you let go, labelled with the snap (wall end, flush to wall, square to wall, surface, grid, angle), with one haptic tick when it starts snapping. The release lands exactly there. No ring means no snap.
 

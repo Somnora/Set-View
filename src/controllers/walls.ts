@@ -47,7 +47,7 @@ export function commitWallEdit(app: App, next: WallData, what: string): void {
 /** Point at a wall + trigger (Dress): the wall radial (P2.4). */
 export function selectWall(app: App, id: string): void {
   const local = app.contentRoot.worldToLocal(_pt.copy(app.wallHoverPoint));
-  app.selectedWall = { id, x: local.x, z: local.z };
+  app.selectedWall = { id, x: local.x, y: local.y, z: local.z };
   const wall = app.sceneData.architecture?.walls.find((w) => w.id === id);
   globalSpatialFeedback.triggerHaptic('both', 'grab');
   app.contextualRadial?.show('wall', id, app.wallHoverPoint, {

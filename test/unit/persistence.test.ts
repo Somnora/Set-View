@@ -346,6 +346,21 @@ test('P0.10: new scenes start without the LED volume; saved scenes keep their ow
   assert.equal(reloaded.icvfx?.enabled, true);
 });
 
+test('new scenes start without the acoustics overlay (a mic pattern overhead); saved scenes keep their own flag', () => {
+  const fresh = createScene('Empty Stage');
+  assert.equal(fresh.acoustics?.enabled, false);
+  assert.ok((fresh.acoustics?.boomMics.length ?? 0) > 0, 'the stock boom is still there to switch on');
+
+  const legacy = createScene('Pre-acoustics Scene');
+  delete legacy.acoustics;
+  assert.equal(normalizeScene(legacy).acoustics?.enabled, false);
+
+  const saved = createScene('Saved With Mics');
+  saved.acoustics!.enabled = true;
+  const reloaded = normalizeScene(JSON.parse(JSON.stringify(saved)) as SceneData);
+  assert.equal(reloaded.acoustics?.enabled, true);
+});
+
 /** Builds a binary little-endian PLY from a header body and per-vertex writer. */
 function p0BinaryPly(
   props: string[],

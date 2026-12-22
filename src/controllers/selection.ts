@@ -75,24 +75,42 @@ export function selectProp(app: App, id: string | null): void {
 }
 
 /**
- * The object the contextual radial belongs to, so the loop can keep the ring
- * on it as the set moves (glide, snap-turn, teleport) or the object is
- * carried. Map lookups only: no allocation.
+ * Where the contextual radial belongs right now, in world space, so the loop
+ * can keep the ring there as the set moves (glide, snap-turn, teleport) or the
+ * object is carried: its actor, prop or camera, or the spot on a wall it was
+ * opened at. False when that is gone (deleted, undone, remote patch). Lookups
+ * and copies only: no allocation.
  */
-export function radialTargetRoot(app: App): THREE.Object3D | null {
+export function radialAnchor(app: App, out: THREE.Vector3): boolean {
   const radial = app.contextualRadial;
   const id = radial?.getActiveEntityId();
-  if (!radial || !id) return null;
+  if (!radial || !id) return false;
+  let root: THREE.Object3D | undefined;
   switch (radial.getActiveEntityType()) {
     case 'actor':
-      return app.actors.get(id)?.root ?? null;
+      root = app.actors.get(id)?.root;
+      break;
     case 'prop':
-      return app.props.get(id)?.root ?? null;
+      root = app.props.get(id)?.root;
+      break;
     case 'camera':
-      return app.cams.get(id)?.root ?? null;
-    default:
-      return null;
+      root = app.cams.get(id)?.root;
+      break;
+    case 'wall': {
+      const at = app.selectedWall;
+      const walls = app.sceneData.architecture?.walls;
+      if (!at || at.id !== id || !walls) return false;
+      for (let i = 0; i < walls.length; i++) {
+        if (walls[i].id !== id) continue;
+        app.contentRoot.localToWorld(out.set(at.x, at.y ?? 0, at.z));
+        return true;
+      }
+      return false;
+    }
   }
+  if (!root) return false;
+  root.getWorldPosition(out);
+  return true;
 }
 
 /**

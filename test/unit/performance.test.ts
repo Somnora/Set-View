@@ -39,6 +39,7 @@ import { ANCHOR_RETRY_BASE_MS, ANCHOR_RETRY_MAX_MS, AnchorRetryPolicy, anchorBac
 import { disposeOwnedMaterial, isSharedMaterial, markSharedTexture, sharedLambert } from '../../src/sharedMaterials.ts';
 import { ScreenplayContinuityRenderer } from '../../src/screenplayRenderer.ts';
 import { SpatialComfortRenderer } from '../../src/comfortRenderer.ts';
+import { ViewManager } from '../../src/views.ts';
 import { createScreenplayConfig as p3ScreenplayConfig } from '../../src/screenplayConfig.ts';
 
 
@@ -1271,6 +1272,45 @@ test("Quest 3 hardening: GPU/VBO leaks, hot-path allocations (Prompt 1)", async 
     assert.equal(r.getVignetteIntensity(), 0, 'a still head has no vignette');
     assert.equal(r.vignetteMesh.visible, false, 'a fully transparent full-screen quad still costs a fill pass');
     r.dispose();
+  });
+
+  await suite.test('comfort vignette: a stick glide closes it, turning or walking the head never does', () => {
+    const r = new SpatialComfortRenderer(createVRComfortConfig());
+    const cam = new THREE.PerspectiveCamera();
+    const stick = { glideM: 0 };
+    // Half a second of looking around at 240 deg/s while walking at 3 m/s, both far over the thresholds.
+    for (let i = 0; i < 36; i++) {
+      cam.rotation.y += (240 * Math.PI) / 180 / 72;
+      cam.position.x += 3 / 72;
+      cam.updateMatrixWorld(true);
+      r.update(cam, 1 / 72, undefined, stick);
+    }
+    assert.equal(r.getVignetteIntensity(), 0, 'the wearer moving their own head never closes it');
+    assert.equal(r.vignetteMesh.visible, false);
+    // Full stick, 1.8 m/s, with the head still.
+    for (let i = 0; i < 36; i++) {
+      stick.glideM = 1.8 / 72;
+      r.update(cam, 1 / 72, undefined, stick);
+    }
+    assert.ok(r.getVignetteIntensity() > 0.4, `a glide closes it (${r.getVignetteIntensity()})`);
+    assert.equal(r.vignetteMesh.visible, true);
+    stick.glideM = 0;
+    for (let i = 0; i < 72; i++) r.update(cam, 1 / 72, undefined, stick);
+    assert.equal(r.vignetteMesh.visible, false, 'and it opens again within a second of letting go');
+    r.dispose();
+  });
+
+  await suite.test('comfort vignette: ViewManager counts glided metres, and only in Full view', () => {
+    const views = new ViewManager(new THREE.Group(), new THREE.PerspectiveCamera());
+    views.glide(0.03, 0.04);
+    views.glide(0.03, 0.04);
+    assert.ok(Math.abs(views.stickTravel.glideM - 0.1) < 1e-9);
+    views.stickTravel.glideM = 0;
+    views.snapTurn(Math.PI / 6, new THREE.Vector3());
+    assert.equal(views.stickTravel.glideM, 0, 'a snap turn is one step, not a glide');
+    views.set('mini', new THREE.Vector3(0, 1.6, 0), new THREE.Quaternion(), null);
+    views.glide(1, 0);
+    assert.equal(views.stickTravel.glideM, 0, 'the diorama does not glide');
   });
 
   await suite.test('Comfort markers: an out-of-reach and a too-close target keep their own colours', () => {

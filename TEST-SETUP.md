@@ -100,6 +100,7 @@ Not in CI, run by hand before a merge (both need more than a CI runner has):
 ```bash
 npm run smoke:headless              # browser smoke pages, the headless set (ar-tools, occlude, studio-modal, plan-light, ...)
 npm run smoke:headless -- --headed  # every page, in a visible Chrome (preview, preview?set, preview?edit, package, align, ...)
+npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?scenes'  # the app in an AR session on an emulated Quest 3 (in the headless set)
 npm run smoke:headless -- collab-lan  # LAN Live Sync through the real app (in the headless set; starts its own bridge)
 npm run verify:unreal               # headless UE 5.8 imports checked against SetView (needs the Unreal volume)
 ```

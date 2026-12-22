@@ -111,8 +111,7 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   if (app.contextualRadial.isVisible()) {
     // Keep the ring on its target: the set moves under glide, snap-turn and
     // teleport, and a carried prop moves with the hand.
-    const target = app.radialTargetRoot();
-    if (target) app.contextualRadial.setAnchor(target.getWorldPosition(_radialPos));
+    if (app.radialAnchor(_radialPos)) app.contextualRadial.setAnchor(_radialPos);
     else app.contextualRadial.hide(); // target gone (deleted, remote patch)
   }
   app.contextualRadial.update(app.camera);
@@ -481,7 +480,8 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
 
   // The loaded studio layers (splats, ICVFX frustum, acoustics, solar
   // timelapse, screenplay overlay, comfort): controllers/studioLayers.ts.
-  app.layers.update(dt, time, app.camera, app.cams.active ?? app.cams.list()[0]);
+  app.layers.update(dt, time, app.camera, app.cams.active ?? app.cams.list()[0], app.views.stickTravel);
+  app.views.stickTravel.glideM = 0;
   app.volumetrics.tick(dt, app.sceneData.atmosphere, app.sceneData.lights ?? [], app.camera);
   app.renderer.render(app.scene3, app.camera);
   // See the non-XR path above: endFrame stamps its own clock so the begin->end span

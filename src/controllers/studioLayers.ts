@@ -27,7 +27,7 @@ import type { AcousticsRenderer } from '../acousticsRenderer.ts';
 import type { SolarEnvironmentRenderer } from '../solarRenderer.ts';
 import type { ScreenplayContinuityRenderer } from '../screenplayRenderer.ts';
 import type { SetDressingRenderer } from '../setDressingRenderer.ts';
-import type { SpatialComfortRenderer } from '../comfortRenderer.ts';
+import type { SpatialComfortRenderer, StickTravel } from '../comfortRenderer.ts';
 import type { WebXRProfilerRuntime } from '../webxrProfiler.ts';
 import type { GaussianSplatRenderer } from '../gaussianRenderer.ts';
 import type { LightRigRenderer } from '../lightRigRenderer.ts';
@@ -292,7 +292,7 @@ export class StudioLayers {
    * Per frame, for the loaded layers only. No allocation: the ICVFX camera is
    * reused and the comfort reach targets are built only while that overlay shows.
    */
-  update(dt: number, timeMs: number, camera: THREE.Camera, activeCam: CamObject | undefined): void {
+  update(dt: number, timeMs: number, camera: THREE.Camera, activeCam: CamObject | undefined, stick: StickTravel): void {
     const scene = this.host.sceneData;
     const splat = this.inst.splat;
     if (splat) splat.update(camera);
@@ -311,7 +311,7 @@ export class StudioLayers {
     this.inst.solar?.update(dt);
     this.inst.screenplay?.update(scene.actors, scene.cameras);
     const comfort = this.inst.comfort;
-    if (comfort) comfort.update(camera, dt, comfort.getIsVisible() ? this.host.comfortReachTargets() : undefined);
+    if (comfort) comfort.update(camera, dt, comfort.getIsVisible() ? this.host.comfortReachTargets() : undefined, stick);
   }
 
   /** Applies the live scene's config for `kind` to the loaded layer. */
