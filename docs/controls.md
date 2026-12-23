@@ -20,6 +20,20 @@ The right hand is the pointer by default (`InputManager.pointerHand()`). "Left" 
 | Y | Park the tool wheel in front of your face, or put it back on your hand |
 | Left palm | The tool wheel |
 
+## Tracked hands (no controllers)
+
+Put the controllers down and the menus move to the left hand. A hand has no sticks and no grip, so gliding, snap turns, teleport, carrying and the light aim hold need a controller.
+
+| Hand | What it does |
+|---|---|
+| Left palm to your face | The tool wheel floats off the palm, with the wrist panel under it, both facing you |
+| Back of the left wrist to your face | The watch, worn like a real one, with the **Wrist panel** tab under it |
+| Right hand | Points: a thin line shows where. Pinch to press, select or place |
+| Right index fingertip | Taps a wheel sector or a button on the watch |
+| Both hands in an L (index and thumb out, the other fingers curled), flat to your eyes | The two-hand viewfinder: hold the frame still for 0.8 s and it adds one camera. Lower your hands before framing another |
+
+If the left hand drops out of sight for less than half a second, the menus stay where they were.
+
 ## Build tools (Dress mode, Full view)
 
 Open them from the Dress ring: **Build ▸**.
@@ -152,11 +166,11 @@ Each press is one undo step and one collab patch (light_add, light_update with t
 
 ## Smartwatch (P3)
 
-The director's watch rides the left wrist: scene and camera readouts, timecode, transport and quick buttons, and a scrub bar. With hand tracking, tap it with the right index fingertip, as before. With the right controller, point at it: the button under the ray lights up and a trigger press presses it once. A trigger press on the scrub bar jumps there; keep the trigger held and move the ray along the bar to scrub, and let go to stop. A press elsewhere on the watch face does nothing, and while the ray is on the watch nothing behind it is hovered, placed or built. The wheel and the size card come first where they overlap the watch.
+The director's watch rides the left wrist: scene and camera readouts, timecode, transport and quick buttons, and a scrub bar. With hand tracking it sits on the back of the wrist; tap it with the right index fingertip. With the right controller, point at it: the button under the ray lights up and a trigger press presses it once. A trigger press on the scrub bar jumps there; keep the trigger held and move the ray along the bar to scrub, and let go to stop. A press elsewhere on the watch face does nothing, and while the ray is on the watch nothing behind it is hovered, placed or built. The wheel and the size card come first where they overlap the watch.
 
-The wrist panel hangs in front of the watch, so the two take turns. With the hand low or held level, the panel is there. Tilt the watch toward your face and look at it, and the panel steps aside, leaving a **Wrist panel** tab under the watch. Point at the tab and pull the trigger (or pinch) to bring the panel back; it then stays until the wrist has been down for a second. The tool wheel and Y do not depend on any of this.
+The wrist panel hangs in front of the watch, so the two take turns. With the hand low or held level, the panel is there. Tilt the watch toward your face and look at it, and the panel steps aside, leaving a **Wrist panel** tab under the watch. Point at the tab and pull the trigger (or pinch) to bring the panel back; it then stays until the wrist has been down for a second. On a tracked hand, turn the hand over instead: the palm shows the panel, the back of the wrist the watch. The tool wheel and Y do not depend on any of this.
 
-The ray reaches the watch only from a right controller, only on the front of the face, and only while the left controller or hand is tracked (the watch follows the left grip).
+The ray reaches the watch only from a right controller, only on the front of the face, and only while the left controller or hand is tracked (the watch follows the left grip, or a tracked left hand's wrist).
 
 ## Floor-plan underlay (P4.6)
 

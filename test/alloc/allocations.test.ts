@@ -580,6 +580,54 @@ test('alloc: heldStickFrame allocates nothing during a light hold (latch reads, 
   assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
 });
 
+test('alloc: a tracked hand allocates nothing (InputManager.poll and the palm, the panel on it, the viewfinder at rest)', async () => {
+  const { InputManager, MAX_INPUT_SLOTS } = await import('../../src/input.ts');
+  const { ViewfinderRig } = await import('../../src/viewfinder.ts');
+  const { GRIP_WHEEL_POS, layoutWrist, placePanelOnHand } = await import('../../src/controllers/wristLayout.ts');
+  const { DirectorSmartwatch } = await import('../../src/smartwatch.ts');
+  const groups = () => Array.from({ length: MAX_INPUT_SLOTS }, () => new THREE.Group());
+  const ctrls = groups();
+  const NAMES = ['wrist', 'thumb-phalanx-proximal', 'thumb-tip', 'index-finger-phalanx-proximal', 'index-finger-tip', 'middle-finger-phalanx-proximal', 'middle-finger-tip', 'ring-finger-phalanx-proximal', 'ring-finger-tip'];
+  const hands = groups().map((g, i) => {
+    const joints: Record<string, THREE.Group> = {};
+    NAMES.forEach((n, k) => {
+      const j = new THREE.Group();
+      j.position.set(i * 0.3 - 0.15, 1.3 + k * 0.01, -0.4); // open, near each other, in front: not a frame
+      g.add(j);
+      joints[n] = j;
+    });
+    return Object.assign(g, { joints });
+  });
+  const session = { inputSources: [{ handedness: 'left', hand: {} }, { handedness: 'right', hand: {} }] };
+  const im = new InputManager({ xr: { getController: (i: number) => ctrls[i], getControllerGrip: () => new THREE.Group(), getHand: (i: number) => hands[i], getSession: () => session } } as never, new THREE.Scene());
+  session.inputSources.forEach((data, i) => ctrls[i].dispatchEvent({ type: 'connected', data } as never));
+  const wrist = { group: new THREE.Group(), heightM: 0.25, isAside: false };
+  const parts = { wheel: { group: new THREE.Group() }, wrist, smartwatch: new DirectorSmartwatch() } as unknown as Parameters<typeof layoutWrist>[0];
+  parts.wheel.group.position.copy(GRIP_WHEEL_POS);
+  layoutWrist(parts, true);
+  im.poll();
+  const mount = im.menuSpace()!;
+  mount.add(wrist.group);
+  const rig = new ViewfinderRig();
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, 1.6, 0);
+  camera.updateMatrixWorld(true);
+  const eyes = camera.position.clone();
+  const joint = hands[0].joints.wrist;
+  const spots = Array.from({ length: 8 }, (_, k) => new THREE.Vector3(k * 0.01 - 0.2, 1.3, -0.4));
+  const d = heapDelta((i) => {
+    joint.position.copy(spots[i & 7]);
+    im.poll();
+    layoutWrist(parts, true);
+    wrist.isAside = (i & 1) === 1;
+    placePanelOnHand(wrist as never, eyes);
+    rig.update(im, camera, 1 / 72);
+  });
+  layoutWrist(parts, false);
+  assert.ok(mount.visible && !rig.isGestureActive);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+});
+
 test('alloc: DirectorSmartwatch.updateRay allocates nothing (buttons, off the glass, from behind, a held scrub)', async () => {
   const { DirectorSmartwatch } = await import('../../src/smartwatch.ts');
   const watch = new DirectorSmartwatch();

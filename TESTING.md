@@ -387,16 +387,20 @@ Setup and limits: README, "LAN collaboration". AR controls: [docs/controls.md](d
 
 `test/ar-emulator-smoke.html` runs the real app in a real `immersive-ar` session on an emulated Quest 3: Meta's IWER runtime and its synthetic environment module (`iwer` and `@iwer/sem`, development dependencies; nothing in `src/` loads them), playing back two captured rooms with planes, meshes and hit tests. Every menu press is a controller ray and a trigger pull, every grab a grip, every glide a stick. `ar-tools` calls the wheel's actions by id, so it cannot see a control that is out of reach; this page can.
 
-- Four parts, each under a minute, in the headless set: `ar-emulator?place` (menu, tunnel, capture, placing, blockout, Align, watch), `ar-emulator?build` (walls, kit, size card, wall and prop rings, carry), `ar-emulator?lights` (the Lights sectors, the aim hold, the floor plan) and `ar-emulator?scenes` (Camera View with a wild wall, templates, a second session, a second room converted). `?only=5,9` runs chosen sections while working on them.
+- Five parts, each under a minute, in the headless set: `ar-emulator?place` (menu, tunnel, capture, placing, blockout, Align, watch), `ar-emulator?build` (walls, kit, size card, wall and prop rings, carry), `ar-emulator?lights` (the Lights sectors, the aim hold, the floor plan), `ar-emulator?scenes` (Camera View with a wild wall, templates, a second session, a second room converted) and `ar-emulator?hands` (no controllers: menus, pinches, fingertips, the watch, the two-hand viewfinder). `?only=5,9` runs chosen sections while working on them.
 - Found and fixed with it on 2026-12-22:
   - The ring on a wall closed one frame after it opened, so Add Door, Add Window, Cycle Finish, Size, Mark Wild and Delete could not be reached in the headset.
   - The comfort tunnel closed when the head turned and never on a stick glide. It now follows the sticks only. Snap turns do not close it.
   - Every new scene had acoustics on, so a wireframe microphone pattern hung overhead. New scenes start with it off; editing a microphone in the Acoustics Studio turns it on. Scenes saved before this keep their setting (untick Enable there).
   - An armed set flat could not be put away without leaving Dress. Its sector again, or B, now does it.
   - Arming Place: Light logged that lights were not available yet.
-- Changed on purpose the same day, and covered by the page:
+- Found and fixed on 2026-12-23, the first time it ran with tracked hands instead of controllers:
+  - No menu was drawn at all: three.js hides a tracked hand's grip and never moves it, and the wheel, the wrist panel and the watch hung on it. They hang on the palm now (`menuSpace` in `src/input.ts`, `src/controllers/wristLayout.ts`). It had been so since fingertip taps came in on 2026-07-10, and probably was the total lockout reported on 2026-07-11. Rays hit hidden meshes, so a test could still press the unseen wheel; the page now refuses to press what is not drawn.
+  - The two-hand viewfinder added a camera every 1.3 s whenever both hands were 8 to 55 cm apart near the body, resting or tapping the wheel. It wants two Ls flat to the eyes, held still, and adds one camera per pose. Its label was also mirrored.
+  - A tracked hand had no pointer line.
+- Changed on purpose on 2026-12-22, and covered by the page:
   - The comfort tunnel dims the room by half around the clear circle, never to black (`VIGNETTE_MAX_DARKNESS` in `src/comfortRenderer.ts` if it feels too light or too dark on the headset).
   - The wrist panel hid the whole watch in every hold where the watch can be read. It now steps aside while the watch is tilted to the face and looked at, and a tab under the watch brings it back (`src/wristGlance.ts` holds the angles).
   - Platforms, steps and apple boxes are placed where the ray points, like flats, on the floor or on a platform, a box or a table. They used to land on one spot, one inside another.
   - Back from Set pieces goes to Build.
-- Not judged: frame rate, tracking, passthrough, readability, reach, comfort, hand tracking, the microphone, video takes, and Meta's own browser.
+- Not judged: frame rate, tracking, passthrough, readability, reach, comfort, how steady real hand tracking is (the emulated hands never shake or drop out), the microphone, video takes, and Meta's own browser.

@@ -26,6 +26,8 @@ const TAB_ID = 'panel-tab';
 
 export class UIPanel {
   readonly group: THREE.Group;
+  /** The panel's height in the world (its width is 0.17 m). */
+  readonly heightM: number;
   onPress: (id: string) => void = () => {};
   onSlider: (id: string, v: number) => void = () => {};
 
@@ -64,6 +66,7 @@ export class UIPanel {
     this.texture.colorSpace = THREE.SRGBColorSpace;
     const worldW = 0.17;
     const worldH = (worldW * height) / PANEL_W;
+    this.heightM = worldH;
     this.mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(worldW, worldH),
       new THREE.MeshBasicMaterial({

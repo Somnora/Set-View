@@ -41,8 +41,8 @@ const VERDICT = /\b([A-Z][A-Z-]*(?:SMOKE|CHECK)) (PASS|FAIL|ERROR)\b/;
 
 /** Headless-safe: no IndexedDB wait, verdict outside requestAnimationFrame. */
 const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'storage-banner', 'studio-modal', 'xr-probe', 'keypad', 'plan-light', 'occlude', 'ar-tools', 'shot-book', 'new-scene', 'collab-lan',
-  // The real app in an AR session on an emulated Quest 3 (IWER): rays, triggers, grips and sticks, in four parts.
-  'ar-emulator?place', 'ar-emulator?build', 'ar-emulator?lights', 'ar-emulator?scenes'];
+  // The real app in an AR session on an emulated Quest 3 (IWER): rays, triggers, grips and sticks, and tracked hands, in five parts.
+  'ar-emulator?place', 'ar-emulator?build', 'ar-emulator?lights', 'ar-emulator?scenes', 'ar-emulator?hands'];
 /** Pages that need the LAN bridge behind the dev server's proxy (started here, on a free port). */
 const BRIDGE_PAGES = new Set(['collab-lan']);
 /** Need a visible window (rAF verdicts, layout, IndexedDB). */

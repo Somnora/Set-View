@@ -44,6 +44,7 @@ import { pointerSurface, surfaceToolArmed } from './surfaceQuery.ts';
 import { appRoomGhost, cancelAppRoomConversion, pendingRoomWalls } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
 import { endPlanPick, onPlanPress, planPickTrigger, syncPlanMarker } from './arPlan.ts';
+import { GRIP_WHEEL_POS, layoutWrist, PALM_WHEEL_POS, placePanelOnHand } from './wristLayout.ts';
 import { firePing, grabBlocked, lensRingBlocked, noteDragStart, pingArmed, resetArCollab, tickArCollab } from './arCollab.ts';
 export { openDimensionCard } from './dimensionCard.ts';
 export { myModelsPage, onMyModelsPress, refreshMyModels } from './myModels.ts';
@@ -192,8 +193,11 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   // wheel is right there; drop your hand and it falls out of frame on its
   // own. The hard Y button ALSO parks it head-locked in front of your face
   // (wheelInFront) so the menu is one press away even hand-free.
-  const leftGrip = app.input.gripSpace('left');
-  if (leftGrip && app.wristMount.parent !== leftGrip) leftGrip.add(app.wristMount);
+  // On a tracked hand it hangs on the palm: that hand has no live grip.
+  const menuSpace = app.input.menuSpace();
+  if (menuSpace && app.wristMount.parent !== menuSpace) menuSpace.add(app.wristMount);
+  const onHand = app.input.isHand('left');
+  if (app.input.connected('left')) layoutWrist(app, onHand);
   if (app.wheelInFront) {
     // Head-locked, half a meter ahead. Parented to the camera so it stays
     // planted in front of the face; identity rotation already faces you.
@@ -205,14 +209,14 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
     // Riding the left hand (palm), billboarding to the eyes.
     if (app.wheel.group.parent !== app.wristMount) {
       app.wristMount.add(app.wheel.group);
-      app.wheel.group.position.set(0, 0.05, -0.04);
+      app.wheel.group.position.copy(onHand ? PALM_WHEEL_POS : GRIP_WHEEL_POS);
     }
     let reachable = false;
     if (app.input.connected('left')) {
       // Guard an untracked grip stuck at the world origin: a dead wheel far
       // from the head must not float in space (past QA failure mode).
       app.wheel.group.getWorldPosition(_pt);
-      reachable = _pt.distanceTo(app.lastViewerPos) < WHEEL_MAX_REACH_M;
+      reachable = _pt.distanceTo(app.lastViewerPos) < WHEEL_MAX_REACH_M && !(onHand && !menuSpace?.visible);
     }
     app.wheelShown = reachable;
     // Face the eyes from the palm — but FREEZE while a fingertip is on the
@@ -229,9 +233,13 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   // tab is, while the wrist is raised to read the watch behind it.
   app.wrist.group.visible = app.wheelShown;
   app.wrist.setAside(watchGlance(app, dt));
+  if (onHand && app.wheelShown && !app.tipOnWheel) placePanelOnHand(app.wrist, app.lastViewerPos);
+  // Seen from the palm side, a worn watch is behind the wrist: passthrough hides nothing, so it goes by itself.
+  if (app.smartwatch) app.smartwatch.group.visible = !onHand || _glance.facing > 0;
 
   // Update Two-Hand Viewfinder gesture
   app.viewfinder?.update(app.input, app.camera, dt);
+  app.wristMount.visible = !app.viewfinder?.isGestureActive; // the left hand is half of the frame: its menus would fill it
 
   // Director's Smartwatch Slate: touch handling every frame, the face state
   // only at SMARTWATCH_STATE_HZ (see refreshSmartwatchState).
@@ -241,7 +249,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   }
   app.smartwatch?.update(app.input, time);
 
-  // Controls-guide chips ride the same grip spaces; expire the auto-show.
+  // Controls-guide chips ride the controllers' grips (they name buttons, so a
+  // tracked hand shows none); expire the auto-show.
+  const leftGrip = app.input.gripSpace('left');
   if (leftGrip && app.guide.left.parent !== leftGrip) leftGrip.add(app.guide.left);
   const rightGrip = app.input.gripSpace('right');
   if (rightGrip && app.guide.right.parent !== rightGrip) rightGrip.add(app.guide.right);
@@ -710,7 +720,9 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
     return;
   }
   if (app.wrist.handleTriggerDown()) {
-    askForPanel(_glance); // its tab, or a button: the panel stays while the wrist is up
+    // Its tab, or a button: the panel stays while the wrist is up. On a tracked hand only the tab asks: there
+    // the palm shows the panel and the back of the wrist the watch, so turning the hand over is the choice.
+    if (app.wrist.isAside || !app.input.isHand('left')) askForPanel(_glance);
     return;
   }
 

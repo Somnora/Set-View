@@ -7,7 +7,8 @@
 //   - Wrist raised and looked at: the watch. The panel steps aside and leaves a
 //     tab under the watch.
 //   - The tab, or any button of the panel, pressed: the panel, until the wrist
-//     has been down for PANEL_KEEP_S.
+//     has been down for PANEL_KEEP_S. (On a tracked hand only the tab: the
+//     watch is on the back of the wrist there and the panel at the palm.)
 //   - Otherwise: the panel, as always.
 //
 // The headset reports where the head points, not the eyes, and the watch and the

@@ -319,6 +319,7 @@ const AR_ONLY_MODULES = [
   'controllers/arLights',
   'controllers/arPlan',
   'controllers/arCollab',
+  'controllers/wristLayout',
   'smartwatch',
 ];
 

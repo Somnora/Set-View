@@ -20,6 +20,7 @@ import { PerformanceHudOverlay } from '../ui/performanceHud.ts';
 import { inputPausedFor } from '../appState.ts';
 import { nextPlaceMode } from '../wheel.ts';
 import { WRIST_POS, WRIST_ROT_X } from '../appShared.ts';
+import { GRIP_WHEEL_POS } from './wristLayout.ts';
 import { AlignmentController, type AlignmentHost } from './alignmentController.ts';
 import { ScanController, type ScanHost } from './scanController.ts';
 import { BuildController, type BuildHost } from './buildController.ts';
@@ -83,7 +84,7 @@ export function installXrTools(app: App): XrApp {
   // In the PALM (just above the grip origin), not up the forearm: hands tap
   // it directly, so it must sit where the fingers naturally reach. It
   // billboards toward the eyes each frame while shown.
-  xr.wheel.group.position.set(0, 0.05, -0.04);
+  xr.wheel.group.position.copy(GRIP_WHEEL_POS); // a tracked hand has its own places (wristLayout.ts)
   xr.wheel.onPress = (id) => app.onWheelPress(id);
   wireXrInput(xr);
   // The desktop preview hides AR-only objects (its list is live).

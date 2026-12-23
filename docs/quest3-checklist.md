@@ -2,7 +2,7 @@
 
 Everything below is built and checked on the desktop (unit and allocation tests, browser smoke pages, headless Unreal imports) and none of it has run on a Quest. Work top to bottom. When a step fails, write down its number and what you saw, then go on unless the next steps depend on it. Fuller per-feature checks are in [TESTING.md](../TESTING.md); controls are in [controls.md](controls.md).
 
-**Rehearsed on an emulated Quest 3** (2026-12-22, `npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?scenes'`), with controller rays, triggers, grips and sticks in a captured room: 1.1, 2.1, 3.1, 3.2, 4.1, 5.1 to 5.4, 6.1, 6.2, 7.1 (the blockout made by a test hook), 9.1 (two-point Align only), 12.1 to 12.6 with controllers, and from 3.3 and 8.1 only what is drawn, not how fast. Still do them here: the emulator cannot judge frame rate, tracking, passthrough, readability, reach or comfort, and it is not Meta's browser.
+**Rehearsed on an emulated Quest 3** (2026-12-22, `npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?scenes' 'ar-emulator?hands'`), with controller rays, triggers, grips and sticks in a captured room: 1.1, 1.4 to 1.6 (with emulated hands), 2.1, 3.1, 3.2, 4.1, 5.1 to 5.4, 6.1, 6.2, 7.1 (the blockout made by a test hook), 9.1 (two-point Align only), 12.1 to 12.6 with controllers, and from 3.3 and 8.1 only what is drawn, not how fast. Still do them here: the emulator cannot judge frame rate, tracking, passthrough, readability, reach or comfort, and it is not Meta's browser.
 
 **Before:** on the Quest run Space Setup (walls, doors, windows, a table). On the Mac run `npm run dev:lan` (the dev server plus the bridge that section 13 needs) and allow `node` through the firewall. In Quest Browser open the Network URL, accept the certificate, Enter AR. Keep the performance HUD on (wrist) and note the frame time in each section.
 
@@ -10,6 +10,9 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **1.1** Passthrough, the wheel on the left hand, Y parks it in front of you, the trigger presses sectors.
 - [ ] **1.2** Empty scene: 72 fps.
 - [ ] **1.3** On the 2D page, Units starts at ft-in; switch it to m and reload: it stays m. Switch back to ft-in for the rest of the session.
+- [ ] **1.4** Put both controllers down and hold up the left palm: the wheel floats off it and the wrist panel hangs under it, both facing you. A thin line leaves the right hand; pinch on a sector presses it, and so does a tap with the right index fingertip. Judge the distances and whether the menus stay steady. Then leave AR and enter it again with hands only: the menus are there from the start.
+- [ ] **1.5** Turn the back of the left wrist to your face: the watch, upright, with the **Wrist panel** tab under it; a fingertip taps its buttons. Palm back: the panel.
+- [ ] **1.6** Use the menus by hand for a minute, then rest your hands in your lap: no camera appears in the scene. Then make a frame with both hands (two Ls, index and thumb out, the other fingers curled) and hold it still: the brackets appear and one camera is added. Judge whether the pose is easy to hit.
 
 **2. Room capture (P1.8)**
 - [ ] **2.1** Dress > Scan Room: the room appears in Ghost; the log's plane and mesh counts match Space Setup, and the room size reads in feet and inches.

@@ -64,6 +64,12 @@ function freshHandState(): HandState {
  */
 export const MAX_INPUT_SLOTS = 4;
 
+/**
+ * Frames the menus stay where a tracked left hand was last seen (about half a
+ * second): the right hand reaching over the palm hides joints for a moment.
+ */
+export const PALM_HOLD_FRAMES = 36;
+
 /** Per-slot tracking: which hand a slot currently feeds, if any. */
 interface SlotState {
   /** 'left' / 'right' for a handed source; null when free or handedness 'none'. */
@@ -95,10 +101,15 @@ export class InputManager {
   private listeners: { target: THREE.Object3D; type: string; fn: (ev: unknown) => void }[] = [];
   /** Hands that had a gamepad in the last poll (scratch, reused). */
   private readonly gamepadSeen: Record<Hand, boolean> = { left: false, right: false };
+  /** The tracked left hand's palm (menuSpace); off while that hand holds a controller or is out of sight. */
+  private readonly palm = new THREE.Group();
+  private palmLostFrames = 0;
   private disposed = false;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, slotCount = MAX_INPUT_SLOTS) {
     this.renderer = renderer;
+    this.palm.visible = false;
+    scene.add(this.palm);
     for (let i = 0; i < slotCount; i++) {
       const controller = renderer.xr.getController(i);
       const grip = renderer.xr.getControllerGrip(i);
@@ -126,8 +137,8 @@ export class InputManager {
         const hand = toHand(src?.handedness);
         slot.hand = hand;
         this.handedness[i] = hand;
-        ray.visible = hand !== null && !src?.hand; // ray line only for handed controllers
         if (hand) this.refreshHand(hand);
+        this.refreshRays();
       });
       on('disconnected', () => {
         const slot = this.slots[i];
@@ -136,10 +147,10 @@ export class InputManager {
         slot.connected = false;
         slot.isHand = false;
         this.handedness[i] = null;
-        ray.visible = false;
         // Only reset the hand when no OTHER slot still feeds it (multimodal:
         // a hand-tracking source and a controller can share a handedness).
         if (hand) this.refreshHand(hand, true);
+        this.refreshRays();
       });
 
       const handOf = (): Hand | null => this.handedness[i];
@@ -220,6 +231,19 @@ export class InputManager {
     if (st.isHand && !wasHand) this.clearGamepadState(st);
   }
 
+  /**
+   * The pointer line: on every held controller, and on the tracked hand that
+   * points. The other tracked hand carries the menus, and a line out of it
+   * would cross them. A source with no handedness has none.
+   */
+  private refreshRays(): void {
+    const pointer = this.pointerHand();
+    for (let i = 0; i < this.rays.length; i++) {
+      const s = this.slots[i];
+      this.rays[i].visible = s.hand !== null && (!s.isHand || s.hand === pointer);
+    }
+  }
+
   /** A hand-tracking source has no stick or buttons: none may stay latched. */
   private clearGamepadState(st: HandState): void {
     st.axes.x = 0;
@@ -247,6 +271,7 @@ export class InputManager {
       (line.material as THREE.Material | undefined)?.dispose();
     }
     this.rays.length = 0;
+    this.palm.removeFromParent();
     this.events = {};
   }
 
@@ -268,7 +293,7 @@ export class InputManager {
     if (i < 0) return null;
     const joints = (this.handSpaces[i] as THREE.XRHandSpace).joints;
     const joint = joints?.[jointName as keyof typeof joints];
-    if (!joint) return null;
+    if (!joint?.visible) return null; // three.js hides a joint it has no pose for and leaves it where it was
     joint.updateMatrixWorld();
     return out.setFromMatrixPosition(joint.matrixWorld);
   }
@@ -304,6 +329,31 @@ export class InputManager {
     // deflection: that read as a held stick and kept gliding / snap-turning.
     if (!seen.left) this.clearGamepadState(this.state.left);
     if (!seen.right) this.clearGamepadState(this.state.right);
+    this.updatePalm();
+  }
+
+  /**
+   * Puts the palm on the tracked left hand: between the wrist and the middle
+   * knuckle, turned like the wrist joint (-Z along the fingers, +Y out of the
+   * back of the hand, +X to the thumb).
+   */
+  private updatePalm(): void {
+    const palm = this.palm;
+    if (!this.state.left.isHand) {
+      palm.visible = false;
+      return;
+    }
+    const joints = (this.handSpaces[this.slotFor('left')] as THREE.XRHandSpace | undefined)?.joints;
+    const wrist = joints?.wrist;
+    const knuckle = joints?.['middle-finger-phalanx-proximal'];
+    if (wrist?.visible && knuckle?.visible) {
+      palm.position.addVectors(wrist.position, knuckle.position).multiplyScalar(0.5);
+      palm.quaternion.copy(wrist.quaternion);
+      palm.visible = true;
+      this.palmLostFrames = 0;
+    } else if (palm.visible && ++this.palmLostFrames > PALM_HOLD_FRAMES) {
+      palm.visible = false;
+    }
   }
 
   private checkButton(hand: Hand, st: HandState, gp: Gamepad, index: number, name: Button): void {
@@ -377,7 +427,17 @@ export class InputManager {
     return i >= 0 ? this.controllers[i] : null;
   }
 
-  /** Grip space Object3D (wrist menu mounts here), or null. */
+  /**
+   * What the wheel, the wrist panel and the watch hang on: the left
+   * controller's grip, or the palm of a tracked left hand (its axes are in
+   * updatePalm). Not the grip for both: three.js hides a tracked hand's grip
+   * and never moves it, and took every menu with it.
+   */
+  menuSpace(): THREE.Object3D | null {
+    return this.state.left.isHand ? this.palm : this.gripSpace('left');
+  }
+
+  /** Grip space Object3D of a held controller, or null. Hidden and still for a tracked hand (menuSpace). */
   gripSpace(hand: Hand): THREE.Object3D | null {
     const i = this.slotFor(hand);
     return i >= 0 ? this.grips[i] : null;

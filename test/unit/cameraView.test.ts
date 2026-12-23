@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { computeViewfinderFocalLength, evaluateViewfinderGesture } from '../../src/viewfinder.ts';
+import { computeViewfinderFocalLength } from '../../src/viewfinder.ts';
 import { DirectorSmartwatch } from '../../src/smartwatch.ts';
 import { autoVillageLayoutMode, calculateLetterboxRect, computeVillageLayout } from '../../src/villageLayout.ts';
 import {
@@ -62,7 +62,7 @@ import { createTakeRecord, TakeLibrary, type TakeRecord } from '../../src/dailie
 
 import { approx } from '../helpers/shared.ts';
 
-test('viewfinder focal length math and gesture evaluation', () => {
+test('viewfinder focal length math', () => {
   // 1. Focal length math
   const fStandard = computeViewfinderFocalLength(0.2, 0.4, 24.89);
   assert.ok(fStandard >= 18 && fStandard <= 100, 'Calculates reasonable focal length');
@@ -76,21 +76,7 @@ test('viewfinder focal length math and gesture evaluation', () => {
   // Fallback for invalid frame
   assert.equal(computeViewfinderFocalLength(0.01, 0.1), 35);
 
-  // 2. Gesture evaluation
-  const head = new THREE.Vector3(0, 1.6, 0);
-  const lIndex = new THREE.Vector3(-0.1, 1.6, -0.4);
-  const lThumb = new THREE.Vector3(-0.1, 1.5, -0.4);
-  const rIndex = new THREE.Vector3(0.1, 1.6, -0.4);
-  const rThumb = new THREE.Vector3(0.1, 1.5, -0.4);
-
-  const state = evaluateViewfinderGesture(lIndex, lThumb, rIndex, rThumb, head);
-  assert.ok(state !== null, 'Valid viewfinder gesture recognized');
-  assert.equal(state.active, true);
-  assert.ok(state.widthM > 0.15 && state.widthM < 0.25);
-  assert.ok(state.focalLengthMm >= 18);
-
-  // Invalid gesture (missing hand point)
-  assert.equal(evaluateViewfinderGesture(null, lThumb, rIndex, rThumb, head), null);
+  // 2. The gesture itself: test/unit/trackedHands.test.ts
 
   // Smartwatch initialization
   const sw = new DirectorSmartwatch();
