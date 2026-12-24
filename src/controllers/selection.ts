@@ -4,6 +4,7 @@
  * keyframes. Shared by the headset (wheel, wrist, radial) and the landing page.
  */
 import type { App } from '../main.ts';
+import type { ActorObject } from '../actors.ts';
 import { propNudgeDeltaInto, propNudgeStepM } from '../props.ts';
 import * as THREE from 'three';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
@@ -30,7 +31,7 @@ export function selectActor(app: App, id: string | null): void {
         y: actor.root.position.y,
         z: actor.root.position.z,
       });
-      app.contextualRadial?.show('actor', id, actor.root.getWorldPosition(_radialPos), {
+      app.contextualRadial?.show('actor', id, actorRingPoint(actor, _radialPos), {
         stance: actor.data.stance,
         name: actor.data.name,
         boomMics: app.sceneData.acoustics?.boomMics?.length ?? 0,
@@ -76,6 +77,17 @@ export function selectProp(app: App, id: string | null): void {
 }
 
 /**
+ * Where an actor's pop-up hangs from (the view adds 0.35 m): the waist of the
+ * stance, so the buttons are chest high on someone standing and not at the
+ * knees. By stance, not by the moving hips: it does not bob with a walk.
+ */
+function actorRingPoint(actor: ActorObject, out: THREE.Vector3): THREE.Vector3 {
+  const pose = poseFor(actor.jointStance ?? actor.data.stance);
+  const lying = Math.abs(pose.bodyRot.x) > 1;
+  return actor.root.localToWorld(out.set(0, lying ? 0 : Math.max(0, 0.55 + pose.bodyLift), 0));
+}
+
+/**
  * Where the contextual radial belongs right now, in world space, so the loop
  * can keep the ring there as the set moves (glide, snap-turn, teleport) or the
  * object is carried: its actor, prop or camera, or the spot on a wall it was
@@ -88,9 +100,12 @@ export function radialAnchor(app: App, out: THREE.Vector3): boolean {
   if (!radial || !id) return false;
   let root: THREE.Object3D | undefined;
   switch (radial.getActiveEntityType()) {
-    case 'actor':
-      root = app.actors.get(id)?.root;
-      break;
+    case 'actor': {
+      const actor = app.actors.get(id);
+      if (!actor) return false;
+      actorRingPoint(actor, out);
+      return true;
+    }
     case 'prop':
       root = app.props.get(id)?.root;
       break;
@@ -115,7 +130,7 @@ export function radialAnchor(app: App, out: THREE.Vector3): boolean {
 }
 
 /**
- * Where a prop from the wheel or the Prop Library lands, in content space:
+ * Where a prop from the Prop Library or a blockout lands, in content space:
  * the live hit-test point when it is a plausible surface within reach
  * (props.ts propSpawnHitUsable: not a far wall the ray hit through the
  * wheel), otherwise PROP_SPAWN_AHEAD_M along your horizontal heading, on
@@ -142,37 +157,28 @@ export function faceViewerYaw(app: App, pos: Vec3): number {
   return Math.atan2(viewerLocal.x - pos.x, viewerLocal.z - pos.z);
 }
 
-/** Props sub-wheel preset: spawn that catalog prop where you look and select it. */
-export function spawnWheelProp(app: App, assetId: string): void {
-  // Place: Prop drops whatever preset was picked last.
-  app.lastPropPreset = assetId;
-  if (app.views.mode === 'mini') {
-    // The miniature is scaled: "where you look" maps far outside the set.
-    // Placing actors and cameras is Full-view only for the same reason.
-    app.debug.log('Props: switch to Full view to place one here');
-    return;
+/**
+ * Places the armed prop (a set piece, a Props preset or an upload) at a
+ * content-space spot: selected, recorded and shared. While the tool stays armed
+ * (`stillArmed`) no pop-up opens on it: its buttons would take the next trigger.
+ */
+export function placeArmedProp(app: App, assetId: string, pos: Vec3, rotationY: number, stillArmed: boolean): void {
+  const upload = app.placeUpload?.id === assetId ? app.placeUpload : null;
+  if (!upload) {
+    app.placeUpload = null;
+    app.lastPropPreset = assetId; // Place: Prop drops the last one picked
   }
-  const pos = app.propSpawnPoint();
-  addPropAt(app, assetId, pos, app.faceViewerYaw(pos));
-}
-
-/** A deck, steps or a box from Set pieces, where the build tool's preview stood (content space). */
-export function placeKitProp(app: App, assetId: string, pos: Vec3, rotationY: number): void {
-  app.lastPropPreset = assetId; // as spawnWheelProp: Place: Prop drops the last one picked
-  addPropAt(app, assetId, pos, rotationY);
-}
-
-/** Adds a catalog prop, selects it, and records and shares it. */
-function addPropAt(app: App, assetId: string, pos: Vec3, rotationY: number): void {
-  void app.props.addProp(assetId, pos, { rotationY }).then((obj) => {
+  const model = upload && { customModelKey: upload.id, sourceType: 'indexeddb' as const, category: upload.category ?? 'custom', name: upload.name };
+  void app.props.addProp(assetId, pos, { rotationY, ...model }).then((obj) => {
     if (!obj) return;
     app.contentVersion++;
     app.selectProp(obj.data.id);
+    if (stillArmed) app.contextualRadial?.hide();
     app.collab.broadcast({
       type: 'prop_add',
       prop: obj.data,
     });
-    app.debug.log(`spawned ${obj.data.name}`);
+    app.debug.log(`placed ${obj.data.name}`);
     app.markDirty();
   });
 }

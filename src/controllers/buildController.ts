@@ -51,6 +51,12 @@ import { globalSpatialFeedback } from '../spatialFeedback.ts';
 
 export type BuildTool = 'none' | 'wall' | 'room' | 'room3' | 'kit';
 
+/** What the set-piece tool holds besides a KitPiece: any other prop (the Props and My models rings). */
+export type PropPiece = Pick<KitPiece, 'id' | 'label' | 'widthM' | 'heightM' | 'depthM'>;
+
+/** A flat becomes a wall; everything else the tool holds stands as a prop. */
+const isFlat = (p: KitPiece | PropPiece): p is KitPiece => 'kind' in p && !isPropKitPiece(p);
+
 /** What the build tools read and drive in the App. */
 export interface BuildHost {
   readonly contentRoot: THREE.Group;
@@ -63,7 +69,7 @@ export interface BuildHost {
   unitSystem(): UnitSystem;
   /** Adds walls to the live scene as one undo step: renderer, history, save and one collab patch. */
   addWalls(walls: WallData[], what: string): void;
-  /** Adds a set piece that is a prop (a platform, steps, a box) at a content-space spot and heading: one undo step. */
+  /** Adds the armed prop (a platform, steps, a box, a Props preset, an upload) at a content-space spot and heading: one undo step. */
   placeProp(assetId: string, pos: Vec3, rotationY: number): void;
   say(msg: string): void;
   /** The loaded scan's horizontal detected planes (LocationRenderer.planeSurfaces), for R10. */
@@ -102,7 +108,7 @@ export class BuildController {
   snapOn = true;
   /** Index into WALL_HEIGHT_PRESETS_M (8, 10, 12 ft); 10 ft by default. */
   heightIndex = 1;
-  private kit: KitPiece | null = null;
+  private kit: KitPiece | PropPiece | null = null;
 
   // Wall run: corners in a preallocated pool.
   private readonly corners: FloorPoint[] = [];
@@ -212,6 +218,11 @@ export class BuildController {
     return this.tool !== 'none';
   }
 
+  /** The armed prop from the Props or My models ring (a set piece is not one), or null. */
+  get armedProp(): string | null {
+    return this.tool === 'kit' && this.kit && !('kind' in this.kit) ? this.kit.id : null;
+  }
+
   /** Corners placed in the run in progress. */
   get runCorners(): number {
     return this.cornerCount;
@@ -257,13 +268,21 @@ export class BuildController {
    */
   pickKit(kitId: string): void {
     const piece = findKitPiece(kitId);
-    if (!piece) return;
+    if (piece) this.arm(piece, piece.standard ? '' : ' (custom size)');
+  }
+
+  /** A prop from the Props or My models ring, held and placed exactly like a set piece. */
+  pickProp(piece: PropPiece): void {
+    this.arm(piece);
+  }
+
+  private arm(piece: KitPiece | PropPiece, note = ''): void {
     if (this.tool === 'kit' && this.kit?.id === piece.id) return this.putAway();
     this.reset();
     this.tool = 'kit';
     this.kit = piece;
     this.ctxProps = null; // a prop carried since the last look may have moved
-    this.host.say(`${piece.label}${piece.standard ? '' : ' (custom size)'}: trigger to place it where you point, facing you.`);
+    this.host.say(`${piece.label}${note}: trigger to place it where you point, facing you.`);
   }
 
   cycleHeight(): void {
@@ -472,7 +491,7 @@ export class BuildController {
   }
 
   /** Snaps a piece centred on the aimed spot, facing the viewer, into this.snapOut. Flats stand on the floor. */
-  private placePiece(piece: KitPiece): void {
+  private placePiece(piece: PropPiece): void {
     const at = this.raw;
     this.viewerInScene(_viewer);
     const ctx = this.snapCtx;
@@ -543,8 +562,8 @@ export class BuildController {
     }
     globalSpatialFeedback.triggerHaptic('both', 'snap');
     if (this.tool === 'kit' && this.kit) {
-      if (isPropKitPiece(this.kit)) this.placeKitProp(this.kit);
-      else this.placeKitFlat(this.kit);
+      if (isFlat(this.kit)) this.placeKitFlat(this.kit);
+      else this.placeKitProp(this.kit);
       return true;
     }
     if (this.tool === 'room' || this.tool === 'room3') {
@@ -621,8 +640,8 @@ export class BuildController {
     resetSnapState(this.snapCtx);
   }
 
-  /** A platform, steps or a box: a prop, exactly where the ghost stands. */
-  private placeKitProp(piece: KitPiece): void {
+  /** Anything but a flat: a prop, exactly where the ghost stands. */
+  private placeKitProp(piece: PropPiece): void {
     this.placePiece(piece);
     const o = this.snapOut;
     this.host.placeProp(piece.id, { x: o.x, y: o.y, z: o.z }, o.yaw);
@@ -773,7 +792,7 @@ export class BuildController {
   private floorPoint(rc: THREE.Raycaster, out: FloorPoint): boolean {
     const root = this.host.contentRoot;
     this.rawY = 0;
-    const onTops = this.tool === 'kit' && this.kit !== null && isPropKitPiece(this.kit);
+    const onTops = this.tool === 'kit' && this.kit !== null && !isFlat(this.kit);
     // The ray in scene space.
     _inv.copy(root.matrixWorld).invert();
     _o.copy(rc.ray.origin).applyMatrix4(_inv);

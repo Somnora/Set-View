@@ -71,7 +71,9 @@ export interface WheelContext {
   /** What Apply moves: the location only, or everything in the scene with it (P1.7). */
   alignScope?: 'room' | 'everything';
   /** Build tool armed in Dress mode (P2.3, P2.5): labels the Build sub-wheel. */
-  buildTool?: 'none' | 'wall' | 'room' | 'room3' | 'kit';
+  buildTool?: 'none' | 'wall' | 'room' | 'room3' | 'kit' | 'prop';
+  /** The prop armed on the Props or My models ring (catalog or upload id): its sector is marked. */
+  armedProp?: string | null;
   /** Height for new walls, feet (8, 10 or 12). */
   buildHeightFt?: number;
   /** Snapping on (P2.6). */
@@ -84,9 +86,9 @@ export interface WheelContext {
   blockout?: { active: number; count: number };
   /**
    * My models (P2.7): the uploaded model names on the current page (at most
-   * MODELS_PER_PAGE), the page shown and the page count.
+   * MODELS_PER_PAGE), the page shown, the page count, and which of them is armed.
    */
-  models?: { names: readonly string[]; page: number; pageCount: number };
+  models?: { names: readonly string[]; page: number; pageCount: number; armed?: number };
   /** The light the Lights sub-wheel edits (P4.5): absent when the scene has none. */
   activeLightName?: string;
   activeLightKelvin?: number;
@@ -166,6 +168,16 @@ export function wheelMenu(ctx: WheelContext, path: WheelPath): WheelMenu {
   };
 }
 
+const PROP_SECTORS: readonly WheelSector[] = [
+  { id: 'prop-chair', label: "Director's\nChair" },
+  { id: 'prop-applebox', label: 'Apple\nBox' },
+  { id: 'prop-cstand', label: 'C-Stand' },
+  { id: 'prop-slate', label: 'Film\nSlate' },
+  { id: 'prop-desk', label: 'Desk' },
+  { id: 'prop-lamp', label: 'Floor\nLamp' },
+  { id: 'prop-greenscreen', label: 'Green\nScreen' },
+];
+
 const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelSector[]> = {
   build: (ctx) => [
     { id: 'build-walls', label: ctx.buildTool === 'wall' ? 'Walls ●' : 'Walls' },
@@ -174,7 +186,7 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
       label: ctx.buildTool === 'room' ? 'Room box\n4 walls ●' : ctx.buildTool === 'room3' ? 'Room box\n3 walls ●' : 'Room box',
     },
     { id: 'sub-kit', label: ctx.buildTool === 'kit' ? 'Set\npieces ▸ ●' : 'Set\npieces ▸', submenu: 'kit' },
-    { id: 'sub-props', label: 'Props ▸', submenu: 'props' },
+    { id: 'sub-props', label: ctx.buildTool === 'prop' ? 'Props ▸ ●' : 'Props ▸', submenu: 'props' },
     { id: 'sub-models', label: 'My\nmodels ▸', submenu: 'models' },
     { id: 'build-height', label: `Height\n${ctx.buildHeightFt ?? 10} ft` },
     { id: 'build-snap', label: ctx.snapOn === false ? 'Snap:\nOff' : 'Snap:\nOn' },
@@ -282,14 +294,8 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
     { id: 'plan-here', label: 'Bring\nhere' },
     { id: 'plan-remove', label: 'Remove\nplan' },
   ],
-  props: () => [
-    { id: 'prop-chair', label: "Director's\nChair" },
-    { id: 'prop-applebox', label: 'Apple\nBox' },
-    { id: 'prop-cstand', label: 'C-Stand' },
-    { id: 'prop-slate', label: 'Film\nSlate' },
-    { id: 'prop-desk', label: 'Desk' },
-    { id: 'prop-lamp', label: 'Floor\nLamp' },
-    { id: 'prop-greenscreen', label: 'Green\nScreen' },
+  props: (ctx) => [
+    ...PROP_SECTORS.map((s) => (ctx.armedProp && WHEEL_PROP_PRESETS[s.id] === ctx.armedProp ? { ...s, label: `${s.label} ●` } : s)),
     // Uploads place from here in AR; the Prop Library is a DOM modal, which an
     // immersive-ar session without dom-overlay (Quest) cannot show.
     { id: 'sub-models', label: 'My\nmodels ▸', submenu: 'models' },
@@ -297,7 +303,7 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
   models: (ctx) => {
     const m = ctx.models;
     if (!m || m.names.length === 0) return [{ id: 'models-none', label: 'No uploads\n(2D page)' }];
-    const out: WheelSector[] = m.names.slice(0, MODELS_PER_PAGE).map((name, i) => ({ id: `model-${i}`, label: wheelModelLabel(name) }));
+    const out: WheelSector[] = m.names.slice(0, MODELS_PER_PAGE).map((name, i) => ({ id: `model-${i}`, label: wheelModelLabel(name) + (i === m.armed ? ' ●' : '') }));
     if (m.pageCount > 1) out.push({ id: 'models-more', label: `More ▸\n${m.page + 1}/${m.pageCount}` });
     return out;
   },
@@ -393,9 +399,9 @@ export const WHEEL_PROP_PRESETS: Readonly<Record<string, string>> = {
  *   nav   - changes the wheel path (SUBMENU_IDS, or Back to root)
  *   wheel - handled by main.ts onWheelPress itself
  *   wrist - forwarded verbatim to the wrist-panel handler (onWristPress)
- *   prop  - spawns WHEEL_PROP_PRESETS[id]
- *   kit   - arms or places WHEEL_KIT_PRESETS[id] (a set piece)
- *   model - My models (P2.7): places the upload in a slot, pages, or explains
+ *   prop  - arms WHEEL_PROP_PRESETS[id] for the trigger, or puts it away
+ *   kit   - arms WHEEL_KIT_PRESETS[id] (a set piece) the same way
+ *   model - My models (P2.7): arms the upload in a slot, pages, or explains
  *   light - Lights sub-wheel (P4.5): edits the selected light
  *   plan  - Plan sub-wheel (P4.6): the floor-plan underlay
  * Every id a reachable ring can show must have an entry; the domain tests

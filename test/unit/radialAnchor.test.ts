@@ -66,3 +66,33 @@ test('the ring on a prop follows the prop, and goes with it', () => {
   ring.id = null;
   assert.equal(radialAnchor(app, out), false, 'no ring');
 });
+
+test('the ring on an actor hangs from the waist of its stance: chest high standing, low when lying, and with its height', () => {
+  const { app, ring } = setup();
+  const root = new THREE.Group();
+  root.position.set(1, 0, -2);
+  const actor = { root, data: { stance: 'standing' }, jointStance: undefined as string | undefined };
+  (app as unknown as { actors: unknown }).actors = { get: (id: string) => (id === 'a1' ? actor : undefined) };
+  ring.type = 'actor';
+  ring.id = 'a1';
+  const out = new THREE.Vector3();
+  const y = (stance: string) => {
+    actor.data.stance = stance;
+    assert.equal(radialAnchor(app, out), true);
+    return out.y;
+  };
+  // ContextualRadialView adds 0.35 m, and its lowest buttons are 0.13 m above that.
+  near(out.setY(y('standing')), 1, 0.55, -2);
+  assert.ok(y('seated-chair') < 0.2 && y('seated-chair') > 0);
+  assert.equal(y('seated-cross'), 0);
+  assert.equal(y('lying-up'), 0);
+  actor.data.stance = 'standing';
+  actor.jointStance = 'lying-left';
+  radialAnchor(app, out);
+  assert.equal(out.y, 0, 'a stance keyed into the move counts');
+  actor.jointStance = undefined;
+  root.scale.setScalar(1.1);
+  assert.ok(Math.abs(y('standing') - 0.605) < 1e-9, 'a taller actor');
+  ring.id = 'gone';
+  assert.equal(radialAnchor(app, out), false);
+});

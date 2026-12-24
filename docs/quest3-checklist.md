@@ -2,7 +2,7 @@
 
 Everything below is built and checked on the desktop (unit and allocation tests, browser smoke pages, headless Unreal imports) and none of it has run on a Quest. Work top to bottom. When a step fails, write down its number and what you saw, then go on unless the next steps depend on it. Fuller per-feature checks are in [TESTING.md](../TESTING.md); controls are in [controls.md](controls.md).
 
-**Rehearsed on an emulated Quest 3** (2026-12-23, `npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?scenes' 'ar-emulator?hands'`), with controller rays, triggers, grips and sticks in a captured room: 1.1, 1.4 to 1.6 (with emulated hands), 2.1, 3.1, 3.2, 4.1, 5.1 to 5.5, 6.1, 6.2, 7.1 (the blockout made by a test hook), 9.1 (two-point Align only), 12.1 to 12.6 with controllers, and from 3.3 and 8.1 only what is drawn, not how fast. Still do them here: the emulator cannot judge frame rate, tracking, passthrough, readability, reach or comfort, and it is not Meta's browser.
+**Rehearsed on an emulated Quest 3** (2026-12-23, `npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?scenes' 'ar-emulator?hands'`), with controller rays, triggers, grips and sticks in a captured room: 1.1, 1.4 to 1.6 (with emulated hands), 2.1, 3.1, 3.2, 4.1, 5.1 to 5.6 (labels by their size only), 6.1, 6.2, 7.1 (the blockout made by a test hook), 9.1 (two-point Align only), 12.1 to 12.6 with controllers, and from 3.3 and 8.1 only what is drawn, not how fast. Still do them here: the emulator cannot judge frame rate, tracking, passthrough, readability, reach or comfort, and it is not Meta's browser.
 
 **Before:** on the Quest run Space Setup (walls, doors, windows, a table). On the Mac run `npm run dev:lan` (the dev server plus the bridge that section 13 needs) and allow `node` through the firewall. In Quest Browser open the Network URL, accept the certificate, Enter AR. Keep the performance HUD on (wrist) and note the frame time in each section.
 
@@ -33,6 +33,7 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **5.3** Trigger on a wall: the radial offers Add Door, Add Window, Cycle Finish, Mark Wild and Delete. Each works, and one Undo reverts each.
 - [ ] **5.4** Prop radial: Scale (+ and -), Nudge and Size. The eight buttons stand apart, each label and icon can be read, and the one you point at is the one that acts. While carrying a prop, the snap preview shows where it will land, and the release lands there.
 - [ ] **5.5** In Block, trigger on an actor who stands beside a camera's view lines: the actor is selected, not the camera. The rings on the actor and on the camera hold only buttons that work here.
+- [ ] **5.6** Build > Props > Director's Chair, then three triggers: three chairs, each where you pointed, none inside another; the sector again puts the tool away. The same from Edit > Props in Block. Then select an actor from 1 m, 3 m and across the room: every label can be read from where you stand, and the buttons are at chest height, not at the knees.
 
 **6. Lights and plan (P4.5, P4.6)**
 - [ ] **6.1** Place: Light on the floor; Lights ring: Kelvin, dim, cone, type, duplicate, delete; Undo each.
@@ -51,7 +52,7 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 
 **10. Files between devices**
 - [ ] **10.1** The drop box already holds `Sample scene - scan, models, photo.setviewpkg`. Open it on the Quest: the scan shows its textured original (Photo mode), and the two uploaded models (one placed twice, once tilted) and the steps are there.
-- [ ] **10.2** In AR in that scene, My models (Build or Props ring) lists the two uploads, and each places where you point.
+- [ ] **10.2** In AR in that scene, My models (Build or Props ring) lists the two uploads. Press one: a box of its real size shows where it will stand, and the trigger places it there.
 - [ ] **10.3** On the Mac, Package a scene with a scan, a plan and an uploaded model; open it on the Quest from the drop box; everything is there.
 - [ ] **10.4** On the Quest's 2D page, Send to computer on a scene: it lands in the Mac's `drop/` folder (a `.setviewpkg` when the scene has a scan or uploaded models).
 

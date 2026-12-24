@@ -187,6 +187,8 @@ export class App {
   placeMode: PlaceArm = 'none';
   /** Catalog id Place: Prop drops: the last Props sub-wheel preset picked. */
   lastPropPreset = 'directors_chair';
+  /** The upload picked on My models: in AR, Place: Prop drops it until a catalog prop is picked. */
+  placeUpload: CustomPropAssetMeta | null = null;
   /**
    * A message the wrist status line keeps showing until `until` (ms,
    * performance.now) instead of the selection summary refreshWristState writes,
@@ -1169,12 +1171,8 @@ export class App {
     return selectionCtl.faceViewerYaw(this, pos);
   }
 
-  spawnWheelProp(assetId: string): void {
-    selectionCtl.spawnWheelProp(this, assetId);
-  }
-
-  placeKitProp(assetId: string, pos: Vec3, rotationY: number): void {
-    selectionCtl.placeKitProp(this, assetId, pos, rotationY);
+  placeArmedProp(assetId: string, pos: Vec3, rotationY: number, stillArmed: boolean): void {
+    selectionCtl.placeArmedProp(this, assetId, pos, rotationY, stillArmed);
   }
 
   deleteTarget(): void {
@@ -1255,8 +1253,8 @@ export class App {
             ? 'ARMED: pinch/trigger places a camera at your head'
             : mode === 'prop'
               ? `ARMED: pinch/trigger on the floor ring places a ${
-                  getBuiltinPropDefinition(this.lastPropPreset)?.name ?? 'prop'
-                } (Edit ▸ Props ▸ places another kind and makes it the default)`
+                  this.placeUpload?.name ?? getBuiltinPropDefinition(this.lastPropPreset)?.name ?? 'prop'
+                } (Edit ▸ Props ▸ picks another)`
               : 'ARMED: pinch/trigger on the floor ring places a light',
     );
     this.guide?.refresh(this.guideCtx());
@@ -1445,7 +1443,7 @@ export class App {
     if (x && xrRuntime) xrRuntime.refreshMyModels(x);
   }
 
-  myModelsPage(): { names: string[]; page: number; pageCount: number } {
+  myModelsPage(): { names: string[]; page: number; pageCount: number; armed?: number } {
     const x = this.xr;
     return x && xrRuntime ? xrRuntime.myModelsPage(x) : NO_MODELS_PAGE;
   }

@@ -597,6 +597,34 @@ test('P8 build tools through the runtime controller', async (suite) => {
       assert.equal(build.active, false, 'B puts a deck away too');
       scene.props!.length = 0;
     });
+    // Props and uploads (the Props and My models rings) are held and placed the same way.
+    await suite.test('props: each trigger puts one where the ray points, never two on one spot; the sector again or B puts it away', () => {
+      const n = placed.length;
+      const chair = { id: 'directors_chair', label: "Director's Chair", widthM: 0.62, heightM: 1.18, depthM: 0.54 };
+      build.pickProp(chair);
+      assert.equal(placed.length, n, 'picking it places nothing yet');
+      assert.equal(build.armedProp, 'directors_chair');
+      click(20, 2);
+      click(24, 2);
+      const upload = { ...chair, id: 'custom-asset-1', label: 'Sofa' };
+      build.pickProp(upload);
+      assert.equal(build.armedProp, 'custom-asset-1', 'another prop replaces it');
+      click(20, 6);
+      assert.deepEqual(placed.slice(n).map((p) => p.id), ['directors_chair', 'directors_chair', 'custom-asset-1']);
+      for (const [i, x, z] of [[0, 20, 2], [1, 24, 2], [2, 20, 6]]) {
+        const p = placed[n + i].pos;
+        assert.ok(Math.abs(p.x - x) <= 0.1525 && Math.abs(p.z - z) <= 0.1525 && p.y === 0, `${i}: within half a grid step of the ray`);
+      }
+      build.pickProp({ ...upload });
+      assert.equal(build.active, false, 'its sector again');
+      build.pickProp(chair);
+      build.finish();
+      assert.equal(build.active, false, 'B');
+      build.pickKit('apple_box_full');
+      assert.equal(build.armedProp, null, 'a set piece is not marked on the Props ring');
+      build.disarm();
+      scene.props!.length = 0;
+    });
     // An armed flat can be put away without leaving Dress: its own sector again, or B (finish).
     await suite.test('P8 build: the armed flat goes away on its own sector again, and on B', () => {
       build.disarm();

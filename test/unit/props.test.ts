@@ -315,7 +315,19 @@ test('P0.2: a prop with a customModelKey is an IndexedDB model (create, normaliz
   assert.equal(resolvePropSourceType(undefined, undefined, 'procedural'), 'procedural');
 });
 
-test('P0.3: every Props sub-wheel preset spawns its own catalog prop', () => {
+test('Props and My models rings mark the armed prop, and only it', () => {
+  const marked = (armedProp: string | null, path: 'props' | 'models' | 'build', more = {}) =>
+    wheelMenu({ ...WHEEL_BASE, mode: 'dress', armedProp, ...more }, path).sectors.filter((s) => s.label.includes('●')).map((s) => s.id);
+  assert.deepEqual(marked(null, 'props'), []);
+  for (const [id, assetId] of Object.entries(WHEEL_PROP_PRESETS)) assert.deepEqual(marked(assetId, 'props'), [id]);
+  assert.deepEqual(marked('custom-asset-1', 'props'), []);
+  assert.deepEqual(marked('custom-asset-1', 'models', { models: { names: ['Sofa', 'Rug'], page: 0, pageCount: 1, armed: 1 } }), ['model-1']);
+  assert.deepEqual(marked(null, 'models', { models: { names: ['Sofa', 'Rug'], page: 0, pageCount: 1, armed: -1 } }), []);
+  assert.deepEqual(marked('directors_chair', 'build', { buildTool: 'prop' }), ['sub-props'], 'and Build marks Props, not Set pieces');
+  assert.deepEqual(marked(null, 'build', { buildTool: 'kit' }), ['sub-kit']);
+});
+
+test('P0.3: every Props sub-wheel preset places its own catalog prop', () => {
   const ring = wheelMenu({ ...WHEEL_BASE, mode: 'block' }, 'props');
   const presetIds = ring.sectors.map((s) => s.id).filter((id) => id.startsWith('prop-') && id !== 'prop-library');
   assert.equal(presetIds.length, 7);

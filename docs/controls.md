@@ -43,8 +43,8 @@ Open them from the Dress ring: **Build ▸**.
 | Walls | Arms wall tracing |
 | Room box | Arms the room box (4 walls); press again for 3 walls open toward you; again to disarm |
 | Set pieces ▸ | Flats, door and window flats, a platform, steps and apple boxes at real sizes |
-| Props ▸ | The props sub-wheel, as before |
-| My models ▸ | Your uploaded models (P2.7), newest first, seven to a page; the eighth sector shows the next page. Tap one to place it where you point. Also on the Props ring. Upload on the 2D page (Prop Library) or through the drop box. |
+| Props ▸ | Furniture and gear: press one, then the trigger places it where you point, like a set piece (see [Props and uploads](#props-and-uploads)) |
+| My models ▸ | Your uploaded models (P2.7), newest first, seven to a page; the eighth sector shows the next page. Press one, then the trigger places it where you point. Also on the Props ring. Upload on the 2D page (Prop Library) or through the drop box. |
 | Height | Wall height for new walls and room boxes: 8, 10 or 12 ft |
 | Snap | Snapping on or off |
 | Finish | Finishes the wall run in progress. Shown while Walls is armed; B and the last corner again finish too |
@@ -70,6 +70,10 @@ Two triggers: the first corner, then the opposite corner. A 3-wall box leaves ou
 
 Every piece is placed where you point, facing you, and snaps flush to walls, onto wall ends and to the grid; a see-through box shows where. The piece stays armed, one per trigger; its sector again, or B, puts it away, and then the trigger selects again. Platforms, steps and apple boxes also stand on a platform, an apple box or a table the ray lands on, exactly where you point (no grid up there), and once placed they are props: carry, scale and nudge them like any other. The hub's Back goes to Build ▸.
 
+### Props and uploads
+
+Props ▸ and My models ▸ work like Set pieces: a sector arms that prop (it shows ●), each trigger puts one where you point, facing you, and its sector again puts it away. In Dress, B puts it away too, and a see-through box shows where it will stand and snaps as a set piece does; an upload's box takes the model's real size once it has loaded. In Block (Edit ▸ Props ▸) it is the Place: Prop tool: the prop lands on the floor ring, X moves on to the next thing to place, and with tracked hands it places one per press. No pop-up opens on a prop you have just placed while the tool is armed; put the tool away, or in Block just point at the prop, and the trigger selects it. Full view only.
+
 While you carry a prop or kit piece (grip), a cyan ring with a heading tick shows where it would land if you let go, labelled with the snap (wall end, flush to wall, square to wall, surface, grid, angle), with one haptic tick when it starts snapping. The release lands exactly there. No ring means no snap.
 
 ### Snapping (all build tools and prop release)
@@ -86,7 +90,7 @@ Surfaces a piece rests on: the floor, the tops of placed platforms and apple box
 
 ## Actors and cameras in AR
 
-In Block mode, point at an actor or a camera and pull the trigger (or pinch). It is selected, and a ring of buttons opens above it:
+In Block mode, point at an actor or a camera and pull the trigger (or pinch). It is selected, and a ring of buttons opens: over a camera, at chest height on a standing actor (lower on one who sits or lies). Past 1.4 m from your eyes every such ring, on props and walls too, grows with distance, so its labels stay the same size to the eye:
 
 | On | Buttons |
 |---|---|

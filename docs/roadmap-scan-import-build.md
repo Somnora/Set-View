@@ -83,7 +83,7 @@ Implemented in PR #1. The headset checks are in the PR's test plan and in `test/
 | **P0.0** XR capability probe page | Built (test/xr-probe.html, report format in test/device-reports/README.md). Not yet run on any headset. |
 | **P0.1** Studio modals usable on the 2D page, honest refusal in AR | Done. Also fixed the wrong-scene saves in every studio callback, not only Set Dressing. |
 | **P0.2** Uploaded GLB/OBJ props render as models, not cubes | Done. Each upload's parse is cached and shared, every texture slot is freed on removal, and models over 5000 triangles are picked by an invisible bounds box. |
-| **P0.3** Wheel prop presets spawn real catalog props where you look | Done. Spawns use a ray hit only when it is within 3 m of the viewer. |
+| **P0.3** Wheel prop presets spawn real catalog props where you look | Done. Since 2026-12-24 a preset or an upload arms the trigger and lands where the ray points, like Set pieces; the 3 m rule is left for the Prop Library and blockouts. |
 | **P0.4** Request plane-detection; Scan Room accepts planes or meshes | Done. Scan Room waits for the auto-realign fade and for the floor estimate before capturing. |
 | **P0.5** Room capture becomes an explicit, once-per-session action | Done. A reference-space reset also re-queues actor and camera anchors. Provisional until spike S6 runs. |
 | **P0.6** Normalize scan labels; floors, walls and unlabeled meshes cannot be grabbed | Done. Label strings are provisional until spike S1 runs. |

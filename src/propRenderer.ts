@@ -292,6 +292,26 @@ export class PropRenderer {
     return model;
   }
 
+  /** The upload picked to be placed next, kept loaded so the first one appears at once. */
+  private held: THREE.Group | null = null;
+  private heldKey: string | null = null;
+
+  /**
+   * Loads the upload about to be placed, holds it (one at a time; null lets it
+   * go), and resolves its real size: the store records 1 m each way for every
+   * upload. Null when it cannot be shown.
+   */
+  async holdModel(customKey: string | null): Promise<THREE.Vector3 | null> {
+    this.heldKey = customKey;
+    const model = customKey === null ? null : await this.loadCustomModel(customKey);
+    const size = model && new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
+    // Picked over while it loaded: the newer pick is the one to hold.
+    const drop = this.heldKey === customKey ? this.held : model;
+    if (this.heldKey === customKey) this.held = model;
+    if (drop) this.disposeProp(drop);
+    return size;
+  }
+
   private acquireModel(key: string): CachedModel {
     let entry = this.models.get(key);
     if (!entry) {

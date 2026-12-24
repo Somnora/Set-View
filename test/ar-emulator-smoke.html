@@ -151,7 +151,7 @@
             r.handlePointer(rc, false);
             if (r.hoveredButton !== b) other.add(`${b.action.label} presses ${r.hoveredButton?.action.label ?? 'nothing'}`);
           }
-          const px = b.texture.image.getContext('2d').getImageData(64, 52, 128, 88).data;
+          const px = b.texture.image.getContext('2d').getImageData(64, 34, 128, 62).data;
           let lit = 0;
           for (let i = 0; i < px.length; i += 4) if (Math.max(px[i], px[i + 1], px[i + 2]) > 110) lit++;
           if (lit < 100) faint.push(`${b.action.label} (${lit} px)`);
@@ -160,6 +160,9 @@
         check(other.size === 0, `each presses what it shows, all over ${[...other].join('; ')}`);
         check(faint.length === 0, `every icon can be made out ${faint.join(', ')}`);
         check(app.session.features.domOverlay || !r.buttons.some((b) => b.action.page), 'none of them needs the 2D page');
+        // As large to the eye from across the room as from FULL_SIZE_M (1.4 m), where the smallest capitals (23 of 256 px) are half a degree.
+        const d = r.group.getWorldPosition(new THREE.Vector3()).distanceTo(HEAD), deg = 2 * Math.atan((0.065 * r.group.scale.x) / d) * 180 / Math.PI;
+        check(deg > 5.2, `from ${f2(d)} m each button is ${f2(deg)} degrees wide`);
       };
       /** A button on a UIPanel (the wrist panel, the size card, the keypad). */
       const tapPanel = async (panel, id) => {
@@ -181,7 +184,7 @@
       const scanPiece = (re) => { const l = []; app.location.group.traverse((o) => { if (o.isMesh && re.test(o.name)) l.push(o); }); return l; };
 
       // Five parts, so each stays well under a minute on a busy machine (scripts/smoke-headless.mjs runs them all); ?only=5,9 runs chosen sections.
-      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6'], scenes: ['7b', '12b', '4'], hands: ['H'] };
+      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], scenes: ['7b', '12b', '4'], hands: ['H'] };
       const query = new URLSearchParams(location.search);
       const only = query.get('only')?.split(',') ?? Object.entries(PARTS).find(([k]) => query.has(k))?.[1] ?? null;
       const run = async (name, fn, always = false) => {
@@ -488,6 +491,81 @@
           const land = world(deck().position);
           check(Math.hypot(land.x - ring.x, land.z - ring.z) < 0.12, `it lands where the preview was (${f2(Math.hypot(land.x - ring.x, land.z - ring.z))} m off)`);
           check(land.y > -0.02 && land.y < 0.05, `on the floor (${f2(land.y)} m)`);
+        });
+
+        await run('5b props where you point', async () => {
+          const near = (q, x, z) => q && Math.abs(q.position.x - x) < 0.16 && Math.abs(q.position.z - z) < 0.16; // half a 1 ft grid step
+          const props = () => scene().props ?? [];
+          const n0 = props().length;
+          await mode('dress'); await press('sub-build'); await press('sub-props');
+          await press('prop-chair');
+          check(props().length === n0 && app.build.armedProp === 'directors_chair' && /●/.test(labelOf('prop-chair')), 'Director\'s Chair arms the trigger, places nothing yet, and its sector is marked');
+          await aim(world(at(-0.6, 0, -0.9)));
+          check(drawn(app.build.ghost), 'a see-through box shows where it will stand');
+          await trigger(); await waitFor(() => props().length === n0 + 1);
+          check(!app.contextualRadial.isVisible(), 'no pop-up opens over the next spot');
+          await pick(at(0.6, 0, -1.5)); await waitFor(() => props().length === n0 + 2);
+          const [a, b] = props().slice(n0);
+          check(near(a, -0.6, -0.9) && near(b, 0.6, -1.5), `two triggers, two chairs, each where the ray pointed (${[a, b].map((q) => q && `${f2(q.position.x)}, ${f2(q.position.z)}`).join('; ')})`);
+          await press('prop-desk'); await pick(at(0.1, 0, 0.2)); await waitFor(() => props().length === n0 + 3);
+          check(props().at(-1)?.assetId === 'production_desk' && near(props().at(-1), 0.1, 0.2), 'a desk goes to a spot of its own');
+          await press('prop-desk');
+          check(!app.build.active && !/●/.test(labelOf('prop-desk')), 'its sector again puts it away');
+          await undo(); check(props().length === n0 + 2, 'one Undo removes the desk');
+
+          // An upload, through the My models ring. The store is stood in for: headless Chrome cannot open IndexedDB here.
+          const { globalPropStore: store } = await import('../src/propStore.ts');
+          const obj = 'v 0 0 0\nv 0.8 0 0\nv 0.8 0.5 0\nv 0 0.5 0\nv 0 0 0.4\nv 0.8 0 0.4\nv 0.8 0.5 0.4\nv 0 0.5 0.4\nf 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 4 3 7 8\n';
+          const meta = { id: 'custom-asset-test', name: 'Test trunk', fileName: 'trunk.obj', fileType: 'obj', category: 'custom', dimensions: { width: 1, height: 1, depth: 1 }, sizeBytes: obj.length, uploadedAt: 1 };
+          const real = { listAssetMeta: store.listAssetMeta, getAssetMeta: store.getAssetMeta, getAsset: store.getAsset };
+          Object.assign(store, { listAssetMeta: async () => [meta, { ...meta, id: 'custom-asset-other', name: 'Other', uploadedAt: 0 }], getAssetMeta: async (id) => (id === meta.id ? meta : null), getAsset: async (id) => (id === meta.id ? { ...meta, buffer: new TextEncoder().encode(obj).buffer } : null) });
+          try {
+            await press('sub-build'); await press('sub-models');
+            await waitFor(() => labelOf('model-0'));
+            await press('model-0');
+            check(app.build.armedProp === meta.id && /●/.test(labelOf('model-0')), `an upload on My models arms too (${labelOf('model-0')})`);
+            await aim(world(at(-0.5, 0, 0.1)));
+            await waitFor(() => Math.abs(app.build.ghost.scale.y - 0.5) < 0.01);
+            check(Math.abs(app.build.ghost.scale.x - 0.8) < 0.01 && Math.abs(app.build.ghost.scale.z - 0.4) < 0.01, `its box has the model's real size, not the metre cube the store records (${app.build.ghost.scale.toArray().map(f2).join(' x ')} m)`);
+            await trigger(); await waitFor(() => props().length === n0 + 3);
+            const u = props().at(-1);
+            check(u?.customModelKey === meta.id && u.sourceType === 'indexeddb' && u.name === meta.name && near(u, -0.5, 0.1), `and lands where the ray points (${u && f2(u.position.x)}, ${u && f2(u.position.z)})`);
+            const size = u && boxOf(app.props.get(u.id).root.children[0]).getSize(new THREE.Vector3()); // the model, without its label
+            check(size && Math.abs(size.y - 0.5) < 0.01, `as its own model (${size && f2(size.y)} m tall)`);
+            await button('right', 'b-button');
+            check(!app.build.active, 'B puts it away');
+            // Block: the same rings, through Place: Prop.
+            await mode('block'); await press('sub-edit'); await press('sub-props'); await press('prop-lamp');
+            check(app.placeMode === 'prop' && /●/.test(labelOf('prop-lamp')), 'in Block, Floor Lamp arms Place: Prop');
+            await pick(at(0.7, 0, -0.3)); await waitFor(() => props().length === n0 + 4);
+            const l = props().at(-1), lp = l && world(l.position);
+            check(l?.assetId === 'practical_floor_lamp' && Math.hypot(lp.x - world(at(0.7, 0, -0.3)).x, lp.z - world(at(0.7, 0, -0.3)).z) < 0.05, 'and the trigger places it where the ray points');
+            check(!app.contextualRadial.isVisible(), 'with no pop-up in the way of the next');
+            await press('sub-models'); await waitFor(() => labelOf('model-0')); await press('model-0');
+            await pick(at(-0.1, 0, -1.9)); await waitFor(() => props().length === n0 + 5);
+            check(props().at(-1)?.customModelKey === meta.id, 'an upload too');
+            await press('model-0');
+            check(app.placeMode === 'none', 'its sector again puts it away');
+            await aim(centerOf(app.props.get(l.id).root)); await trigger();
+            check(app.contextualRadial.isVisible() && app.contextualRadial.getActiveEntityId() === l.id, 'then the trigger selects again');
+          } finally { Object.assign(store, real); }
+          for (let i = 0; i < 5; i++) await undo();
+          check(props().length === n0, `five Undos take them all away (${props().length - n0} left)`);
+        });
+
+        await run('5c a move plays to its end', async () => {
+          await mode('block'); check(await placeArm('actor'), 'arm Actor'); await pick(at(-0.5, 0, -1.6)); await placeArm('none');
+          const actor = scene().actors.at(-1), root = () => app.actors.get(actor.id).root;
+          await press('sub-marks'); await press('mark');
+          await aim(centerOf(root())); await squeeze(true); await aim(world(at(0.4, 0.8, -0.7))); await settle(100); await squeeze(false);
+          await home(); await press('sub-marks'); await press('mark');
+          check(actor.keyframes.length === 2, `two marks (${actor.keyframes.length})`);
+          await press('play');
+          check(app.keyframes.playing && labelOf('play') === 'Pause', `Play starts the move, and the sector says ${labelOf('play')}`);
+          await waitFor(() => !app.keyframes.playing, 8000); await settle(400);
+          check(!app.keyframes.playing && labelOf('play') === 'Play', `at the end it says ${labelOf('play')} again`);
+          await press('stop'); await home();
+          for (let i = 0; i < 6 && scene().actors.length; i++) await undo();
         });
 
         await run('6 lights and plan', async () => {

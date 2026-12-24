@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { ContextualRadialView, radialButtonPosition } from '../../src/contextualRadialView.ts';
+import { ContextualRadialView, radialButtonPosition, radialLabelLines, radialScale } from '../../src/contextualRadialView.ts';
 import { generateEntityContextActions } from '../../src/spatialInteraction.ts';
 import { contextActionFor, RADIAL_ENTITY_TYPES, type ContextActionHost } from '../../src/controllers/contextActions.ts';
 import { recordingHost } from '../helpers/recordingHost.ts';
@@ -78,4 +78,39 @@ test('pop-up: moving straight from one button to the next shrinks the first agai
   assert.ok(a.scale.x > 1 && b.scale.x === 1);
   over(b);
   assert.ok(a.scale.x === 1 && b.scale.x > 1);
+});
+
+test('pop-up: its own size within reach, then the same size to the eye from across the room', () => {
+  assert.equal(radialScale(0.5), 1);
+  assert.equal(radialScale(1.4), 1);
+  for (const d of [2.5, 4, 8]) assert.ok(Math.abs(radialScale(d) / d - 1 / 1.4) < 1e-9, `${d} m`);
+  assert.equal(radialScale(100), 8, 'and never a billboard');
+  const v = new ContextualRadialView();
+  const eyes = new THREE.PerspectiveCamera();
+  eyes.position.set(0, 1.6, 0);
+  eyes.updateMatrixWorld(true);
+  const wide = () => {
+    v.update(eyes);
+    v.group.updateMatrixWorld(true);
+    const p = discs(v).map((m) => m.getWorldPosition(new THREE.Vector3()).sub(eyes.position).normalize());
+    return p[0].angleTo(p[p.length - 1]);
+  };
+  v.show('prop', 'p1', new THREE.Vector3(0, 1.25, -2));
+  const at2 = wide();
+  v.setAnchor(new THREE.Vector3(0, 1.25, -7));
+  assert.ok(Math.abs(wide() - at2) < 0.01, 'it grows as its prop is carried away');
+});
+
+test('pop-up: labels break into the shorter two lines, and short ones stay whole', () => {
+  assert.deepEqual(radialLabelLines('Size'), ['Size']);
+  assert.deepEqual(radialLabelLines('Scale +'), ['Scale +']);
+  assert.deepEqual(radialLabelLines('Duplicate'), ['Duplicate']);
+  assert.deepEqual(radialLabelLines('Cycle Stance'), ['Cycle', 'Stance']);
+  assert.deepEqual(radialLabelLines('Set Dialogue Pair'), ['Set Dialogue', 'Pair']);
+  for (const type of RADIAL_ENTITY_TYPES)
+    for (const a of generateEntityContextActions(type, 'x', { pageDialogs: true, boomMics: 1 })) {
+      const lines = radialLabelLines(a.label);
+      assert.equal(lines.join(' '), a.label);
+      assert.ok(Math.max(...lines.map((l) => l.length)) <= 12, `${a.label}: a line of 12 letters still fits at 32 px`);
+    }
 });

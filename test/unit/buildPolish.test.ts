@@ -3,6 +3,7 @@
 // My models ring (P2.7), and the keypad and DimensionCard (P2.8).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import { createScene } from '../../src/model.ts';
 import {
   createArchitecturalSet,
@@ -407,4 +408,33 @@ test('P2.8: input pauses under system UI (visible-blurred, hidden), not while vi
   assert.equal(inputPausedFor('hidden'), true);
   assert.equal(inputPausedFor('visible'), false);
   assert.equal(inputPausedFor(undefined), false);
+});
+
+test('P2.7 My models: the upload picked to be placed is held loaded, one at a time, and measured', async () => {
+  const { PropRenderer } = await import('../../src/propRenderer.ts');
+  const r = new PropRenderer();
+  const live = new Set<THREE.Object3D>();
+  const gates = new Map<string, () => void>();
+  const box = (w: number, h: number, d: number) => new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(w, h, d)));
+  const inner = r as unknown as { loadCustomModel(key: string): Promise<THREE.Group | null>; disposeProp(o: THREE.Object3D): void };
+  inner.loadCustomModel = async (key) => {
+    if (key === 'gone') return null;
+    if (key === 'slow') await new Promise<void>((go) => gates.set(key, go));
+    const m = key === 'sofa' ? box(2, 0.75, 1.5) : box(0.5, 0.5, 0.5);
+    live.add(m);
+    return m;
+  };
+  inner.disposeProp = (o) => void live.delete(o);
+  assert.deepEqual((await r.holdModel('sofa'))?.toArray(), [2, 0.75, 1.5]);
+  const slow = r.holdModel('slow');
+  await r.holdModel('crate');
+  assert.equal(live.size, 1, 'the sofa went when the crate came');
+  gates.get('slow')!();
+  assert.deepEqual((await slow)?.toArray(), [0.5, 0.5, 0.5]);
+  assert.equal(live.size, 1, 'one picked over while it loaded is not kept');
+  assert.equal(await r.holdModel('gone'), null);
+  assert.equal(live.size, 0);
+  await r.holdModel('crate');
+  await r.holdModel(null);
+  assert.equal(live.size, 0, 'put away');
 });

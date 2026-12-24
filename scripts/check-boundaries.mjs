@@ -316,6 +316,7 @@ const AR_ONLY_MODULES = [
   'controllers/contextActions',
   'controllers/dimensionCard',
   'controllers/myModels',
+  'controllers/propPick',
   'controllers/arLights',
   'controllers/arPlan',
   'controllers/arCollab',

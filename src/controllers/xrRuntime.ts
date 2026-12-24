@@ -47,11 +47,14 @@ import { endPlanPick, onPlanPress, planPickTrigger, syncPlanMarker } from './arP
 import { GRIP_WHEEL_POS, layoutWrist, PALM_WHEEL_POS, placePanelOnHand } from './wristLayout.ts';
 import { firePing, grabBlocked, lensRingBlocked, noteDragStart, pingArmed, resetArCollab, tickArCollab } from './arCollab.ts';
 export { openDimensionCard } from './dimensionCard.ts';
+import { armedPropId, pickCatalogProp } from './propPick.ts';
 export { myModelsPage, onMyModelsPress, refreshMyModels } from './myModels.ts';
 export { installXrTools } from './xrTools.ts';
 
 // --- per-frame loop ----------------------------------------------------------------
 
+/** Whether the menus last said a move is playing. */
+let playingShown = false;
 /** Half-depth of the carried prop (looked up once per carry, not per frame). */
 let carryHalfDepthFor: string | null = null;
 let carryHalfDepth = 0.25;
@@ -505,7 +508,11 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
     app.wristRefreshLast = time;
     app.wrist.setDebug([`fps ${app.debug.fps.toFixed(0)} · ${app.views.mode}`, ...app.debug.tail(2)]);
     if (app.keyframes.active) app.wrist.setSlider('scrub', app.keyframes.normalizedT);
-    app.wrist.setLabel('play', app.keyframes.playing ? '⏸ Pause' : '▶ Play');
+    if (app.keyframes.playing !== playingShown) {
+      // A move that ends by itself presses nothing: the wheel would go on saying Pause.
+      playingShown = app.keyframes.playing;
+      app.refreshWristState();
+    }
     if (app.recorder.recording)
       app.wrist.setLabel('record', `⏺ ${recordingClock(app.recorder.elapsedS(time))}`);
     // Expire an unconfirmed Space Setup press so the wrist stops saying 'Confirm?'.
@@ -822,24 +829,12 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
   } else if (app.placeMode === 'light') {
     placeLight(app);
   } else if (app.placeMode === 'prop') {
-    // Drops the last Props sub-wheel preset (Director's Chair until one is picked).
+    // The prop last picked on the Props or My models ring (Director's Chair until one is).
     const hit = pointerSurface(app);
     if (!hit) return;
     const local = app.contentRoot.worldToLocal(hit.point.clone());
     const pos = { x: local.x, y: local.y, z: local.z };
-    void app.props
-      .addProp(app.lastPropPreset, pos, { rotationY: app.faceViewerYaw(pos) })
-      .then((obj) => {
-        if (!obj) return;
-        app.contentVersion++;
-        app.selectProp(obj.data.id);
-        app.collab.broadcast({
-          type: 'prop_add',
-          prop: obj.data,
-        });
-        app.debug.log(`placed ${obj.data.name}`);
-        app.markDirty();
-      });
+    app.placeArmedProp(app.placeUpload?.id ?? app.lastPropPreset, pos, app.faceViewerYaw(pos), !app.input.isHand(hand));
   }
   // Hands place ONE per arm: stray pinches are constant on hand tracking,
   // so the tool disarms after each placement (the wheel is a glance away).
@@ -1309,7 +1304,7 @@ export function onWheelPress(app: XrApp, id: string): void {
     onPlanPress(app, id);
   } else if (route === 'prop') {
     const assetId = wheelPropPreset(id);
-    if (assetId) app.spawnWheelProp(assetId);
+    if (assetId) pickCatalogProp(app, assetId);
   } else if (route === 'kit') {
     // Set pieces (P2.5): flats arm placement; platforms, steps, boxes spawn.
     const kitId = wheelKitPreset(id);
@@ -1362,7 +1357,8 @@ export function refreshWristState(app: XrApp): void {
         alignTool: app.alignment.state?.tool ?? 'none',
         alignHint: app.alignment.hint(),
         alignScope: app.alignment.scope,
-        buildTool: app.build.tool,
+        buildTool: app.build.armedProp ? 'prop' : app.build.tool,
+        armedProp: armedPropId(app),
         buildHeightFt: app.build.heightFt,
         snapOn: app.build.snapOn,
         wallRunCorners: app.build.runCorners,
@@ -1628,6 +1624,7 @@ export function beginSession(app: XrApp): void {
     app.interactionMode = empty ? 'dress' : 'block';
     app.wheelInFront = false; // wheel starts on the hand, Y parks it in front
     app.placeMode = 'none'; // placing is armed per use, never carried over
+    app.placeUpload = null; // it may have been deleted on the 2D page since
     // Fresh reference space, fresh floor evidence.
     app.floorEst = newFloorEstimate();
     app.views.setFloorOffset(0);

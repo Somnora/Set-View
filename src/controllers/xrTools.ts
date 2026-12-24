@@ -379,7 +379,7 @@ export function buildHost(app: XrApp): BuildHost {
     get sceneData() { return app.sceneData; },
     unitSystem: () => app.landing.units,
     addWalls: (walls, what) => app.addBuiltWalls(walls, what),
-    placeProp: (assetId, pos, rotationY) => app.placeKitProp(assetId, pos, rotationY),
+    placeProp: (assetId, pos, rotationY) => app.placeArmedProp(assetId, pos, rotationY, true),
     say: (msg) => {
       app.debug.log(msg);
       app.noteStatus(msg);

@@ -233,6 +233,34 @@ test('alloc: the set-piece preview (a box over a deck and beside it) allocates n
   }
 });
 
+test('alloc: the pop-up following an actor and growing with distance allocates nothing per frame', async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const hadDocument = 'document' in g;
+  const noop: unknown = new Proxy(function () {}, { get: () => noop, apply: () => noop, set: () => true });
+  if (!hadDocument) g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => noop, style: {} }) };
+  try {
+    const { ContextualRadialView } = await import('../../src/contextualRadialView.ts');
+    const { radialAnchor } = await import('../../src/controllers/selection.ts');
+    const view = new ContextualRadialView();
+    const root = new THREE.Group();
+    const actor = { root, data: { stance: 'standing' } };
+    const app = { contextualRadial: view, actors: { get: () => actor } } as unknown as import('../../src/main.ts').App;
+    const eyes = new THREE.PerspectiveCamera();
+    const at = new THREE.Vector3();
+    view.show('actor', 'a1', at);
+    let k = 0;
+    const d = heapDelta(() => {
+      root.position.z = -1 - (k++ & 7);
+      if (radialAnchor(app, at)) view.setAnchor(at);
+      view.update(eyes);
+    });
+    assert.ok(view.group.scale.x > 1);
+    assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+  } finally {
+    if (!hadDocument) delete g.document;
+  }
+});
+
 test('alloc: the wrist glance (watch or panel) allocates nothing per frame', async () => {
   const { createWristGlance, panelStandsAside } = await import('../../src/wristGlance.ts');
   const w = createWristGlance();
