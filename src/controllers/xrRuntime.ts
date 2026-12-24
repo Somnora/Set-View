@@ -35,9 +35,9 @@ import { scanSectorLabel } from '../scanFlow.ts';
 import { poseFor } from '../pose.ts';
 import { ViewfinderRig } from '../viewfinder.ts';
 import { DirectorSmartwatch } from '../smartwatch.ts';
+import { wristRows } from '../ui/wristPanel.ts';
 import { askForPanel, createWristGlance, panelStandsAside } from '../wristGlance.ts';
 import { studioModals } from '../ui/lazyModals.ts';
-import { createCameraSetup } from '../model.ts';
 import { syncDimensionCard } from './dimensionCard.ts';
 import { LET_GO_FIRST, activeLight, aimHeldLight, beginLightAim, endLightAim, lightAimActive, onLightPress, placeLight, selectLight } from './arLights.ts';
 import { pointerSurface, surfaceToolArmed } from './surfaceQuery.ts';
@@ -238,7 +238,7 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   if (app.smartwatch) app.smartwatch.group.visible = !onHand || _glance.facing > 0;
 
   // Update Two-Hand Viewfinder gesture
-  app.viewfinder?.update(app.input, app.camera, dt);
+  app.viewfinder?.update(app.input, app.camera, dt, app.cams);
   app.wristMount.visible = !app.viewfinder?.isGestureActive; // the left hand is half of the frame: its menus would fill it
 
   // Director's Smartwatch Slate: touch handling every frame, the face state
@@ -1499,19 +1499,15 @@ export function installWristHud(app: XrApp): void {
   app.contentVersion++; // the Camera View hide list now includes them
 
   viewfinder.onStampCamera = (pos, dir, focalMm) => {
-    const rotY = Math.atan2(-dir.x, -dir.z);
-    const cam = createCameraSetup(
-      app.sceneData,
-      { x: pos.x, y: pos.y, z: pos.z },
-      { x: 0, y: Math.sin(rotY / 2), z: 0, w: Math.cos(rotY / 2) },
-      focalMm,
-      '16:9'
+    // Pan and tilt from the eyes through the frame; level, however the hands lean.
+    const aim = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().lookAt(new THREE.Vector3(), dir, new THREE.Vector3(0, 1, 0)),
     );
-    app.cams.adopt(cam);
-    app.cams.setActive(cam.id);
-    app.history.record(app.sceneData);
+    const obj = app.cams.placeAtPose(pos, aim, focalMm);
+    app.contentVersion++;
+    if (!app.views.isShifted) app.pendingReanchorCams.push(obj);
     app.markDirty();
-    app.debug.log(`🎥 Stamped ${cam.name} (${focalMm}mm) via Two-Hand Viewfinder`);
+    app.debug.log(`🎥 Stamped ${obj.data.name} (${focalMm}mm) via Two-Hand Viewfinder`);
   };
 
   smartwatch.onScrub = (ratio) => {
@@ -1605,6 +1601,7 @@ export function installWristHud(app: XrApp): void {
  */
 export function beginSession(app: XrApp): void {
   installWristHud(app); // once: the viewfinder and smartwatch
+    app.wrist.setRows(wristRows(app.session.features.domOverlay));
     app.landing.show(false);
     // Anchors from a previous session are dead objects — drop and re-create
     // them in this session's space on the first frame.

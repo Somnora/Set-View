@@ -609,6 +609,7 @@ test('alloc: a tracked hand allocates nothing (InputManager.poll and the palm, t
   const mount = im.menuSpace()!;
   mount.add(wrist.group);
   const rig = new ViewfinderRig();
+  const lens = { currentFormat: 'super35', currentTStop: 2.8, currentAspect: '2.39:1' } as const;
   const camera = new THREE.PerspectiveCamera();
   camera.position.set(0, 1.6, 0);
   camera.updateMatrixWorld(true);
@@ -621,7 +622,7 @@ test('alloc: a tracked hand allocates nothing (InputManager.poll and the palm, t
     layoutWrist(parts, true);
     wrist.isAside = (i & 1) === 1;
     placePanelOnHand(wrist as never, eyes);
-    rig.update(im, camera, 1 / 72);
+    rig.update(im, camera, 1 / 72, lens);
   });
   layoutWrist(parts, false);
   assert.ok(mount.visible && !rig.isGestureActive);

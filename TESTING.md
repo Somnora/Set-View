@@ -157,7 +157,7 @@ The **desktop prep** surface (scene rename; per-camera lens/format/aspect/T-stop
 
 ## Phase 5: Notes, persistence, export
 
-- [ ] Select an actor → wrist **+ Note** → dom-overlay dialog appears with the system keyboard; type a line as *Dialogue* → card appears beside the actor **in quotes**; add an *Action* note → plain card, stacked below.
+- [ ] Only where the browser grants dom-overlay in AR (the panel has no **+ Note** on a Quest; add notes on the 2D page there): select an actor → wrist **+ Note** → dom-overlay dialog appears with the system keyboard; type a line as *Dialogue* → card appears beside the actor **in quotes**; add an *Action* note → plain card, stacked below.
 - [ ] Wrist **Notes** toggles all cards.
 - [ ] Exit AR → landing page lists the scene with actor/camera counts. **Restart the browser entirely**, reload the page: scene still listed; Enter AR: actors, keyframes, notes, cameras all restored (positioned relative to where you start the session, stand at your original start point).
 - [ ] Duplicate & Delete work from the scene list; Export downloads `.setview.json`; Import brings it back as a new scene.

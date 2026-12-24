@@ -252,8 +252,9 @@ export class CameraSystem {
   /**
    * Commits a camera at the given WORLD pose (head or reticle flow). The
    * pose is converted into content space so it stays glued to the scene.
+   * `focalMm` is the lens; without it, the frame lines' or the active camera's.
    */
-  placeAtPose(worldPos: THREE.Vector3, worldQuat: THREE.Quaternion): CamObject {
+  placeAtPose(worldPos: THREE.Vector3, worldQuat: THREE.Quaternion, focalMm?: FocalLength): CamObject {
     this.contentRoot.updateMatrixWorld();
     const inv = this.contentRoot.matrixWorld.clone().invert();
     const local = new THREE.Matrix4()
@@ -262,7 +263,7 @@ export class CameraSystem {
     const p = new THREE.Vector3();
     const q = new THREE.Quaternion();
     local.decompose(p, q, new THREE.Vector3());
-    const focal = this.eyesMode ? this.eyesFocal : (this.active?.data.lensFocalLength ?? 35);
+    const focal = focalMm ?? (this.eyesMode ? this.eyesFocal : (this.active?.data.lensFocalLength ?? 35));
     const data = createCameraSetup(
       this.scene,
       { x: p.x, y: p.y, z: p.z },

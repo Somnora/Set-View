@@ -12,7 +12,7 @@ import type { XrApp } from '../xrRuntimeLoader.ts';
 import { SessionManager } from '../session.ts';
 import { InputManager } from '../input.ts';
 import { WheelPanel } from '../wheelView.ts';
-import { buildWristPanel } from '../ui/wristPanel.ts';
+import { UIPanel, wristRows } from '../ui/wristPanel.ts';
 import { ContextualRadialView } from '../contextualRadialView.ts';
 import { GuideView } from '../guideView.ts';
 import { XRPerformanceGovernor } from '../xrPerformance.ts';
@@ -56,7 +56,7 @@ export function installXrTools(app: App): XrApp {
   app.contextualRadial = new ContextualRadialView();
   app.wheel = new WheelPanel();
   app.guide = new GuideView();
-  app.wrist = buildWristPanel();
+  app.wrist = new UIPanel(wristRows(false)); // beginSession lays it out for what the session can show
   // App.xr is the App once input exists: set it last but one, so every tool
   // above is in place when anything reads App.xr.
   app.input = new InputManager(app.renderer, app.scene3);

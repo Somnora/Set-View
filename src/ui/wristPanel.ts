@@ -7,6 +7,8 @@ interface PanelItem {
   label: string;
   flex?: number;
   slider?: boolean;
+  /** Opens a page dialog, which only a session with dom-overlay can show (a Quest's cannot). */
+  page?: boolean;
 }
 
 interface HitRegion {
@@ -18,6 +20,7 @@ interface HitRegion {
 }
 
 const PANEL_W = 480;
+const PANEL_W_M = 0.17;
 const ROW_H = 56;
 const GAP = 10;
 const PAD = 14;
@@ -27,15 +30,15 @@ const TAB_ID = 'panel-tab';
 export class UIPanel {
   readonly group: THREE.Group;
   /** The panel's height in the world (its width is 0.17 m). */
-  readonly heightM: number;
+  heightM = 0;
   onPress: (id: string) => void = () => {};
   onSlider: (id: string, v: number) => void = () => {};
 
-  private mesh: THREE.Mesh;
+  private mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private texture: THREE.CanvasTexture;
-  private rows: PanelItem[][];
+  private rows: PanelItem[][] = [];
   private regions: HitRegion[] = [];
   private toggles = new Map<string, boolean>();
   private labels = new Map<string, string>();
@@ -51,24 +54,13 @@ export class UIPanel {
   private aside = false;
 
   constructor(rows: PanelItem[][]) {
-    this.rows = rows;
-    for (const row of rows)
-      for (const item of row) {
-        this.labels.set(item.id, item.label);
-        if (item.slider) this.sliders.set(item.id, 0);
-      }
-    const height = PAD + 40 + rows.length * (ROW_H + GAP) + 26 + 3 * 22 + PAD;
     this.canvas = document.createElement('canvas');
     this.canvas.width = PANEL_W;
-    this.canvas.height = height;
     this.ctx = this.canvas.getContext('2d')!;
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.colorSpace = THREE.SRGBColorSpace;
-    const worldW = 0.17;
-    const worldH = (worldW * height) / PANEL_W;
-    this.heightM = worldH;
     this.mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(worldW, worldH),
+      new THREE.PlaneGeometry(),
       new THREE.MeshBasicMaterial({
         map: this.texture,
         transparent: true,
@@ -79,6 +71,24 @@ export class UIPanel {
     this.mesh.renderOrder = 30;
     this.group = new THREE.Group();
     this.group.add(this.mesh);
+    this.setRows(rows);
+  }
+
+  /** The buttons, row by row. The panel keeps its width and is as tall as they need. */
+  setRows(rows: PanelItem[][]): void {
+    this.rows = rows;
+    this.hover = null;
+    this.sliderDrag = null;
+    for (const row of rows)
+      for (const item of row) {
+        if (!this.labels.has(item.id)) this.labels.set(item.id, item.label);
+        if (item.slider && !this.sliders.has(item.id)) this.sliders.set(item.id, 0);
+      }
+    this.canvas.height = PAD + 40 + rows.length * (ROW_H + GAP) + 26 + 3 * 22 + PAD;
+    this.heightM = (PANEL_W_M * this.canvas.height) / PANEL_W;
+    this.texture.dispose(); // the GPU's copy has the old size
+    this.mesh.geometry.dispose();
+    this.mesh.geometry = new THREE.PlaneGeometry(PANEL_W_M, this.heightM);
     this.draw();
   }
 
@@ -271,6 +281,8 @@ export class UIPanel {
     this.debugLines.forEach((l, i) => {
       ctx.fillText(l.slice(0, 46), PAD, y + 14 + i * 22);
     });
+    // Without this the headset keeps the first picture: no hover, no toggles, no typed digits.
+    this.texture.needsUpdate = true;
   }
 
   private drawButton(x: number, y: number, w: number, item: PanelItem): void {
@@ -290,7 +302,7 @@ export class UIPanel {
     ctx.font = '600 21px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(this.labels.get(item.id) ?? item.label, x + w / 2, y + ROW_H / 2);
+    ctx.fillText(this.labels.get(item.id) ?? item.label, x + w / 2, y + ROW_H / 2, w - 8); // squeezed, never over its neighbour
   }
 
   private drawSlider(x: number, y: number, w: number, item: PanelItem): void {
@@ -321,78 +333,84 @@ export class UIPanel {
   }
 }
 
-/** The standard SetView wrist menu layout. */
-export function buildWristPanel(): UIPanel {
-  return new UIPanel([
-    [{ id: 'wheel-toggle', label: 'Menu / Tool Wheel', flex: 2 }],
-    [
-      { id: 'mode-actor', label: 'Place: Actor' },
-      { id: 'mode-camera', label: 'Place: Cam' },
-    ],
-    [
-      { id: 'view-full', label: 'Full' },
-      { id: 'view-mini', label: 'Mini' },
-      { id: 'view-camera', label: 'Cam View' },
-    ],
-    [
-      { id: 'scan', label: 'Scan Room', flex: 1.2 },
-      { id: 'space-setup', label: 'Space Setup', flex: 1.2 },
-      { id: 'location', label: 'Loc: Hidden', flex: 1.4 },
-    ],
-    [
-      { id: 'framelines', label: 'Frame Lines', flex: 1.3 },
-      { id: 'aspect', label: '2.39:1' },
-      { id: 'format', label: 'S35' },
-      { id: 'tstop', label: 'T2.8' },
-    ],
-    [
-      { id: 'play', label: '▶ Play' },
-      { id: 'stop', label: '⏹ Stop' },
-      { id: 'clearkf', label: 'Clear KF' },
-    ],
-    [{ id: 'scrub', label: '', slider: true }],
-    [
-      { id: 'pace-slow', label: 'Pace −' },
-      { id: 'pace', label: '1.4 m/s' },
-      { id: 'pace-fast', label: 'Pace +' },
-    ],
-    [
-      { id: 'undo', label: '↶ Undo' },
-      { id: 'redo', label: '↷ Redo' },
-      { id: 'dup', label: '⧉ Dup' },
-    ],
-    [
-      { id: 'stance', label: 'Stance ▸', flex: 1.1 },
-      { id: 'actor-studio', label: '🎭 Rig', flex: 1.1 },
-      { id: 'grip-rig', label: '🎥 Grip', flex: 1.1 },
-      { id: 'screenplay-studio', label: '📜 Script', flex: 1.1 },
-      { id: 'icvfx-studio', label: '🎬 ICVFX', flex: 1.1 },
-      { id: 'acoustics-studio', label: '🎙️ Audio', flex: 1.1 },
-      { id: 'solar-studio', label: '☀️ Sun', flex: 1.1 },
-      { id: 'dmx-bridge', label: '💡 DMX', flex: 1.1 },
-      { id: 'splat-studio', label: '✨ 3DGS', flex: 1.1 },
-      { id: 'dailies-studio', label: '🎬 Dailies', flex: 1.1 },
-      { id: 'perf-settings', label: '⚡ Perf', flex: 1.1 },
-      { id: 'comfort-studio', label: '🛡️ Comfort', flex: 1.1 },
-      { id: 'set-dressing-studio', label: '🎲 Dressing', flex: 1.1 },
-      { id: 'dof', label: 'DOF' },
-    ],
+/** The standard SetView wrist menu, top to bottom. */
+const WRIST_ROWS: PanelItem[][] = [
+  [{ id: 'wheel-toggle', label: 'Menu / Tool Wheel' }],
+  [
+    { id: 'mode-actor', label: 'Place: Actor' },
+    { id: 'mode-camera', label: 'Place: Cam' },
+  ],
+  [
+    { id: 'view-full', label: 'Full' },
+    { id: 'view-mini', label: 'Mini' },
+    { id: 'view-camera', label: 'Cam View' },
+  ],
+  [
+    { id: 'scan', label: 'Scan Room', flex: 1.2 },
+    { id: 'space-setup', label: 'Space Setup', flex: 1.2 },
+    { id: 'location', label: 'Loc: Hidden', flex: 1.4 },
+  ],
+  [
+    { id: 'framelines', label: 'Frame Lines', flex: 1.3 },
+    { id: 'aspect', label: '2.39:1' },
+    { id: 'format', label: 'S35' },
+    { id: 'tstop', label: 'T2.8' },
+  ],
+  [
+    { id: 'play', label: '▶ Play' },
+    { id: 'stop', label: '⏹ Stop' },
+    { id: 'clearkf', label: 'Clear KF' },
+  ],
+  [{ id: 'scrub', label: '', slider: true }],
+  [
+    { id: 'pace-slow', label: 'Pace −' },
+    { id: 'pace', label: '1.4 m/s' },
+    { id: 'pace-fast', label: 'Pace +' },
+  ],
+  [
+    { id: 'undo', label: '↶ Undo' },
+    { id: 'redo', label: '↷ Redo' },
+    { id: 'dup', label: '⧉ Dup' },
+  ],
+  [
+    { id: 'stance', label: 'Stance ▸', flex: 2 },
+    { id: 'dof', label: 'DOF' },
+    { id: 'notes', label: 'Notes' },
+  ],
+  [
+    { id: 'addnote', label: '+ Note', page: true },
+    { id: 'actor-studio', label: 'Rig', page: true },
+    { id: 'grip-rig', label: 'Grip', page: true },
+    { id: 'screenplay-studio', label: 'Script', page: true },
+    { id: 'solar-studio', label: 'Sun', page: true },
+  ],
+  [
+    { id: 'icvfx-studio', label: 'ICVFX', page: true },
+    { id: 'acoustics-studio', label: 'Audio', page: true },
+    { id: 'dmx-bridge', label: 'DMX', page: true },
+    { id: 'splat-studio', label: '3DGS', page: true },
+    { id: 'aianalysis', label: 'AI', page: true },
+  ],
+  [
+    { id: 'dailies-studio', label: 'Dailies', page: true },
+    { id: 'perf-settings', label: 'Perf', page: true },
+    { id: 'comfort-studio', label: 'Comfort', page: true },
+    { id: 'set-dressing-studio', label: 'Dressing', page: true },
+  ],
+  [
+    { id: 'delete', label: 'Delete' },
+    { id: 'drift', label: 'Drift' },
+    { id: 'resetview', label: 'Re-align' },
+  ],
+  [
+    { id: 'capture', label: '📷 Capture', flex: 1.2 },
+    { id: 'record', label: '⏺ Rec' },
+    { id: 'help', label: '?' },
+    { id: 'exit', label: 'Exit AR' },
+  ],
+];
 
-    [
-      { id: 'addnote', label: '+ Note' },
-      { id: 'notes', label: 'Notes' },
-    ],
-    [
-      { id: 'delete', label: 'Delete' },
-      { id: 'drift', label: 'Drift' },
-      { id: 'resetview', label: 'Re-align' },
-    ],
-    [
-      { id: 'capture', label: '📷 Capture', flex: 1.2 },
-      { id: 'record', label: '⏺ Rec' },
-      { id: 'aianalysis', label: '🤖 AI' },
-      { id: 'help', label: '?' },
-      { id: 'exit', label: 'Exit AR' },
-    ],
-  ]);
+/** The wrist menu's rows, without the buttons that open page dialogs unless the session can show those. */
+export function wristRows(pageDialogs: boolean): PanelItem[][] {
+  return WRIST_ROWS.map((row) => row.filter((item) => pageDialogs || !item.page)).filter((row) => row.length > 0);
 }

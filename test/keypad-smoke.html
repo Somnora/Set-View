@@ -118,10 +118,24 @@
         // Leave it drawn for the screenshot.
         view.open({ kind: 'wall', id: 'w1', name: wall.name, rows: wallDimensionRows(wall) }, eye, new THREE.Quaternion());
         view.edit('width');
-        for (const k of ['1', '3', 'major', '6']) view.press(k);
         scene.updateMatrixWorld(true);
-        view.update(null, false);
-        renderer.render(scene, camera);
+        // What the eye sees, not what the canvas holds: a panel drawn again but not
+        // sent to the GPU keeps its first picture, and you type without seeing it.
+        const gl = renderer.getContext();
+        const seen = () => {
+          view.update(null, false);
+          renderer.render(scene, camera);
+          const px = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+          gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          return px;
+        };
+        const empty = seen();
+        if (!empty.some((v, i) => v !== empty[i % 4])) throw new Error('nothing was drawn');
+        for (const k of ['1', '3', 'major', '6']) view.press(k);
+        const typed = seen();
+        let changed = 0;
+        for (let i = 0; i < typed.length; i += 4) if (Math.abs(typed[i] - empty[i]) > 24) changed++;
+        if (changed < 100) throw new Error(`the typed digits are not on the panel (${changed} pixels changed)`);
         out.textContent = `KEYPAD-SMOKE PASS (${cardMap.size} card rows, ${padMap.size} keypad keys hit by ray; 13'6" = ${value} m)`;
       } catch (e) {
         out.textContent = `KEYPAD-SMOKE FAIL: ${e.message}`;

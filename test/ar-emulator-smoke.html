@@ -24,6 +24,8 @@
       import meetingRoom from '/node_modules/@iwer/sem/captures/meeting_room.json';
       import { createScene } from '../src/model.ts';
       import { wheelHit } from '../src/wheel.ts';
+      import { STANCES } from '../src/pose.ts';
+      import { UIPanel, wristRows } from '../src/ui/wristPanel.ts';
 
       const out = document.getElementById('out');
       const lines = [];
@@ -213,6 +215,16 @@
           app.contentRoot.traverseVisible((o) => { if (o.isMesh && [].concat(o.material).some((m) => m.wireframe)) stray.push(o.name || o.type); });
           check(stray.length === 0, `an empty scene shows no wireframe overlays (${stray.length})`);
           check(!app.layers.loadedKinds().includes('acoustics'), `layers loaded: ${app.layers.loadedKinds().join(', ') || 'none'}`);
+          // The wrist panel: only what this session can open, and every label inside its button.
+          const overlay = app.session.features.domOverlay, shown = app.wrist.regions.map((r) => r.item.id);
+          check(shown.join() === wristRows(overlay).flat().map((i) => i.id).join() && shown.includes('icvfx-studio') === overlay, `the wrist panel has ${shown.length} buttons, ${overlay ? 'with' : 'without'} the ones that open page dialogs`);
+          const longest = { stance: STANCES.map((q) => `Stance ▸ ${q.short}`), location: ['Loc: Wireframe', 'Loc: Occlude'], 'space-setup': ['Setting up…', 'Setup used'], scan: ['Scanning…'], format: ['ANA2×'], tstop: ['T2.8', 'T22.5'], play: ['⏸ Pause'], record: ['⏺ 12:34'], aspect: ['2.39:1'], pace: ['3.0 m/s'] };
+          for (const page of [false, true]) {
+            const p = new UIPanel(wristRows(page));
+            p.ctx.font = '600 21px system-ui, sans-serif';
+            const tight = p.regions.flatMap((r) => [r.item.label, ...(longest[r.item.id] ?? [])].map((t) => [t, Math.round(p.ctx.measureText(t).width), Math.floor(r.w)])).filter(([, w, room]) => w > room - 8);
+            check(tight.length === 0, `every label fits its button${page ? ', page dialogs too' : ''} ${tight.map(([t, w, room]) => `"${t}" ${w} px in ${room}`).join(', ')}`);
+          }
         }, true);
 
         await run('1b stick and head', async () => {
@@ -646,6 +658,7 @@
             await pinch();
             return true;
           };
+          const undoNow = async () => { app.undo(); await settle(100); };
           const homeHand = async () => { for (let i = 0; i < 3 && app.wheelPath !== 'root'; i++) await pressHand('hub'); };
           const L = HEAD.clone().add(at(-0.16, -0.32, -0.38));
           const palmUp = () => wrist('left', L, at(0, 1, -0.2), at(0, -0.2, -1), 'open'); // the palm to the face
@@ -751,6 +764,28 @@
           check(app.viewfinder.isGestureActive && !drawn(app.wheel.mesh), 'two Ls held up open the viewfinder, clear of the menus');
           await sleep(2600);
           check(scene().cameras.length === 1, `held still it adds one camera, not one after another (${scene().cameras.length})`);
+          // Where a stamped camera is and looks, in the room: at the eyes, through the middle of the frame, level.
+          const stamped = () => {
+            const c = app.cams.active, q = c.root.getWorldQuaternion(new THREE.Quaternion()), fwd = at(0, 0, -1).applyQuaternion(q);
+            const off = c.root.getWorldPosition(at(0, 0, 0)).distanceTo(app.lastViewerPos), miss = fwd.angleTo(app.viewfinder.state.direction) * 57.3;
+            return { ok: off < 0.02 && miss < 2 && Math.abs(at(1, 0, 0).applyQuaternion(q).y) < 0.01, tilt: Math.asin(fwd.y) * 57.3, says: `${f2(off)} m from the eyes, ${miss.toFixed(1)} degrees off the frame` };
+          };
+          const first = stamped();
+          check(first.ok, `it stands where the head is and looks through the frame (${first.says})`);
+          // The set glided and turned, the head tipped down: the frame a high angle makes, on a full-frame sensor.
+          app.views.glide(0.7, -0.4); app.views.snapTurn(Math.PI / 6, app.lastViewerPos);
+          app.cams.currentFormat = 'fullframe';
+          palmUp(); await aimHand(at(0.6, 0, -0.4)); await sleep(700);
+          look(HEAD.clone().add(at(0, -0.6, -1)));
+          const tip = new THREE.Quaternion().copy(xr.quaternion);
+          for (const [h, x] of [['left', -0.13], ['right', 0.13]]) wrist(h, HEAD.clone().add(at(x, -0.16, -0.42).applyQuaternion(tip)), at(0, 1, 0).applyQuaternion(tip), at(0, 0, 1).applyQuaternion(tip), 'finger-gun');
+          await waitFor(() => scene().cameras.length === 2, 4000);
+          const high = stamped(), made = app.cams.active.data;
+          check(scene().cameras.length === 2 && high.ok && high.tilt < -20, `after gliding and turning the set, tilted down ${Math.round(-high.tilt)} degrees: the same (${high.says})`);
+          check(made.formatId === 'fullframe' && made.aspect === app.cams.currentAspect && made.tStop === app.cams.currentTStop, `with the scene's format, aspect and stop (${made.formatId}, ${made.aspect}, T${made.tStop})`);
+          await undoNow();
+          check(scene().cameras.length === 1, 'and one Undo takes it away');
+          app.cams.currentFormat = 'super35'; look(null); app.views.realign(); await waitFor(() => !app.views.isShifted && !app.views.fading);
 
           // A session that never saw a controller.
           app.session.session.end();
