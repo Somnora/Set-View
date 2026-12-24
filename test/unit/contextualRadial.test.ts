@@ -1,0 +1,81 @@
+// The pop-up round a selected actor, camera, prop or wall (ContextualRadialView):
+// buttons that never overlap, and only the ones that work in this session and scene.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as THREE from 'three';
+import { ContextualRadialView, radialButtonPosition } from '../../src/contextualRadialView.ts';
+import { generateEntityContextActions } from '../../src/spatialInteraction.ts';
+import { contextActionFor, RADIAL_ENTITY_TYPES, type ContextActionHost } from '../../src/controllers/contextActions.ts';
+import { recordingHost } from '../helpers/recordingHost.ts';
+
+const noop: unknown = new Proxy(function () {}, { get: () => noop, apply: () => noop, set: () => true });
+const g = globalThis as unknown as { document?: unknown };
+if (!g.document) g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => noop, style: {} }) };
+
+const types = (list: { actionType: string }[]) => list.map((a) => a.actionType);
+const discs = (v: ContextualRadialView) => v.group.children as THREE.Mesh<THREE.CircleGeometry>[];
+
+test('pop-up: no two buttons touch, even while one is enlarged under the pointer', () => {
+  const v = new ContextualRadialView();
+  v.pageDialogs = true; // the longest lists
+  for (const type of RADIAL_ENTITY_TYPES) {
+    v.show(type, 'x', new THREE.Vector3());
+    const d = discs(v);
+    assert.ok(d.length >= 6, `${type}: ${d.length} buttons`);
+    for (let i = 0; i < d.length; i++) for (let j = i + 1; j < d.length; j++) {
+      const room = d[i].position.distanceTo(d[j].position) - d[i].geometry.parameters.radius * 1.15 - d[j].geometry.parameters.radius;
+      assert.ok(room > 0.005, `${type}: buttons ${i} and ${j} are ${room.toFixed(3)} m apart`);
+    }
+  }
+});
+
+test('pop-up: every size of arc is level, centred and starts at the same height', () => {
+  for (let n = 1; n <= 8; n++) {
+    const p = Array.from({ length: n }, (_, i) => radialButtonPosition(i, n, new THREE.Vector3()));
+    assert.ok(Math.abs(p[0].x + p[n - 1].x) < 1e-9 && Math.abs(p[0].y - p[n - 1].y) < 1e-9, `${n}: symmetric`);
+    assert.ok(Math.abs(Math.min(...p.map((q) => q.y)) - 0.13) < 1e-9, `${n}: lowest at 0.13 m`);
+    assert.ok(p.every((q) => Math.abs(q.x) <= 0.33 && q.y < 0.5), `${n}: within reach of the ray`);
+  }
+});
+
+test('pop-up: without page dialogs (a Quest) no button is one that opens a studio, and nothing else goes', () => {
+  for (const type of RADIAL_ENTITY_TYPES) {
+    const all = generateEntityContextActions(type, 'x', { pageDialogs: true });
+    const quest = types(generateEntityContextActions(type, 'x', { pageDialogs: false }));
+    for (const a of all) {
+      const { host, log } = recordingHost();
+      contextActionFor(a.actionType)!(host as ContextActionHost, 'x', a.actionType);
+      assert.equal(quest.includes(a.actionType), !log.some((c) => c.startsWith('studios.')), `${type}: ${a.label}`);
+    }
+    const v = new ContextualRadialView();
+    v.show(type, 'x', new THREE.Vector3());
+    assert.equal(discs(v).length, quest.length, `${type}: a view shows the Quest's list until the session says otherwise`);
+  }
+  assert.deepEqual(types(generateEntityContextActions('camera', 'x', { pageDialogs: false })), ['camera_step_focal', 'record_take', 'camera_duplicate']);
+});
+
+test('pop-up: Aim Boom Cue only with a boom mic in the scene, and it says so if the boom has gone since', () => {
+  const has = (boomMics: number) => types(generateEntityContextActions('actor', 'a1', { boomMics })).includes('actor_boom_target');
+  assert.equal(has(0), false);
+  assert.equal(has(1), true);
+  const lines: string[] = [];
+  const host = { actors: { all: () => [{ data: { id: 'a1', name: 'A' } }] }, sceneData: {}, debug: { log: (s: string) => lines.push(s) } };
+  contextActionFor('actor_boom_target')!(host as unknown as ContextActionHost, 'a1', 'actor_boom_target');
+  assert.match(lines.join(), /No boom mic/);
+});
+
+test('pop-up: moving straight from one button to the next shrinks the first again', () => {
+  const v = new ContextualRadialView();
+  v.show('prop', 'p1', new THREE.Vector3());
+  v.group.updateMatrixWorld(true);
+  const [a, b] = discs(v);
+  const over = (m: THREE.Object3D) => {
+    const p = m.getWorldPosition(new THREE.Vector3());
+    v.handlePointer(new THREE.Raycaster(p.clone().setZ(p.z + 1), new THREE.Vector3(0, 0, -1)), false);
+    v.group.updateMatrixWorld(true);
+  };
+  over(a);
+  assert.ok(a.scale.x > 1 && b.scale.x === 1);
+  over(b);
+  assert.ok(a.scale.x === 1 && b.scale.x > 1);
+});

@@ -201,6 +201,8 @@ export const CONTEXT_ACTIONS: Readonly<Record<string, ContextAction>> = {
       h.refreshLayer('acoustics');
       h.debug.log(`Aimed Boom 1 cue at actor: ${actor.data.name}`);
       h.markDirty();
+    } else if (actor) {
+      h.debug.log('No boom mic in this scene: add one in the Acoustics Studio on the 2D page');
     }
   },
   actor_cycle_stance: (h, entityId) => {

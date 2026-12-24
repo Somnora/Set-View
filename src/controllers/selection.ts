@@ -33,6 +33,7 @@ export function selectActor(app: App, id: string | null): void {
       app.contextualRadial?.show('actor', id, actor.root.getWorldPosition(_radialPos), {
         stance: actor.data.stance,
         name: actor.data.name,
+        boomMics: app.sceneData.acoustics?.boomMics?.length ?? 0,
       });
     } else {
       app.contextualRadial?.hide();

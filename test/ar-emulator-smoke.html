@@ -140,6 +140,27 @@
         await trigger();
         return true;
       };
+      /** The pop-up as the pointer meets it: any spot on a button presses that button, its icon can be made out, and it works in this session. */
+      const checkRing = (what, count) => {
+        const r = app.contextualRadial, rc = new THREE.Raycaster(), from = app.input.raySpace('right').getWorldPosition(new THREE.Vector3());
+        const other = new Set(), faint = [];
+        for (const b of r.buttons) {
+          for (const k of [0.1, 0.5, 0.95]) for (let a = 0.05; a < 6.3; a += Math.PI / 8) { // off the edges of the disc's triangles, which a ray can slip between
+            const d = k * b.mesh.geometry.parameters.radius, p = b.mesh.localToWorld(new THREE.Vector3(Math.cos(a) * d, Math.sin(a) * d, 0));
+            rc.set(from, p.sub(from).normalize());
+            r.handlePointer(rc, false);
+            if (r.hoveredButton !== b) other.add(`${b.action.label} presses ${r.hoveredButton?.action.label ?? 'nothing'}`);
+          }
+          const px = b.texture.image.getContext('2d').getImageData(64, 52, 128, 88).data;
+          let lit = 0;
+          for (let i = 0; i < px.length; i += 4) if (Math.max(px[i], px[i + 1], px[i + 2]) > 110) lit++;
+          if (lit < 100) faint.push(`${b.action.label} (${lit} px)`);
+        }
+        check(r.isVisible() && r.buttons.length === count, `the ${what}'s ring has ${r.buttons.length} buttons: ${r.buttons.map((b) => b.action.label).join(', ')}`);
+        check(other.size === 0, `each presses what it shows, all over ${[...other].join('; ')}`);
+        check(faint.length === 0, `every icon can be made out ${faint.join(', ')}`);
+        check(app.session.features.domOverlay || !r.buttons.some((b) => b.action.page), 'none of them needs the 2D page');
+      };
       /** A button on a UIPanel (the wrist panel, the size card, the keypad). */
       const tapPanel = async (panel, id) => {
         const r = panel.regions.find((q) => q.item.id === id);
@@ -396,6 +417,7 @@
           const face = () => { const w = now(); return at((w.start.x + w.end.x) / 2, 1.3, (w.start.z + w.end.z) / 2); };
           const openWall = async () => { await pick(face()); return check(app.contextualRadial.isVisible() && app.contextualRadial.getActiveEntityId() === id, 'the trigger on the flat opens its ring'); };
           await openWall();
+          checkRing('wall', 6);
           await radial('wall_size');
           check(app.dimensionCard?.isOpen && app.dimensionCard.targetId === id, 'Size opens the card');
           if (app.dimensionCard?.isOpen) {
@@ -438,7 +460,7 @@
           const deck = () => scene().props.find((p) => p.id === deckId);
           const openDeck = async () => { await aim(centerOf(app.props.get(deckId).root)); await trigger(); return check(app.contextualRadial.isVisible() && app.contextualRadial.getActiveEntityId() === deckId, 'the trigger on the deck opens its ring'); };
           const s0 = deck().scale.x;
-          await openDeck(); await radial('prop_scale_up');
+          await openDeck(); checkRing('prop', 8); await radial('prop_scale_up');
           check(deck().scale.x > s0, `Scale + (${f2(s0)} to ${f2(deck().scale.x)})`);
           if (!app.contextualRadial.isVisible()) await openDeck();
           await radial('prop_scale_down');
@@ -851,6 +873,21 @@
           const off = Math.max(...scene().actors.map((a) => app.actors.get(a.id).root.getWorldPosition(new THREE.Vector3()).distanceTo(world(a.position))));
           check(off < 0.01, `its actors stand where the scene has them (${f2(off)} m off)`);
           await mode('block');
+          const ring = app.contextualRadial, studios = app.session.features.domOverlay;
+          const open = async (obj, target) => {
+            ring.hide(); await aim(target); await trigger();
+            return check(ring.isVisible() && ring.getActiveEntityId() === obj.data.id, `the trigger on ${obj.data.name} opens its own ring (${ring.getActiveEntityType()})`);
+          };
+          for (const a of app.actors.all()) await open(a, centerOf(a.root)); // the cameras' frustum lines pass close by
+          checkRing('actor', studios ? 6 : 5);
+          const { acoustics } = scene(), booms = acoustics.boomMics;
+          acoustics.boomMics = []; // Aim Boom Cue goes with the last boom
+          await open(app.actors.all()[0], centerOf(app.actors.all()[0].root));
+          checkRing('actor', studios ? 5 : 4);
+          acoustics.boomMics = booms;
+          for (const c of app.cams.all()) await open(c, c.root.getWorldPosition(new THREE.Vector3()));
+          checkRing('camera', studios ? 7 : 3);
+          ring.hide();
           await button('left', 'y-button');
           check(app.wheelInFront, 'the menu answers in the second session');
           await button('left', 'y-button');

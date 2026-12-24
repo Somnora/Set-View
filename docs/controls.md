@@ -84,6 +84,17 @@ With hand tracking, snapping cannot be suspended, and a corner or piece is only 
 
 Surfaces a piece rests on: the floor, the tops of placed platforms and apple boxes, and (R10) the horizontal planes of a loaded room capture (tables, desks, counters; P1.8 plane pieces). Planes exist only where the headset reported them, and floor planes are left out because the floor is already a surface.
 
+## Actors and cameras in AR
+
+In Block mode, point at an actor or a camera and pull the trigger (or pinch). It is selected, and a ring of buttons opens above it:
+
+| On | Buttons |
+|---|---|
+| Actor | Set Dialogue Pair, Cycle Stance, Drop Mark, Duplicate, and Aim Boom Cue when the scene has a boom mic |
+| Camera | Step Lens, Record Take, Duplicate |
+
+A Quest cannot show page dialogs in AR, so the buttons that open a studio (Script Breakdown on an actor; 180° Axis Audit, AI Coverage, ICVFX Moiré and Boom Clearance on a camera) appear only in a browser that can. The studios themselves are on the 2D page. A camera is picked by its body or within 3 cm of its view lines, so an actor standing next to those lines can still be picked.
+
 ## Props in AR: Scale, Nudge and Size
 
 In Dress mode, point at a prop or kit piece and pull the trigger. Besides Floor, Grid, Duplicate and Delete, the radial offers:

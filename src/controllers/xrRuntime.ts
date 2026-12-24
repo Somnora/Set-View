@@ -1602,6 +1602,7 @@ export function installWristHud(app: XrApp): void {
 export function beginSession(app: XrApp): void {
   installWristHud(app); // once: the viewfinder and smartwatch
     app.wrist.setRows(wristRows(app.session.features.domOverlay));
+    app.contextualRadial.pageDialogs = app.session.features.domOverlay;
     app.landing.show(false);
     // Anchors from a previous session are dead objects — drop and re-create
     // them in this session's space on the first frame.

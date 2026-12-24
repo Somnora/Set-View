@@ -54,6 +54,8 @@ export function installXrTools(app: App): XrApp {
   app.performanceGovernor = governor;
   app.performanceHud = new PerformanceHudOverlay(governor, () => app.studios.openPerformanceSettings());
   app.contextualRadial = new ContextualRadialView();
+  // three.js takes a line within 1 m of the ray as hit: a camera's frustum lines caught rays meant for the actor beside them.
+  app.raycaster.params.Line.threshold = 0.03;
   app.wheel = new WheelPanel();
   app.guide = new GuideView();
   app.wrist = new UIPanel(wristRows(false)); // beginSession lays it out for what the session can show

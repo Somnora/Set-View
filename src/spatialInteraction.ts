@@ -35,6 +35,8 @@ export interface ContextQuickAction {
   icon: string;
   category: string;
   actionType: string;
+  /** Opens a studio on the page, which only a session with dom-overlay can show (a Quest's cannot). Set for the four types the pop-up shows. */
+  page?: true;
 }
 
 /** Pure domain distance calculation between two 3D vectors. */
@@ -685,6 +687,9 @@ export function calculateTrackTangentAlignment(
  * handleContextQuickAction (a domain test checks this). Grip Rig, Aim at
  * Target, Look-At IK and Lock were removed until they do something: they used
  * to fall through to a log line that claimed the action had run.
+ *
+ * `pageDialogs: false` in the metadata leaves out what opens a studio, and
+ * `boomMics: 0` leaves out aiming a boom the scene does not have.
  */
 export function generateEntityContextActions(
   entityType:
@@ -706,9 +711,18 @@ export function generateEntityContextActions(
     | 'dressing'
     | 'set_dressing',
   entityId: string,
-  _metadata?: Record<string, unknown>,
+  metadata?: Record<string, unknown>,
 ): ContextQuickAction[] {
+  return allContextActions(entityType, entityId, metadata).filter(
+    (a) => !(a.page && metadata?.pageDialogs === false) && !(a.actionType === 'actor_boom_target' && metadata?.boomMics === 0),
+  );
+}
 
+function allContextActions(
+  entityType: Parameters<typeof generateEntityContextActions>[0],
+  entityId: string,
+  metadata?: Record<string, unknown>,
+): ContextQuickAction[] {
   switch (entityType) {
     case 'camera': {
       return [
@@ -725,6 +739,7 @@ export function generateEntityContextActions(
           icon: '📐',
           category: 'continuity',
           actionType: 'cam_audit_180_line',
+          page: true,
         },
         {
           id: `${entityId}_apply_coverage`,
@@ -732,6 +747,7 @@ export function generateEntityContextActions(
           icon: '🎬',
           category: 'script',
           actionType: 'script_apply_coverage',
+          page: true,
         },
         {
           id: `${entityId}_icvfx_moire`,
@@ -739,6 +755,7 @@ export function generateEntityContextActions(
           icon: '🎬',
           category: 'icvfx',
           actionType: 'cam_icvfx_moire',
+          page: true,
         },
         {
           id: `${entityId}_boom_incursion`,
@@ -746,6 +763,7 @@ export function generateEntityContextActions(
           icon: '🎙️',
           category: 'acoustics',
           actionType: 'cam_boom_incursion',
+          page: true,
         },
         {
           id: `${entityId}_record`,
@@ -779,6 +797,7 @@ export function generateEntityContextActions(
           icon: '📜',
           category: 'script',
           actionType: 'script_open_breakdown',
+          page: true,
         },
         {
           id: `${entityId}_stance`,
@@ -870,21 +889,21 @@ export function generateEntityContextActions(
         {
           id: `${entityId}_scale_down`,
           label: 'Scale -',
-          icon: '➖',
+          icon: '−',
           category: 'transform',
           actionType: 'prop_scale_down',
         },
         {
           id: `${entityId}_scale_up`,
           label: 'Scale +',
-          icon: '➕',
+          icon: '+',
           category: 'transform',
           actionType: 'prop_scale_up',
         },
         {
           id: `${entityId}_nudge`,
           label: 'Nudge',
-          icon: '✥',
+          icon: '↔️',
           category: 'transform',
           actionType: 'prop_nudge',
         },
@@ -944,7 +963,7 @@ export function generateEntityContextActions(
         },
         {
           id: `${entityId}_wild`,
-          label: _metadata?.wild ? 'Unmark Wild' : 'Mark Wild',
+          label: metadata?.wild ? 'Unmark Wild' : 'Mark Wild',
           icon: '🎥',
           category: 'architecture',
           actionType: 'wall_toggle_wild',
