@@ -25,7 +25,6 @@
 // ---------------------------------------------------------------------------
 
 import { uid, type FurniturePlacement, type ScanSummary, type Vec3 } from './model.ts';
-import { rotateXZ, wrapAngle, type RigidDelta } from './registration.ts';
 
 export interface ScanMeshData {
   /** Semantic label from the platform ('global mesh', 'table', 'couch', …),
@@ -398,52 +397,41 @@ export function meshFootprintCenter(positions: Float32Array): Vec3 {
 }
 
 /**
- * Bakes a rigid move (turn about world up, then translate) into a scan: every
- * position moves, the result gets a new id (the blob store never rewrites a
- * blob under its id, so undo can return to the old one), and furniture
- * placements are rewritten so each moved piece lands exactly where the same
- * move takes it. A placement is relative to its mesh's footprint centre (an
- * axis-aligned box centre, which does not turn with the mesh), so the offset
- * picks up a correction: with R the turn, c and c' the centre before and
- * after, and e = R c + t - c', the new offset is R d + e - Ry(rotY_f) e and the
- * piece's own yaw is unchanged. Input is not mutated.
+ * The scan as the scene shows it: each mesh with a furniture placement turned
+ * by rotY about its footprint centre and moved by (dx, dz), exactly as
+ * location.ts applyPlacements draws it (and import_setview.py apply_furniture
+ * imports it). Unplaced meshes are shared, not copied; the input is untouched.
  */
-export function applyRigidToScan(
+export function applyFurniturePlacements(
   scan: LocationScan,
   furniture: readonly FurniturePlacement[] | undefined,
-  d: RigidDelta,
-): { scan: LocationScan; furniture: FurniturePlacement[] | undefined } {
-  const c = Math.cos(d.rotY);
-  const s = Math.sin(d.rotY);
-  const meshes = scan.meshes.map((m) => {
-    const p = new Float32Array(m.positions.length);
-    for (let i = 0; i + 2 < m.positions.length; i += 3) {
-      const x = m.positions[i];
-      const z = m.positions[i + 2];
-      p[i] = x * c + z * s + d.dx;
-      p[i + 1] = m.positions[i + 1] + d.dy;
-      p[i + 2] = -x * s + z * c + d.dz;
-    }
-    return { label: m.label, positions: p, indices: m.indices };
-  });
-  let placed: FurniturePlacement[] | undefined;
-  if (furniture && furniture.length) {
-    placed = [];
-    for (const f of furniture) {
-      const before = scan.meshes[f.meshIndex];
-      const after = meshes[f.meshIndex];
-      if (!before || !after) continue;
-      const c0 = meshFootprintCenter(before.positions);
-      const c1 = meshFootprintCenter(after.positions);
-      const rc = rotateXZ(d.rotY, c0.x, c0.z);
-      const ex = rc.x + d.dx - c1.x;
-      const ez = rc.z + d.dz - c1.z;
-      const rd = rotateXZ(d.rotY, f.dx, f.dz);
-      const re = rotateXZ(f.rotY, ex, ez);
-      placed.push({ meshIndex: f.meshIndex, dx: rd.x + ex - re.x, dz: rd.z + ez - re.z, rotY: wrapAngle(f.rotY) });
-    }
+): LocationScan {
+  if (!furniture || furniture.length === 0) return scan;
+  const byIndex = new Map<number, FurniturePlacement>();
+  for (const p of furniture) {
+    if (Number.isInteger(p.meshIndex) && p.meshIndex >= 0 && p.meshIndex < scan.meshes.length) byIndex.set(p.meshIndex, p);
   }
-  return { scan: { version: 1, id: uid(), capturedAt: scan.capturedAt, meshes }, furniture: placed };
+  if (byIndex.size === 0) return scan;
+  const meshes = scan.meshes.map((m, i) => {
+    const p = byIndex.get(i);
+    if (!p) return m;
+    const c = meshFootprintCenter(m.positions);
+    const rot = Number.isFinite(p.rotY) ? p.rotY : 0;
+    const dx = Number.isFinite(p.dx) ? p.dx : 0;
+    const dz = Number.isFinite(p.dz) ? p.dz : 0;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const out = new Float32Array(m.positions.length);
+    for (let k = 0; k + 2 < m.positions.length; k += 3) {
+      const x = m.positions[k] - c.x;
+      const z = m.positions[k + 2] - c.z;
+      out[k] = x * cos + z * sin + c.x + dx;
+      out[k + 1] = m.positions[k + 1];
+      out[k + 2] = -x * sin + z * cos + c.z + dz;
+    }
+    return { ...m, positions: out };
+  });
+  return { ...scan, meshes };
 }
 
 /**
@@ -570,7 +558,13 @@ export function base64ToBytes(s: string): Uint8Array | null {
 // --- binary codec ------------------------------------------------------------
 
 /** Serializes a scan to base64 for embedding in exported scene JSON. */
+/** The scan as base64 (the .setview.json `scanData` field). */
 export function encodeScan(scan: LocationScan): string {
+  return bytesToBase64(encodeScanBytes(scan));
+}
+
+/** The scan geometry as raw bytes (a .setviewpkg carries these as blobs/<id>.svscan). */
+export function encodeScanBytes(scan: LocationScan): Uint8Array {
   const enc = new TextEncoder();
   const labels = scan.meshes.map((m) => enc.encode(m.label));
   let size = 4 + 8 + 4;
@@ -609,7 +603,7 @@ export function encodeScan(scan: LocationScan): string {
       for (let k = 0; k < m.indices.length; k++, o += 2) view.setUint16(o, m.indices[k], true);
     }
   }
-  return bytesToBase64(bytes);
+  return bytes;
 }
 
 /**
@@ -620,7 +614,12 @@ export function encodeScan(scan: LocationScan): string {
  */
 export function decodeScan(b64: string): LocationScan | null {
   const bytes = base64ToBytes(b64);
-  if (!bytes || bytes.length < 16) return null;
+  return bytes ? decodeScanBytes(bytes) : null;
+}
+
+/** decodeScan on raw bytes (a packaged blobs/<id>.svscan): same validation, a fresh id. */
+export function decodeScanBytes(bytes: Uint8Array): LocationScan | null {
+  if (bytes.length < 16) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const dec = new TextDecoder();
   try {
@@ -674,4 +673,54 @@ export function decodeScan(b64: string): LocationScan | null {
   } catch {
     return null;
   }
+}
+
+// --- detected planes as snap surfaces (R10) ----------------------------------
+
+/** A horizontal surface the snap stack can rest pieces on (spatialInteraction SnapSurface). */
+export interface PlaneSurfaceRect {
+  y: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/** A plane piece flatter than this (meters, top to bottom) counts as horizontal. */
+export const PLANE_SURFACE_MAX_TILT_M = 0.03;
+/** Smaller planes than this (square meters of bounding box) are not snapped to. */
+export const PLANE_SURFACE_MIN_AREA_M2 = 0.04;
+
+/**
+ * The scan's horizontal detected planes (P1.8 'plane:' pieces: tables, desks,
+ * counters, platforms) as snap surfaces, largest first. Floor planes are left
+ * out: the floor is already a candidate. Computed once per loaded scan, not
+ * per frame.
+ */
+export function horizontalPlaneSurfaces(scan: LocationScan): PlaneSurfaceRect[] {
+  const out: (PlaneSurfaceRect & { area: number })[] = [];
+  for (const m of scan.meshes) {
+    if (!isPlaneLabel(m.label) || baseScanLabel(m.label) === 'floor') continue;
+    const p = m.positions;
+    if (p.length < 9) continue;
+    let minX = p[0];
+    let maxX = p[0];
+    let minY = p[1];
+    let maxY = p[1];
+    let minZ = p[2];
+    let maxZ = p[2];
+    for (let i = 3; i < p.length; i += 3) {
+      if (p[i] < minX) minX = p[i];
+      if (p[i] > maxX) maxX = p[i];
+      if (p[i + 1] < minY) minY = p[i + 1];
+      if (p[i + 1] > maxY) maxY = p[i + 1];
+      if (p[i + 2] < minZ) minZ = p[i + 2];
+      if (p[i + 2] > maxZ) maxZ = p[i + 2];
+    }
+    const area = (maxX - minX) * (maxZ - minZ);
+    if (maxY - minY > PLANE_SURFACE_MAX_TILT_M || area < PLANE_SURFACE_MIN_AREA_M2) continue;
+    out.push({ y: (minY + maxY) / 2, minX, maxX, minZ, maxZ, area });
+  }
+  out.sort((a, b) => b.area - a.area);
+  return out.map(({ y, minX, maxX, minZ, maxZ }) => ({ y, minX, maxX, minZ, maxZ }));
 }

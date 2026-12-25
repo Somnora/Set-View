@@ -1,0 +1,86 @@
+<!doctype html>
+<!-- Takes and stills kept on the device, in a real browser's IndexedDB (a
+     throwaway database; the app's own data is not touched). A short real video
+     and a PNG are stored; a second store (the page reloaded) lists them; the
+     2D page's panel plays the video, shows the photo, asks for a download with
+     the same bytes, and deletes.
+     Serve: npm run smoke:headless -- takes --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/takes-smoke.html -->
+<html>
+  <head><meta charset="utf-8" /><title>takes smoke</title><link rel="stylesheet" href="/src/style.css" /></head>
+  <body style="overflow: auto">
+    <pre id="out">running…</pre>
+    <div id="panel" class="drop-panel takes-panel" style="max-width: 760px"></div>
+    <script type="module">
+      import { TakeStore } from '../src/takeStore.ts';
+      import { renderTakes } from '../src/ui/takesPanel.ts';
+
+      const out = document.getElementById('out'), panel = document.getElementById('panel'), lines = [];
+      const check = (ok, msg) => { lines.push(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); return ok; };
+      const waitFor = async (fn, ms = 8000) => { for (const end = Date.now() + ms; ; ) { const v = fn(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 30)); } };
+      const DB = 'setview_takes-smoke';
+      const factory = { open: (_name, version) => indexedDB.open(DB, version) };
+      const drop = () => new Promise((r) => { const q = indexedDB.deleteDatabase(DB); q.onsuccess = q.onerror = q.onblocked = () => r(); });
+      try {
+        await drop();
+        const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 134 }), ctx = canvas.getContext('2d');
+        const media = new MediaRecorder(canvas.captureStream(24)), chunks = [];
+        media.ondataavailable = (e) => chunks.push(e.data);
+        const ended = new Promise((r) => (media.onstop = r));
+        media.start();
+        for (let i = 0; i < 40; i++) { ctx.fillStyle = `hsl(${i * 9} 80% 50%)`; ctx.fillRect(0, 0, 320, 134); await new Promise((r) => setTimeout(r, 30)); }
+        media.stop();
+        await ended;
+        const video = new Blob(chunks, { type: media.mimeType }), png = await new Promise((r) => canvas.toBlob(r));
+        const shot = { sceneName: 'Kitchen', cameraName: 'CAM A', focalLengthMm: 35 };
+        const store = new TakeStore({ indexedDB: factory });
+        const a = await store.put({ ...shot, kind: 'take', data: video, name: 'kitchen.webm', durationS: 1.2, hasAudio: false });
+        await new Promise((r) => setTimeout(r, 5));
+        const b = await store.put({ ...shot, kind: 'still', data: png, name: 'kitchen.png' });
+        check(a.saved && b.saved, `both saved (${video.size} and ${png.size} bytes)`);
+
+        const later = new TakeStore({ indexedDB: factory });
+        const host = { list: () => later.list(), get: (id) => later.get(id), remove: (id) => later.deleteShot(id), sendToComputer: async () => true };
+        later.onChange = () => void renderTakes(panel, host);
+        await renderTakes(panel, host);
+        const rows = () => [...panel.querySelectorAll('.take-row')], btn = (r, t) => [...r.querySelectorAll('button')].find((x) => x.textContent === t);
+        check(rows().length === 2 && !panel.hidden && !panel.querySelector('.take-unsaved'), `after a reload the page lists ${rows().map((r) => r.querySelector('.drop-name').textContent).join(' | ')}`);
+        check(rows().every((r) => getComputedStyle(btn(r, 'Send to computer')).display === 'none'), 'Send to computer is hidden without a drop box');
+        btn(rows()[0], 'View').click();
+        const img = await waitFor(() => { const i = rows()[0].querySelector('img'); return i?.naturalWidth ? i : null; });
+        check(img?.naturalWidth === 320, `View shows the photo (${img?.naturalWidth} px)`);
+        btn(rows()[1], '▶ Play').click();
+        const v = await waitFor(() => { const x = rows()[1].querySelector('video'); return x?.videoWidth ? x : null; });
+        check(v?.videoWidth === 320 && v.controls, `Play plays the take (${v?.videoWidth} px)`);
+        v.muted = true; // a script's click is no user gesture, so Chrome blocks the sound (the press on the page is one)
+        await v.play();
+        check(await waitFor(() => v.currentTime > 0.1), 'and it runs');
+        const box = v.getBoundingClientRect(), wide = panel.getBoundingClientRect();
+        check(box.width > 200 && box.right <= wide.right, `inside the panel (${Math.round(box.width)} of ${Math.round(wide.width)} px)`);
+
+        let asked = null;
+        const click = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () { asked = { name: this.download, bytes: fetch(this.href).then((r) => r.arrayBuffer()) }; };
+        btn(rows()[1], 'Save').click();
+        await waitFor(() => asked);
+        HTMLAnchorElement.prototype.click = click;
+        check(asked?.name === 'kitchen.webm' && (await asked.bytes).byteLength === video.size, `Save asks for ${asked?.name} with every byte`);
+        window.confirm = () => false;
+        btn(rows()[1], 'Delete').click();
+        await new Promise((r) => setTimeout(r, 200));
+        check(rows().length === 2, 'Delete asks first');
+        window.confirm = () => true;
+        btn(rows()[1], 'Delete').click();
+        await waitFor(() => rows().length === 1);
+        check(rows().length === 1 && (await new TakeStore({ indexedDB: factory }).list()).length === 1, 'and then it is gone from storage too');
+        btn(rows()[0], 'Delete').click();
+        check(await waitFor(() => panel.hidden), 'an empty list hides itself');
+      } catch (e) {
+        check(false, e?.stack ?? String(e));
+      }
+      await drop();
+      out.textContent = `TAKES-SMOKE ${lines.some((l) => l.startsWith('FAIL')) ? 'FAIL' : 'PASS'}\n${lines.join('\n')}`;
+    </script>
+  </body>
+</html>

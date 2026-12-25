@@ -10,7 +10,7 @@
 //   - Entity normalization, type guards, and factory helpers
 // ---------------------------------------------------------------------------
 
-import type { Vec3 } from './model.ts';
+import type { Vec3 } from './types/primitives.ts';
 
 export type WallFinishType =
   | 'painted_drywall'
@@ -98,6 +98,20 @@ export interface WallData {
   windows?: WindowData[];
   /** Optional door openings cut into this wall. */
   doors?: DoorData[];
+  /** Set-kit piece this wall was placed as (setKit.ts), e.g. 'flat_4x8'; absent for traced walls. */
+  kitId?: string;
+  /**
+   * Wild wall (P2.4): hidden from every camera's view (Camera View, takes),
+   * while the headset still shows it. See isWallHiddenForCamera.
+   */
+  wild?: boolean;
+  /** Wild for these cameras only: hidden in their Camera View, shown elsewhere. */
+  hiddenForCameraIds?: string[];
+  /**
+   * Id of the scan this wall was converted from (P3.3, planeConvert.ts).
+   * Converting the room again replaces these walls; walls built by hand are kept.
+   */
+  fromScan?: string;
 }
 
 export interface ArchitecturalSet {
@@ -468,6 +482,9 @@ export function createWallData(
 
   const finish: WallFinishType = params?.finish ?? 'painted_drywall';
   const preset = WALL_FINISH_PRESETS[finish] ?? WALL_FINISH_PRESETS.painted_drywall;
+  const cameraIds = Array.isArray(params?.hiddenForCameraIds)
+    ? [...new Set(params.hiddenForCameraIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+    : [];
   return {
     id: params?.id || archUid(),
     name: params?.name || 'Wall',
@@ -487,6 +504,12 @@ export function createWallData(
     uvTiling: params?.uvTiling ? [params.uvTiling[0], params.uvTiling[1]] : [...preset.defaultUvTiling],
     windows: params?.windows ? params.windows.map((w) => createWindowData(w)) : [],
     doors: params?.doors ? params.doors.map((d) => createDoorData(d)) : [],
+    // The optional fields, kept as normalizeWallData keeps them: present only
+    // when set (a kit id, wild true, at least one camera id, de-duplicated).
+    ...(typeof params?.kitId === 'string' && params.kitId ? { kitId: params.kitId } : {}),
+    ...(typeof params?.fromScan === 'string' && params.fromScan ? { fromScan: params.fromScan } : {}),
+    ...(params?.wild === true ? { wild: true } : {}),
+    ...(cameraIds.length ? { hiddenForCameraIds: cameraIds } : {}),
   };
 }
 
@@ -611,7 +634,12 @@ export function isWallData(v: unknown): v is WallData {
     w.uvTiling.length === 2 &&
     w.uvTiling.every((n) => typeof n === 'number' && Number.isFinite(n) && n > 0) &&
     (w.windows === undefined || (Array.isArray(w.windows) && w.windows.every(isWindowData))) &&
-    (w.doors === undefined || (Array.isArray(w.doors) && w.doors.every(isDoorData)))
+    (w.doors === undefined || (Array.isArray(w.doors) && w.doors.every(isDoorData))) &&
+    (w.kitId === undefined || typeof w.kitId === 'string') &&
+    (w.fromScan === undefined || typeof w.fromScan === 'string') &&
+    (w.wild === undefined || typeof w.wild === 'boolean') &&
+    (w.hiddenForCameraIds === undefined ||
+      (Array.isArray(w.hiddenForCameraIds) && w.hiddenForCameraIds.every((id) => typeof id === 'string')))
   );
 }
 
@@ -722,6 +750,16 @@ export function normalizeWallData(wall: WallData): WallData {
   } else {
     w.doors = [];
   }
+  if (typeof w.kitId !== 'string' || !w.kitId) delete w.kitId;
+  if (typeof w.fromScan !== 'string' || !w.fromScan) delete w.fromScan;
+  if (typeof w.wild !== 'boolean' || !w.wild) delete w.wild;
+  if (Array.isArray(w.hiddenForCameraIds)) {
+    const ids = [...new Set(w.hiddenForCameraIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    if (ids.length) w.hiddenForCameraIds = ids;
+    else delete w.hiddenForCameraIds;
+  } else {
+    delete w.hiddenForCameraIds;
+  }
   return w;
 }
 
@@ -751,6 +789,61 @@ export function normalizeArchitecturalSet(set: ArchitecturalSet): ArchitecturalS
  * Calculates the wall footprint polygon, normal vector, and length in meters.
  * Pure deterministic 2D/3D geometry.
  */
+/** One solid box of a wall, in the wall's frame: x along it from its start, y up from its base (metres). */
+export interface WallPiece {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+/**
+ * The solid boxes of a wall as architectureRenderer.ts cuts them: full-height
+ * blocks between openings, a lintel above each opening and a sill block under
+ * each window. Thickness is centred on the baseline. Mirrors wall_pieces() in
+ * Content/Python/import_setview.py, which the UE import uses.
+ */
+export function wallPieces(wall: WallData): WallPiece[] {
+  const length = Math.hypot(wall.end.x - wall.start.x, wall.end.z - wall.start.z);
+  const h = Number(wall.heightM) || 0;
+  const t = Number(wall.thicknessM) || 0;
+  if (length < 1e-4 || h <= 0 || t <= 0) return [];
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const openings: { kind: 'window' | 'door'; x0: number; x1: number; y0: number; y1: number }[] = [];
+  for (const win of wall.windows ?? []) {
+    const off = Number(win.offsetAlongWallM) || 0;
+    const sill = Number(win.heightFromFloorM) || 0;
+    const x0 = clamp(off, 0, length);
+    const x1 = clamp(off + (Number(win.widthM) || 0), 0, length);
+    const y0 = clamp(sill, 0, h);
+    const y1 = clamp(sill + (Number(win.heightM) || 0), 0, h);
+    if (x1 > x0 && y1 > y0) openings.push({ kind: 'window', x0, x1, y0, y1 });
+  }
+  for (const door of wall.doors ?? []) {
+    const off = Number(door.offsetAlongWallM) || 0;
+    const x0 = clamp(off, 0, length);
+    const x1 = clamp(off + (Number(door.widthM) || 0), 0, length);
+    const y1 = clamp(Number(door.heightM) || 0, 0, h);
+    if (x1 > x0 && y1 > 0) openings.push({ kind: 'door', x0, x1, y0: 0, y1 });
+  }
+  openings.sort((a, b) => a.x0 - b.x0);
+  const pieces: WallPiece[] = [];
+  let cur = 0;
+  for (const o of openings) {
+    if (o.x0 > cur + 1e-4) pieces.push({ x0: cur, x1: o.x0, y0: 0, y1: h });
+    if (o.y1 < h - 1e-4) pieces.push({ x0: o.x0, x1: o.x1, y0: o.y1, y1: h });
+    if (o.kind === 'window' && o.y0 > 1e-4) pieces.push({ x0: o.x0, x1: o.x1, y0: 0, y1: o.y0 });
+    cur = Math.max(cur, o.x1);
+  }
+  if (length > cur + 1e-4) pieces.push({ x0: cur, x1: length, y0: 0, y1: h });
+  return pieces;
+}
+
+/** Heading (radians about +Y) that turns a wall's local +X onto its start -> end direction. */
+export function wallHeadingRad(wall: WallData): number {
+  return Math.atan2(-(wall.end.z - wall.start.z), wall.end.x - wall.start.x);
+}
+
 export function calculateWallPolygon(wall: WallData): WallPolygon {
   const dx = wall.end.x - wall.start.x;
   const dz = wall.end.z - wall.start.z;
@@ -960,4 +1053,362 @@ export function calculateDoorOpening(wall: WallData, door: DoorData): WallOpenin
       z: 0,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Building walls in AR (P2.3): vertex snapping, runs and room boxes.
+// Everything below is pure; the per-frame snap writes into an out-parameter
+// and allocates nothing.
+// ---------------------------------------------------------------------------
+
+// Per-frame code below uses Math.sqrt(dx * dx + dz * dz), not Math.hypot:
+// V8 returns Math.hypot's result as a fresh heap number even in optimized
+// code (about 38 bytes per call), which the zero-allocation budget forbids.
+
+/** Wall lengths snap to 6 in in feet-inch units... */
+export const WALL_LENGTH_STEP_IMPERIAL_M = 0.1524;
+/** ...and to 10 cm in metric. */
+export const WALL_LENGTH_STEP_METRIC_M = 0.1;
+/** Corners snap to 15 degree steps... */
+export const WALL_ANGLE_STEP_RAD = Math.PI / 12;
+/** ...with square corners winning within this of 90 degrees. */
+export const WALL_RIGHT_ANGLE_TOLERANCE_RAD = (8 * Math.PI) / 180;
+/** A corner this close to the run's first corner closes the loop. */
+export const WALL_CLOSE_RADIUS_M = 0.25;
+/** Triggering this close to the last corner again finishes an open run. */
+export const WALL_FINISH_RADIUS_M = 0.15;
+/** Shortest wall a run will add (a click on the same spot is not a wall). */
+export const WALL_MIN_LENGTH_M = 0.1;
+/** Standard set wall heights (8, 10 and 12 ft), meters. */
+export const WALL_HEIGHT_PRESETS_M: readonly number[] = [2.4384, 3.048, 3.6576];
+/** Built walls (flats) are about 3 in thick. */
+export const BUILT_WALL_THICKNESS_M = 0.0762;
+
+/** A point on the floor (scene space, meters). */
+export interface FloorPoint {
+  x: number;
+  z: number;
+}
+
+export interface WallSnapOptions {
+  /** Off: the candidate is used as it is (closing onto the first corner still works). */
+  enabled: boolean;
+  /** Length step, meters (WALL_LENGTH_STEP_IMPERIAL_M or WALL_LENGTH_STEP_METRIC_M). */
+  lengthStepM: number;
+  angleStepRad?: number;
+  rightAngleToleranceRad?: number;
+  closeRadiusM?: number;
+}
+
+export type WallSnapKind = 'free' | 'length' | 'angle' | 'right_angle' | 'close';
+
+/** Where a new corner lands. Callers keep one and pass it as `out`. */
+export interface WallSnapResult {
+  x: number;
+  z: number;
+  /** Length of the segment from the previous corner, meters. */
+  lengthM: number;
+  /** Segment direction on the floor, radians (atan2 of dz, dx). */
+  angleRad: number;
+  /** What decided the corner (strongest rule that applied). */
+  kind: WallSnapKind;
+  /** The corner is the run's first corner: the loop closes. */
+  closes: boolean;
+}
+
+export function createWallSnapResult(): WallSnapResult {
+  return { x: 0, z: 0, lengthM: 0, angleRad: 0, kind: 'free', closes: false };
+}
+
+
+/**
+ * Snaps the next corner of a wall run. `prev` is the last corner; `prevAngleRad`
+ * the previous segment's direction (null for the first segment, which snaps
+ * to the world axes); `first` the run's first corner when closing is allowed
+ * (a run of at least two segments), else null. Angles snap relative to the
+ * previous wall, square corners first, then 15 degree steps; lengths snap to
+ * the unit step. Writes into `out` and returns it; allocates nothing.
+ */
+export function snapWallVertex(
+  prev: FloorPoint,
+  prevAngleRad: number | null,
+  first: FloorPoint | null,
+  candidate: FloorPoint,
+  opts: WallSnapOptions,
+  out: WallSnapResult,
+): WallSnapResult {
+  out.closes = false;
+  // Fallbacks carry a unary +: merging a field's double with an exported
+  // constant otherwise makes V8 box the double on every call.
+  const closeR = opts.closeRadiusM ?? +WALL_CLOSE_RADIUS_M;
+  if (first && Math.sqrt((candidate.x - first.x) ** 2 + (candidate.z - first.z) ** 2) <= closeR) {
+    out.x = first.x;
+    out.z = first.z;
+    out.closes = true;
+    out.kind = 'close';
+  } else {
+    out.x = candidate.x;
+    out.z = candidate.z;
+    out.kind = 'free';
+  }
+  let dx = out.x - prev.x;
+  let dz = out.z - prev.z;
+  out.lengthM = Math.sqrt(dx * dx + dz * dz);
+  out.angleRad = Math.atan2(dz, dx);
+  if (out.closes || !opts.enabled || out.lengthM < 1e-6) return out;
+
+  // Angle, relative to the previous wall (or the world axes for the first).
+  // Wrapped inline: a helper returning a double is boxed when V8 does not
+  // inline it, which would allocate on every frame of a trace.
+  const twoPi = Math.PI * 2;
+  const base = prevAngleRad ?? 0;
+  let rel = (out.angleRad - base) % twoPi;
+  if (rel > Math.PI) rel -= twoPi;
+  else if (rel < -Math.PI) rel += twoPi;
+  const quarter = Math.PI / 2;
+  const nearestRight = Math.round(rel / quarter) * quarter;
+  let snappedRel = rel;
+  if (Math.abs(rel - nearestRight) <= (opts.rightAngleToleranceRad ?? +WALL_RIGHT_ANGLE_TOLERANCE_RAD)) {
+    snappedRel = nearestRight;
+    out.kind = 'right_angle';
+  } else {
+    const step = opts.angleStepRad ?? +WALL_ANGLE_STEP_RAD;
+    snappedRel = Math.round(rel / step) * step;
+    out.kind = 'angle';
+  }
+  // Length, to the unit step (never below one step).
+  const lenStep = opts.lengthStepM > 0 ? opts.lengthStepM : +WALL_LENGTH_STEP_METRIC_M;
+  const len = Math.max(lenStep, Math.round(out.lengthM / lenStep) * lenStep);
+  if (out.kind === 'angle' && Math.abs(snappedRel - rel) < 1e-9) out.kind = 'length';
+  let ang = (base + snappedRel) % twoPi;
+  if (ang > Math.PI) ang -= twoPi;
+  else if (ang < -Math.PI) ang += twoPi;
+  out.angleRad = ang;
+  out.lengthM = len;
+  dx = Math.cos(out.angleRad) * len;
+  dz = Math.sin(out.angleRad) * len;
+  out.x = prev.x + dx;
+  out.z = prev.z + dz;
+  return out;
+}
+
+export interface BuiltWallOptions {
+  heightM: number;
+  thicknessM?: number;
+  finish?: WallFinishType;
+  /** Base height of the run (the floor), meters. */
+  floorY?: number;
+  /** Name prefix ('Wall' gives Wall 1, Wall 2, ...). */
+  namePrefix?: string;
+}
+
+/**
+ * Walls along a traced run of floor corners: one wall per segment (shorter
+ * than WALL_MIN_LENGTH_M are skipped), plus the closing wall when `closed`.
+ * Each wall runs start -> end in trace order, the convention the renderer and
+ * wallHeadingRad use.
+ */
+export function buildWallsFromPolyline(points: readonly FloorPoint[], closed: boolean, opts: BuiltWallOptions): WallData[] {
+  const y = opts.floorY ?? 0;
+  const walls: WallData[] = [];
+  const n = points.length;
+  const segs = closed && n >= 3 ? n : n - 1;
+  for (let i = 0; i < segs; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    if (Math.hypot(b.x - a.x, b.z - a.z) < WALL_MIN_LENGTH_M) continue;
+    walls.push(
+      createWallData({
+        name: `${opts.namePrefix ?? 'Wall'} ${walls.length + 1}`,
+        start: { x: a.x, y, z: a.z },
+        end: { x: b.x, y, z: b.z },
+        heightM: opts.heightM,
+        thicknessM: opts.thicknessM ?? BUILT_WALL_THICKNESS_M,
+        finish: opts.finish ?? 'painted_drywall',
+      }),
+    );
+  }
+  return walls;
+}
+
+/**
+ * A room box from two opposite floor corners: four walls going around the
+ * rectangle, or three when `openToward` is given (the wall whose middle is
+ * nearest that point, usually the viewer, is left out so the set opens to
+ * camera). Degenerate rectangles (either side under WALL_MIN_LENGTH_M) give
+ * no walls.
+ */
+export function createRoomFromCorners(
+  a: FloorPoint,
+  b: FloorPoint,
+  opts: BuiltWallOptions & { openToward?: FloorPoint | null },
+): WallData[] {
+  const x0 = Math.min(a.x, b.x);
+  const x1 = Math.max(a.x, b.x);
+  const z0 = Math.min(a.z, b.z);
+  const z1 = Math.max(a.z, b.z);
+  if (x1 - x0 < WALL_MIN_LENGTH_M || z1 - z0 < WALL_MIN_LENGTH_M) return [];
+  const corners: FloorPoint[] = [
+    { x: x0, z: z0 },
+    { x: x1, z: z0 },
+    { x: x1, z: z1 },
+    { x: x0, z: z1 },
+  ];
+  let skip = -1;
+  if (opts.openToward) {
+    let best = Infinity;
+    for (let i = 0; i < 4; i++) {
+      const p = corners[i];
+      const q = corners[(i + 1) % 4];
+      const d = Math.hypot((p.x + q.x) / 2 - opts.openToward.x, (p.z + q.z) / 2 - opts.openToward.z);
+      if (d < best) {
+        best = d;
+        skip = i;
+      }
+    }
+  }
+  const all = buildWallsFromPolyline(corners, true, { ...opts, namePrefix: opts.namePrefix ?? 'Room wall' });
+  if (skip < 0) return all;
+  // Rotate so the open side is the gap, then rename in order.
+  const kept = [...all.slice(skip + 1), ...all.slice(0, skip)];
+  kept.forEach((w, i) => (w.name = `${opts.namePrefix ?? 'Room wall'} ${i + 1}`));
+  return kept;
+}
+
+// ---------------------------------------------------------------------------
+// Editing walls in AR (P2.4): openings where you point, finish, wild walls.
+// ---------------------------------------------------------------------------
+
+/** Openings keep this much wall at either end and between each other, meters. */
+export const OPENING_MARGIN_M = 0.05;
+/** Door and window sizes for openings added in AR (a 3 ft door, a 4 ft window). */
+export const AR_DOOR_WIDTH_M = 0.9144;
+export const AR_DOOR_HEIGHT_M = 2.032;
+export const AR_WINDOW_WIDTH_M = 1.2192;
+export const AR_WINDOW_HEIGHT_M = 1.2192;
+export const AR_WINDOW_SILL_M = 0.9144;
+
+/** Distance along the wall from its start to the foot of `p` on its axis, clamped to the wall. */
+export function offsetAlongWall(wall: WallData, p: FloorPoint): number {
+  const dx = wall.end.x - wall.start.x;
+  const dz = wall.end.z - wall.start.z;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-6) return 0;
+  const t = ((p.x - wall.start.x) * dx + (p.z - wall.start.z) * dz) / len;
+  return Math.max(0, Math.min(len, t));
+}
+
+/** Near-edge offset of each existing opening, with its width. */
+function openingSpans(wall: WallData): { x0: number; x1: number }[] {
+  const spans: { x0: number; x1: number }[] = [];
+  for (const d of wall.doors ?? []) spans.push({ x0: d.offsetAlongWallM, x1: d.offsetAlongWallM + d.widthM });
+  for (const w of wall.windows ?? []) spans.push({ x0: w.offsetAlongWallM, x1: w.offsetAlongWallM + w.widthM });
+  return spans;
+}
+
+/**
+ * The near-edge offset for a new opening `widthM` wide centred where the user
+ * pointed (`centerOffsetM` along the wall), slid inside the wall's ends with
+ * OPENING_MARGIN_M to spare. Null when the wall is too short or the opening
+ * would overlap one that is already there.
+ */
+export function placeOpening(wall: WallData, centerOffsetM: number, widthM: number): number | null {
+  const len = Math.hypot(wall.end.x - wall.start.x, wall.end.z - wall.start.z);
+  if (!(widthM > 0) || len < widthM + 2 * OPENING_MARGIN_M) return null;
+  const x0 = Math.max(OPENING_MARGIN_M, Math.min(len - OPENING_MARGIN_M - widthM, centerOffsetM - widthM / 2));
+  const x1 = x0 + widthM;
+  for (const s of openingSpans(wall)) {
+    if (x0 < s.x1 + OPENING_MARGIN_M && x1 > s.x0 - OPENING_MARGIN_M) return null;
+  }
+  return x0;
+}
+
+/** The wall with a 3 ft door where `at` points, or null when it does not fit (see placeOpening). */
+export function addDoorAt(wall: WallData, at: FloorPoint): WallData | null {
+  const height = Math.min(AR_DOOR_HEIGHT_M, wall.heightM - OPENING_MARGIN_M);
+  if (height <= 0.5) return null;
+  const x0 = placeOpening(wall, offsetAlongWall(wall, at), AR_DOOR_WIDTH_M);
+  if (x0 === null) return null;
+  const door = createDoorData({ offsetAlongWallM: x0, widthM: AR_DOOR_WIDTH_M, heightM: height });
+  return { ...wall, doors: [...(wall.doors ?? []), door] };
+}
+
+/** The wall with a 4 ft window where `at` points, or null when it does not fit. */
+export function addWindowAt(wall: WallData, at: FloorPoint): WallData | null {
+  const sill = Math.min(AR_WINDOW_SILL_M, wall.heightM * 0.35);
+  const height = Math.min(AR_WINDOW_HEIGHT_M, wall.heightM - sill - OPENING_MARGIN_M);
+  if (height <= 0.2) return null;
+  const x0 = placeOpening(wall, offsetAlongWall(wall, at), AR_WINDOW_WIDTH_M);
+  if (x0 === null) return null;
+  const win = createWindowData({ offsetAlongWallM: x0, widthM: AR_WINDOW_WIDTH_M, heightM: height, heightFromFloorM: sill });
+  return { ...wall, windows: [...(wall.windows ?? []), win] };
+}
+
+/** Finishes the Cycle Finish action steps through (a custom color is set elsewhere). */
+export const WALL_FINISH_CYCLE: readonly WallFinishType[] = [
+  'painted_drywall',
+  'exposed_brick',
+  'wood_paneling',
+  'industrial_concrete',
+  'victorian_damask',
+  'midcentury_geometric',
+  'acoustic_foam',
+];
+
+/** The wall in the next finish of WALL_FINISH_CYCLE, with that preset's tint, roughness and tiling. */
+export function cycleWallFinish(wall: WallData): WallData {
+  const i = WALL_FINISH_CYCLE.indexOf(wall.finish);
+  const finish = WALL_FINISH_CYCLE[(i + 1) % WALL_FINISH_CYCLE.length];
+  const preset = WALL_FINISH_PRESETS[finish];
+  return {
+    ...wall,
+    finish,
+    tintHex: preset.defaultTintHex,
+    roughness: preset.defaultRoughness,
+    uvTiling: [preset.defaultUvTiling[0], preset.defaultUvTiling[1]],
+  };
+}
+
+/** True when the wall must be hidden in this camera's view (wild for all cameras, or for this one). */
+/**
+ * Wild for at least one camera: for every camera, or hidden from a named one.
+ * The floorplan (not drawn for one camera) dashes such a wall.
+ */
+export function isWallWildAnywhere(wall: WallData): boolean {
+  return wall.wild === true || (wall.hiddenForCameraIds?.length ?? 0) > 0;
+}
+
+export function isWallHiddenForCamera(wall: WallData, cameraId: string | null | undefined): boolean {
+  if (wall.wild === true) return true;
+  return !!cameraId && !!wall.hiddenForCameraIds && wall.hiddenForCameraIds.includes(cameraId);
+}
+
+/**
+ * Mark Wild: toggles the wall for `cameraId` (that camera's view only), or for
+ * every camera when there is no camera to name. A wall wild for every camera
+ * (marked while the scene had no camera) is hidden for `cameraId` too, so the
+ * toggle then unmarks it: the every-camera flag goes, and so does `cameraId`'s
+ * own entry, so that camera sees the wall. Returns the new wall.
+ */
+export function toggleWallWild(wall: WallData, cameraId: string | null | undefined): WallData {
+  if (!cameraId) {
+    const next = { ...wall };
+    if (wall.wild) delete next.wild;
+    else next.wild = true;
+    return next;
+  }
+  if (wall.wild) {
+    const next = { ...wall };
+    delete next.wild;
+    const rest = (wall.hiddenForCameraIds ?? []).filter((id) => id !== cameraId);
+    if (rest.length) next.hiddenForCameraIds = rest;
+    else delete next.hiddenForCameraIds;
+    return next;
+  }
+  const ids = wall.hiddenForCameraIds ?? [];
+  const nextIds = ids.includes(cameraId) ? ids.filter((id) => id !== cameraId) : [...ids, cameraId];
+  const next = { ...wall };
+  if (nextIds.length) next.hiddenForCameraIds = nextIds;
+  else delete next.hiddenForCameraIds;
+  return next;
 }

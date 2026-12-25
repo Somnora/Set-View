@@ -13,10 +13,15 @@ Features:
   - Chaos physics simulation triggers for natural gravity settling and prop stacking.
   - Dual-mode execution: runs inside UE5 Python environment or standalone via CLI.
 
+Manifest: the JSON SetView's Set Dressing studio downloads (src/setDressingEngine.ts
+SetDressingManifest). Each item is a box (cylinder for pipes, canisters and
+phones) of `scale` metres, standing on `position`, turned by the Euler XYZ
+`rotation` in radians, exactly as src/setDressingRenderer.ts draws it.
+
 Usage in Unreal Engine 5 (Output Log -> Python console):
-    import Content.Python.setview_setdressing_bridge as dressing_bridge
-    dressing_bridge.spawn_manifest_props("Content/Dressing/scene_manifest.json")
-    dressing_bridge.settle_props_with_chaos()
+    import setview_setdressing_bridge as dressing_bridge
+    dressing_bridge.spawn_manifest_props_in_ue5("C:/path/set_dressing_manifest.json")
+    dressing_bridge.settle_props_with_chaos()   # then Simulate (Alt+S) in the editor
 
 Usage via Command Line / Standalone Mode:
     python3 Content/Python/setview_setdressing_bridge.py [--verify] [--manifest manifest.json]
@@ -24,6 +29,7 @@ Usage via Command Line / Standalone Mode:
 
 import os
 import sys
+import copy
 import math
 import json
 import argparse
@@ -39,6 +45,10 @@ except ImportError:
 
 # Scaling constant: SetView meters to Unreal Engine centimeters
 SCALE_M_TO_CM = 100.0
+CUBE_ASSET = "/Engine/BasicShapes/Cube.Cube"          # 100 cm, centre pivot
+CYLINDER_ASSET = "/Engine/BasicShapes/Cylinder.Cylinder"  # 100 cm, centre pivot, axis Z
+SETVIEW_TAG = "SetView"
+DRESSING_TAG = "SetView:Dressing"
 
 
 def setview_to_ue5_coordinates(x_m: float, y_m: float, z_m: float) -> Tuple[float, float, float]:
@@ -71,6 +81,88 @@ def setview_heading_to_ue5_yaw(rotation_y_rad: float) -> float:
     return 180.0 - math.degrees(float(rotation_y_rad))
 
 
+def sv_direction_to_ue(v: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    """A SetView direction in Unreal axes (the same map as positions, without the scale)."""
+    return (-v[2], v[0], v[1])
+
+
+def _euler_xyz_axes(rx: float, ry: float, rz: float) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    """Local +Z and +Y of a Three.js Euler(rx, ry, rz, 'XYZ') (matrix Rx * Ry * Rz), in SetView axes."""
+    cx, sx = math.cos(rx), math.sin(rx)
+    cy, sy = math.cos(ry), math.sin(ry)
+    cz, sz = math.cos(rz), math.sin(rz)
+    # Columns of Rx*Ry*Rz: column 2 is local Z, column 1 local Y.
+    local_z = (sy, -sx * cy, cx * cy)
+    local_y = (-cy * sz, cx * cz - sx * sy * sz, sx * cz + cx * sy * sz)
+    return local_z, local_y
+
+
+def ue_rotator_from_xz(x_axis: Tuple[float, float, float], z_axis: Tuple[float, float, float]) -> Dict[str, float]:
+    """
+    Unreal rotator (degrees) whose local X and Z are the given axes, by
+    FMatrix::Rotator: Y = Z x X, roll measured against the yaw-only Y axis.
+    Yaw is 0 when X is vertical.
+    """
+    def norm(v):
+        m = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
+        return (v[0] / m, v[1] / m, v[2] / m)
+
+    def cross(a, b):
+        return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+    x = norm(x_axis)
+    y = norm(cross(z_axis, x))
+    z = cross(x, y)
+    horiz = math.hypot(x[0], x[1])
+    pitch = math.degrees(math.atan2(x[2], horiz))
+    yaw = math.degrees(math.atan2(x[1], x[0])) if horiz > 1e-9 else 0.0
+    yr = math.radians(yaw)
+    sy_axis = (-math.sin(yr), math.cos(yr), 0.0)
+    roll = math.degrees(math.atan2(
+        z[0] * sy_axis[0] + z[1] * sy_axis[1],
+        y[0] * sy_axis[0] + y[1] * sy_axis[1]))
+    return {"pitch": pitch, "yaw": yaw, "roll": roll}
+
+
+def _vec(v: Any, default: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    if isinstance(v, dict):
+        return tuple(float(v.get(k, d) or 0.0) for k, d in zip("xyz", default))  # type: ignore[return-value]
+    if isinstance(v, (list, tuple)) and len(v) >= 3:
+        return (float(v[0]), float(v[1]), float(v[2]))
+    return default
+
+
+def is_cylinder_prop(item: Dict[str, Any]) -> bool:
+    """src/setDressingRenderer.ts draws these prop types as cylinders."""
+    t = str(item.get("propType", ""))
+    return "pipe" in t or "canister" in t or "phone" in t
+
+
+def dressing_item_transform(item: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Unreal location (cm), rotator and actor scale of the 100 cm proxy for one
+    manifest item. The renderer lifts the box by half its height in world Y
+    and turns it about its centre by Euler XYZ `rotation`; the proxy does the
+    same. The proxy's X is the item's local Z (its depth), Y its local X, Z its
+    local Y, so the scale is (z, x, y), each at least 5 cm as drawn.
+    (The old bridge read a `rotationY` field the manifest does not have, so
+    every prop faced the same way, and it spawned actors with no mesh.)
+    """
+    px, py, pz = _vec(item.get("position"), (0.0, 0.0, 0.0))
+    rx, ry, rz = _vec(item.get("rotation"), (0.0, 0.0, 0.0))
+    sx, sy, sz = (max(0.05, c) for c in _vec(item.get("scale"), (1.0, 1.0, 1.0)))
+    local_z, local_y = _euler_xyz_axes(rx, ry, rz)
+    # Local Y becomes the proxy's Z, which is also the axis of both cylinders
+    # (Three.js CylinderGeometry stands on Y, the engine Cylinder on Z).
+    rot = ue_rotator_from_xz(sv_direction_to_ue(local_z), sv_direction_to_ue(local_y))
+    return {
+        "location": setview_to_ue5_coordinates(px, py + sy * 0.5, pz),
+        "rotation": rot,
+        "scale": (sz, sx, sy),
+        "mesh": CYLINDER_ASSET if is_cylinder_prop(item) else CUBE_ASSET,
+    }
+
+
 def calculate_bounding_box_volume(bounds_min: Dict[str, float], bounds_max: Dict[str, float]) -> float:
     """Calculates 3D bounding box volume in cubic meters."""
     width = max(0.0, bounds_max.get("x", 0.0) - bounds_min.get("x", 0.0))
@@ -87,7 +179,9 @@ def simulate_standalone_settling_2d(
     Performs standalone 2D disc repulsion and vertical gravitational settling
     for props in a region without requiring a full physics engine.
     """
-    settled = [dict(it) for it in items]
+    # Deep copy: a shallow dict() shared each item's position dict, so the
+    # caller's manifest moved too.
+    settled = copy.deepcopy(list(items))
     n = len(settled)
 
     for _ in range(iterations):
@@ -121,68 +215,98 @@ def simulate_standalone_settling_2d(
     return settled
 
 
-def spawn_manifest_props_in_ue5(
-    manifest_path: str,
-    root_folder: str = "/Game/Props/SetDressing",
-) -> int:
-    """
-    Spawns static mesh actors in the current UE5 world based on a SetView manifest.
-    """
-    if not IN_UNREAL:
-        print(f"[SetView Dressing Bridge] UE5 Python API not detected. Mocking spawn for manifest: {manifest_path}")
-        return 0
+def _remove_previous_dressing(editor_actor_subsystem: Any) -> int:
+    doomed = []
+    for actor in editor_actor_subsystem.get_all_level_actors():
+        try:
+            if DRESSING_TAG in [str(t) for t in actor.get_editor_property("tags")]:
+                doomed.append(actor)
+        except Exception:
+            continue
+    for actor in doomed:
+        editor_actor_subsystem.destroy_actor(actor)
+    return len(doomed)
 
+
+def spawn_manifest_props_in_ue5(manifest_path: str, folder: str = "SetView/SetDressing") -> int:
+    """
+    Spawns a proxy per manifest item in the open level, replacing the props a
+    previous run spawned. Returns how many were spawned.
+    """
     if not os.path.exists(manifest_path):
-        unreal.log_error(f"[SetView Dressing Bridge] Manifest not found: {manifest_path}")
+        print(f"[SetView Dressing Bridge] Manifest not found: {manifest_path}")
         return 0
-
     with open(manifest_path, "r", encoding="utf-8") as f:
         manifest = json.load(f)
+    items = [it for it in manifest.get("items", []) if isinstance(it, dict)]
 
-    items = manifest.get("items", [])
-    unreal.log(f"[SetView Dressing Bridge] Spawning {len(items)} set dressing props...")
+    if not IN_UNREAL:
+        print(f"[SetView Dressing Bridge] Unreal not detected; {len(items)} items would spawn:")
+        for it in items:
+            t = dressing_item_transform(it)
+            loc, rot = t["location"], t["rotation"]
+            print(f"  {it.get('name', it.get('templateName', 'Item'))}: at ({loc[0]:.1f}, {loc[1]:.1f}, {loc[2]:.1f}) "
+                  f"yaw {rot['yaw']:.1f} scale {tuple(round(v, 3) for v in t['scale'])}")
+        return 0
 
+    editor_actor_subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    removed = _remove_previous_dressing(editor_actor_subsystem)
+    meshes: Dict[str, Any] = {}
     spawned_count = 0
     for it in items:
-        pos = it.get("position", {"x": 0.0, "y": 0.0, "z": 0.0})
-        ue_pos = setview_to_ue5_coordinates(pos["x"], pos["y"], pos["z"])
-        rot_y = it.get("rotationY", 0.0)
-        # unreal.Rotator is (pitch, yaw, roll): the heading belongs in YAW.
-        ue_rot = (0.0, setview_heading_to_ue5_yaw(rot_y), 0.0)
-
-        actor_location = unreal.Vector(ue_pos[0], ue_pos[1], ue_pos[2])
-        actor_rotation = unreal.Rotator(ue_rot[0], ue_rot[1], ue_rot[2])
-
-        actor = unreal.EditorLevelLibrary.spawn_actor_from_class(
+        t = dressing_item_transform(it)
+        rot = t["rotation"]
+        actor = editor_actor_subsystem.spawn_actor_from_class(
             unreal.StaticMeshActor,
-            actor_location,
-            actor_rotation,
+            unreal.Vector(*t["location"]),
+            # unreal.Rotator's positional order is (roll, pitch, yaw): always keywords.
+            unreal.Rotator(roll=rot["roll"], pitch=rot["pitch"], yaw=rot["yaw"]),
         )
-        if actor:
-            actor.set_actor_label(f"DressingProp_{it.get('templateName', 'Item')}_{spawned_count + 1}")
-            spawned_count += 1
+        if not actor:
+            continue
+        if t["mesh"] not in meshes:
+            meshes[t["mesh"]] = unreal.EditorAssetLibrary.load_asset(t["mesh"])
+        if meshes[t["mesh"]]:
+            actor.static_mesh_component.set_static_mesh(meshes[t["mesh"]])
+        actor.set_actor_scale3d(unreal.Vector(*t["scale"]))
+        actor.set_actor_label(f"Dressing_{it.get('templateName', 'Item')}_{spawned_count + 1}")
+        actor.set_folder_path(folder)
+        actor.set_editor_property("tags", [unreal.Name(SETVIEW_TAG), unreal.Name(DRESSING_TAG)])
+        spawned_count += 1
 
-    unreal.log(f"[SetView Dressing Bridge] Successfully spawned {spawned_count} actors in level.")
+    unreal.log_warning(f"[SetView Dressing Bridge] Spawned {spawned_count} props (replaced {removed} from a previous run).")
     return spawned_count
 
 
-def settle_props_with_chaos(simulation_time_sec: float = 2.0) -> bool:
+def settle_props_with_chaos(simulation_time_sec: float = 2.0) -> int:
     """
-    Triggers Chaos rigid-body physics simulation in UE5 to naturally settle spawned props.
+    Makes the spawned dressing props movable physics bodies. Physics does not
+    run in the editor viewport: press Simulate (Alt+S), let them settle for
+    about simulation_time_sec, then right-click a prop > Keep Simulation
+    Changes. (The old function ran a console command that does not exist and
+    reported success.) Returns how many props were prepared.
     """
     if not IN_UNREAL:
-        print(f"[SetView Dressing Bridge] Simulating {simulation_time_sec}s of Chaos rigid body settling.")
-        return True
+        print(f"[SetView Dressing Bridge] Unreal not detected; nothing to settle. "
+              f"In the editor: run this, Simulate ~{simulation_time_sec}s, Keep Simulation Changes.")
+        return 0
 
-    unreal.log(f"[SetView Dressing Bridge] Starting Chaos physics settling ({simulation_time_sec}s)...")
-    try:
-        # Enable physics simulation on spawned dressing props
-        unreal.SystemLibrary.execute_console_command(None, "p.Chaos.Solver 1")
-        unreal.log("[SetView Dressing Bridge] Chaos physics simulation completed.")
-        return True
-    except Exception as ex:
-        unreal.log_error(f"[SetView Dressing Bridge] Chaos simulation failed: {ex}")
-        return False
+    editor_actor_subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    prepared = 0
+    for actor in editor_actor_subsystem.get_all_level_actors():
+        try:
+            if DRESSING_TAG not in [str(t) for t in actor.get_editor_property("tags")]:
+                continue
+            comp = actor.static_mesh_component
+            comp.set_mobility(unreal.ComponentMobility.MOVABLE)
+            comp.set_simulate_physics(True)
+            prepared += 1
+        except Exception as ex:
+            unreal.log_warning(f"[SetView Dressing Bridge] {actor.get_actor_label()}: physics not enabled ({ex})")
+    unreal.log_warning(
+        f"[SetView Dressing Bridge] {prepared} props simulate physics. Press Simulate (Alt+S) for "
+        f"~{simulation_time_sec}s, then Keep Simulation Changes on them.")
+    return prepared
 
 
 def run_standalone_verification() -> bool:
@@ -230,10 +354,24 @@ def run_standalone_verification() -> bool:
     assert len(loaded_manifest["items"]) == 2
     print("Test 4 Passed: Manifest Serialization & Schema Parsing")
 
-    # Test 5: Chaos Physics Settlement Mock
-    success = settle_props_with_chaos(simulation_time_sec=1.5)
-    assert success is True
-    print("Test 5 Passed: Chaos Rigid-Body Settlement Execution")
+    # Test 5: the input survives settling (it used to be moved in place)
+    assert test_items[1]["position"]["x"] == 0.1, "simulate_standalone_settling_2d mutated its input"
+    print("Test 5 Passed: Settling works on a copy")
+
+    # Test 6: heading comes from rotation.y. Heading 0 faces SetView +Z, which
+    # is Unreal -X: yaw 180, as the actor importer has it.
+    t0 = dressing_item_transform({"position": {"x": 1, "y": 0, "z": -2}, "rotation": {"x": 0, "y": 0, "z": 0},
+                                  "scale": {"x": 0.5, "y": 1.0, "z": 0.25}, "propType": "desk"})
+    assert abs(abs(t0["rotation"]["yaw"]) - 180.0) < 1e-6 and abs(t0["rotation"]["pitch"]) < 1e-9 and abs(t0["rotation"]["roll"]) < 1e-9, t0
+    assert t0["location"] == (200.0, 100.0, 50.0), t0["location"]  # lifted half its height
+    assert t0["scale"] == (0.25, 0.5, 1.0), t0["scale"]
+    t90 = dressing_item_transform({"rotation": {"x": 0, "y": math.pi / 2, "z": 0}})
+    assert abs(t90["rotation"]["yaw"] - 90.0) < 1e-6, t90["rotation"]
+    assert dressing_item_transform({"propType": "steam_pipe"})["mesh"] == CYLINDER_ASSET
+    # A tipped item keeps its tilt: +90 deg about SetView X turns local Z to -Y (down).
+    tipped = dressing_item_transform({"rotation": {"x": math.pi / 2, "y": 0, "z": 0}})
+    assert abs(tipped["rotation"]["pitch"] + 90.0) < 1e-6, tipped["rotation"]
+    print("Test 6 Passed: Euler XYZ rotation, lift and scale match the SetView renderer")
 
     print("\nAll SetView Virtual Set Dressing Bridge verification checks PASSED successfully.")
     return True

@@ -8,7 +8,9 @@
 // Architecture rule: ZERO Three.js or DOM imports. 100% pure Node.js compatible.
 // ---------------------------------------------------------------------------
 
-import type { AudioCueData, CameraSetupData, SceneData } from './model.ts';
+import { framesToTimecode, timecodeToFrames } from './timecode.ts';
+import type { CameraSetupData, SceneData } from './model.ts';
+import type { AudioCueData } from './audioCues.ts';
 import { buildCameraTimeline, moveStats } from './timeline.ts';
 
 export type DailiesLayoutMode =
@@ -102,9 +104,6 @@ export const DEFAULT_DAILIES_FPS = 24;
 export const DEFAULT_START_TIMECODE = '01:00:00:00';
 export const DEFAULT_BITC_WATERMARK = 'SETVIEW DAILIES PREVIZ';
 
-function pad2(n: number): string {
-  return Math.floor(Math.max(0, n)).toString().padStart(2, '0');
-}
 
 /**
  * Creates default AnimaticRenderOptions with optional partial overrides. Pure.
@@ -250,129 +249,6 @@ export function normalizeDailiesConfig(raw: unknown): AnimaticRenderOptions {
     qualityMbps,
     durationOverrideS,
   };
-}
-
-/**
- * Formats a discrete frame index into a standard SMPTE timecode string (HH:MM:SS:FF or HH:MM:SS;FF).
- * Supports standard integer framerates (24, 25, 30, 48, 50, 60 fps) and drop-frame calculation
- * for 29.97 and 59.94 fps SMPTE 12M compliance. Pure.
- */
-export function formatSmpteTimecode(
-  frameIndex: number,
-  fps: number,
-  dropFrame = false,
-  startOffsetFrames = 0,
-): string {
-  const safeFps = Number.isFinite(fps) && fps > 0 ? fps : DEFAULT_DAILIES_FPS;
-  const totalFrames = Math.max(0, Math.floor(frameIndex + startOffsetFrames));
-  const roundedFps = Math.round(safeFps);
-
-  const is2997 = Math.abs(safeFps - 29.97) < 0.05 || (dropFrame && roundedFps === 30);
-  const is5994 = Math.abs(safeFps - 59.94) < 0.05 || (dropFrame && roundedFps === 60);
-
-  if (dropFrame && is2997) {
-    // 29.97 drop-frame: drops 2 frames at the start of each minute, except minutes 00, 10, 20, 30, 40, 50
-    const dropFrames = 2;
-    const framesPerMinute = 1800 - dropFrames; // 1798
-    const framesPer10Minutes = 17980 + dropFrames; // 17982
-
-    const d = Math.floor(totalFrames / framesPer10Minutes);
-    const m = totalFrames % framesPer10Minutes;
-
-    let adjustedFrames = totalFrames + 18 * d;
-    if (m > dropFrames) {
-      adjustedFrames += dropFrames * Math.floor((m - dropFrames) / framesPerMinute);
-    }
-
-    const ff = adjustedFrames % 30;
-    const ss = Math.floor(adjustedFrames / 30) % 60;
-    const mm = Math.floor(adjustedFrames / 1800) % 60;
-    const hh = Math.floor(adjustedFrames / 108000);
-
-    return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)};${pad2(ff)}`;
-  }
-
-  if (dropFrame && is5994) {
-    // 59.94 drop-frame: drops 4 frames at the start of each minute, except minutes 00, 10, 20, 30, 40, 50
-    const dropFrames = 4;
-    const framesPerMinute = 3600 - dropFrames; // 3596
-    const framesPer10Minutes = 35960 + dropFrames; // 35964
-
-    const d = Math.floor(totalFrames / framesPer10Minutes);
-    const m = totalFrames % framesPer10Minutes;
-
-    let adjustedFrames = totalFrames + 36 * d;
-    if (m > dropFrames) {
-      adjustedFrames += dropFrames * Math.floor((m - dropFrames) / framesPerMinute);
-    }
-
-    const ff = adjustedFrames % 60;
-    const ss = Math.floor(adjustedFrames / 60) % 60;
-    const mm = Math.floor(adjustedFrames / 3600) % 60;
-    const hh = Math.floor(adjustedFrames / 216000);
-
-    return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)};${pad2(ff)}`;
-  }
-
-  // Non-drop frame calculation
-  const ff = totalFrames % roundedFps;
-  const totalSeconds = Math.floor(totalFrames / roundedFps);
-  const ss = totalSeconds % 60;
-  const mm = Math.floor(totalSeconds / 60) % 60;
-  const hh = Math.floor(totalSeconds / 3600);
-  const sep = dropFrame ? ';' : ':';
-
-  return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}${sep}${pad2(ff)}`;
-}
-
-/**
- * Parses an SMPTE timecode string ("HH:MM:SS:FF" or "HH:MM:SS;FF" or "MM:SS:FF" or "SS:FF")
- * into total discrete frame count. Pure.
- */
-export function parseSmpteTimecode(tc: string, fps: number): number {
-  if (!tc || typeof tc !== 'string') return 0;
-  const clean = tc.trim();
-  const isDrop = clean.includes(';');
-  const parts = clean.split(/[:;]/).map((p) => parseInt(p, 10));
-  if (parts.some((n) => isNaN(n) || n < 0)) return 0;
-
-  const safeFps = Number.isFinite(fps) && fps > 0 ? fps : DEFAULT_DAILIES_FPS;
-  const roundedFps = Math.round(safeFps);
-
-  let hh = 0;
-  let mm = 0;
-  let ss = 0;
-  let ff = 0;
-
-  if (parts.length === 4) {
-    [hh, mm, ss, ff] = parts;
-  } else if (parts.length === 3) {
-    [mm, ss, ff] = parts;
-  } else if (parts.length === 2) {
-    [ss, ff] = parts;
-  } else if (parts.length === 1) {
-    ff = parts[0];
-  } else {
-    return 0;
-  }
-
-  const is2997 = isDrop || Math.abs(safeFps - 29.97) < 0.05;
-  const is5994 = isDrop && (Math.abs(safeFps - 59.94) < 0.05 || roundedFps === 60);
-
-  if (isDrop && is2997 && roundedFps === 30) {
-    const totalMinutes = hh * 60 + mm;
-    const dropAdjust = 2 * (totalMinutes - Math.floor(totalMinutes / 10));
-    return hh * 108000 + mm * 1800 + ss * 30 + ff - dropAdjust;
-  }
-
-  if (isDrop && is5994 && roundedFps === 60) {
-    const totalMinutes = hh * 60 + mm;
-    const dropAdjust = 4 * (totalMinutes - Math.floor(totalMinutes / 10));
-    return hh * 216000 + mm * 3600 + ss * 60 + ff - dropAdjust;
-  }
-
-  const clampedF = Math.min(roundedFps - 1, ff);
-  return hh * 3600 * roundedFps + mm * 60 * roundedFps + ss * roundedFps + clampedF;
 }
 
 /**
@@ -549,8 +425,8 @@ export function generateDailiesSlateData(
     }
   }
 
-  const startOffsetFrames = parseSmpteTimecode(config.startingTimecode, fps);
-  const smpteTimecode = formatSmpteTimecode(clampedFrame, fps, config.dropFrame, startOffsetFrames);
+  const startOffsetFrames = timecodeToFrames(config.startingTimecode, fps);
+  const smpteTimecode = framesToTimecode(clampedFrame + startOffsetFrames, fps, config.dropFrame);
 
   const watermark = config.showWatermark
     ? (config.watermarkText?.trim() || DEFAULT_BITC_WATERMARK)

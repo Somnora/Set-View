@@ -1,0 +1,236 @@
+/* livelink studio styles: loaded with the modal (imported by its module), never at boot.
+   Every selector carries a class only this modal's markup uses (the rules
+   are in the header of src/style.css). */
+
+/* --- Unreal Engine LiveLink & WebXR VCam UI Styles --- */
+
+.livelink-modal-dialog {
+  background: #0d121f;
+  border: 1px solid rgba(14, 165, 233, 0.35);
+  border-radius: var(--sv-modal-radius);
+  width: 100%;
+  max-width: 1000px;
+  max-height: var(--sv-modal-max-height);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85), 0 0 35px rgba(14, 165, 233, 0.2);
+  overflow: hidden;
+}
+
+.livelink-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px;
+  background: #131b2e;
+  border-bottom: 1px solid rgba(38, 52, 78, 0.8);
+}
+
+.livelink-modal-header h2 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 19px;
+  font-weight: 700;
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.livelink-modal-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 20px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: all 0.15s;
+}
+
+.livelink-modal-close:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #ef4444;
+}
+
+.livelink-modal-body {
+  padding: 20px 24px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+@media (max-width: 800px) {
+  .livelink-modal-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.livelink-section {
+  background: #111728;
+  border: 1px solid #1e2a44;
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.livelink-section h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #38bdf8;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.livelink-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.livelink-field-group label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.livelink-input, .livelink-select {
+  background: #090d16;
+  border: 1px solid #243250;
+  color: #f8fafc;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.livelink-input:focus, .livelink-select:focus {
+  border-color: #0ea5e9;
+}
+
+.livelink-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.livelink-slider-row input[type="range"] {
+  flex: 1;
+  accent-color: #0ea5e9;
+  cursor: pointer;
+}
+
+.livelink-slider-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #38bdf8;
+  width: 44px;
+  text-align: right;
+}
+
+.livelink-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #cbd5e1;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.livelink-toggle-row input[type="checkbox"] {
+  accent-color: #0ea5e9;
+  cursor: pointer;
+  width: 16px;
+  height: 16px;
+}
+
+.livelink-diag-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.livelink-diag-card {
+  background: #090d16;
+  border: 1px solid #1e2a44;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.livelink-diag-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.livelink-diag-val {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+@keyframes pulse-recording {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.livelink-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.livelink-btn-primary {
+  flex: 1;
+  padding: 10px 16px;
+  background: #0284c7;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.livelink-btn-primary:hover {
+  background: #0369a1;
+  box-shadow: 0 0 12px rgba(14, 165, 233, 0.4);
+}
+
+.livelink-btn-secondary {
+  padding: 10px 14px;
+  background: #172033;
+  color: #cbd5e1;
+  border: 1px solid #2d3e63;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.livelink-btn-secondary:hover {
+  background: #23314d;
+  color: #ffffff;
+}

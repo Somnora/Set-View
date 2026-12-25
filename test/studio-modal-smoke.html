@@ -45,7 +45,9 @@
          --virtual-time-budget=40000 --dump-dom \
          http://localhost:5174/test/studio-modal-smoke.html > out.html
        grep -o "STUDIO-SMOKE [A-Z]*" out.html
--->
+     Serve: npm run smoke:headless -- studio-modal (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/studio-modal-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>studio modal smoke</title></head>
   <body>
@@ -79,6 +81,10 @@
           await sleep(50);
         }
       };
+
+      // Studio modals load on demand (ui/lazyModals.ts), so the first open of each
+      // resolves after its module arrives: wait for the root instead of a fixed sleep.
+      const opened = (sel) => waitFor(() => document.querySelector(sel), 8000);
 
       // Mounted on body, visible, and the topmost element at its visible centre.
       const assertUsable = (rootSel, dialogSel, label) => {
@@ -128,7 +134,12 @@
         check(!localStorage.getItem('setview.scene.' + a.id).includes('apiKey'), 'P0.15 migration stripped the key from current scene A in storage');
         check(!localStorage.getItem('setview.scene.' + b.id).includes('apiKey'), 'P0.15 migration stripped the key from non-current scene B in storage');
         check(stored(b.id).updatedAt === b.updatedAt, 'stripping kept scene B updatedAt (scene list order unchanged)');
-        const hook = window.__setviewTest;
+        // The dev hooks install asynchronously (src/devHooks.ts loads under DEV).
+        let hook = window.__setviewTest;
+        for (let i = 0; !hook && i < 100; i++) {
+          await sleep(50);
+          hook = window.__setviewTest;
+        }
         check(!!hook, 'dev test hook installed');
 
         const landing = document.getElementById('landing');
@@ -144,21 +155,91 @@
         // --- P0.1 landing: toolbar 3DGS + Prop Library, scene-card ICVFX + Set Dressing ---
         buttonByText(landing, '✨ 3DGS Studio')?.click();
         await sleep(100);
+        await opened('.splat-modal-overlay');
         assertUsable('.splat-modal-overlay', '.splat-modal-dialog', 'landing 3DGS');
         document.querySelector('#splat-close-btn')?.click();
 
         prepButton('smoke A', '🎬 ICVFX Volume')?.click();
         await sleep(100);
+        await opened('.icvfx-modal-overlay');
         assertUsable('.icvfx-modal-overlay', '.icvfx-modal-dialog', 'landing ICVFX');
         document.querySelector('.icvfx-modal-overlay')?.remove();
 
+        // Acoustics start off (no mic pattern overhead); setting up a mic ticks them on, unless the user unticked it.
+        const openAcoustics = async () => {
+          prepButton('smoke A', '🎙️ Acoustics Studio')?.click();
+          await sleep(100);
+          return opened('.acoustics-modal-overlay');
+        };
+        const acousticsBox = () => document.querySelector('#acoustics-enable-toggle');
+        await openAcoustics();
+        assertUsable('.acoustics-modal-overlay', '.acoustics-modal-dialog', 'landing Acoustics');
+        check(acousticsBox()?.checked === false, 'acoustics start off in a new scene');
+        document.querySelector('#btn-add-boom')?.click();
+        check(acousticsBox()?.checked === true, 'adding a boom mic ticks Enable');
+        acousticsBox().checked = false;
+        acousticsBox().dispatchEvent(new Event('change', { bubbles: true }));
+        document.querySelector('#btn-add-lav')?.click();
+        check(acousticsBox()?.checked === false, 'an Enable the user unticked stays off through later edits');
+        document.querySelector('#acoustics-cancel-btn')?.click();
+        check(stored(a.id).acoustics.enabled === false, 'Cancel leaves the scene as it was');
+
         prepButton('smoke A', '🎲 Set Dressing')?.click();
         await sleep(100);
+        await opened('.dressing-modal-overlay');
         assertUsable('.dressing-modal-overlay', '.dressing-modal-dialog', 'landing Set Dressing');
+        document.querySelector('.dressing-modal-overlay')?.remove();
+
+        // --- P4.7 Set Blockout: offline Generate, a ghost, Accept as one undo step ---
+        prepButton('smoke A', '🎲 Set Dressing')?.click();
+        await opened('.dressing-modal-overlay');
+        buttonByText(document.querySelector('.dressing-modal-overlay'), '🧱 Set Blockout')?.click();
+        await sleep(50);
+        const genBtn = document.querySelector('#btn-generate-blockout');
+        check(!!genBtn, 'P4.7 Set Blockout tab shows Generate');
+        check(document.querySelector('#blockout-prompt')?.value.includes('three-wall office 14 by 12'), 'P4.7 the brief example is the default prompt');
+        genBtn?.click();
+        const cards = await waitFor(() => document.querySelectorAll('[data-blockout]').length === 3, 8000);
+        check(!!cards, `P4.7 offline Generate gives 3 candidates (${document.querySelectorAll('[data-blockout]').length})`);
+        check(/Offline grammar: 3 candidates/.test(document.querySelector('#blockout-status')?.textContent ?? ''), `P4.7 status: ${document.querySelector('#blockout-status')?.textContent}`);
+        const ghostA = await waitFor(() => (hook.blockoutGhost().walls ? hook.blockoutGhost() : null), 4000);
+        check(ghostA?.walls === 3 && ghostA?.props === 3, `P4.7 ghost of A: ${JSON.stringify(ghostA)}`);
+        buttonByText(document.querySelector('.dressing-modal-overlay'), 'Show B')?.click();
+        await sleep(50);
+        check(document.querySelector('[data-blockout="B"] h4')?.textContent.startsWith('●'), 'P4.7 Show B picks B');
+        const walls0 = hook.sceneWallCount();
+        const props0 = hook.renderedPropCount();
+        const sent0 = hook.sentPatches().length;
+        const undoable0 = hook.canUndo();
+        document.querySelector('#btn-accept-blockout')?.click();
+        await sleep(100);
+        check(hook.sceneWallCount() === walls0 + 3, `P4.7 Accept adds 3 walls (${walls0} -> ${hook.sceneWallCount()})`);
+        const propsAdded = await waitFor(() => hook.renderedPropCount() === props0 + 3, 4000);
+        check(!!propsAdded, `P4.7 Accept adds 3 props (${props0} -> ${hook.renderedPropCount()})`);
+        const sentTypes = hook.sentPatches().slice(sent0).map((x) => JSON.parse(x).type);
+        check(sentTypes[0] === 'architecture_update' && sentTypes.filter((t) => t === 'prop_add').length === 3, `P4.7 patches: ${sentTypes.join(', ')}`);
+        check(hook.blockoutGhost().walls === 0, 'P4.7 ghost cleared on Accept');
+        check(hook.canUndo(), `P4.7 Accept is undoable (before: ${undoable0})`);
+        hook.undo();
+        await sleep(100);
+        check(hook.sceneWallCount() === walls0, `P4.7 one undo takes the walls out (${hook.sceneWallCount()})`);
+        const propsBack = await waitFor(() => hook.renderedPropCount() === props0, 4000);
+        check(!!propsBack, `P4.7 one undo takes the props out (${hook.renderedPropCount()})`);
+        document.querySelector('.dressing-modal-overlay')?.remove();
+
+        // A studio opened for another scene does not build into the open one.
+        prepButton('smoke B', '🎲 Set Dressing')?.click();
+        await opened('.dressing-modal-overlay');
+        buttonByText(document.querySelector('.dressing-modal-overlay'), '🧱 Set Blockout')?.click();
+        await sleep(50);
+        document.querySelector('#btn-generate-blockout')?.click();
+        const refused = await waitFor(() => /open this scene/.test(document.querySelector('#blockout-status')?.textContent ?? ''), 4000);
+        check(!!refused, `P4.7 another scene's studio refuses: ${document.querySelector('#blockout-status')?.textContent}`);
         document.querySelector('.dressing-modal-overlay')?.remove();
 
         prepButton('smoke A', '🤖 AI Shot Analysis')?.click();
         await sleep(100);
+        await opened('#ai-api-key');
         const shotKey = document.querySelector('#ai-api-key');
         check(shotKey?.value === 'AIzaSy-SEEDED', 'P0.15 AI Shot Analysis shows the same device key');
         check(!!shotKey && !shotKey.outerHTML.includes('AIzaSy-SEEDED'), 'AI Shot Analysis key is not interpolated into the markup');
@@ -178,6 +259,7 @@
         const bBefore = stored(b.id).updatedAt;
         prepButton('smoke B', '🎬 ICVFX Volume')?.click();
         await sleep(100);
+        await opened('.icvfx-modal-overlay');
         const icvfxB = document.querySelector('.icvfx-modal-overlay');
         check(!!icvfxB, 'ICVFX for scene B opened');
         document.querySelector('#icvfx-save-btn')?.click();
@@ -196,6 +278,7 @@
         check(hook?.liveDmxEnabled() === false, 'live DMX streamer starts disabled');
         prepButton('smoke B', '💡 DMX Bridge')?.click();
         await sleep(100);
+        await opened('.dmx-modal-overlay');
         check(!!document.querySelector('.dmx-modal-overlay')?.textContent.includes('only preview'), 'DMX for scene B says its rig controls only preview');
         await enableDmxStreaming();
         document.querySelector('#dmx-blackout-btn')?.click();
@@ -208,11 +291,13 @@
 
         prepButton('smoke A', '💡 DMX Bridge')?.click();
         await sleep(100);
+        await opened('.dmx-modal-overlay');
         check(!document.querySelector('.dmx-modal-overlay')?.textContent.includes('only preview'), 'DMX for the loaded scene drives the live rig');
         await enableDmxStreaming();
         check(hook?.liveDmxEnabled() === true, 'loaded-scene DMX network edit reaches the live streamer');
         prepButton('smoke A', '💡 DMX Bridge')?.click();
         await sleep(100);
+        await opened('.dmx-modal-overlay');
         check(document.querySelectorAll('.dmx-modal-overlay').length === 1, 'reopening replaced the open DMX studio');
         check(hook?.liveDmxEnabled() === false, 'the replaced DMX studio was cancelled (live network edit put back)');
         await enableDmxStreaming();
@@ -225,18 +310,22 @@
         const wallsBefore = wallsOf(stored(a.id));
         prepButton('smoke A', '✨ 3DGS Scout Studio')?.click();
         await sleep(100);
+        await opened('#splat-synthetic-btn');
         document.querySelector('#splat-synthetic-btn')?.click();
         await sleep(100);
+        await opened('#splat-extract-walls-btn');
         const extract = document.querySelector('#splat-extract-walls-btn');
         check(!!extract, 'Extract Walls available after adding the synthetic cloud');
         extract?.click();
         await sleep(100);
+        await opened('#splat-cancel-btn');
         document.querySelector('#splat-cancel-btn')?.click();
         await sleep(50);
         check(!document.querySelector('.splat-modal-overlay'), '3DGS Cancel closes the studio');
         // Force a save of the live scene so any in-memory architecture change would land on disk.
         prepButton('smoke A', '🎬 ICVFX Volume')?.click();
         await sleep(100);
+        await opened('#icvfx-save-btn');
         document.querySelector('#icvfx-save-btn')?.click();
         await sleep(100);
         check(wallsOf(stored(a.id)) === wallsBefore, 'P0.13 Cancel left scene.architecture unchanged');
@@ -246,11 +335,13 @@
         // Reopening while open (the wheel and wrist stay live in AR) cancels the old one.
         prepButton('smoke A', '✨ 3DGS Scout Studio')?.click();
         await sleep(100);
+        await opened('#splat-synthetic-btn');
         document.querySelector('#splat-synthetic-btn')?.click();
         await sleep(100);
         check(!!hook?.splatCloudId(), 'P0.13 the synthetic cloud is previewed on the renderer');
         buttonByText(landing, '✨ 3DGS Studio')?.click();
         await sleep(100);
+        await opened('.splat-modal-overlay');
         check(document.querySelectorAll('.splat-modal-overlay').length === 1, 'reopening replaced the open 3DGS studio');
         check(hook?.splatCloudId() === null, 'P0.13 the replaced studio\'s unsaved preview left the renderer');
         document.querySelector('#splat-cancel-btn')?.click();
@@ -259,6 +350,7 @@
         // --- P0.15 Set Dressing: device key, offline AI add, AI scatter survives Save ---
         prepButton('smoke A', '🎲 Set Dressing')?.click();
         await sleep(100);
+        await opened('#input-gemini-key');
         const keyInput = document.querySelector('#input-gemini-key');
         check(keyInput?.value === 'AIzaSy-SEEDED', 'key input shows the migrated device key');
         check(!keyInput?.outerHTML.includes('AIzaSy-SEEDED'), 'key is not interpolated into the markup');
@@ -321,8 +413,10 @@
         const propsWithDesk = (stored(a.id).props ?? []).length;
         prepButton('smoke A', '✨ 3DGS Scout Studio')?.click();
         await sleep(100);
+        await opened('#splat-synthetic-btn');
         document.querySelector('#splat-synthetic-btn')?.click();
         await sleep(100);
+        await opened('#splat-save-btn');
         document.querySelector('#splat-save-btn')?.click();
         await sleep(100);
         const afterSave = stored(a.id);
@@ -346,11 +440,13 @@
         if (bar) {
           buttonByText(bar, '🎬 ICVFX')?.click();
           await sleep(100);
+          await opened('.icvfx-modal-overlay');
           assertUsable('.icvfx-modal-overlay', '.icvfx-modal-dialog', 'preview ICVFX');
           document.querySelector('.icvfx-modal-overlay')?.remove();
 
           buttonByText(bar, '🎲 Dressing')?.click();
           await sleep(100);
+          await opened('.dressing-modal-overlay');
           assertUsable('.dressing-modal-overlay', '.dressing-modal-dialog', 'preview Set Dressing');
           document.querySelector('.dressing-modal-overlay')?.remove();
 
@@ -372,7 +468,7 @@
         check(getComputedStyle(overlayRoot).pointerEvents === 'none', '#overlay itself stays pointer-events:none');
         // The list session end uses to move open studios to the page; the CSS
         // rule must cover every one of them.
-        const { STUDIO_MODAL_ROOT_CLASSES: roots } = await import('../src/ui.ts');
+        const { STUDIO_MODAL_ROOT_CLASSES: roots } = await import('../src/ui/modalShell.ts');
         check(roots.length >= 17, `studio root class list loaded (${roots.length})`);
         const blocked = roots.filter((cls) => {
           const d = document.createElement('div');

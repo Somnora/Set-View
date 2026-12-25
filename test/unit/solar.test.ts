@@ -1,0 +1,244 @@
+// Unit tests: solar. Split from test/domain.test.ts; run with npm test (node --test).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { kelvinToRgb } from '../../src/color.ts';
+import { createScene } from '../../src/model.ts';
+import { applyScenePatch } from '../../src/collab.ts';
+import { generateEntityContextActions } from '../../src/spatialInteraction.ts';
+import {
+  calculateGroundShadow,
+  calculateRayleighMieColor,
+  calculateSolarEphemeris,
+  calculateSolarIlluminance,
+  calculateSolarVector,
+  generateSolarPathPoints,
+} from '../../src/solarEngine.ts';
+import {
+  CURATED_FILMING_LOCATIONS,
+  SOLAR_PRESETS,
+  createSolarEnvironmentConfig,
+  isSolarEnvironmentConfig,
+  normalizeSolarEnvironmentConfig,
+} from '../../src/solarConfig.ts';
+import {
+  generateDpSunReportHtml,
+  generateSolarTrackingTable,
+  generateSolarTrackingTableCsv,
+} from '../../src/solarReports.ts';
+
+
+
+import { approx } from '../helpers/shared.ts';
+
+test('Solar Engine: NOAA Ephemeris Calculations for Summer Solstice in Los Angeles', () => {
+  const config = createSolarEnvironmentConfig('high_noon_clear', 'los_angeles');
+  config.date = { year: 2026, month: 6, day: 21 }; // Summer Solstice
+  // In PST (UTC-8), solar noon in LA occurs at ~11:53 AM (11.89h)
+  config.timeOfDayHours = 11.89;
+
+  const eph = calculateSolarEphemeris(config);
+
+  // Solar elevation at summer solstice noon in LA (~34°N) is ~79.35°
+  assert.ok(eph.elevationDeg > 78 && eph.elevationDeg < 81, `Elevation should be ~79.35°, got ${eph.elevationDeg}`);
+  approx(eph.zenithDeg, 90 - eph.elevationDeg, 0.01);
+  // Declination at summer solstice is ~ +23.44°
+  approx(eph.declinationDeg, 23.44, 0.5);
+  // Azimuth near solar noon in northern hemisphere is near South (180°)
+  assert.ok(eph.azimuthDeg > 170 && eph.azimuthDeg < 190, `Azimuth should be near South (180°), got ${eph.azimuthDeg}`);
+
+  // Astronomical window checks
+  assert.equal(typeof eph.solarNoonTime, 'string');
+  assert.equal(typeof eph.sunriseTime, 'string');
+  assert.equal(typeof eph.sunsetTime, 'string');
+  assert.ok(eph.sunriseTime.length === 8);
+  assert.ok(eph.sunsetTime.length === 8);
+  assert.ok(eph.goldenHourMorning.start.length === 8);
+  assert.ok(eph.goldenHourEvening.end.length === 8);
+});
+
+test('Solar Engine: Equinox and Polar Extremes', () => {
+  // 1. Spring Equinox at Equator
+  const equatorConfig = createSolarEnvironmentConfig('high_noon_clear');
+  equatorConfig.location = { latitude: 0, longitude: 0, timezoneOffsetHours: 0 };
+  equatorConfig.date = { year: 2026, month: 3, day: 20 };
+  equatorConfig.timeOfDayHours = 12.0;
+
+  const eqEph = calculateSolarEphemeris(equatorConfig);
+  // At equator solar noon on equinox, sun is directly overhead (elevation ~88°-90°)
+  assert.ok(eqEph.elevationDeg > 85, `Equator equinox elevation should be near 90°, got ${eqEph.elevationDeg}`);
+
+  // 2. Winter Solstice in Reykjavik (64.15°N)
+  const reykjavikConfig = createSolarEnvironmentConfig('high_noon_clear', 'reykjavik');
+  reykjavikConfig.date = { year: 2026, month: 12, day: 21 };
+  reykjavikConfig.timeOfDayHours = 13.3; // Solar noon in Iceland
+
+  const reyEph = calculateSolarEphemeris(reykjavikConfig);
+  // In winter solstice at 64°N, max elevation is ~ 90 - 64.15 - 23.44 = ~2.4°
+  assert.ok(reyEph.elevationDeg > 0 && reyEph.elevationDeg < 5, `Reykjavik winter elevation should be ~2.5°, got ${reyEph.elevationDeg}`);
+});
+
+test('Solar Engine: 3D Sun Direction Vector and Ground Shadow Math', () => {
+  // Test 1: Sun due South (Azimuth 180°), Elevation 45°, North Heading 0°
+  const sunVec = calculateSolarVector(180, 45, 0);
+  // Azimuth 180° points South (+Z in scene space when -Z is North)
+  approx(sunVec.x, 0, 0.01);
+  approx(sunVec.y, Math.SQRT1_2, 0.01);
+  approx(sunVec.z, Math.SQRT1_2, 0.01);
+
+  // Ground shadow: points in opposite horizontal direction (North = -Z)
+  const shadow = calculateGroundShadow(sunVec, 45);
+  approx(shadow.shadowLengthMultiplier ?? 0, 1.0, 0.01); // 1 / tan(45°) = 1.0
+  approx(shadow.groundShadowDirection.x, 0, 0.01);
+  approx(shadow.groundShadowDirection.y, 0, 0.01);
+  approx(shadow.groundShadowDirection.z, -1.0, 0.01); // points -Z (North)
+
+  // Test 2: Sun below horizon (Elevation -10°)
+  const nightVec = calculateSolarVector(180, -10, 0);
+  const nightShadow = calculateGroundShadow(nightVec, -10);
+  assert.equal(nightShadow.shadowLengthMultiplier, null);
+  assert.equal(nightShadow.groundShadowDirection.x, 0);
+  assert.equal(nightShadow.groundShadowDirection.y, 0);
+  assert.equal(nightShadow.groundShadowDirection.z, 0);
+});
+
+test('Solar Engine: Rayleigh-Mie Color Temperature and Planckian Locus RGB', () => {
+  // 1. Golden hour (Elevation 2°) -> Warm temperature (2000K - 3500K)
+  const golden = calculateRayleighMieColor(2, 2.5);
+  assert.ok(golden.kelvin >= 2000 && golden.kelvin <= 3500, `Golden hour Kelvin should be warm, got ${golden.kelvin}`);
+
+  // 2. High noon clear (Elevation 65°) -> Daylight temperature (~5500K - 6700K)
+  const noon = calculateRayleighMieColor(65, 2.0);
+  assert.ok(noon.kelvin >= 5400 && noon.kelvin <= 6700, `Daylight Kelvin should be ~5500-6700K, got ${noon.kelvin}`);
+
+  // 3. Twilight / Peak Blue hour (Elevation -5°) -> Cool temperature (7000K - 10000K)
+  const twilight = calculateRayleighMieColor(-5, 2.5);
+  assert.ok(twilight.kelvin >= 7000 && twilight.kelvin <= 10000, `Twilight Kelvin should be cool, got ${twilight.kelvin}`);
+
+  // 4. Kelvin to RGB converter
+  const rgbWarm = kelvinToRgb(2700);
+  assert.ok(rgbWarm.r > rgbWarm.b, 'Warm light should have more red than blue');
+  assert.ok(rgbWarm.r >= 0 && rgbWarm.r <= 1);
+  assert.ok(rgbWarm.g >= 0 && rgbWarm.g <= 1);
+  assert.ok(rgbWarm.b >= 0 && rgbWarm.b <= 1);
+
+  const rgbCool = kelvinToRgb(8500);
+  assert.ok(rgbCool.b > rgbCool.r, 'Cool light should have more blue than red');
+});
+
+test('Solar Engine: Solar Illuminance Solver (Direct and Diffuse Lux)', () => {
+  // 1. Clear High Noon (Elevation 60°, Cloud Cover 0%)
+  const clearLux = calculateSolarIlluminance(60, 0, 2.5, 1.0);
+  assert.ok(clearLux.directLux > 50000, `Direct clear sun lux should exceed 50k, got ${clearLux.directLux}`);
+  assert.ok(clearLux.diffuseLux > 5000, `Diffuse clear sky lux should exceed 5k, got ${clearLux.diffuseLux}`);
+  assert.ok(clearLux.directLux + clearLux.diffuseLux > clearLux.directLux);
+
+  // 2. Heavy Overcast (Elevation 60°, Cloud Cover 90%)
+  const overcastLux = calculateSolarIlluminance(60, 90, 2.5, 1.0);
+  assert.ok(overcastLux.directLux < clearLux.directLux * 0.3, 'Cloud cover should strongly attenuate direct beam');
+  assert.ok(overcastLux.diffuseLux > overcastLux.directLux, 'Diffuse light should dominate on overcast day');
+
+  // 3. Night (-15° Elevation)
+  const nightLux = calculateSolarIlluminance(-15, 0, 2.5, 1.0);
+  assert.equal(nightLux.directLux, 0);
+  assert.ok(nightLux.diffuseLux <= 2.0, 'Night sky diffuse should be moonlight level (~0.1-1.0 lx)');
+});
+
+test('Solar Engine: Presets and Curated Locations Catalog', () => {
+  const presetList = Object.values(SOLAR_PRESETS);
+  const locationList = Object.values(CURATED_FILMING_LOCATIONS);
+  assert.ok(presetList.length >= 6);
+  assert.ok(locationList.length >= 9);
+
+  // Verify all presets generate valid normalized configurations
+  for (const preset of presetList) {
+    const cfg = createSolarEnvironmentConfig(preset.id);
+    assert.equal(isSolarEnvironmentConfig(cfg), true);
+    const norm = normalizeSolarEnvironmentConfig(cfg);
+    assert.equal(norm.presetId, preset.id);
+    assert.ok(norm.timeOfDayHours >= 0 && norm.timeOfDayHours <= 24);
+  }
+
+  // Verify all locations have valid coordinate bounds
+  for (const locItem of locationList) {
+    const loc = locItem.location;
+    assert.ok(loc.latitude >= -90 && loc.latitude <= 90);
+    assert.ok(loc.longitude >= -180 && loc.longitude <= 180);
+    assert.ok(loc.timezoneOffsetHours >= -12 && loc.timezoneOffsetHours <= 14);
+  }
+});
+
+test('Solar Engine: Tracking Table, CSV, and Standalone DP Sun-Report Exporters', () => {
+  const config = createSolarEnvironmentConfig('golden_hour_sunset', 'los_angeles');
+
+  // 1. 24-Hour Tracking Table Generator
+  const table = generateSolarTrackingTable(config, 60);
+  assert.equal(table.length, 25); // 00:00 to 24:00 hourly
+  assert.equal(table[0].timeString, '00:00');
+  assert.equal(table[12].timeString, '12:00');
+
+  // 2. CSV Table Export
+  const csv = generateSolarTrackingTableCsv(config);
+  assert.ok(csv.includes('Time (Local),Time (Dec),Azimuth (Deg)'));
+  assert.ok(csv.includes('"12:00",'));
+
+  // 3. 3D Arc Path Points
+  const arcPts = generateSolarPathPoints(config, 24);
+  assert.equal(arcPts.length, 25);
+  for (const pt of arcPts) {
+    assert.equal(typeof pt.x, 'number');
+    assert.equal(typeof pt.y, 'number');
+    assert.equal(typeof pt.z, 'number');
+    assert.equal(Number.isFinite(pt.x), true);
+  }
+
+  // 4. Standalone HTML DP Sun-Report
+  const html = generateDpSunReportHtml(config, 'Sunset Tracking Scene');
+  assert.ok(html.startsWith('<!DOCTYPE html>'));
+  assert.ok(html.includes('Sunset Tracking Scene'));
+  assert.ok(html.includes('Los Angeles, CA'));
+  assert.ok(html.includes('<svg'));
+});
+
+test('Solar Engine: Multi-User Collaboration Scene Patches', () => {
+  const scene = createScene('Solar Collab Scene');
+  assert.ok(scene.solar !== undefined);
+
+  // 1. Patch: solar_update
+  const newConfig = createSolarEnvironmentConfig('blue_hour_dusk', 'london');
+  applyScenePatch(scene, {
+    type: 'solar_update',
+    config: newConfig,
+  });
+  assert.equal(scene.solar?.location.locationName, 'Pinewood Studios, Iver Heath, UK');
+  assert.equal(scene.solar?.presetId, 'blue_hour_dusk');
+
+  // 2. Patch: solar_time_scrub
+  applyScenePatch(scene, {
+    type: 'solar_time_scrub',
+    timeOfDayHours: 19.75,
+  });
+  approx(scene.solar?.timeOfDayHours ?? 0, 19.75);
+
+  // 3. Patch: solar_weather_update
+  applyScenePatch(scene, {
+    type: 'solar_weather_update',
+    weather: {
+      cloudCoveragePercent: 85,
+      fogDensityPercent: 40,
+    },
+  });
+  approx(scene.solar?.weather.cloudCoveragePercent ?? 0, 85);
+  approx(scene.solar?.weather.fogDensityPercent ?? 0, 40);
+});
+
+test('Solar Engine: Spatial Contextual Actions', () => {
+  const sunActions = generateEntityContextActions('sun', 'sun-environment');
+  assert.ok(sunActions.some((a) => a.actionType === 'sun_open_solar_studio'));
+  assert.ok(sunActions.some((a) => a.actionType === 'sun_snap_golden_hour'));
+  assert.ok(sunActions.some((a) => a.actionType === 'sun_snap_high_noon'));
+  assert.ok(sunActions.some((a) => a.actionType === 'sun_toggle_shadows'));
+
+  const solarActions = generateEntityContextActions('solar', 'solar-env');
+  assert.ok(solarActions.some((a) => a.actionType === 'sun_open_solar_studio'));
+});

@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import type { ActorData, CameraSetupData, SceneData } from './model.ts';
+import type { Vec3 } from './types/primitives.ts';
 import {
   addCameraKeyframe,
   addKeyframe,
@@ -32,7 +33,7 @@ import {
 } from './timecode.ts';
 import type { ActorManager, ActorObject } from './actors.ts';
 import type { CameraSystem, CamObject } from './cameraView.ts';
-import { disposeTree, makeLabel } from './ui.ts';
+import { disposeTree, makeLabel } from './ui/spatialPrimitives.ts';
 import { globalSpatialSoundEngine } from './soundEngine.ts';
 import {
   CUE_TYPE_COLORS,
@@ -373,36 +374,28 @@ export class KeyframeSystem {
     }
   }
 
+  /** Cue source positions handed to the sound engine each tick (see syncAudio). */
+  private readonly audioActorPos = new Map<string, Vec3>();
+  private readonly audioCamPos = new Map<string, Vec3>();
+
   private syncAudio(): void {
     if (!this.scene.audioCues || this.scene.audioCues.length === 0) {
       globalSpatialSoundEngine.stopAll();
       return;
     }
-    const actorPosMap = new Map<string, { x: number; y: number; z: number }>();
-    for (const a of this.actors.all()) {
-      actorPosMap.set(a.data.id, {
-        x: a.root.position.x,
-        y: a.root.position.y,
-        z: a.root.position.z,
-      });
-    }
-    const camPosMap = new Map<string, { x: number; y: number; z: number }>();
-    if (this.cams) {
-      for (const c of this.cams.all()) {
-        camPosMap.set(c.data.id, {
-          x: c.root.position.x,
-          y: c.root.position.y,
-          z: c.root.position.z,
-        });
-      }
-    }
+    // The live root positions themselves (Vector3 is a Vec3), in maps kept
+    // across ticks: no objects are built per frame during playback.
+    this.audioActorPos.clear();
+    for (const a of this.actors.all()) this.audioActorPos.set(a.data.id, a.root.position);
+    this.audioCamPos.clear();
+    if (this.cams) for (const c of this.cams.all()) this.audioCamPos.set(c.data.id, c.root.position);
     globalSpatialSoundEngine.syncTimeline(
       this.scene.audioCues,
       this.t,
       this.playing,
       this.playbackRate,
-      actorPosMap,
-      camPosMap,
+      this.audioActorPos,
+      this.audioCamPos,
     );
   }
 

@@ -30,6 +30,18 @@ export type IdbState =
 
 export const IDB_OPEN_TIMEOUT_MS = 4000;
 
+/**
+ * A record id that cannot collide: `prefix-<uuid>`. crypto.randomUUID exists
+ * only in secure contexts (the HTTP smoke config is not one), so a time plus
+ * 64 random bits stands in there.
+ */
+export function randomStoreId(prefix: string): string {
+  const c = typeof crypto !== 'undefined' ? crypto : undefined;
+  if (c && typeof c.randomUUID === 'function') return `${prefix}-${c.randomUUID()}`;
+  const rand = (): string => Math.floor(Math.random() * 0x100000000).toString(36).padStart(7, '0');
+  return `${prefix}-${Date.now().toString(36)}-${rand()}${rand()}`;
+}
+
 export interface IdbOpenOptions {
   name: string;
   version: number;
@@ -120,12 +132,23 @@ export class IdbConnection {
       if (db) {
         this.db = db;
         this.stateValue = 'open';
-        db.onclose = () => {
+        const dropConnection = (): void => {
           if (this.db !== db) return;
           this.db = null;
           this.request = null;
           this.bounded = null;
           this.stateValue = 'closed';
+        };
+        db.onclose = dropConnection;
+        // Another tab (a newer build) is upgrading the database: close so its
+        // upgrade is not blocked behind this page, and reopen on the next call.
+        db.onversionchange = () => {
+          dropConnection();
+          try {
+            db.close();
+          } catch {
+            // Already closing.
+          }
         };
         try {
           this.opts.onOpen?.(db);

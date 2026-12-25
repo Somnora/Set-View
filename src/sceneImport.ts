@@ -11,11 +11,14 @@
 
 import { uid, type Vec3 } from './model.ts';
 import { sanitizeMeshBuffers, transformPositions, type LocationScan, type ScanMeshData } from './scan.ts';
+import { looksLikePackage } from './packageSniff.ts';
 
 export type SceneFileKind =
   | 'glb'
   | 'gltf-json'
   | 'setview-json'
+  /** A portable scene package: a ZIP whose first entry is scene.json (bundle.ts). */
+  | 'setview-pkg'
   | 'obj'
   | 'fbx'
   | 'ply-mesh'
@@ -77,14 +80,25 @@ export interface PlyHeaderInfo {
 export function parsePlyHeader(head: Uint8Array): PlyHeaderInfo | null {
   if (!startsWith(head, ascii('ply'))) return null;
   const text = headText(head, head.length);
-  const end = text.indexOf('end_header');
-  const lines = (end >= 0 ? text.slice(0, end) : text).split(/\r?\n/);
-  if (lines[0].trim() !== 'ply') return null;
-  const info: PlyHeaderInfo = { format: 'unknown', elements: [], headerBytes: -1 };
-  if (end >= 0) {
-    const nl = text.indexOf('\n', end);
-    info.headerBytes = nl >= 0 ? nl + 1 : text.length;
+  // The header ends at a line that is exactly `end_header`. A substring search
+  // also stopped at a comment or property that merely contains the word (e.g.
+  // `comment written before end_header`), cutting the header short.
+  const lines: string[] = [];
+  let headerBytes = -1;
+  let pos = 0;
+  for (;;) {
+    const nl = text.indexOf('\n', pos);
+    const line = text.slice(pos, nl >= 0 ? nl : text.length).replace(/\r$/, '');
+    if (line.trim() === 'end_header') {
+      headerBytes = nl >= 0 ? nl + 1 : text.length;
+      break;
+    }
+    lines.push(line);
+    if (nl < 0) break;
+    pos = nl + 1;
   }
+  if (lines.length === 0 || lines[0].trim() !== 'ply') return null;
+  const info: PlyHeaderInfo = { format: 'unknown', elements: [], headerBytes };
   for (const raw of lines.slice(1)) {
     const parts = raw.trim().split(/\s+/);
     if (parts[0] === 'format' && parts[1]) {
@@ -144,15 +158,20 @@ export function sniffSceneFile(head: Uint8Array, totalBytes: number = head.lengt
   if (startsWith(head, ascii('glTF'))) return 'glb';
   if (startsWith(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
   if (startsWith(head, [0xff, 0xd8, 0xff])) return 'jpeg';
-  if (startsWith(head, [0x50, 0x4b, 0x03, 0x04]) || startsWith(head, [0x50, 0x4b, 0x05, 0x06])) return 'zip';
+  if (startsWith(head, [0x50, 0x4b, 0x03, 0x04])) return looksLikePackage(head) ? 'setview-pkg' : 'zip';
+  if (startsWith(head, [0x50, 0x4b, 0x05, 0x06])) return 'zip';
   if (startsWith(head, ascii('Kaydara FBX Binary'))) return 'fbx';
   if (startsWith(head, ascii('NGSP'))) return 'spz';
   // SPZ is gzip-wrapped; any gzip stream is reported as SPZ (the only gzip format we accept).
   if (startsWith(head, [0x1f, 0x8b])) return 'spz';
   const ply = parsePlyHeader(head);
   if (ply) return plyKind(ply);
-  if (looksTextual(head)) {
-    const text = headText(head, Math.min(head.length, SNIFF_BYTES)).replace(/^﻿/, '');
+  // A UTF-8 byte order mark. headText maps bytes one to one, so the BOM arrives
+  // as three characters (EF BB BF), never as U+FEFF: the old strip of U+FEFF
+  // never matched, and a BOM-prefixed scene or .gltf sniffed as unknown.
+  const body = startsWith(head, [0xef, 0xbb, 0xbf]) ? head.subarray(3) : head;
+  if (looksTextual(body)) {
+    const text = headText(body, Math.min(body.length, SNIFF_BYTES));
     const trimmed = text.trimStart();
     if (trimmed.startsWith('{')) {
       if (/"asset"\s*:\s*\{/.test(text) && /"version"\s*:\s*"2/.test(text)) return 'gltf-json';
@@ -174,6 +193,7 @@ export function describeSceneFileKind(kind: SceneFileKind): string {
     case 'glb': return 'glTF binary (.glb)';
     case 'gltf-json': return 'glTF JSON (.gltf)';
     case 'setview-json': return 'SetView scene (.setview.json)';
+    case 'setview-pkg': return 'SetView package (.setviewpkg)';
     case 'obj': return 'Wavefront OBJ mesh';
     case 'fbx': return 'FBX mesh';
     case 'ply-mesh': return 'PLY mesh';
@@ -201,6 +221,7 @@ export function locationImportRefusal(kind: SceneFileKind): string | null {
   switch (kind) {
     case 'gltf-json': return 'Separate-file glTF (.gltf) is not supported. Export a single .glb instead.';
     case 'setview-json': return 'This is a SetView scene. Use Import Scene on the landing page instead.';
+    case 'setview-pkg': return 'This is a SetView package (a scene with its files). Use Import Scene on the landing page instead.';
     case 'ply-points': return 'This PLY has points but no faces. Export a mesh from the capture app instead.';
     case 'zip': return 'Zip archives are not supported. Unzip it and import the .glb, .obj or .ply inside.';
     case 'png':
@@ -337,11 +358,83 @@ export interface BuiltLocation {
 }
 
 /** Same caps as the scan codec, so an import can always be stored and exported. */
-const MAX_MESHES = 1024;
-const MAX_VERTICES_TOTAL = 4_000_000;
-const MAX_INDICES_TOTAL = 24_000_000;
+export const MAX_MESHES = 1024;
+export const MAX_VERTICES_TOTAL = 4_000_000;
+export const MAX_INDICES_TOTAL = 24_000_000;
 
 export const IMPORTED_MESH_LABEL = 'imported mesh';
+
+/**
+ * The source-space bounds buildLocationScanFromParts would report (after each
+ * part's matrix, before convention and units, over the parts it keeps), in
+ * one pass and without copying any part. importLocationBytes guesses the unit
+ * from these and builds once, instead of building at metres, measuring, and
+ * building the whole location again. Null when no part would survive. Pure.
+ */
+export function measureSourceBounds(parts: readonly ImportMeshPart[]): { min: Vec3; max: Vec3 } | null {
+  const min: Vec3 = { x: Infinity, y: Infinity, z: Infinity };
+  const max: Vec3 = { x: -Infinity, y: -Infinity, z: -Infinity };
+  let any = false;
+  for (const part of parts) {
+    if (!part || !(part.positions instanceof Float32Array) || part.positions.length < 9) continue;
+    const p = part.positions;
+    const n = p.length - (p.length % 3);
+    const vertCount = n / 3;
+    // A part with indices survives only with one valid triangle (sanitizeMeshBuffers).
+    if (part.indices) {
+      const idx = part.indices;
+      let valid = false;
+      for (let t = 0; t + 2 < idx.length && !valid; t += 3) {
+        const a = idx[t];
+        const b = idx[t + 1];
+        const c = idx[t + 2];
+        valid = a < vertCount && b < vertCount && c < vertCount && a !== b && b !== c && a !== c;
+      }
+      if (!valid) continue;
+    }
+    const m = part.matrix;
+    let lx = Infinity;
+    let ly = Infinity;
+    let lz = Infinity;
+    let hx = -Infinity;
+    let hy = -Infinity;
+    let hz = -Infinity;
+    let finite = true;
+    for (let i = 0; i < n; i += 3) {
+      let x = p[i];
+      let y = p[i + 1];
+      let z = p[i + 2];
+      if (m) {
+        const tx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        const ty = m[1] * x + m[5] * y + m[9] * z + m[13];
+        const tz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        // Rounded as the Float32Array the build writes them into.
+        x = Math.fround(tx);
+        y = Math.fround(ty);
+        z = Math.fround(tz);
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        finite = false; // sanitizeMeshBuffers drops a part with any non-finite vertex
+        break;
+      }
+      if (x < lx) lx = x;
+      if (x > hx) hx = x;
+      if (y < ly) ly = y;
+      if (y > hy) hy = y;
+      if (z < lz) lz = z;
+      if (z > hz) hz = z;
+    }
+    if (!finite) continue;
+    any = true;
+    min.x = Math.min(min.x, lx);
+    min.y = Math.min(min.y, ly);
+    min.z = Math.min(min.z, lz);
+    max.x = Math.max(max.x, hx);
+    max.y = Math.max(max.y, hy);
+    max.z = Math.max(max.z, hz);
+  }
+  return any ? { min, max } : null;
+}
 
 /**
  * Converts parsed mesh parts into a LocationScan in scene space: bakes each
@@ -378,18 +471,27 @@ export function buildLocationScanFromParts(parts: readonly ImportMeshPart[], opt
     const positions = new Float32Array(part.positions.length - (part.positions.length % 3));
     positions.set(part.positions.subarray(0, positions.length));
     if (part.matrix) transformPositions(positions, part.matrix);
-    // Source-space bounds (after the node matrix, before convention and units).
+    // Source-space bounds (after the node matrix, before convention and units),
+    // measured per part and merged only once the part survives sanitizing: a
+    // part dropped below (a NaN vertex, no usable triangle) used to stretch the
+    // reported source bounds all the same.
+    let pMinX = Infinity;
+    let pMinY = Infinity;
+    let pMinZ = Infinity;
+    let pMaxX = -Infinity;
+    let pMaxY = -Infinity;
+    let pMaxZ = -Infinity;
     for (let i = 0; i + 2 < positions.length; i += 3) {
       const x = positions[i];
       const y = positions[i + 1];
       const z = positions[i + 2];
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-      if (x < srcMin.x) srcMin.x = x;
-      if (x > srcMax.x) srcMax.x = x;
-      if (y < srcMin.y) srcMin.y = y;
-      if (y > srcMax.y) srcMax.y = y;
-      if (z < srcMin.z) srcMin.z = z;
-      if (z > srcMax.z) srcMax.z = z;
+      if (x < pMinX) pMinX = x;
+      if (x > pMaxX) pMaxX = x;
+      if (y < pMinY) pMinY = y;
+      if (y > pMaxY) pMaxY = y;
+      if (z < pMinZ) pMinZ = z;
+      if (z > pMaxZ) pMaxZ = z;
     }
     transformPositions(positions, scaleConv);
     let indices: Uint32Array;
@@ -414,6 +516,12 @@ export function buildLocationScanFromParts(parts: readonly ImportMeshPart[], opt
       return empty('The mesh is too large to store (over 4 million vertices or 8 million triangles).');
     }
     meshes.push({ label: opts.label ?? IMPORTED_MESH_LABEL, positions: clean.positions, indices: clean.indices });
+    srcMin.x = Math.min(srcMin.x, pMinX);
+    srcMin.y = Math.min(srcMin.y, pMinY);
+    srcMin.z = Math.min(srcMin.z, pMinZ);
+    srcMax.x = Math.max(srcMax.x, pMaxX);
+    srcMax.y = Math.max(srcMax.y, pMaxY);
+    srcMax.z = Math.max(srcMax.z, pMaxZ);
   }
 
   if (!meshes.length) return empty('The file contains no usable triangles.');

@@ -6,7 +6,10 @@
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --window-size=1000,700 \
          --virtual-time-budget=8000 --screenshot=guide.png \
-         https://localhost:5173/test/guide-smoke.html -->
+         http://localhost:5174/test/guide-smoke.html
+     Serve: npm run smoke:headless -- guide (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/guide-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>guide chips smoke</title></head>
   <body style="margin:0;background:#000">

@@ -66,14 +66,31 @@ export class AnimaticVideoRenderer {
   private readonly _orthoCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 100);
 
   /**
-   * Cancels any active rendering loop immediately.
+   * Cancels any active rendering loop: the render rejects with an AbortError
+   * at the next frame. Same as aborting the signal passed to renderAnimaticVideo.
    */
   abort(): void {
     this.aborted = true;
   }
 
+  /** Throws the AbortError a cancelled render rejects with. */
+  private throwIfCancelled(signal?: AbortSignal): void {
+    if (this.aborted || signal?.aborted) {
+      throw new DOMException('Dailies rendering was cancelled', 'AbortError');
+    }
+  }
+
   /**
    * Main entry point: renders a complete multi-camera dailies animatic video file.
+   *
+   * What is recorded is a 2D composite canvas: each frame, the WebGL canvas the
+   * frame was drawn into, then the burned-in timecode overlay. So an
+   * `existingRenderer` (whose own canvas is drawn into) records what it drew,
+   * not an untouched canvas, and the BITC overlay is in the video. A renderer
+   * that is presenting to a headset draws into the XR layer, not its canvas, so
+   * it is not used: the render gets its own context instead. A borrowed
+   * renderer's size, pixel ratio, tone mapping, clear colour and render target
+   * are restored afterwards. `signal` (or abort()) cancels at the next frame.
    */
   async renderAnimaticVideo(
     scene: SceneData,
@@ -82,8 +99,10 @@ export class AnimaticVideoRenderer {
     onProgress?: DailiesRenderProgressCallback,
     liveScene3?: THREE.Scene,
     liveContentRoot?: THREE.Group,
+    signal?: AbortSignal,
   ): Promise<DailiesRenderResult> {
     this.aborted = false;
+    this.throwIfCancelled(signal);
     const options = normalizeDailiesConfig(rawOptions);
     const plan = calculateAnimaticSequencePlan(scene, options);
 
@@ -111,10 +130,19 @@ export class AnimaticVideoRenderer {
       }
     }
 
-    // Set up dedicated offscreen canvas and 2D overlay canvas
+    // The WebGL canvas for a renderer this call creates, the 2D overlay
+    // (timecode, slates), and the composite of both that is recorded.
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
+
+    const compositeCanvas = document.createElement('canvas');
+    compositeCanvas.width = width;
+    compositeCanvas.height = height;
+    const compositeCtx = compositeCanvas.getContext('2d', { alpha: false });
+    if (!compositeCtx) {
+      throw new Error('Failed to create the 2D composite canvas for dailies rendering');
+    }
 
     const overlayCanvas = document.createElement('canvas');
     overlayCanvas.width = width;
@@ -124,9 +152,15 @@ export class AnimaticVideoRenderer {
       throw new Error('Failed to create 2D overlay canvas context for dailies rendering');
     }
 
-    // Set up WebGL renderer
+    // Set up WebGL renderer. Every resource acquired from here on is released
+    // in the finally below, on success, abort (this.abort()) and error alike:
+    // a renderer this call creates is a whole WebGL context, and browsers cap
+    // live contexts (about 16), so leaking one per render eventually kills the
+    // main renderer's context too.
+    const borrowed = existingRenderer && !existingRenderer.xr?.isPresenting ? existingRenderer : undefined;
+    const ownsRenderer = !borrowed;
     const renderer =
-      existingRenderer ??
+      borrowed ??
       new THREE.WebGLRenderer({
         canvas,
         antialias: true,
@@ -135,91 +169,112 @@ export class AnimaticVideoRenderer {
         powerPreference: 'high-performance',
       });
 
-    renderer.setSize(width, height, false);
-    renderer.setPixelRatio(1);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
-
-    // Set up 3D Scene
-    let scene3: THREE.Scene;
-    let contentRoot: THREE.Group;
+    let scene3: THREE.Scene | null = null;
     let isStandaloneScene = false;
+    let audioContext: AudioContext | null = null;
+    let audioDest: MediaStreamAudioDestinationNode | null = null;
+    let videoStream: MediaStream | null = null;
+    let outputStream: MediaStream | null = null;
+    let recorder: MediaRecorder | null = null;
 
-    if (liveScene3 && liveContentRoot) {
-      scene3 = liveScene3;
-      contentRoot = liveContentRoot;
-    } else {
-      isStandaloneScene = true;
-      const created = this.buildStandaloneScene(scene);
-      scene3 = created.scene3;
-      contentRoot = created.contentRoot;
-    }
+    // A borrowed renderer's state, restored in the finally below.
+    const restore = borrowed
+      ? {
+          size: borrowed.getSize(new THREE.Vector2()),
+          pixelRatio: borrowed.getPixelRatio(),
+          toneMapping: borrowed.toneMapping,
+          toneMappingExposure: borrowed.toneMappingExposure,
+          clearColor: borrowed.getClearColor(new THREE.Color()),
+          clearAlpha: borrowed.getClearAlpha(),
+          target: borrowed.getRenderTarget(),
+        }
+      : null;
+    const sourceCanvas = renderer.domElement;
 
-    // Pre-calculate scene bounding center for top-down orthographic view
-    this.calculateSceneBounds(scene, this._boundsMin, this._boundsMax, this._topDownTarget);
-    const spanX = Math.max(8, (this._boundsMax.x - this._boundsMin.x) * 1.3);
-    const spanZ = Math.max(8, (this._boundsMax.z - this._boundsMin.z) * 1.3);
-    const orthoSize = Math.max(spanX, spanZ) / 2;
-    this._orthoCam.left = -orthoSize;
-    this._orthoCam.right = orthoSize;
-    this._orthoCam.top = orthoSize;
-    this._orthoCam.bottom = -orthoSize;
-    this._orthoCam.position.set(this._topDownTarget.x, 20, this._topDownTarget.z);
-    this._orthoCam.lookAt(this._topDownTarget.x, 0, this._topDownTarget.z);
-    this._orthoCam.updateProjectionMatrix();
-
-    // Set up Audio Synthesis & MediaStream
-    const audioContext = options.audioEnabled ? this.createAudioContext() : null;
-    const audioDest = audioContext ? audioContext.createMediaStreamDestination() : null;
-
-    if (audioContext && audioDest) {
-      this.synthesizeAudioTrack(audioContext, audioDest, plan);
-    }
-
-    // Create video capture stream
-    const videoStream = canvas.captureStream ? canvas.captureStream(fps) : (canvas as any).mozCaptureStream(fps);
-    const combinedTracks: MediaStreamTrack[] = [];
-    if (videoStream) {
-      const vTrack = videoStream.getVideoTracks()[0];
-      if (vTrack) combinedTracks.push(vTrack);
-    }
-    if (audioDest && audioDest.stream) {
-      const aTrack = audioDest.stream.getAudioTracks()[0];
-      if (aTrack) combinedTracks.push(aTrack);
-    }
-
-    const outputStream = new MediaStream(combinedTracks);
-    const mimeType = this.pickOptimalMimeType(options.format);
-    const videoBps = options.qualityMbps * 1_000_000;
-
-    const recordedChunks: Blob[] = [];
-    let recorder: MediaRecorder;
     try {
-      recorder = new MediaRecorder(outputStream, {
-        mimeType,
-        videoBitsPerSecond: videoBps,
-      });
-    } catch {
-      recorder = new MediaRecorder(outputStream);
-    }
+      if (borrowed) borrowed.setRenderTarget(null);
+      renderer.setSize(width, height, false);
+      renderer.setPixelRatio(1);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
 
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) {
-        recordedChunks.push(e.data);
+      // Set up 3D Scene
+      let contentRoot: THREE.Group;
+      if (liveScene3 && liveContentRoot) {
+        scene3 = liveScene3;
+        contentRoot = liveContentRoot;
+      } else {
+        isStandaloneScene = true;
+        const created = this.buildStandaloneScene(scene);
+        scene3 = created.scene3;
+        contentRoot = created.contentRoot;
       }
-    };
 
-    recorder.start(100);
+      // Pre-calculate scene bounding center for top-down orthographic view
+      this.calculateSceneBounds(scene, this._boundsMin, this._boundsMax, this._topDownTarget);
+      const spanX = Math.max(8, (this._boundsMax.x - this._boundsMin.x) * 1.3);
+      const spanZ = Math.max(8, (this._boundsMax.z - this._boundsMin.z) * 1.3);
+      const orthoSize = Math.max(spanX, spanZ) / 2;
+      this._orthoCam.left = -orthoSize;
+      this._orthoCam.right = orthoSize;
+      this._orthoCam.top = orthoSize;
+      this._orthoCam.bottom = -orthoSize;
+      this._orthoCam.position.set(this._topDownTarget.x, 20, this._topDownTarget.z);
+      this._orthoCam.lookAt(this._topDownTarget.x, 0, this._topDownTarget.z);
+      this._orthoCam.updateProjectionMatrix();
 
-    const quadViewports = calculateQuadSplitViewports(width, height);
-    const startTimeMs = performance.now();
+      // Set up Audio Synthesis & MediaStream
+      audioContext = options.audioEnabled ? this.createAudioContext() : null;
+      audioDest = audioContext ? audioContext.createMediaStreamDestination() : null;
 
-    try {
+      if (audioContext && audioDest) {
+        this.synthesizeAudioTrack(audioContext, audioDest, plan);
+      }
+
+      // Capture the composite (3D frame plus overlay), not the WebGL canvas.
+      videoStream = compositeCanvas.captureStream
+        ? compositeCanvas.captureStream(fps)
+        : (compositeCanvas as HTMLCanvasElement & { mozCaptureStream(fps?: number): MediaStream }).mozCaptureStream(fps);
+      const combinedTracks: MediaStreamTrack[] = [];
+      if (videoStream) {
+        const vTrack = videoStream.getVideoTracks()[0];
+        if (vTrack) combinedTracks.push(vTrack);
+      }
+      if (audioDest && audioDest.stream) {
+        const aTrack = audioDest.stream.getAudioTracks()[0];
+        if (aTrack) combinedTracks.push(aTrack);
+      }
+
+      outputStream = new MediaStream(combinedTracks);
+      const mimeType = this.pickOptimalMimeType(options.format);
+      const videoBps = options.qualityMbps * 1_000_000;
+
+      const recordedChunks: Blob[] = [];
+      try {
+        recorder = new MediaRecorder(outputStream, {
+          mimeType,
+          videoBitsPerSecond: videoBps,
+        });
+      } catch {
+        recorder = new MediaRecorder(outputStream);
+      }
+      const rec = recorder;
+
+      rec.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          recordedChunks.push(e.data);
+        }
+      };
+
+      rec.start(100);
+
+      const quadViewports = calculateQuadSplitViewports(width, height);
+      const startTimeMs = performance.now();
+      const scene3Live: THREE.Scene = scene3;
+
       // Deterministic render loop across all frames
       for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-        if (this.aborted) {
-          throw new Error('Dailies rendering was cancelled by user');
-        }
+        this.throwIfCancelled(signal);
 
         const t = frameIdx / fps;
 
@@ -238,7 +293,7 @@ export class AnimaticVideoRenderer {
         if (options.layout === 'quad_split') {
           this.renderQuadSplitFrame(
             scene,
-            scene3,
+            scene3Live,
             renderer,
             quadViewports,
             cameraTimelines,
@@ -250,7 +305,7 @@ export class AnimaticVideoRenderer {
         } else if (options.layout === 'picture_in_picture') {
           this.renderPipFrame(
             scene,
-            scene3,
+            scene3Live,
             renderer,
             cameraTimelines,
             plan,
@@ -263,7 +318,7 @@ export class AnimaticVideoRenderer {
           // 'single_cut' or 'director_slate'
           this.renderSingleCutFrame(
             scene,
-            scene3,
+            scene3Live,
             renderer,
             cameraTimelines,
             plan,
@@ -285,7 +340,12 @@ export class AnimaticVideoRenderer {
           quadViewports,
         );
 
-        // 5. Fire progress callback
+        // 5. Composite: the 3D frame (read in this same task, so a canvas
+        // without preserveDrawingBuffer still holds it), then the overlay.
+        compositeCtx.drawImage(sourceCanvas, 0, 0, width, height);
+        compositeCtx.drawImage(overlayCanvas, 0, 0, width, height);
+
+        // 6. Fire progress callback
         const nowMs = performance.now();
         const elapsedMs = nowMs - startTimeMs;
         const progress = Math.min(1.0, (frameIdx + 1) / totalFrames);
@@ -295,18 +355,20 @@ export class AnimaticVideoRenderer {
         const etaSeconds = Math.max(0, Math.round((remainingFrames * msPerFrame) / 1000));
 
         if (onProgress) {
-          onProgress(progress, frameIdx + 1, totalFrames, etaSeconds, canvas);
+          onProgress(progress, frameIdx + 1, totalFrames, etaSeconds, compositeCanvas);
         }
 
         // Yield execution to allow UI update and prevent thread blocking
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
 
+      this.throwIfCancelled(signal);
       // Finalize recording
-      recorder.stop();
-      await new Promise<void>((resolve) => {
-        recorder.onstop = () => resolve();
+      const stopped = new Promise<void>((resolve) => {
+        rec.onstop = () => resolve();
       });
+      rec.stop();
+      await stopped;
 
       const videoBlob = new Blob(recordedChunks, { type: mimeType });
       const videoUrl = URL.createObjectURL(videoBlob);
@@ -325,6 +387,19 @@ export class AnimaticVideoRenderer {
         durationS: plan.totalDurationS,
       };
     } finally {
+      // Abort or error mid-render: the recorder is still running. Stop it so
+      // it releases its hold on the streams (its partial data is discarded).
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          /* already stopping */
+        }
+      }
+      for (const stream of [outputStream, videoStream, audioDest?.stream ?? null]) {
+        if (!stream) continue;
+        for (const t of stream.getTracks()) t.stop();
+      }
       if (audioContext && audioContext.state !== 'closed') {
         try {
           await audioContext.close();
@@ -332,8 +407,19 @@ export class AnimaticVideoRenderer {
           // Ignore
         }
       }
-      if (isStandaloneScene) {
+      if (isStandaloneScene && scene3) {
         this.disposeStandaloneScene(scene3);
+      }
+      if (ownsRenderer) {
+        renderer.dispose();
+        renderer.forceContextLoss();
+      } else if (restore && borrowed) {
+        borrowed.setPixelRatio(restore.pixelRatio);
+        borrowed.setSize(restore.size.x, restore.size.y, false);
+        borrowed.toneMapping = restore.toneMapping;
+        borrowed.toneMappingExposure = restore.toneMappingExposure;
+        borrowed.setClearColor(restore.clearColor, restore.clearAlpha);
+        borrowed.setRenderTarget(restore.target);
       }
     }
   }
@@ -863,7 +949,8 @@ export class AnimaticVideoRenderer {
    */
   private createAudioContext(): AudioContext | null {
     try {
-      const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext;
+      const AudioCtxClass =
+        window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtxClass) {
         return new AudioCtxClass();
       }

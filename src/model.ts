@@ -9,7 +9,12 @@
 //  - rotationY is a heading in radians around +Y; 0 faces +Z.
 // ---------------------------------------------------------------------------
 
-import { DEFAULT_STANCE, isStanceId, type StanceId } from './pose.ts';
+import { uid, type Quat, type Vec3 } from './types/primitives.ts';
+import {
+  DEFAULT_STANCE,
+  isStanceId,
+  type StanceId,
+} from './pose.ts';
 import {
   type AudioCueData,
   createAudioCue,
@@ -18,679 +23,83 @@ import {
 } from './audioCues.ts';
 import {
   type PropData,
-  createPropData,
-  duplicatePropData,
   isPropData,
   normalizePropData,
 } from './props.ts';
 import {
   type AtmosphereConfig,
-  type AtmospherePreset,
-  ATMOSPHERE_PRESETS,
-  calculateBeamLuminance,
-  calculateVolumetricAttenuation,
   createAtmosphereConfig,
   isAtmosphereConfig,
   normalizeAtmosphereConfig,
 } from './atmosphere.ts';
 import {
   type ArchitecturalSet,
-  type DoorData,
-  type DoorType,
-  type WallBoundingBox,
-  type WallData,
-  type WallFinishPreset,
-  type WallFinishType,
-  type WallOpeningBounds,
-  type WallPolygon,
-  type WindowData,
-  type WindowType,
-  type WindowTypeDefinition,
-  type DoorTypeDefinition,
-  DEFAULT_DOOR_TYPES,
-  DEFAULT_WINDOW_TYPES,
-  WALL_FINISH_PRESETS,
-  calculateDoorOpening,
-  calculateWallBoundingBox,
-  calculateWallPolygon,
-  calculateWindowOpening,
   createArchitecturalSet,
-  createDoorData,
-  createWallData,
-  createWindowData,
   isArchitecturalSet,
-  isDoorData,
-  isWallData,
-  isWindowData,
   normalizeArchitecturalSet,
-  normalizeDoorData,
-  normalizeWallData,
-  normalizeWindowData,
 } from './architecture.ts';
+import { type LiveLinkConfig, createLiveLinkConfig, isLiveLinkConfig, normalizeLiveLinkConfig } from './livelinkConfig.ts';
 import {
-  type LiveLinkCameraFrame,
-  type LiveLinkConfig,
-  type LiveLinkConnectionState,
-  type LiveLinkProtocolMode,
-  type LiveLinkSubjectType,
-  type TallyState,
-  type VcamCommand,
-  type VcamInboundMessage,
-  type VcamSmoothingPreset,
-  VCAM_SMOOTHING_PRESETS,
-  createLiveLinkConfig,
-  isLiveLinkCameraFrame,
-  isLiveLinkConfig,
-  normalizeLiveLinkConfig,
-} from './livelink.ts';
-import {
-  type GripDynamicsResult,
   type GripRigConfig,
-  type GripRigType,
   type LensOpticalProfile,
-  type LensSeriesType,
-  STOCK_GRIP_RIGS,
-  STOCK_LENS_PROFILES,
-  calculateBokehShape,
-  calculateLensBreathingFocalLength,
-  calculateOpticalVignetting,
-  createGripRigConfig,
-  createLensProfile,
   isGripRigConfig,
   isLensProfile,
   normalizeGripRigConfig,
   normalizeLensProfile,
-  simulateGripRigDynamics,
-} from './cameraGrip.ts';
+} from './cameraGripConfig.ts';
 import {
   type GaussianCloudData,
-  type GaussianSplat,
-  type PlaneRansacResult,
-  type SplatAlignmentResult,
-  alignSplatCloudToFloorplan,
-  calculateCloudBoundingBox,
-  createGaussianCloud,
-  detectHorizontalPlanes,
-  exportCompactSplat,
-  exportGaussianPly,
-  fitArchitecturalPlanesFromSplats,
-  generateSyntheticScoutSplatCloud,
   isGaussianCloud,
-  isGaussianSplat,
   normalizeGaussianCloud,
-  parseCompactSplat,
-  parseGaussianPly,
-  voxelDownsampleSplats,
 } from './gaussianSplat.ts';
 import {
   type DmxBridgeConfig,
-  type DmxChannelMapping,
-  type DmxChannelParameter,
   type DmxCue,
-  type DmxFixtureProfile,
   type DmxPatchEntry,
-  type DmxProtocol,
-  DMX_FIXTURE_PROFILES,
   createDmxBridgeConfig,
-  createDmxCue,
-  createDmxPatchEntry,
-  decodeArtDmxPacket,
-  decodeSacnPacket,
-  encodeArtDmxPacket,
-  encodeSacnPacket,
-  exportDmxPatchListCsv,
-  findFixtureProfile,
-  hexToRgb,
   isDmxBridgeConfig,
   isDmxCue,
   isDmxPatchEntry,
-  kelvinToRgbDmx,
-  mapDmxChannelsToLight,
-  mapLightToDmxChannels,
   normalizeDmxBridgeConfig,
   normalizeDmxCue,
   normalizeDmxPatchEntry,
-  rgbToHex,
-  rgbToKelvinDmx,
-} from './dmxEngine.ts';
+} from './dmxConfig.ts';
+import { type LedVolumeConfig, createLedVolumeConfig, isLedVolumeConfig, normalizeLedVolumeConfig } from './icvfxConfig.ts';
+import { type AcousticsConfig, createAcousticsConfig, isAcousticsConfig, normalizeAcousticsConfig } from './acousticsConfig.ts';
 import {
-  type InnerFrustumBounds,
-  type LedPanelType,
-  type LedVolumeConfig,
-  type LedVolumePresetId,
-  type LedVolumeWall,
-  type MoireAnalysisResult,
-  type MoireRiskLevel,
-  STOCK_LED_VOLUMES,
-  calculateInnerFrustumIntersection,
-  calculateMoireRisk,
-  createLedVolumeConfig,
-  createLedVolumeWall,
-  generateNDisplayConfigXml,
-  generateOpenUsdLedVolume,
-  isLedVolumeConfig,
-  isLedVolumeWall,
-  normalizeLedVolumeConfig,
-  normalizeLedVolumeWall,
-} from './icvfxEngine.ts';
-import {
-  type AcousticsConfig,
-  type BoomIncursionAlert,
-  type BoomMicEntity,
-  type BoomPoleConfig,
-  type LavalierMicEntity,
-  type MaterialAcousticAbsorption,
-  type MicCapsuleProfile,
-  type MicPolarPattern,
-  type MicSignalSample,
-  type RoomAcousticsMetrics,
-  type SoundSourceEntity,
-  CURATED_MIC_PROFILES,
-  MATERIAL_ABSORPTION_TABLE,
-  STOCK_ACOUSTICS_PRESETS,
-  type StockAcousticsPresetId,
-  calculateBoomFrameIncursion,
-  calculateCriticalDistance,
-  calculatePolarAttenuation,
-  calculateRt60Reverberation,
-  calculateSpeechClarityC50,
-  calculateSplAndSnr,
-  createAcousticsConfig,
-  createBoomMicEntity,
-  createLavalierMicEntity,
-  generateAes31IxmlManifest,
-  generateBwfSoundReportCsv,
-  isAcousticsConfig,
-  isBoomMicEntity,
-  isLavalierMicEntity,
-  normalizeAcousticsConfig,
-  normalizeBoomMicEntity,
-  normalizeLavalierMicEntity,
-} from './acousticsEngine.ts';
-import {
-  type CuratedFilmingLocation,
-  type GeoLocation,
-  type SolarDate,
   type SolarEnvironmentConfig,
-  type SolarEphemerisResult,
-  type SolarPhase,
-  type SolarPreset,
-  type SolarTrackingEntry,
-  type WeatherConditions,
-  CURATED_FILMING_LOCATIONS,
-  SOLAR_PRESETS,
-  calculateRayleighMieColor,
-  calculateSolarEphemeris,
-  calculateSolarIlluminance,
   createSolarEnvironmentConfig,
-  generateDpSunReportHtml,
-  generateSolarPathPoints,
-  generateSolarTrackingTable,
-  generateSolarTrackingTableCsv,
   isSolarEnvironmentConfig,
-  kelvinToRgb,
   normalizeSolarEnvironmentConfig,
-} from './solarEngine.ts';
+} from './solarConfig.ts';
 import {
-  type ActionBeat,
-  type CameraAxisSide,
-  type CoverageAuditReport,
-  type DialogueBlock,
-  type EyelineMatchAnalysis,
-  type LineOfActionAnalysis,
-  type MinimalActorEntity,
-  type MinimalCameraEntity,
-  type ParsedScene,
-  type ParsedScreenplay,
   type ScreenplayConfig,
-  type ScriptElement,
-  type ScriptElementType,
-  type ScriptFormat,
-  type ShotCoverageRecommendation,
-  type ShotType,
-  DEFAULT_SAMPLE_FOUNTAIN_SCRIPT,
-  auditSceneContinuity,
-  calculateSignedDistanceToLine,
-  calculateWordCountAndDuration,
-  check180LineOfActionPair,
-  checkEyelineMatch,
-  countWords,
   createScreenplayConfig,
-  generateAutoShotCoverage,
-  generateDirectorDeckHtml,
-  generateScreenplayShotListCsv,
   isScreenplayConfig,
   normalizeScreenplayConfig,
-  parseFdxScript,
-  parseFountainScript,
-} from './screenplayEngine.ts';
+} from './screenplayConfig.ts';
 import {
-  type FrameTelemetrySample,
-  type MockXRAxesState,
-  type MockXRButtonState,
-  type MockXRController,
-  type MockXRHandedness,
-  type MockXRHeadset,
-  type MockXRSessionState,
-  type MockXRTransform,
-  type SyntheticVRKeyframeAction,
-  type SyntheticVRScenario,
-  type VRBenchmarkReport,
-  type VRPerformanceThresholds,
   type VRProfilerConfig,
-  SYNTHETIC_VR_SCENARIOS,
-  calculateBenchmarkSummary,
-  createDefaultVRThresholds,
-  createMockXRButtonState,
-  createMockXRController,
-  createMockXRHeadset,
-  createMockXRSessionState,
-  createMockXRTransform,
-  createSyntheticVRScenario,
   createVRProfilerConfig,
-  generatePerformanceReportCsv,
-  generatePerformanceReportHtml,
-  interpolateSyntheticScenarioFrame,
   isVRProfilerConfig,
   normalizeVRProfilerConfig,
-} from './webxrProfilerEngine.ts';
+} from './profilerConfig.ts';
 import {
-  type ComfortAuditReport,
-  type ComfortDiscomfortIncident,
-  type ComfortLocomotionMode,
-  type ErgonomicReachTarget,
-  type FOVComfortVignetteConfig,
-  type NeckStrainEvaluation,
-  type NeckStrainSeverity,
-  type ReachEvaluation,
-  type ReachZoneClassification,
-  type VestibularStateSample,
   type VRComfortConfig,
-  auditSceneComfort,
-  calculateCybersicknessIndex,
-  calculateDynamicComfortVignetteRadius,
-  calculateVestibularKinematics,
-  createDefaultComfortConfig,
-  createDefaultVignetteConfig,
   createVRComfortConfig,
-  evaluateNeckStrain,
-  evaluateReachability,
-  generateComfortReportCsv,
-  generateComfortReportHtml,
   isVRComfortConfig,
   normalizeVRComfortConfig,
 } from './comfortEngine.ts';
 import {
-  type BoundingBox3D,
-  type GeminiAiConfig,
-  type GeminiAiSceneMutation,
-  type GenerativeScatterConfig,
-  type ScatterDensity,
-  type ScatterItemTemplate,
-  type ScatterRegion,
-  type ScatterSurfaceType,
-  type ScatterTheme,
   type SetDressingConfig,
-  type SetDressingManifest,
-  type SettledPropItem,
-  THEME_PROP_CATALOGS,
-  applyAiMutationsToScene,
-  buildGeminiAiSystemPrompt,
-  createDefaultAiConfig,
-  createDefaultScatterConfig,
-  createMulberry32,
   createSetDressingConfig,
-  detectSemanticRegions,
-  generatePoissonScatter2D,
-  generateSetDressingDeckHtml,
-  generateSetDressingManifestCsv,
-  generateThemeScatter,
   isSetDressingConfig,
   normalizeSetDressingConfig,
-  parseDeterministicNlCommand,
-  parseGeminiAiResponse,
-  simulatePhysicsImpulseSettling,
-} from './setDressingEngine.ts';
+} from './setDressingConfig.ts';
 
-export {
-  type ComfortAuditReport,
-  type ComfortDiscomfortIncident,
-  type ComfortLocomotionMode,
-  type ErgonomicReachTarget,
-  type FOVComfortVignetteConfig,
-  type NeckStrainEvaluation,
-  type NeckStrainSeverity,
-  type ReachEvaluation,
-  type ReachZoneClassification,
-  type VestibularStateSample,
-  type VRComfortConfig,
-  auditSceneComfort,
-  calculateCybersicknessIndex,
-  calculateDynamicComfortVignetteRadius,
-  calculateVestibularKinematics,
-  createDefaultComfortConfig,
-  createDefaultVignetteConfig,
-  createVRComfortConfig,
-  evaluateNeckStrain,
-  evaluateReachability,
-  generateComfortReportCsv,
-  generateComfortReportHtml,
-  isVRComfortConfig,
-  normalizeVRComfortConfig,
-};
-
-export {
-  type BoundingBox3D,
-  type GeminiAiConfig,
-  type GeminiAiSceneMutation,
-  type GenerativeScatterConfig,
-  type ScatterDensity,
-  type ScatterItemTemplate,
-  type ScatterRegion,
-  type ScatterSurfaceType,
-  type ScatterTheme,
-  type SetDressingConfig,
-  type SetDressingManifest,
-  type SettledPropItem,
-  THEME_PROP_CATALOGS,
-  applyAiMutationsToScene,
-  buildGeminiAiSystemPrompt,
-  createDefaultAiConfig,
-  createDefaultScatterConfig,
-  createMulberry32,
-  createSetDressingConfig,
-  detectSemanticRegions,
-  generatePoissonScatter2D,
-  generateSetDressingDeckHtml,
-  generateSetDressingManifestCsv,
-  generateThemeScatter,
-  isSetDressingConfig,
-  normalizeSetDressingConfig,
-  parseDeterministicNlCommand,
-  parseGeminiAiResponse,
-  simulatePhysicsImpulseSettling,
-};
-
-
-export {
-  type FrameTelemetrySample,
-  type MockXRAxesState,
-  type MockXRButtonState,
-  type MockXRController,
-  type MockXRHandedness,
-  type MockXRHeadset,
-  type MockXRSessionState,
-  type MockXRTransform,
-  type SyntheticVRKeyframeAction,
-  type SyntheticVRScenario,
-  type VRBenchmarkReport,
-  type VRPerformanceThresholds,
-  type VRProfilerConfig,
-  SYNTHETIC_VR_SCENARIOS,
-  calculateBenchmarkSummary,
-  createDefaultVRThresholds,
-  createMockXRButtonState,
-  createMockXRController,
-  createMockXRHeadset,
-  createMockXRSessionState,
-  createMockXRTransform,
-  createSyntheticVRScenario,
-  createVRProfilerConfig,
-  generatePerformanceReportCsv,
-  generatePerformanceReportHtml,
-  interpolateSyntheticScenarioFrame,
-  isVRProfilerConfig,
-  normalizeVRProfilerConfig,
-};
-export {
-  type ActionBeat,
-  type CameraAxisSide,
-  type CoverageAuditReport,
-  type DialogueBlock,
-  type EyelineMatchAnalysis,
-  type LineOfActionAnalysis,
-  type MinimalActorEntity,
-  type MinimalCameraEntity,
-  type ParsedScene,
-  type ParsedScreenplay,
-  type ScreenplayConfig,
-  type ScriptElement,
-  type ScriptElementType,
-  type ScriptFormat,
-  type ShotCoverageRecommendation,
-  type ShotType,
-  DEFAULT_SAMPLE_FOUNTAIN_SCRIPT,
-  auditSceneContinuity,
-  calculateSignedDistanceToLine,
-  calculateWordCountAndDuration,
-  check180LineOfActionPair,
-  checkEyelineMatch,
-  countWords,
-  createScreenplayConfig,
-  generateAutoShotCoverage,
-  generateDirectorDeckHtml,
-  generateScreenplayShotListCsv,
-  isScreenplayConfig,
-  normalizeScreenplayConfig,
-  parseFdxScript,
-  parseFountainScript,
-};
-export {
-  type CuratedFilmingLocation,
-  type GeoLocation,
-  type SolarDate,
-  type SolarEnvironmentConfig,
-  type SolarEphemerisResult,
-  type SolarPhase,
-  type SolarPreset,
-  type SolarTrackingEntry,
-  type WeatherConditions,
-  CURATED_FILMING_LOCATIONS,
-  SOLAR_PRESETS,
-  calculateRayleighMieColor,
-  calculateSolarEphemeris,
-  calculateSolarIlluminance,
-  createSolarEnvironmentConfig,
-  generateDpSunReportHtml,
-  generateSolarPathPoints,
-  generateSolarTrackingTable,
-  generateSolarTrackingTableCsv,
-  isSolarEnvironmentConfig,
-  kelvinToRgb,
-  normalizeSolarEnvironmentConfig,
-};
-export {
-  type AcousticsConfig,
-  type BoomIncursionAlert,
-  type BoomMicEntity,
-  type BoomPoleConfig,
-  type LavalierMicEntity,
-  type MaterialAcousticAbsorption,
-  type MicCapsuleProfile,
-  type MicPolarPattern,
-  type MicSignalSample,
-  type RoomAcousticsMetrics,
-  type SoundSourceEntity,
-  CURATED_MIC_PROFILES,
-  MATERIAL_ABSORPTION_TABLE,
-  STOCK_ACOUSTICS_PRESETS,
-  type StockAcousticsPresetId,
-  calculateBoomFrameIncursion,
-  calculateCriticalDistance,
-  calculatePolarAttenuation,
-  calculateRt60Reverberation,
-  calculateSpeechClarityC50,
-  calculateSplAndSnr,
-  createAcousticsConfig,
-  createBoomMicEntity,
-  createLavalierMicEntity,
-  generateAes31IxmlManifest,
-  generateBwfSoundReportCsv,
-  isAcousticsConfig,
-  isBoomMicEntity,
-  isLavalierMicEntity,
-  normalizeAcousticsConfig,
-  normalizeBoomMicEntity,
-  normalizeLavalierMicEntity,
-  type AudioCueData,
-  createAudioCue,
-  isAudioCueData,
-  normalizeAudioCue,
-  type PropData,
-  createPropData,
-  duplicatePropData,
-  isPropData,
-  normalizePropData,
-  type AtmosphereConfig,
-  type AtmospherePreset,
-  ATMOSPHERE_PRESETS,
-  calculateBeamLuminance,
-  calculateVolumetricAttenuation,
-  createAtmosphereConfig,
-  isAtmosphereConfig,
-  normalizeAtmosphereConfig,
-  type ArchitecturalSet,
-  type DoorData,
-  type DoorType,
-  type WallBoundingBox,
-  type WallData,
-  type WallFinishPreset,
-  type WallFinishType,
-  type WallOpeningBounds,
-  type WallPolygon,
-  type WindowData,
-  type WindowType,
-  type WindowTypeDefinition,
-  type DoorTypeDefinition,
-  DEFAULT_DOOR_TYPES,
-  DEFAULT_WINDOW_TYPES,
-  WALL_FINISH_PRESETS,
-  calculateDoorOpening,
-  calculateWallBoundingBox,
-  calculateWallPolygon,
-  calculateWindowOpening,
-  createArchitecturalSet,
-  createDoorData,
-  createWallData,
-  createWindowData,
-  isArchitecturalSet,
-  isDoorData,
-  isWallData,
-  isWindowData,
-  normalizeArchitecturalSet,
-  normalizeDoorData,
-  normalizeWallData,
-  normalizeWindowData,
-  type LiveLinkCameraFrame,
-  type LiveLinkConfig,
-  type LiveLinkConnectionState,
-  type LiveLinkProtocolMode,
-  type LiveLinkSubjectType,
-  type TallyState,
-  type VcamCommand,
-  type VcamInboundMessage,
-  type VcamSmoothingPreset,
-  VCAM_SMOOTHING_PRESETS,
-  createLiveLinkConfig,
-  isLiveLinkCameraFrame,
-  isLiveLinkConfig,
-  normalizeLiveLinkConfig,
-  type GripDynamicsResult,
-  type GripRigConfig,
-  type GripRigType,
-  type LensOpticalProfile,
-  type LensSeriesType,
-  STOCK_GRIP_RIGS,
-  STOCK_LENS_PROFILES,
-  calculateBokehShape,
-  calculateLensBreathingFocalLength,
-  calculateOpticalVignetting,
-  createGripRigConfig,
-  createLensProfile,
-  isGripRigConfig,
-  isLensProfile,
-  normalizeGripRigConfig,
-  normalizeLensProfile,
-  simulateGripRigDynamics,
-  type GaussianCloudData,
-  type GaussianSplat,
-  type PlaneRansacResult,
-  type SplatAlignmentResult,
-  alignSplatCloudToFloorplan,
-  calculateCloudBoundingBox,
-  createGaussianCloud,
-  detectHorizontalPlanes,
-  exportCompactSplat,
-  exportGaussianPly,
-  fitArchitecturalPlanesFromSplats,
-  generateSyntheticScoutSplatCloud,
-  isGaussianCloud,
-  isGaussianSplat,
-  normalizeGaussianCloud,
-  parseCompactSplat,
-  parseGaussianPly,
-  voxelDownsampleSplats,
-  type DmxBridgeConfig,
-  type DmxChannelMapping,
-  type DmxChannelParameter,
-  type DmxCue,
-  type DmxFixtureProfile,
-  type DmxPatchEntry,
-  type DmxProtocol,
-  DMX_FIXTURE_PROFILES,
-  createDmxBridgeConfig,
-  createDmxCue,
-  createDmxPatchEntry,
-  decodeArtDmxPacket,
-  decodeSacnPacket,
-  encodeArtDmxPacket,
-  encodeSacnPacket,
-  exportDmxPatchListCsv,
-  findFixtureProfile,
-  hexToRgb,
-  isDmxBridgeConfig,
-  isDmxCue,
-  isDmxPatchEntry,
-  kelvinToRgbDmx,
-  mapDmxChannelsToLight,
-  mapLightToDmxChannels,
-  normalizeDmxBridgeConfig,
-  normalizeDmxCue,
-  normalizeDmxPatchEntry,
-  rgbToHex,
-  rgbToKelvinDmx,
-  type InnerFrustumBounds,
-  type LedPanelType,
-  type LedVolumeConfig,
-  type LedVolumePresetId,
-  type LedVolumeWall,
-  type MoireAnalysisResult,
-  type MoireRiskLevel,
-  STOCK_LED_VOLUMES,
-  calculateInnerFrustumIntersection,
-  calculateMoireRisk,
-  createLedVolumeConfig,
-  createLedVolumeWall,
-  generateNDisplayConfigXml,
-  generateOpenUsdLedVolume,
-  isLedVolumeConfig,
-  isLedVolumeWall,
-  normalizeLedVolumeConfig,
-  normalizeLedVolumeWall,
-};
-
-export interface Vec3 {
-  x: number;
-  y: number;
-  z: number;
-}
-
-export interface Quat {
-  x: number;
-  y: number;
-  z: number;
-  w: number;
-}
+// Compatibility: callers across the app take these from the scene model. The
+// pure engines import them from ./types/primitives.ts directly.
+export { uid, type Quat, type Vec3 };
 
 /** One stored blocking mark for an actor. */
 export interface TransformKeyframe {
@@ -715,6 +124,10 @@ export interface ActorNote {
   createdAt: number;
 }
 
+/**
+ * Actor rig. 'custom_gltf' is still accepted when reading older scene files,
+ * but normalizeActor turns it into the mannequin: GLTF actors are not built.
+ */
 export type ActorRigType = 'stylized_mannequin' | 'realistic_humanoid' | 'custom_gltf';
 
 export interface ActorData {
@@ -1035,8 +448,89 @@ export function collectBlobRefs(scenes: Iterable<SceneData | null | undefined>):
   for (const s of scenes) {
     const id = s?.scan?.source?.blobId;
     if (id) refs.add(id);
+    // Splat clouds in the blob store (P3.1): pruning must never take one a scene still shows.
+    for (const cloud of s?.gaussianClouds ?? []) if (cloud?.blobId) refs.add(cloud.blobId);
+    // The floor-plan image (P4.6).
+    if (s?.floorPlan?.blobId) refs.add(s.floorPlan.blobId);
+    // Recorded cue takes (Audio Cues Studio).
+    for (const cue of s?.audioCues ?? []) if (cue?.audioBlobId) refs.add(cue.audioBlobId);
   }
   return refs;
+}
+
+// --- floor-plan underlay (roadmap P4.6) -------------------------------------------
+
+/**
+ * A plan image lying on the floor at true scale. Image pixel (px, py), with
+ * (0, 0) at the top-left corner, lies at scene point
+ *   position + turn(rotationY) * ((px - widthPx / 2) * metersPerPixel, 0, (py - heightPx / 2) * metersPerPixel)
+ * so the top of the image points to -Z before any turn (registration.ts
+ * planPixelToScene). Image bytes are in the blob store; scenes hold the id.
+ */
+export interface FloorPlanData {
+  blobId: string;
+  format: 'png' | 'jpeg';
+  /** Original file name, for the UI. */
+  name: string;
+  widthPx: number;
+  heightPx: number;
+  /** Meters per image pixel: calibrated (two points and a typed distance), or the import's guess. */
+  metersPerPixel: number;
+  /** Where the image's center lies (scene space; y is the floor it lies on). */
+  position: Vec3;
+  /** Turn about +Y, radians (rotationY convention). */
+  rotationY: number;
+  /** 0 (hidden) to 1. */
+  opacity: number;
+  /** True once two points and a known distance set the scale. */
+  calibrated: boolean;
+}
+
+/** An imported plan before calibration spans this many meters across its longer side. */
+export const FLOOR_PLAN_DEFAULT_SPAN_M = 10;
+export const FLOOR_PLAN_DEFAULT_OPACITY = 0.6;
+
+/** A new plan for an imported image: centred on the scene origin, the longer side FLOOR_PLAN_DEFAULT_SPAN_M, not calibrated. */
+export function createFloorPlanData(input: { blobId: string; format: 'png' | 'jpeg'; name: string; widthPx: number; heightPx: number }): FloorPlanData {
+  const longer = Math.max(1, input.widthPx, input.heightPx);
+  return {
+    blobId: input.blobId,
+    format: input.format,
+    name: input.name,
+    widthPx: Math.max(1, Math.round(input.widthPx)),
+    heightPx: Math.max(1, Math.round(input.heightPx)),
+    metersPerPixel: FLOOR_PLAN_DEFAULT_SPAN_M / longer,
+    position: { x: 0, y: 0, z: 0 },
+    rotationY: 0,
+    opacity: FLOOR_PLAN_DEFAULT_OPACITY,
+    calibrated: false,
+  };
+}
+
+/** The plan repaired in place, or null when it cannot be drawn (no image id or size). */
+export function normalizeFloorPlan(raw: unknown): FloorPlanData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Partial<FloorPlanData>;
+  if (typeof p.blobId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(p.blobId)) return null;
+  if (!isFiniteNum(p.widthPx) || !isFiniteNum(p.heightPx) || p.widthPx < 1 || p.heightPx < 1) return null;
+  const pos = (p.position ?? {}) as Partial<Vec3>;
+  const longer = Math.max(p.widthPx, p.heightPx);
+  return {
+    blobId: p.blobId,
+    format: p.format === 'jpeg' ? 'jpeg' : 'png',
+    name: typeof p.name === 'string' ? p.name : '',
+    widthPx: Math.round(p.widthPx),
+    heightPx: Math.round(p.heightPx),
+    // A plan between 1 cm and 10 km across.
+    metersPerPixel:
+      isFiniteNum(p.metersPerPixel) && p.metersPerPixel * longer >= 0.01 && p.metersPerPixel * longer <= 10000
+        ? p.metersPerPixel
+        : FLOOR_PLAN_DEFAULT_SPAN_M / longer,
+    position: { x: isFiniteNum(pos.x) ? pos.x : 0, y: isFiniteNum(pos.y) ? pos.y : 0, z: isFiniteNum(pos.z) ? pos.z : 0 },
+    rotationY: isFiniteNum(p.rotationY) ? p.rotationY : 0,
+    opacity: isFiniteNum(p.opacity) ? Math.min(1, Math.max(0, p.opacity)) : FLOOR_PLAN_DEFAULT_OPACITY,
+    calibrated: p.calibrated === true,
+  };
 }
 
 export type LightType = 'spot' | 'point' | 'area';
@@ -1093,6 +587,8 @@ export interface SceneData {
   gaussianClouds?: GaussianCloudData[];
   /** Active Gaussian Splat Cloud ID in scene. */
   activeSplatCloudId?: string;
+  /** An art department plan drawn on the floor to trace walls over (P4.6); its image is in the blob store. */
+  floorPlan?: FloorPlanData | null;
   /** Physical soundstage DMX512, Art-Net 4, and ANSI E1.31 sACN lighting bridge configuration. */
   dmxBridge?: DmxBridgeConfig;
   /** DMX patch assignments mapping scene lights to physical fixture profiles and addresses. */
@@ -1125,10 +621,14 @@ export interface SceneData {
   locationMode?: LocationDisplayMode;
 }
 
-/** Location scan display modes (rendered by location.ts). */
-export type LocationDisplayMode = 'hidden' | 'ghost' | 'solid' | 'wireframe' | 'photo';
+/**
+ * Location scan display modes (rendered by location.ts). 'occlude' (P3.5)
+ * draws the scan into depth only, so virtual actors and pieces behind real
+ * walls are hidden over passthrough.
+ */
+export type LocationDisplayMode = 'hidden' | 'ghost' | 'solid' | 'wireframe' | 'photo' | 'occlude';
 
-export const LOCATION_DISPLAY_MODES: readonly LocationDisplayMode[] = ['hidden', 'ghost', 'solid', 'wireframe', 'photo'];
+export const LOCATION_DISPLAY_MODES: readonly LocationDisplayMode[] = ['hidden', 'ghost', 'solid', 'wireframe', 'photo', 'occlude'];
 
 export function isLocationDisplayMode(v: unknown): v is LocationDisplayMode {
   return typeof v === 'string' && (LOCATION_DISPLAY_MODES as readonly string[]).includes(v);
@@ -1148,11 +648,6 @@ export const ACTOR_PALETTE = [
   '#7ce2fe', // sky
   '#bdee63', // lime
 ] as const;
-
-export function uid(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
-  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
 
 export function createScene(name: string): SceneData {
   const now = Date.now();
@@ -1179,7 +674,9 @@ export function createScene(name: string): SceneData {
     // scene inside an opaque LED wall over passthrough. ICVFX Studio or the landing
     // Scene card turns it on.
     icvfx: createLedVolumeConfig('horseshoe_270', { enabled: false }),
-    acoustics: createAcousticsConfig('dialogue_soundstage'),
+    // Off by default too: its stock boom mic hung a wireframe pickup pattern over the
+    // wearer's head in an empty scene. Acoustics Studio turns it on.
+    acoustics: { ...createAcousticsConfig('dialogue_soundstage'), enabled: false },
     solar: createSolarEnvironmentConfig('golden_hour_sunset', 'los_angeles'),
     screenplay: createScreenplayConfig(),
     profiler: createVRProfilerConfig(72),
@@ -1189,7 +686,6 @@ export function createScene(name: string): SceneData {
     scan: null,
   };
 }
-
 
 /** First unused "Actor N" name for a scene. */
 export function nextActorName(scene: SceneData): string {
@@ -1229,7 +725,9 @@ export function normalizeActor(a: ActorData, scene?: SceneData): ActorData {
   if (!isStanceId(a.stance)) a.stance = DEFAULT_STANCE;
   if (!isFiniteNum(a.heightM) || a.heightM <= 0) a.heightM = 1.75;
   if (!isFiniteNum(a.scale) || a.scale < 0.2 || a.scale > 3.0) a.scale = 1.0;
-  if (a.rigType !== 'stylized_mannequin' && a.rigType !== 'realistic_humanoid' && a.rigType !== 'custom_gltf') {
+  // 'custom_gltf' is accepted from older files but was never implemented (it
+  // drew the mannequin), so it normalizes to what it always showed.
+  if (a.rigType !== 'stylized_mannequin' && a.rigType !== 'realistic_humanoid') {
     a.rigType = 'stylized_mannequin';
   }
   if (!isFiniteNum(a.animationSpeed) || a.animationSpeed <= 0) {
@@ -1251,6 +749,7 @@ export function normalizeActor(a: ActorData, scene?: SceneData): ActorData {
       }
     }
   }
+  if ((a as { ikTargets?: unknown }).ikTargets === null) delete a.ikTargets;
   if (a.ikTargets) {
     if (a.ikTargets.leftHand && !isVec3(a.ikTargets.leftHand)) delete a.ikTargets.leftHand;
     if (a.ikTargets.rightHand && !isVec3(a.ikTargets.rightHand)) delete a.ikTargets.rightHand;
@@ -1670,6 +1169,17 @@ function isQuat(v: unknown): v is Quat {
     !!q && typeof q === 'object' && isFiniteNum(q.x) && isFiniteNum(q.y) && isFiniteNum(q.z) && isFiniteNum(q.w)
   );
 }
+function isActorNote(v: unknown): v is ActorNote {
+  const n = v as ActorNote;
+  return (
+    !!n &&
+    typeof n === 'object' &&
+    typeof n.id === 'string' &&
+    (n.kind === 'dialogue' || n.kind === 'action') &&
+    typeof n.text === 'string' &&
+    isFiniteNum(n.createdAt)
+  );
+}
 function isActorData(v: unknown): boolean {
   const a = v as ActorData;
   return (
@@ -1685,6 +1195,7 @@ function isActorData(v: unknown): boolean {
       (k) => isVec3((k as TransformKeyframe)?.position) && isFiniteNum((k as TransformKeyframe)?.rotationY),
     ) &&
     Array.isArray(a.notes) &&
+    a.notes.every(isActorNote) &&
     (a.scale === undefined || (isFiniteNum(a.scale) && a.scale > 0)) &&
     (a.rigType === undefined ||
       a.rigType === 'stylized_mannequin' ||
@@ -1694,7 +1205,10 @@ function isActorData(v: unknown): boolean {
     (a.animationSpeed === undefined || (isFiniteNum(a.animationSpeed) && a.animationSpeed > 0)) &&
     (a.lookAtTargetActorId === undefined || typeof a.lookAtTargetActorId === 'string') &&
     (a.lookAtTargetCameraId === undefined || typeof a.lookAtTargetCameraId === 'string') &&
+    // null counts as absent (normalizeActorData removes it): `typeof null` is
+    // 'object', so null used to reach `.leftHand` and throw out of isSceneData.
     (a.ikTargets === undefined ||
+      a.ikTargets === null ||
       (typeof a.ikTargets === 'object' &&
         (a.ikTargets.leftHand === undefined || isVec3(a.ikTargets.leftHand)) &&
         (a.ikTargets.rightHand === undefined || isVec3(a.ikTargets.rightHand)) &&
@@ -1862,7 +1376,9 @@ export function isSceneData(v: unknown): v is SceneData {
     (s.profiler === undefined || isVRProfilerConfig(s.profiler)) &&
     (s.comfort === undefined || isVRComfortConfig(s.comfort)) &&
     (s.setDressing === undefined || isSetDressingConfig(s.setDressing)) &&
-    (s.scan == null || isScanSummary(s.scan))
+    (s.scan == null || isScanSummary(s.scan)) &&
+    // A plan that cannot be drawn is dropped by normalizeScene, not a reason to refuse the scene.
+    (s.floorPlan == null || typeof s.floorPlan === 'object')
   );
 }
 
@@ -1949,6 +1465,11 @@ export function normalizeScene(s: SceneData): SceneData {
   if (typeof s.activeSplatCloudId !== 'string' || !s.gaussianClouds.some((c) => c.id === s.activeSplatCloudId)) {
     s.activeSplatCloudId = s.gaussianClouds.length > 0 ? s.gaussianClouds[0].id : undefined;
   }
+  if (s.floorPlan !== undefined) {
+    const plan = normalizeFloorPlan(s.floorPlan);
+    if (plan) s.floorPlan = plan;
+    else delete s.floorPlan;
+  }
   if (s.dmxBridge === undefined) {
     s.dmxBridge = createDmxBridgeConfig();
   } else {
@@ -1971,7 +1492,8 @@ export function normalizeScene(s: SceneData): SceneData {
     s.icvfx = normalizeLedVolumeConfig(s.icvfx);
   }
   if (s.acoustics === undefined) {
-    s.acoustics = createAcousticsConfig('dialogue_soundstage');
+    // Same disabled default as createScene; a saved config keeps its own enabled flag.
+    s.acoustics = { ...createAcousticsConfig('dialogue_soundstage'), enabled: false };
   } else {
     s.acoustics = normalizeAcousticsConfig(s.acoustics);
   }
@@ -2003,256 +1525,3 @@ export function normalizeScene(s: SceneData): SceneData {
   return s;
 }
 
-
-// --- Video Village multi-camera layout matrix (pure domain) -----------------
-
-export type VideoVillageLayoutMode = 'single' | 'split-2h' | 'split-2v' | 'grid-3' | 'grid-4' | 'pip';
-
-export interface ViewportRect {
-  /** Normalized X offset [0, 1] from top-left. */
-  x: number;
-  /** Normalized Y offset [0, 1] from top-left. */
-  y: number;
-  /** Normalized width [0, 1]. */
-  width: number;
-  /** Normalized height [0, 1]. */
-  height: number;
-}
-
-export interface VideoVillageSlot {
-  cameraIndex: number;
-  cameraId: string;
-  cameraName: string;
-  /** Cell boundary within the master monitor viewport (normalized 0..1). */
-  cellRect: ViewportRect;
-  /** Active camera frame rectangle within the cell fitted to aspect ratio (normalized 0..1). */
-  frameRect: ViewportRect;
-  aspect: AspectName;
-}
-
-export interface VideoVillageLayout {
-  mode: VideoVillageLayoutMode;
-  totalCameras: number;
-  activeSlots: VideoVillageSlot[];
-}
-
-/**
- * Automatically selects the recommended Video Village layout mode for a given camera count.
- */
-export function autoVillageLayoutMode(cameraCount: number): VideoVillageLayoutMode {
-  if (cameraCount <= 1) return 'single';
-  if (cameraCount === 2) return 'split-2h';
-  if (cameraCount === 3) return 'grid-3';
-  return 'grid-4';
-}
-
-/**
- * Calculates letterbox or pillarbox frame rectangle within a container cell,
- * preserving the target camera aspect ratio.
- */
-export function calculateLetterboxRect(
-  containerRect: ViewportRect,
-  targetAspect: number,
-  containerAspect: number = 16 / 9,
-): ViewportRect {
-  const cellPhysicalAspect =
-    (containerRect.width * containerAspect) / (containerRect.height > 0 ? containerRect.height : 1);
-  if (targetAspect >= cellPhysicalAspect) {
-    // Camera is wider than container cell: fit width, letterbox top/bottom
-    const frameHeight = (containerRect.width * containerAspect) / targetAspect;
-    const frameY = containerRect.y + (containerRect.height - frameHeight) / 2;
-    return {
-      x: containerRect.x,
-      y: frameY,
-      width: containerRect.width,
-      height: Math.max(0, frameHeight),
-    };
-  } else {
-    // Camera is taller than container cell: fit height, pillarbox left/right
-    const frameWidth = (containerRect.height * targetAspect) / containerAspect;
-    const frameX = containerRect.x + (containerRect.width - frameWidth) / 2;
-    return {
-      x: frameX,
-      y: containerRect.y,
-      width: Math.max(0, frameWidth),
-      height: containerRect.height,
-    };
-  }
-}
-
-/**
- * Computes multi-camera Video Village tile layout coordinates and aspect-fitted frame rects.
- */
-export function computeVillageLayout(
-  cameras: Array<{ id: string; name: string; aspect: AspectName }>,
-  mode?: VideoVillageLayoutMode,
-  containerAspect: number = 16 / 9,
-): VideoVillageLayout {
-  const totalCameras = cameras.length;
-  const effectiveMode = mode ?? autoVillageLayoutMode(totalCameras);
-  const activeSlots: VideoVillageSlot[] = [];
-
-  if (totalCameras === 0) {
-    return { mode: effectiveMode, totalCameras: 0, activeSlots: [] };
-  }
-
-  const getCellRect = (index: number, m: VideoVillageLayoutMode): ViewportRect => {
-    switch (m) {
-      case 'single':
-        return { x: 0, y: 0, width: 1, height: 1 };
-      case 'split-2h':
-        return index === 0
-          ? { x: 0, y: 0, width: 0.5, height: 1 }
-          : { x: 0.5, y: 0, width: 0.5, height: 1 };
-      case 'split-2v':
-        return index === 0
-          ? { x: 0, y: 0, width: 1, height: 0.5 }
-          : { x: 0, y: 0.5, width: 1, height: 0.5 };
-      case 'grid-3':
-        if (index === 0) return { x: 0, y: 0, width: 1, height: 0.5 };
-        if (index === 1) return { x: 0, y: 0.5, width: 0.5, height: 0.5 };
-        return { x: 0.5, y: 0.5, width: 0.5, height: 0.5 };
-      case 'grid-4': {
-        const col = index % 2;
-        const row = Math.floor(index / 2);
-        return { x: col * 0.5, y: row * 0.5, width: 0.5, height: 0.5 };
-      }
-      case 'pip':
-        if (index === 0) return { x: 0, y: 0, width: 1, height: 1 };
-        return { x: 0.68, y: 0.68, width: 0.28, height: 0.28 };
-    }
-  };
-
-  const slotCount =
-    effectiveMode === 'single'
-      ? 1
-      : effectiveMode === 'split-2h' || effectiveMode === 'split-2v' || effectiveMode === 'pip'
-      ? 2
-      : effectiveMode === 'grid-3'
-      ? 3
-      : 4;
-
-  const count = Math.min(totalCameras, slotCount);
-  for (let i = 0; i < count; i++) {
-    const cam = cameras[i];
-    const cellRect = getCellRect(i, effectiveMode);
-    const targetAspect = aspectValue(cam.aspect);
-    const frameRect = calculateLetterboxRect(cellRect, targetAspect, containerAspect);
-    activeSlots.push({
-      cameraIndex: i,
-      cameraId: cam.id,
-      cameraName: cam.name,
-      cellRect,
-      frameRect,
-      aspect: cam.aspect,
-    });
-  }
-
-  return {
-    mode: effectiveMode,
-    totalCameras,
-    activeSlots,
-  };
-}
-
-// --- 180-degree line of action analysis --------------------------------------
-
-export type LineOfActionSide = 'left' | 'right' | 'on-line' | 'on_line';
-
-/**
- * Evaluates the 180-degree line of action between two scene subjects (or keyframe marks).
- * Detects if camera placements cross the axis, warning of potential visual continuity jumps.
- */
-export function check180LineOfAction(
-  cameras: CameraSetupData[],
-  actor1Pos: Vec3,
-  actor2Pos: Vec3,
-): LineOfActionAnalysis {
-  const dx = actor2Pos.x - actor1Pos.x;
-  const dz = actor2Pos.z - actor1Pos.z;
-  const len = Math.sqrt(dx * dx + dz * dz);
-
-  const cameraSides: CameraAxisSide[] = [];
-  if (len < 0.05) {
-    // Actors are too close to define a stable axis
-    for (const cam of cameras) {
-      cameraSides.push({
-        cameraId: cam.id,
-        cameraName: cam.name,
-        side: 'on-line',
-        signedDistance: 0,
-      });
-    }
-    return {
-      has180Violation: false,
-      hasCrossing: false,
-      lineVector: {
-        start: { x: actor1Pos.x, y: actor1Pos.y, z: actor1Pos.z },
-        end: { x: actor2Pos.x, y: actor2Pos.y, z: actor2Pos.z },
-      },
-      axisStart: actor1Pos,
-      axisEnd: actor2Pos,
-      cameraSides,
-      cameraA: {
-        id: cameras[0]?.id || 'cam-0',
-        name: cameras[0]?.name || 'Camera',
-        sideOfLine: 'on_line',
-      },
-      cameraB: {
-        id: cameras[1]?.id || cameras[0]?.id || 'cam-0',
-        name: cameras[1]?.name || 'Camera',
-        sideOfLine: 'on_line',
-      },
-      severity: 'safe',
-      message: 'Actors too close to establish line of action.',
-      angleDeltaDeg: 0,
-    };
-  }
-
-  for (const cam of cameras) {
-    const cx = cam.position.x - actor1Pos.x;
-    const cz = cam.position.z - actor1Pos.z;
-    // 2D cross product in XZ plane
-    const cross = dx * cz - dz * cx;
-    const signedDist = cross / len;
-    let side: LineOfActionSide = 'on-line';
-    if (signedDist > 0.05) side = 'left';
-    else if (signedDist < -0.05) side = 'right';
-
-    cameraSides.push({
-      cameraId: cam.id,
-      cameraName: cam.name,
-      side,
-      signedDistance: signedDist,
-    });
-  }
-
-  const hasLeft = cameraSides.some((c) => c.side === 'left');
-  const hasRight = cameraSides.some((c) => c.side === 'right');
-  const hasCrossing = hasLeft && hasRight;
-
-  return {
-    has180Violation: hasCrossing,
-    hasCrossing,
-    lineVector: {
-      start: { x: actor1Pos.x, y: actor1Pos.y, z: actor1Pos.z },
-      end: { x: actor2Pos.x, y: actor2Pos.y, z: actor2Pos.z },
-    },
-    axisStart: actor1Pos,
-    axisEnd: actor2Pos,
-    cameraSides,
-    cameraA: {
-      id: cameras[0]?.id || 'cam-0',
-      name: cameras[0]?.name || 'Camera 1',
-      sideOfLine: cameraSides[0]?.side === 'left' ? 'left' : cameraSides[0]?.side === 'right' ? 'right' : 'on_line',
-    },
-    cameraB: {
-      id: cameras[1]?.id || cameras[0]?.id || 'cam-0',
-      name: cameras[1]?.name || 'Camera 2',
-      sideOfLine: cameraSides[1]?.side === 'left' ? 'left' : cameraSides[1]?.side === 'right' ? 'right' : 'on_line',
-    },
-    severity: hasCrossing ? 'violation_180_cross' : 'safe',
-    message: hasCrossing ? '180-degree axis crossing detected across cameras.' : 'All cameras positioned safely on one side of line.',
-    angleDeltaDeg: 0,
-  };
-}

@@ -8,7 +8,7 @@
 
 import * as THREE from 'three';
 import { ANCHOR_OFFSETS, guideItems, type GuideContext, type GuideHand } from './guide.ts';
-import { disposeSprite, makeLabel } from './ui.ts';
+import { disposeSprite, makeLabel } from './ui/spatialPrimitives.ts';
 
 const CHIP_LINE_H = 0.021; // world meters per text line
 const FAN_X = 0.16; // chips fan out to the side of the controller

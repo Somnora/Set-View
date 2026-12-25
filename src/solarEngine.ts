@@ -4,23 +4,12 @@
 // Suitable for direct execution in Node.js unit tests and headless runtimes.
 // ---------------------------------------------------------------------------
 
-import type { Vec3 } from './model.ts';
+import { kelvinToRgb } from './color.ts';
+import type { Vec3 } from './types/primitives.ts';
+import type { SolarDate, SolarEnvironmentConfig } from './solarConfig.ts';
+export { normalizeSolarEnvironmentConfig, normalizeAngle360, createSolarEnvironmentConfig, SOLAR_PRESETS, CURATED_FILMING_LOCATIONS, isSolarEnvironmentConfig } from './solarConfig.ts';
+export type { SolarPreset, WeatherConditions, SolarDate, CuratedFilmingLocation, GeoLocation, SolarEnvironmentConfig } from './solarConfig.ts';
 
-/** Geographic location parameters for solar ephemeris calculation. */
-export interface GeoLocation {
-  latitude: number; // Degrees: -90 (South Pole) to +90 (North Pole)
-  longitude: number; // Degrees: -180 (West) to +180 (East)
-  elevationM?: number; // Meters above sea level
-  timezoneOffsetHours: number; // UTC offset in hours (-12 to +14)
-  locationName?: string;
-}
-
-/** Calendar date for solar ephemeris calculations. */
-export interface SolarDate {
-  year: number;
-  month: number; // 1 = January, 12 = December
-  day: number; // 1 to 31
-}
 
 /** Supported solar lighting phases throughout a 24-hour cycle. */
 export type SolarPhase =
@@ -55,33 +44,6 @@ export interface SolarEphemerisResult {
   shadowDirectionVector: Vec3; // Unit vector pointing in shadow casting direction on ground
 }
 
-/** Atmospheric weather and environmental conditions. */
-export interface WeatherConditions {
-  cloudCoveragePercent: number; // 0% (clear) to 100% (full overcast)
-  cloudDensity: number; // Optical thickness 0.0 to 1.0
-  fogDensityPercent: number; // Ground fog density 0% to 100%
-  rainIntensityPercent: number; // Precipitation intensity 0% to 100%
-  windSpeedMps: number; // Wind speed in m/s
-  windHeadingDeg: number; // Wind direction (0 = North, 90 = East, etc.)
-  airTurbidity: number; // Aerosol / particulate turbidity (2.0 = pristine mountain air, 10.0 = heavy haze)
-}
-
-/** Complete solar environment configuration for a scene. */
-export interface SolarEnvironmentConfig {
-  enabled: boolean;
-  presetId?: string;
-  location: GeoLocation;
-  date: SolarDate;
-  timeOfDayHours: number; // 0.0 to 24.0 (e.g. 17.5 = 17:30 / 5:30 PM)
-  timePlaybackSpeed: number; // 0 = paused, 1 = real-time, 60 = 1 min/sec, etc.
-  northHeadingDeg: number; // 0 to 360: scene True North rotation offset
-  weather: WeatherConditions;
-  skyTurbidity: number; // 2.0 to 10.0
-  groundAlbedo: number; // 0.1 (dark asphalt) to 0.5 (light concrete/sand)
-  castShadows: boolean;
-  sunIntensityMultiplier: number; // User brightness multiplier (0.0 to 5.0, default 1.0)
-}
-
 /** Single hourly/minute tracking step in a 24-hour sun path table. */
 export interface SolarTrackingEntry {
   timeString: string;
@@ -94,286 +56,10 @@ export interface SolarTrackingEntry {
   phase: string;
 }
 
-/** Curated world filming locations and studio stages. */
-export interface CuratedFilmingLocation {
-  id: string;
-  name: string;
-  region: string;
-  country: string;
-  location: GeoLocation;
-  description: string;
-}
-
-export const CURATED_FILMING_LOCATIONS: Record<string, CuratedFilmingLocation> = {
-  los_angeles: {
-    id: 'los_angeles',
-    name: 'Los Angeles (Hollywood Studios)',
-    region: 'California',
-    country: 'USA',
-    location: {
-      latitude: 34.0928,
-      longitude: -118.3287,
-      elevationM: 100,
-      timezoneOffsetHours: -8,
-      locationName: 'Hollywood, Los Angeles, CA',
-    },
-    description: 'Mediterranean climate with high sun angles and clear desert-adjacent coastal lighting.',
-  },
-  london: {
-    id: 'london',
-    name: 'London (Pinewood / Leavesden Studios)',
-    region: 'England',
-    country: 'UK',
-    location: {
-      latitude: 51.5489,
-      longitude: -0.5342,
-      elevationM: 60,
-      timezoneOffsetHours: 0,
-      locationName: 'Pinewood Studios, Iver Heath, UK',
-    },
-    description: 'Temperate oceanic climate with soft overcast diffusion and long twilight transitions.',
-  },
-  vancouver: {
-    id: 'vancouver',
-    name: 'Vancouver (BC Stages)',
-    region: 'British Columbia',
-    country: 'Canada',
-    location: {
-      latitude: 49.2827,
-      longitude: -123.1207,
-      elevationM: 70,
-      timezoneOffsetHours: -8,
-      locationName: 'Vancouver Film Studios, BC',
-    },
-    description: 'Pacific Northwest lighting with lower solar zenith angles and rich atmospheric moisture.',
-  },
-  atlanta: {
-    id: 'atlanta',
-    name: 'Atlanta (Trilith Studios)',
-    region: 'Georgia',
-    country: 'USA',
-    location: {
-      latitude: 33.4682,
-      longitude: -84.4566,
-      elevationM: 280,
-      timezoneOffsetHours: -5,
-      locationName: 'Trilith Studios, Fayetteville, GA',
-    },
-    description: 'Humid subtropical climate with warm golden hours and high summer solar elevation.',
-  },
-  sydney: {
-    id: 'sydney',
-    name: 'Sydney (Fox / Disney Studios Australia)',
-    region: 'New South Wales',
-    country: 'Australia',
-    location: {
-      latitude: -33.8915,
-      longitude: 151.2227,
-      elevationM: 45,
-      timezoneOffsetHours: 10,
-      locationName: 'Disney Studios Australia, Sydney',
-    },
-    description: 'Southern hemisphere lighting with inverted seasonal cycles and intense, crisp sunlight.',
-  },
-  reykjavik: {
-    id: 'reykjavik',
-    name: 'Reykjavik (Iceland Scout)',
-    region: 'Capital Region',
-    country: 'Iceland',
-    location: {
-      latitude: 64.1466,
-      longitude: -21.9426,
-      elevationM: 15,
-      timezoneOffsetHours: 0,
-      locationName: 'Reykjavik & Golden Circle Scout, Iceland',
-    },
-    description: 'Subarctic latitude featuring midnight sun in summer, dramatic low-angle sun, and prolonged golden hours.',
-  },
-  tokyo: {
-    id: 'tokyo',
-    name: 'Tokyo (Toho Studios)',
-    region: 'Kanto',
-    country: 'Japan',
-    location: {
-      latitude: 35.6366,
-      longitude: 139.6053,
-      elevationM: 40,
-      timezoneOffsetHours: 9,
-      locationName: 'Toho Studios, Setagaya, Tokyo',
-    },
-    description: 'Eastern Pacific lighting with clean morning illumination and atmospheric urban scatter.',
-  },
-  new_york: {
-    id: 'new_york',
-    name: 'New York (Silvercup Studios)',
-    region: 'New York',
-    country: 'USA',
-    location: {
-      latitude: 40.7516,
-      longitude: -73.9438,
-      elevationM: 10,
-      timezoneOffsetHours: -5,
-      locationName: 'Silvercup Studios, Long Island City, NY',
-    },
-    description: 'East coast urban lighting with distinct four-season ephemeris variation and canyon bounce.',
-  },
-  ouarzazate: {
-    id: 'ouarzazate',
-    name: 'Ouarzazate (Atlas Studios)',
-    region: 'Draa-Tafilalet',
-    country: 'Morocco',
-    location: {
-      latitude: 30.9333,
-      longitude: -6.9667,
-      elevationM: 1150,
-      timezoneOffsetHours: 1,
-      locationName: 'Atlas Film Studios, Ouarzazate, Morocco',
-    },
-    description: 'High-altitude desert lighting with pristine low-turbidity skies, intense direct lux, and sharp shadows.',
-  },
-};
-
-/** Curated natural lighting presets. */
-export interface SolarPreset {
-  id: string;
-  name: string;
-  description: string;
-  timeOfDayHours: number;
-  northHeadingDeg: number;
-  weather: WeatherConditions;
-  skyTurbidity: number;
-  groundAlbedo: number;
-  sunIntensityMultiplier: number;
-}
-
-export const SOLAR_PRESETS: Record<string, SolarPreset> = {
-  high_noon_clear: {
-    id: 'high_noon_clear',
-    name: 'High Noon (Clear Sky)',
-    description: 'Overhead sun with crisp high-contrast shadows, 6000K-6500K daylight, and maximum direct illuminance.',
-    timeOfDayHours: 12.0,
-    northHeadingDeg: 0,
-    weather: {
-      cloudCoveragePercent: 5,
-      cloudDensity: 0.1,
-      fogDensityPercent: 0,
-      rainIntensityPercent: 0,
-      windSpeedMps: 2.0,
-      windHeadingDeg: 45,
-      airTurbidity: 2.5,
-    },
-    skyTurbidity: 2.5,
-    groundAlbedo: 0.22,
-    sunIntensityMultiplier: 1.0,
-  },
-  golden_hour_sunset: {
-    id: 'golden_hour_sunset',
-    name: 'Golden Hour (Sunset)',
-    description: 'Low-angle warm sunlight at 2500K-3500K with elongated shadows and warm Rayleigh atmospheric scattering.',
-    timeOfDayHours: 18.25,
-    northHeadingDeg: 0,
-    weather: {
-      cloudCoveragePercent: 15,
-      cloudDensity: 0.3,
-      fogDensityPercent: 5,
-      rainIntensityPercent: 0,
-      windSpeedMps: 1.5,
-      windHeadingDeg: 270,
-      airTurbidity: 3.5,
-    },
-    skyTurbidity: 3.8,
-    groundAlbedo: 0.25,
-    sunIntensityMultiplier: 1.1,
-  },
-  blue_hour_dusk: {
-    id: 'blue_hour_dusk',
-    name: 'Blue Hour (Dusk)',
-    description: 'Sun just below the horizon with deep cobalt-blue sky dome illumination and soft ambient fill.',
-    timeOfDayHours: 19.5,
-    northHeadingDeg: 0,
-    weather: {
-      cloudCoveragePercent: 10,
-      cloudDensity: 0.2,
-      fogDensityPercent: 8,
-      rainIntensityPercent: 0,
-      windSpeedMps: 1.0,
-      windHeadingDeg: 180,
-      airTurbidity: 2.8,
-    },
-    skyTurbidity: 3.0,
-    groundAlbedo: 0.15,
-    sunIntensityMultiplier: 0.8,
-  },
-  overcast_soft: {
-    id: 'overcast_soft',
-    name: 'Overcast (Soft Diffusion)',
-    description: 'Heavy cloud layer creating a massive natural softbox with gentle wrap-around light and virtually no harsh shadows.',
-    timeOfDayHours: 13.0,
-    northHeadingDeg: 0,
-    weather: {
-      cloudCoveragePercent: 85,
-      cloudDensity: 0.8,
-      fogDensityPercent: 15,
-      rainIntensityPercent: 0,
-      windSpeedMps: 4.0,
-      windHeadingDeg: 225,
-      airTurbidity: 4.5,
-    },
-    skyTurbidity: 4.5,
-    groundAlbedo: 0.2,
-    sunIntensityMultiplier: 0.7,
-  },
-  magic_hour_sunrise: {
-    id: 'magic_hour_sunrise',
-    name: 'Magic Hour (Dawn)',
-    description: 'Crisp morning illumination with low turbidity, delicate pink-gold horizon gradients, and light mist.',
-    timeOfDayHours: 6.25,
-    northHeadingDeg: 0,
-    weather: {
-      cloudCoveragePercent: 10,
-      cloudDensity: 0.2,
-      fogDensityPercent: 20,
-      rainIntensityPercent: 0,
-      windSpeedMps: 0.8,
-      windHeadingDeg: 90,
-      airTurbidity: 2.2,
-    },
-    skyTurbidity: 2.4,
-    groundAlbedo: 0.22,
-    sunIntensityMultiplier: 1.0,
-  },
-  night_moonlight: {
-    id: 'night_moonlight',
-    name: 'Night (Moonlight Fill)',
-    description: 'Deep nocturnal sky with faint 4100K lunar keylight and dark ambient bounce for cinematic night exteriors.',
-    timeOfDayHours: 23.5,
-    northHeadingDeg: 0,
-    weather: {
-      cloudCoveragePercent: 5,
-      cloudDensity: 0.1,
-      fogDensityPercent: 5,
-      rainIntensityPercent: 0,
-      windSpeedMps: 1.2,
-      windHeadingDeg: 0,
-      airTurbidity: 2.0,
-    },
-    skyTurbidity: 2.0,
-    groundAlbedo: 0.1,
-    sunIntensityMultiplier: 0.05,
-  },
-};
-
 // --- Math & Solvers ---------------------------------------------------------
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
-
-/** Normalizes an angle into [0, 360) range. */
-export function normalizeAngle360(deg: number): number {
-  let res = deg % 360;
-  if (res < 0) res += 360;
-  return res;
-}
 
 /** Formats decimal hours (e.g. 17.5) into HH:MM:SS string. */
 export function formatHoursToTimeString(decimalHours: number): string {
@@ -424,37 +110,54 @@ export function calculateJulianDay(date: SolarDate, utcHours: number): number {
  * algorithm for solar declination, equation of time, solar noon, azimuth,
  * unrefracted elevation, and atmospheric refraction.
  */
-export function calculateSolarEphemeris(config: SolarEnvironmentConfig): SolarEphemerisResult {
-  const { location, date, timeOfDayHours, northHeadingDeg, weather, skyTurbidity } = config;
+/** Sun position for a config: written by solarPositionInto (no allocation). */
+interface SolarPosition {
+  elevationDeg: number;
+  zenithDeg: number;
+  azimuthDeg: number;
+  declinationDeg: number;
+  declinationRad: number;
+  hourAngleDeg: number;
+  eqTimeMinutes: number;
+  latRad: number;
+}
 
-  // 1. Calculate UTC time
-  let utcHours = timeOfDayHours - location.timezoneOffsetHours;
-  let julianDate = date;
-  if (utcHours < 0) {
-    utcHours += 24;
-    // previous day adjustment if crossing midnight in UTC
-    const prevDate = new Date(Date.UTC(date.year, date.month - 1, date.day - 1));
-    julianDate = {
-      year: prevDate.getUTCFullYear(),
-      month: prevDate.getUTCMonth() + 1,
-      day: prevDate.getUTCDate(),
-    };
-  } else if (utcHours >= 24) {
-    utcHours -= 24;
-    const nextDate = new Date(Date.UTC(date.year, date.month - 1, date.day + 1));
-    julianDate = {
-      year: nextDate.getUTCFullYear(),
-      month: nextDate.getUTCMonth() + 1,
-      day: nextDate.getUTCDate(),
-    };
+const _position: SolarPosition = {
+  elevationDeg: 0,
+  zenithDeg: 0,
+  azimuthDeg: 0,
+  declinationDeg: 0,
+  declinationRad: 0,
+  hourAngleDeg: 0,
+  eqTimeMinutes: 0,
+  latRad: 0,
+};
+
+/** NOAA solar position (steps 1 to 14 of calculateSolarEphemeris), written into `out`. */
+function solarPositionInto(config: SolarEnvironmentConfig, out: SolarPosition): SolarPosition {
+  const { location, date, timeOfDayHours } = config;
+
+  // 1. UTC time. The Julian day is linear in the hour, so an hour outside
+  // 0..24 (local time across UTC midnight) lands on the right day without
+  // building a Date for the day before or after.
+  const utcHours = timeOfDayHours - location.timezoneOffsetHours;
+  // calculateJulianDay and normalizeAngle360, inlined here: this runs every
+  // frame of a timelapse, and doubles passed to or returned from a call that
+  // is not inlined are boxed (allocated).
+  let jy = date.year;
+  let jm = date.month;
+  if (jm <= 2) {
+    jy -= 1;
+    jm += 12;
   }
-
-  const jd = calculateJulianDay(julianDate, utcHours);
+  const ja = Math.floor(jy / 100);
+  const jb = 2 - ja + Math.floor(ja / 4);
+  const jd = Math.floor(365.25 * (jy + 4716)) + Math.floor(30.6001 * (jm + 1)) + date.day + jb - 1524.5 + utcHours / 24.0;
   const t = (jd - 2451545.0) / 36525.0; // Julian century
 
   // 2. Geometric mean longitude of the Sun (degrees)
   let l0 = 280.46646 + t * (36000.76983 + 0.0003032 * t);
-  l0 = normalizeAngle360(l0);
+  l0 = ((((l0) % 360) + 360) % 360);
 
   // 3. Geometric mean anomaly of the Sun (degrees)
   const mDeg = 357.52911 + t * (35999.05029 - 0.0001537 * t);
@@ -551,11 +254,88 @@ export function calculateSolarEphemeris(config: SolarEnvironmentConfig): SolarEp
     const rawAzDeg = Math.acos(clampedCosAz) * RAD2DEG;
 
     if (hourAngleDeg > 0) {
-      azimuthDeg = normalizeAngle360(360 - rawAzDeg);
+      azimuthDeg = ((((360 - rawAzDeg) % 360) + 360) % 360);
     } else {
-      azimuthDeg = normalizeAngle360(rawAzDeg);
+      azimuthDeg = ((((rawAzDeg) % 360) + 360) % 360);
     }
   }
+
+  out.elevationDeg = elevationDeg;
+  out.zenithDeg = zenithDeg;
+  out.azimuthDeg = azimuthDeg;
+  out.declinationDeg = declinationDeg;
+  out.declinationRad = declinationRad;
+  out.hourAngleDeg = hourAngleDeg;
+  out.eqTimeMinutes = eqTime;
+  out.latRad = latRad;
+  return out;
+}
+
+/** What one frame of the sky needs (calculateSunStateInto fills it in place). */
+export interface SunState {
+  elevationDeg: number;
+  azimuthDeg: number;
+  /** Unit vector toward the sun in scene space, north heading applied. */
+  sunDirectionVector: Vec3;
+  directSunIlluminanceLux: number;
+  diffuseSkyIlluminanceLux: number;
+}
+
+export function createSunState(): SunState {
+  return {
+    elevationDeg: 0,
+    azimuthDeg: 0,
+    sunDirectionVector: { x: 0, y: 1, z: 0 },
+    directSunIlluminanceLux: 0,
+    diffuseSkyIlluminanceLux: 0,
+  };
+}
+
+/** Scratch input and output for the illuminance step of calculateSunStateInto. */
+const _luxIn: LuxInput = { elevationDeg: 0, cloudCoveragePercent: 0, turbidity: 0, multiplier: 1 };
+const _lux = { directLux: 0, diffuseLux: 0 };
+
+/**
+ * The sun's position, direction and illuminance for `config`, written into
+ * `out` with no allocation: what the renderer needs every frame of a
+ * timelapse. The same NOAA math as calculateSolarEphemeris, without the parts
+ * that build text (sunrise, golden hour) or round through strings.
+ */
+export function calculateSunStateInto(config: SolarEnvironmentConfig, out: SunState): SunState {
+  // Values travel in object fields, not as call arguments: doubles passed to a
+  // call that is not inlined are boxed, which would allocate every frame.
+  const p = solarPositionInto(config, _position);
+  out.elevationDeg = p.elevationDeg;
+  out.azimuthDeg = p.azimuthDeg;
+  const v = out.sunDirectionVector;
+  const sceneHeadingRad = (p.azimuthDeg + config.northHeadingDeg) * DEG2RAD;
+  const elevRad = Math.max(-89.9, Math.min(89.9, p.elevationDeg)) * DEG2RAD;
+  const cosElev = Math.cos(elevRad);
+  v.x = cosElev * Math.sin(sceneHeadingRad);
+  v.y = Math.sin(elevRad);
+  v.z = -cosElev * Math.cos(sceneHeadingRad); // already unit length
+  _luxIn.elevationDeg = p.elevationDeg;
+  _luxIn.cloudCoveragePercent = config.weather.cloudCoveragePercent;
+  _luxIn.turbidity = config.skyTurbidity || config.weather.airTurbidity;
+  _luxIn.multiplier = config.sunIntensityMultiplier ?? 1.0;
+  luxInto(_luxIn, _lux);
+  out.directSunIlluminanceLux = _lux.directLux;
+  out.diffuseSkyIlluminanceLux = _lux.diffuseLux;
+  return out;
+}
+
+export function calculateSolarEphemeris(config: SolarEnvironmentConfig): SolarEphemerisResult {
+  const { location, northHeadingDeg, weather, skyTurbidity } = config;
+  const {
+    elevationDeg,
+    zenithDeg,
+    azimuthDeg,
+    declinationDeg,
+    declinationRad,
+    hourAngleDeg,
+    eqTimeMinutes: eqTime,
+    latRad,
+  } = solarPositionInto(config, _position);
 
   // 15. Solar Noon, Sunrise, Sunset, Golden Hour, and Blue Hour calculations
   const noonUtcMinutes = (720 - 4 * location.longitude - eqTime) % 1440;
@@ -711,19 +491,26 @@ export function calculateSolarVector(
   elevationDeg: number,
   northHeadingDeg: number = 0,
 ): Vec3 {
+  const v = solarVectorInto(azimuthDeg, elevationDeg, northHeadingDeg, { x: 0, y: 0, z: 0 });
+  v.x = Number(v.x.toFixed(5));
+  v.y = Number(v.y.toFixed(5));
+  v.z = Number(v.z.toFixed(5));
+  return v;
+}
+
+/** calculateSolarVector, unrounded, written into `out` (no allocation). */
+export function solarVectorInto(azimuthDeg: number, elevationDeg: number, northHeadingDeg: number, out: Vec3): Vec3 {
   const sceneHeadingRad = (azimuthDeg + northHeadingDeg) * DEG2RAD;
   const elevRad = Math.max(-89.9, Math.min(89.9, elevationDeg)) * DEG2RAD;
   const cosElev = Math.cos(elevRad);
   const sunDirX = cosElev * Math.sin(sceneHeadingRad);
   const sunDirY = Math.sin(elevRad);
   const sunDirZ = -cosElev * Math.cos(sceneHeadingRad);
-
-  const sunMag = Math.hypot(sunDirX, sunDirY, sunDirZ) || 1.0;
-  return {
-    x: Number((sunDirX / sunMag).toFixed(5)),
-    y: Number((sunDirY / sunMag).toFixed(5)),
-    z: Number((sunDirZ / sunMag).toFixed(5)),
-  };
+  const sunMag = Math.sqrt(sunDirX * sunDirX + sunDirY * sunDirY + sunDirZ * sunDirZ) || 1.0;
+  out.x = sunDirX / sunMag;
+  out.y = sunDirY / sunMag;
+  out.z = sunDirZ / sunMag;
+  return out;
 }
 
 export interface GroundShadowResult {
@@ -810,54 +597,6 @@ export function calculateRayleighMieColor(
   };
 }
 
-/**
- * Converts color temperature in Kelvin (1000K to 12000K) to linear RGB and hex.
- * Implements Tanner Helland algorithm with Planckian blackbody locus fitting.
- */
-export function kelvinToRgb(kelvin: number): { r: number; g: number; b: number; hex: string } {
-  const k = Math.max(1000, Math.min(15000, kelvin)) / 100;
-  let red = 0;
-  let green = 0;
-  let blue = 0;
-
-  // Red
-  if (k <= 66) {
-    red = 255;
-  } else {
-    red = 329.698727446 * Math.pow(k - 60, -0.1332047592);
-    red = Math.max(0, Math.min(255, red));
-  }
-
-  // Green
-  if (k <= 66) {
-    green = 99.4708025861 * Math.log(k) - 161.1195681661;
-  } else {
-    green = 288.1221695283 * Math.pow(k - 60, -0.0755148492);
-  }
-  green = Math.max(0, Math.min(255, green));
-
-  // Blue
-  if (k >= 66) {
-    blue = 255;
-  } else if (k <= 19) {
-    blue = 0;
-  } else {
-    blue = 138.5177312231 * Math.log(k - 10) - 305.0447927307;
-    blue = Math.max(0, Math.min(255, blue));
-  }
-
-  const rInt = Math.round(red);
-  const gInt = Math.round(green);
-  const bInt = Math.round(blue);
-  const hex = `#${rInt.toString(16).padStart(2, '0')}${gInt.toString(16).padStart(2, '0')}${bInt.toString(16).padStart(2, '0')}`;
-
-  return {
-    r: Number((red / 255).toFixed(3)),
-    g: Number((green / 255).toFixed(3)),
-    b: Number((blue / 255).toFixed(3)),
-    hex,
-  };
-}
 
 /**
  * Calculates direct and diffuse solar illuminance in Lux with Kasten-Young air mass,
@@ -869,22 +608,56 @@ export function calculateSolarIlluminance(
   turbidity: number = 2.5,
   sunIntensityMultiplier: number = 1.0,
 ): { directLux: number; diffuseLux: number } {
+  const lux = solarIlluminanceInto(elevationDeg, cloudCoveragePercent, turbidity, sunIntensityMultiplier, {
+    directLux: 0,
+    diffuseLux: 0,
+  });
+  // Report precision: moonlight to 0.01 lx, twilight to 0.1 lx, daylight to 1 lx.
+  const digits = elevationDeg <= -18 ? 2 : elevationDeg <= 0 ? 1 : 0;
+  lux.directLux = Number(lux.directLux.toFixed(digits));
+  lux.diffuseLux = Number(lux.diffuseLux.toFixed(digits));
+  return lux;
+}
+
+/** calculateSolarIlluminance, unrounded, written into `out`. */
+export function solarIlluminanceInto(
+  elevationDeg: number,
+  cloudCoveragePercent: number,
+  turbidity: number,
+  sunIntensityMultiplier: number,
+  out: { directLux: number; diffuseLux: number },
+): { directLux: number; diffuseLux: number } {
+  return luxInto({ elevationDeg, cloudCoveragePercent, turbidity, multiplier: sunIntensityMultiplier }, out);
+}
+
+/** The inputs of the illuminance model, as fields (see calculateSunStateInto). */
+interface LuxInput {
+  elevationDeg: number;
+  cloudCoveragePercent: number;
+  turbidity: number;
+  multiplier: number;
+}
+
+/** The illuminance model: direct beam and diffuse sky, unrounded, written into `out`. */
+function luxInto(i: LuxInput, out: { directLux: number; diffuseLux: number }): { directLux: number; diffuseLux: number } {
+  const elevationDeg = i.elevationDeg;
+  const cloudCoveragePercent = i.cloudCoveragePercent;
+  const turbidity = i.turbidity;
+  const sunIntensityMultiplier = i.multiplier;
   if (elevationDeg <= -18) {
     // Night moonlight
-    return {
-      directLux: Number((0.25 * sunIntensityMultiplier).toFixed(2)),
-      diffuseLux: Number((0.05 * sunIntensityMultiplier).toFixed(2)),
-    };
+    out.directLux = 0.25 * sunIntensityMultiplier;
+    out.diffuseLux = 0.05 * sunIntensityMultiplier;
+    return out;
   }
 
   if (elevationDeg <= 0) {
     // Twilight transition
     const t = (elevationDeg + 18) / 18; // 0 at -18, 1 at 0
     const twilLux = Math.pow(t, 3.5) * 450 * sunIntensityMultiplier;
-    return {
-      directLux: 0,
-      diffuseLux: Number(Math.max(0.1, twilLux).toFixed(1)),
-    };
+    out.directLux = 0;
+    out.diffuseLux = Math.max(0.1, twilLux);
+    return out;
   }
 
   // Air Mass approximation (Kasten & Young, 1989)
@@ -900,82 +673,14 @@ export function calculateSolarIlluminance(
   // Direct sun beam
   const directUnclouded = solarConstantLux * Math.exp(-opticalDepth * airMass);
   const cloudTransmittance = Math.pow(Math.max(0.005, 1.0 - (cloudCoveragePercent / 100)), 1.8);
-  const directLux = Math.max(0, directUnclouded * cloudTransmittance * sunIntensityMultiplier);
+  out.directLux = Math.max(0, directUnclouded * cloudTransmittance * sunIntensityMultiplier);
 
   // Diffuse hemispherical sky illuminance
   const diffuseBase =
     solarConstantLux * 0.12 * Math.sin(elevationDeg * DEG2RAD) * (0.8 + (turbFactor / 5.0) * 0.3);
   const diffuseWithClouds = diffuseBase * (0.5 + (cloudCoveragePercent / 100) * 0.6);
-  const diffuseLux = Math.max(0, diffuseWithClouds * sunIntensityMultiplier);
-
-  return {
-    directLux: Number(directLux.toFixed(0)),
-    diffuseLux: Number(diffuseLux.toFixed(0)),
-  };
-}
-
-/** Generates a 24-hour tracking schedule table for a given solar configuration. */
-export function generateSolarTrackingTable(
-  config: SolarEnvironmentConfig,
-  stepMinutes: number = 60,
-): SolarTrackingEntry[] {
-  const table: SolarTrackingEntry[] = [];
-  const totalMinutes = 24 * 60;
-  const step = Math.max(1, Math.min(120, stepMinutes));
-
-  for (let min = 0; min <= totalMinutes; min += step) {
-    const timeDecimal = min / 60;
-    const stepConfig: SolarEnvironmentConfig = {
-      ...config,
-      timeOfDayHours: timeDecimal,
-    };
-    const ephemeris = calculateSolarEphemeris(stepConfig);
-    table.push({
-      timeString: formatHoursToTimeString(timeDecimal).slice(0, 5),
-      timeDecimal: Number(timeDecimal.toFixed(2)),
-      azimuthDeg: ephemeris.azimuthDeg,
-      elevationDeg: ephemeris.elevationDeg,
-      colorTempK: ephemeris.colorTemperatureKelvin,
-      directLux: ephemeris.directSunIlluminanceLux,
-      shadowMultiplier: ephemeris.shadowLengthMultiplier,
-      phase: ephemeris.solarPhase,
-    });
-  }
-
-  return table;
-}
-
-/** Generates an RFC 4180 CSV export of the 24-hour solar tracking table. */
-export function generateSolarTrackingTableCsv(
-  config: SolarEnvironmentConfig,
-  stepMinutes: number = 60,
-): string {
-  const table = generateSolarTrackingTable(config, stepMinutes);
-  const locName = config.location.locationName || 'Custom Location';
-  const dateStr = `${config.date.year}-${config.date.month.toString().padStart(2, '0')}-${config.date.day.toString().padStart(2, '0')}`;
-
-  const header = [
-    '# SetView Natural Environment & Solar Ephemeris Sun-Tracking Report',
-    `# Location: ${locName} (Lat: ${config.location.latitude}, Long: ${config.location.longitude}, UTC${config.location.timezoneOffsetHours >= 0 ? '+' : ''}${config.location.timezoneOffsetHours})`,
-    `# Date: ${dateStr}`,
-    `# True North Heading: ${config.northHeadingDeg} deg`,
-    'Time (Local),Time (Dec),Azimuth (Deg),Elevation (Deg),Color Temp (K),Direct Beam (Lux),Shadow Multiplier,Solar Phase',
-  ].join('\n');
-
-  const rows = table.map((e) =>
-    [
-      `"${e.timeString}"`,
-      e.timeDecimal.toFixed(2),
-      e.azimuthDeg.toFixed(2),
-      e.elevationDeg.toFixed(2),
-      e.colorTempK.toString(),
-      e.directLux.toString(),
-      e.shadowMultiplier.toFixed(3),
-      `"${e.phase}"`,
-    ].join(','),
-  );
-
-  return `${header}\n${rows.join('\n')}\n`;
+  out.diffuseLux = Math.max(0, diffuseWithClouds * sunIntensityMultiplier);
+  return out;
 }
 
 /**
@@ -1018,404 +723,4 @@ export function generateSolarPathPoints(
   }
 
   return points;
-}
-
-/** Generates a complete standalone HTML Director of Photography Sun-Report. */
-export function generateDpSunReportHtml(
-  param1: string | SolarEnvironmentConfig,
-  param2?: SolarEnvironmentConfig | string,
-): string {
-  let sceneName = 'SetView Scene';
-  let config: SolarEnvironmentConfig;
-  if (typeof param1 === 'string') {
-    sceneName = param1;
-    config = (param2 as SolarEnvironmentConfig) || createSolarEnvironmentConfig();
-  } else {
-    config = param1;
-    sceneName = typeof param2 === 'string' ? param2 : 'SetView Scene';
-  }
-  const eph = calculateSolarEphemeris(config);
-  const table = generateSolarTrackingTable(config, 60);
-  const dateStr = `${config.date.year}-${config.date.month.toString().padStart(2, '0')}-${config.date.day.toString().padStart(2, '0')}`;
-  const locName = config.location.locationName || 'Custom Location';
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>SetView DP Sun Report - ${escapeHtml(sceneName)}</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b1120; color: #f8fafc; padding: 24px; margin: 0; }
-    .header { border-bottom: 2px solid #38bdf8; padding-bottom: 16px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-start; }
-    h1 { margin: 0 0 6px 0; font-size: 24px; color: #f8fafc; }
-    .subtitle { color: #94a3b8; font-size: 14px; }
-    .badge { background: #0284c7; color: #fff; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; }
-    .grid-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
-    .metric-card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; }
-    .metric-label { font-size: 11px; text-transform: uppercase; color: #94a3b8; font-weight: bold; }
-    .metric-val { font-size: 24px; font-weight: bold; color: #38bdf8; margin: 6px 0 2px 0; font-family: monospace; }
-    .metric-sub { font-size: 11px; color: #64748b; }
-    table { width: 100%; border-collapse: collapse; margin-top: 16px; background: #1e293b; border-radius: 8px; overflow: hidden; }
-    th, td { padding: 10px 12px; text-align: left; font-size: 13px; border-bottom: 1px solid #334155; }
-    th { background: #0f172a; color: #94a3b8; text-transform: uppercase; font-size: 11px; }
-    tr:hover { background: rgba(56, 189, 248, 0.05); }
-    .phase-badge { padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; text-transform: capitalize; background: #334155; color: #cbd5e1; }
-    .phase-daylight { background: #0284c7; color: #fff; }
-    .phase-golden_hour { background: #d97706; color: #fff; }
-    .phase-civil_twilight { background: #4f46e5; color: #fff; }
-    .footer { margin-top: 32px; font-size: 12px; color: #64748b; text-align: center; }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <h1>SetView DP Sun & Natural Lighting Report</h1>
-      <div class="subtitle">Scene: <strong>${escapeHtml(sceneName)}</strong> | Location: <strong>${escapeHtml(locName)}</strong> | Date: <strong>${dateStr}</strong></div>
-    </div>
-    <div class="badge">NOAA Ephemeris Solver</div>
-  </div>
-
-  <div class="grid-metrics">
-    <div class="metric-card">
-      <div class="metric-label">Solar Elevation & Azimuth</div>
-      <div class="metric-val">${eph.elevationDeg.toFixed(1)}° / ${eph.azimuthDeg.toFixed(1)}°</div>
-      <div class="metric-sub">True North Heading: ${config.northHeadingDeg}°</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label">Color Temperature</div>
-      <div class="metric-val">${eph.colorTemperatureKelvin} K</div>
-      <div class="metric-sub">Rayleigh & Mie Scattering</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label">Direct Beam Illuminance</div>
-      <div class="metric-val">${eph.directSunIlluminanceLux.toLocaleString()} Lux</div>
-      <div class="metric-sub">Diffuse Sky: ${eph.diffuseSkyIlluminanceLux.toLocaleString()} Lux</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label">Sunrise / Sunset</div>
-      <div class="metric-val">${eph.sunriseTime} / ${eph.sunsetTime}</div>
-      <div class="metric-sub">Solar Noon: ${eph.solarNoonTime}</div>
-    </div>
-  </div>
-
-  <div style="display: flex; gap: 24px; margin-bottom: 24px; flex-wrap: wrap;">
-    <div style="background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 16px; flex: 0 0 320px; text-align: center;">
-      <div style="font-size: 13px; font-weight: bold; color: #94a3b8; text-transform: uppercase; margin-bottom: 12px;">Polar Sun Path Chart</div>
-      <svg width="280" height="280" viewBox="0 0 300 300" style="overflow: visible;">
-        <!-- Concentric Elevation Rings -->
-        <circle cx="150" cy="150" r="130" fill="#0f172a" stroke="#334155" stroke-width="1.5" />
-        <circle cx="150" cy="150" r="86.6" fill="none" stroke="#334155" stroke-dasharray="3,3" />
-        <circle cx="150" cy="150" r="43.3" fill="none" stroke="#334155" stroke-dasharray="3,3" />
-        <circle cx="150" cy="150" r="3" fill="#38bdf8" />
-        <!-- Axis Crosshairs -->
-        <line x1="150" y1="20" x2="150" y2="280" stroke="#334155" stroke-width="1" />
-        <line x1="20" y1="150" x2="280" y2="150" stroke="#334155" stroke-width="1" />
-        <!-- Compass Labels -->
-        <text x="150" y="14" fill="#38bdf8" font-size="12" font-weight="bold" text-anchor="middle">N</text>
-        <text x="290" y="154" fill="#94a3b8" font-size="12" font-weight="bold" text-anchor="start">E</text>
-        <text x="150" y="296" fill="#94a3b8" font-size="12" font-weight="bold" text-anchor="middle">S</text>
-        <text x="10" y="154" fill="#94a3b8" font-size="12" font-weight="bold" text-anchor="end">W</text>
-        <text x="150" y="98" fill="#64748b" font-size="9" text-anchor="middle">60°</text>
-        <text x="150" y="55" fill="#64748b" font-size="9" text-anchor="middle">30°</text>
-        <!-- Sun Path Polyline -->
-        ${(() => {
-          const daylightPts = table
-            .filter((t) => t.elevationDeg >= -1)
-            .map((t) => {
-              const r = Math.max(0, 130 * (1 - Math.max(0, t.elevationDeg) / 90));
-              const rad = t.azimuthDeg * (Math.PI / 180);
-              const x = (150 + r * Math.sin(rad)).toFixed(1);
-              const y = (150 - r * Math.cos(rad)).toFixed(1);
-              return `${x},${y}`;
-            });
-          if (daylightPts.length > 1) {
-            return `<polyline points="${daylightPts.join(' ')}" fill="none" stroke="#f59e0b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />`;
-          }
-          return '';
-        })()}
-        <!-- Current Sun Position Marker -->
-        ${(() => {
-          if (eph.elevationDeg >= 0) {
-            const r = Math.max(0, 130 * (1 - eph.elevationDeg / 90));
-            const rad = eph.azimuthDeg * (Math.PI / 180);
-            const cx = (150 + r * Math.sin(rad)).toFixed(1);
-            const cy = (150 - r * Math.cos(rad)).toFixed(1);
-            return `<circle cx="${cx}" cy="${cy}" r="7" fill="#fbbf24" stroke="#ffffff" stroke-width="2" />
-                    <circle cx="${cx}" cy="${cy}" r="14" fill="none" stroke="#fbbf24" stroke-width="1.5" opacity="0.6" />`;
-          }
-          return '';
-        })()}
-      </svg>
-    </div>
-    <div style="flex: 1; min-width: 280px;">
-      <div style="background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 16px; height: 100%; box-sizing: border-box;">
-        <div style="font-size: 13px; font-weight: bold; color: #94a3b8; text-transform: uppercase; margin-bottom: 12px;">Lighting Summary & Twilight Windows</div>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px;">
-          <div><strong>Golden Hour (AM):</strong> <span style="color: #f59e0b;">${eph.goldenHourMorning.start} - ${eph.goldenHourMorning.end}</span></div>
-          <div><strong>Golden Hour (PM):</strong> <span style="color: #f59e0b;">${eph.goldenHourEvening.start} - ${eph.goldenHourEvening.end}</span></div>
-          <div><strong>Blue Hour (AM):</strong> <span style="color: #60a5fa;">${eph.blueHourMorning.start} - ${eph.blueHourMorning.end}</span></div>
-          <div><strong>Blue Hour (PM):</strong> <span style="color: #60a5fa;">${eph.blueHourEvening.start} - ${eph.blueHourEvening.end}</span></div>
-          <div><strong>Solar Noon:</strong> <span style="color: #38bdf8;">${eph.solarNoonTime}</span></div>
-          <div><strong>Current Phase:</strong> <span style="text-transform: capitalize; color: #38bdf8;">${eph.solarPhase.replace('_', ' ')}</span></div>
-          <div><strong>Shadow Length:</strong> <span>${eph.shadowLengthMultiplier > 0 ? `${eph.shadowLengthMultiplier.toFixed(2)}x object height` : 'No direct shadow'}</span></div>
-          <div><strong>Weather Turbidity:</strong> <span>${config.weather.airTurbidity.toFixed(1)} (Linke Turbidity)</span></div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <h2>24-Hour Solar Ephemeris & Shadow Trajectory</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Local Time</th>
-        <th>Azimuth</th>
-        <th>Elevation</th>
-        <th>Color Temp (K)</th>
-        <th>Direct Beam (Lux)</th>
-        <th>Shadow Multiplier</th>
-        <th>Phase</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${table
-        .map(
-          (r) => `
-        <tr>
-          <td style="font-family: monospace; font-weight: bold;">${r.timeString}</td>
-          <td>${r.azimuthDeg.toFixed(1)}°</td>
-          <td>${r.elevationDeg.toFixed(1)}°</td>
-          <td style="color: #f59e0b; font-weight: 600;">${r.colorTempK} K</td>
-          <td>${r.directLux.toLocaleString()} lx</td>
-          <td>${r.shadowMultiplier > 0 ? `${r.shadowMultiplier.toFixed(2)}x` : '-'}</td>
-          <td><span class="phase-badge phase-${r.phase}">${r.phase.replace('_', ' ')}</span></td>
-        </tr>`,
-        )
-        .join('')}
-    </tbody>
-  </table>
-
-  <div class="footer">
-    Generated by SetView Physical Solar Ephemeris & Cinematography Suite on ${new Date().toISOString()}
-  </div>
-</body>
-</html>`;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
-// --- Factories, Type Guards & Normalizers -----------------------------------
-
-/** Creates a default SolarEnvironmentConfig object. */
-export function createSolarEnvironmentConfig(
-  presetId?: string,
-  locationKey: string = 'los_angeles',
-  overrides?: Partial<SolarEnvironmentConfig>,
-): SolarEnvironmentConfig {
-  const loc = CURATED_FILMING_LOCATIONS[locationKey]?.location || CURATED_FILMING_LOCATIONS.los_angeles.location;
-  const now = new Date();
-  const date: SolarDate = {
-    year: now.getFullYear(),
-    month: now.getMonth() + 1,
-    day: now.getDate(),
-  };
-
-  const preset = presetId && SOLAR_PRESETS[presetId] ? SOLAR_PRESETS[presetId] : SOLAR_PRESETS.golden_hour_sunset;
-
-  const base: SolarEnvironmentConfig = {
-    enabled: true,
-    presetId: preset.id,
-    location: { ...loc },
-    date,
-    timeOfDayHours: preset.timeOfDayHours,
-    timePlaybackSpeed: 0,
-    northHeadingDeg: preset.northHeadingDeg,
-    weather: { ...preset.weather },
-    skyTurbidity: preset.skyTurbidity,
-    groundAlbedo: preset.groundAlbedo,
-    castShadows: true,
-    sunIntensityMultiplier: preset.sunIntensityMultiplier,
-  };
-
-  if (overrides) {
-    if (overrides.location) base.location = { ...base.location, ...overrides.location };
-    if (overrides.date) base.date = { ...base.date, ...overrides.date };
-    if (overrides.weather) base.weather = { ...base.weather, ...overrides.weather };
-    Object.assign(base, overrides);
-  }
-
-  return base;
-}
-
-/** Type guard verifying if an object conforms to SolarEnvironmentConfig. */
-export function isSolarEnvironmentConfig(obj: unknown): obj is SolarEnvironmentConfig {
-  if (!obj || typeof obj !== 'object') return false;
-  const c = obj as Partial<SolarEnvironmentConfig>;
-
-  return (
-    typeof c.enabled === 'boolean' &&
-    typeof c.timeOfDayHours === 'number' &&
-    typeof c.northHeadingDeg === 'number' &&
-    c.location !== null &&
-    typeof c.location === 'object' &&
-    typeof c.location.latitude === 'number' &&
-    typeof c.location.longitude === 'number' &&
-    typeof c.location.timezoneOffsetHours === 'number' &&
-    c.date !== null &&
-    typeof c.date === 'object' &&
-    typeof c.date.year === 'number' &&
-    typeof c.date.month === 'number' &&
-    typeof c.date.day === 'number' &&
-    c.weather !== null &&
-    typeof c.weather === 'object' &&
-    typeof c.weather.cloudCoveragePercent === 'number'
-  );
-}
-
-/** Normalizes and sanitizes a SolarEnvironmentConfig object, fixing invalid numbers and clamping ranges. */
-export function normalizeSolarEnvironmentConfig(
-  config?: Partial<SolarEnvironmentConfig>,
-): SolarEnvironmentConfig {
-  const fallback = createSolarEnvironmentConfig();
-  if (!config || typeof config !== 'object') return fallback;
-
-  const lat =
-    typeof config.location?.latitude === 'number' && isFinite(config.location.latitude)
-      ? Math.max(-90, Math.min(90, config.location.latitude))
-      : fallback.location.latitude;
-
-  const lon =
-    typeof config.location?.longitude === 'number' && isFinite(config.location.longitude)
-      ? Math.max(-180, Math.min(180, config.location.longitude))
-      : fallback.location.longitude;
-
-  const tz =
-    typeof config.location?.timezoneOffsetHours === 'number' && isFinite(config.location.timezoneOffsetHours)
-      ? Math.max(-12, Math.min(14, config.location.timezoneOffsetHours))
-      : fallback.location.timezoneOffsetHours;
-
-  const elevM =
-    typeof config.location?.elevationM === 'number' && isFinite(config.location.elevationM)
-      ? Math.max(0, config.location.elevationM)
-      : fallback.location.elevationM;
-
-  const locName =
-    typeof config.location?.locationName === 'string'
-      ? config.location.locationName
-      : fallback.location.locationName;
-
-  const year =
-    typeof config.date?.year === 'number' && isFinite(config.date.year)
-      ? Math.max(1900, Math.min(2100, Math.round(config.date.year)))
-      : fallback.date.year;
-
-  const month =
-    typeof config.date?.month === 'number' && isFinite(config.date.month)
-      ? Math.max(1, Math.min(12, Math.round(config.date.month)))
-      : fallback.date.month;
-
-  const day =
-    typeof config.date?.day === 'number' && isFinite(config.date.day)
-      ? Math.max(1, Math.min(31, Math.round(config.date.day)))
-      : fallback.date.day;
-
-  const timeOfDay =
-    typeof config.timeOfDayHours === 'number' && isFinite(config.timeOfDayHours)
-      ? Math.max(0, Math.min(24, config.timeOfDayHours))
-      : fallback.timeOfDayHours;
-
-  const playbackSpeed =
-    typeof config.timePlaybackSpeed === 'number' && isFinite(config.timePlaybackSpeed)
-      ? config.timePlaybackSpeed
-      : 0;
-
-  const northHeading =
-    typeof config.northHeadingDeg === 'number' && isFinite(config.northHeadingDeg)
-      ? normalizeAngle360(config.northHeadingDeg)
-      : fallback.northHeadingDeg;
-
-  const clouds =
-    typeof config.weather?.cloudCoveragePercent === 'number' && isFinite(config.weather.cloudCoveragePercent)
-      ? Math.max(0, Math.min(100, config.weather.cloudCoveragePercent))
-      : fallback.weather.cloudCoveragePercent;
-
-  const cloudDensity =
-    typeof config.weather?.cloudDensity === 'number' && isFinite(config.weather.cloudDensity)
-      ? Math.max(0, Math.min(1, config.weather.cloudDensity))
-      : fallback.weather.cloudDensity;
-
-  const fog =
-    typeof config.weather?.fogDensityPercent === 'number' && isFinite(config.weather.fogDensityPercent)
-      ? Math.max(0, Math.min(100, config.weather.fogDensityPercent))
-      : fallback.weather.fogDensityPercent;
-
-  const rain =
-    typeof config.weather?.rainIntensityPercent === 'number' && isFinite(config.weather.rainIntensityPercent)
-      ? Math.max(0, Math.min(100, config.weather.rainIntensityPercent))
-      : fallback.weather.rainIntensityPercent;
-
-  const windSpeed =
-    typeof config.weather?.windSpeedMps === 'number' && isFinite(config.weather.windSpeedMps)
-      ? Math.max(0, config.weather.windSpeedMps)
-      : fallback.weather.windSpeedMps;
-
-  const windHeading =
-    typeof config.weather?.windHeadingDeg === 'number' && isFinite(config.weather.windHeadingDeg)
-      ? normalizeAngle360(config.weather.windHeadingDeg)
-      : fallback.weather.windHeadingDeg;
-
-  const turbidity =
-    typeof config.skyTurbidity === 'number' && isFinite(config.skyTurbidity)
-      ? Math.max(2.0, Math.min(10.0, config.skyTurbidity))
-      : fallback.skyTurbidity;
-
-  const groundAlbedo =
-    typeof config.groundAlbedo === 'number' && isFinite(config.groundAlbedo)
-      ? Math.max(0.05, Math.min(0.8, config.groundAlbedo))
-      : fallback.groundAlbedo;
-
-  const sunMultiplier =
-    typeof config.sunIntensityMultiplier === 'number' && isFinite(config.sunIntensityMultiplier)
-      ? Math.max(0, Math.min(10, config.sunIntensityMultiplier))
-      : fallback.sunIntensityMultiplier;
-
-  return {
-    enabled: typeof config.enabled === 'boolean' ? config.enabled : true,
-    presetId: typeof config.presetId === 'string' ? config.presetId : undefined,
-    location: {
-      latitude: lat,
-      longitude: lon,
-      elevationM: elevM,
-      timezoneOffsetHours: tz,
-      locationName: locName,
-    },
-    date: {
-      year,
-      month,
-      day,
-    },
-    timeOfDayHours: timeOfDay,
-    timePlaybackSpeed: playbackSpeed,
-    northHeadingDeg: northHeading,
-    weather: {
-      cloudCoveragePercent: clouds,
-      cloudDensity,
-      fogDensityPercent: fog,
-      rainIntensityPercent: rain,
-      windSpeedMps: windSpeed,
-      windHeadingDeg: windHeading,
-      airTurbidity: turbidity,
-    },
-    skyTurbidity: turbidity,
-    groundAlbedo,
-    castShadows: typeof config.castShadows === 'boolean' ? config.castShadows : true,
-    sunIntensityMultiplier: sunMultiplier,
-  };
 }

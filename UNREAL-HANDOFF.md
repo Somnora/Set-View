@@ -10,10 +10,10 @@ SetView is designed as a fast, in-location spatial blocking tool. Directors and 
 
 Once a scene is authored and exported to `.setview.json`, the Unreal Engine importer recreates the complete set in Unreal Engine:
 - **CineCameraActors**: Matches exact sensor width (Super 35, Full Frame, Super 16, Anamorphic 2×), aspect ratio (2.39:1, 16:9, 4:3), free focal length (mm), T-stop aperture, and physical camera transform.
-- **Skeletal / MetaHuman Actors**: Placed at exact positions, facing headings, scales, and stance targets (10 body poses).
+- **Placeholder Actors**: Stance-aware placeholder cylinders (not MetaHumans or skeletal meshes), each at its actor's mark, facing heading and height, in any of the 16 stances of `src/pose.ts`.
 - **LevelSequence Assets**: Generated automatically at SetView's configured walk speed (`walkSpeed` in m/s) driving actor keyframe motion, stance holds, and camera cuts over the timeline.
 - **Cine Light Actors**: Spot, Point, and Rect lights created matching SetView light placements, intensities, color temperatures, and cone angles.
-- **Spatial Audio Emitters & Sound Cues**: AmbientSound actors and AudioComponents attached to actors or cameras, with calibrated attenuation radii and roll-off curves.
+- **Audio Cue Emitters**: One AmbientSound actor per audio cue, at the cue's world position or attached at head height to its actor, with the cue's volume. No sound asset or attenuation is assigned yet, and a cue attached to a camera is not attached to it: it goes to its stored world position, or 1.5 m above the scene origin when it has none.
 - **Location Scan Static Meshes**: Decodes embedded WebXR room mesh binary geometry (`scanData`) into a `StaticMeshActor` with movable furniture placements (`scan.furniture`).
 
 ---
@@ -22,7 +22,7 @@ Once a scene is authored and exported to `.setview.json`, the Unreal Engine impo
 
 SetView and Unreal Engine 5 use different coordinate conventions and length units.
 **SetView is right-handed; Unreal is left-handed.** Converting between them requires a
-basis map with **determinant $-1$** — an odd number of axis negations. A determinant $+1$
+basis map with **determinant $-1$**, an odd number of axis negations. A determinant $+1$
 permutation such as $(x,y,z) \to (z,x,y)$ is a pure rotation: the export stays internally
 self-consistent but the whole scene comes in **mirrored**, silently reversing every screen
 direction and invalidating 180-degree line / eyeline continuity.
@@ -50,7 +50,7 @@ Consequences of the handedness flip, all of which the importer handles:
 The single source of truth is `sv_direction_to_ue()` in `Content/Python/import_setview.py`
 and `src/ueCoords.ts` on the TypeScript side; `src/ue5Bridge.ts`, `src/livelink.ts` and
 `src/icvfxEngine.ts` all route through the latter. Regression coverage lives in
-`test/import-test.py` (`run_coordinate_tests`) and `test/domain.test.ts` (`ueCoords: ...`).
+`test/import-test.py` (`run_coordinate_tests`) and `test/unit/exporters.test.ts` (`ueCoords: ...`).
 
 ---
 
@@ -80,23 +80,57 @@ The repository contains two Python scripts located under `Content/Python/` (and 
 The primary scene importer script.
 
 #### Standalone Verification / CLI Mode (No Unreal required):
-Verify and inspect any `.setview.json` file on your local machine:
+Verify and inspect any `.setview.json` file or `.setviewpkg` package on your local machine:
 ```bash
 python3 import_setview.py /path/to/scene.setview.json --verbose
+python3 import_setview.py /path/to/scene.setviewpkg --verbose
 ```
 This parses the JSON, validates all data types, decodes binary scan data, computes all Unreal Engine transforms, and outputs a complete diagnostic report.
+
+A `.setviewpkg` (the **Package** button on a scene card) is a ZIP of `scene.json`, `manifest.json` and the scene's files: the scan geometry (`blobs/<scan id>.svscan`), the location's original file, splat clouds and uploaded prop models. The importer reads it with Python's `zipfile`: the packaged scan as it reads the embedded `scanData` of a `.setview.json`, every uploaded model a prop uses (imported once into `/Game/SetView/Props/<model id>/v<crc>` and placed where SetView shows it), and the location's textured original (imported beside the scan, see below). Models and the original are copied to `Saved/SetViewTemp` for Unreal's importer and deleted afterwards. Splat clouds ride along for SetView on another device only.
 
 #### Running inside Unreal Engine 5.8:
 In Unreal Engine Output Log (Python tab) or Editor Utility Widget:
 ```python
 import import_setview
-import_setview.import_scene_to_unreal_from_file("/path/to/scene.setview.json")
+import_setview.import_scene_to_unreal_from_file("/path/to/scene.setview.json")  # or a .setviewpkg
 ```
 
-Or via Unreal Engine Command Line / Headless:
+Or headless, with no editor window (macOS, as verified; the `-script` path must be absolute, because UE resolves relative paths against `Engine/Binaries/Mac`):
 ```bash
-UnrealEditor.exe "C:\Projects\MySetViewProject.uproject" -ExecutePythonScript="import_setview.py" --json="C:\Exports\my-scene.setview.json"
+SETVIEW_JSON=/abs/path/scene.setview.json \
+  /path/to/UE_5.8/Engine/Binaries/Mac/UnrealEditor-Cmd /path/to/Project.uproject \
+  -run=pythonscript -script=/abs/path/to/Content/Python/import_setview.py \
+  -nullrhi -unattended -nosplash -stdout
 ```
+`SETVIEW_JSON` may name a `.setviewpkg` too. Display-level Python prints do not reach `-stdout`; the importer logs one warning-level summary line. A re-import of the same scene replaces the previous one (its actors, its scan mesh and its sequence) in that scene's own level, `/Game/SetView/<scene>/Maps/SV_<scene>`.
+
+#### Uploaded models, steps and the Photo original
+- **Uploaded models** (a prop whose uploaded model the `.setviewpkg` carries): GLB and glTF models are placed by the model's own size, SetView's recentre and the prop's tilt, so each stands where SetView draws it (an unturned model has yaw 90, not the cube's 180). OBJ models are rewritten to one centimetre mesh first. Each model is imported once per model id and content, into a `v<crc>` folder under `/Game/SetView/Props/<model id>` (`v<crc>_obj` for an OBJ, keyed on the OBJ the importer writes); later imports reuse it and the importer never deletes it, so remove it in the editor when no level uses it. A model with several meshes gets one actor per mesh, attached to the first.
+- **Steps** (`steps_8`, `steps_16`, `steps_24`) are stepped geometry in every import, plain `.setview.json` files included, in `/Game/SetView/<scene>/Kit/<id>`, replaced on each import.
+- **The Photo original** (a GLB, or a PLY converted to a GLB with its vertex colours; only when the scene's source is textured) is imported to `/Game/SetView/<scene>/Photo`, replaced on each import, placed by the scene's source transform and drawn unlit, as SetView's Photo mode draws it. It is shown instead of the scan when the scene was in Photo mode and hidden otherwise; the two are never both visible. Opt out with `IMPORT_PHOTO_ORIGINAL = False` or `SETVIEW_IMPORT_PHOTO=0`.
+- **Fallbacks**: an upload the package does not carry is a 1 m cube as before; an unreadable or refused file is a box of the model's size (a 1 m cube when its size cannot be read) with a warning, and a refused Photo original leaves the scan showing, with a warning. When Unreal imports a model, the steps or the original but its actors cannot be placed, the warning says so and the imported assets stay. A `manifest.json` that cannot be read is one warning: the scan, the models and the original are then found by their file names.
+- **Limits**: FBX originals are not imported. glTF files that require meshopt, KTX2 or WebP, skinned, animated or GPU-instanced models, files with meshes outside the default glTF scene (Unreal imports every scene, SetView shows only the default one), data URIs that are not base64, and node hierarchies that Unreal composes differently from SetView (a non-uniform scale over a rotated child) become boxes with a warning. Triangle strips and fans import as SetView draws them. Draco props show the real model in Unreal but a placeholder in SetView; for Draco files the checker compares the transforms only. Vertex colours of OBJ uploads are not carried. The original shows the room as captured: in Photo mode Unreal shows it and hides the scan, whose moved furniture therefore does not show, as in SetView's own Photo mode.
+
+#### Headless ground truth (`npm run verify:unreal`)
+Each import writes `Saved/SetViewTemp/import_report.json` in the project with what Unreal actually built, read back from the spawned actors and components:
+
+| Section | Recorded |
+|---|---|
+| `spawned` | every camera and actor: label, class, location, rotation |
+| `lights` | label, class (SpotLight, PointLight, RectLight), location, rotation, intensity and its units, temperature, cone angles |
+| `walls` | wall count, piece count, opening count, the bounds of all pieces, and per wall its pieces, openings and bounds |
+| `props` | label, asset id, kind (proxy, steps, model), every actor it spawned with its mesh and transform, and for steps and models the world bounds, area, centroid and facing (winding and normals) read back from Unreal's mesh |
+| `models` | per model id: source entry, folder, meshes, textures, material parents, imported this run or reused |
+| `kit` | the steps mesh per kit id |
+| `photo` | entry, route (GLB, or PLY converted to GLB), source transform, actors, read-back statistics, textures, vertex colours, material parents, visibility |
+| `scan` | whether the mesh imported, its bounds, which way its faces point (Unreal's own normals), and whether it is visible (hidden when the Photo original stands in for it) |
+| `furniture` | each moved scan piece: its placement and where its footprint centre ended up |
+| `sequenceKeyCounts`, `counts`, `warnings` | as before |
+
+`npm run verify:unreal` (`test/unreal-headless.py`) imports `test/sample_scene.setview.json` and two `.setviewpkg` files built from it by the app's own exporter (their location originals are a textured GLB and a vertex-coloured PLY), then `test/check-import-report.py` compares each report with what SetView expects, computed by the importer's own helpers (which `test/bridges-test.py` checks against SetView's TypeScript): positions within 0.5 cm, orientation by basis vectors within 0.001 (gimbal-locked rotators come back as a different but equal triple), light intensity, temperature and cones, wall and scan bounds within 1 cm, prop scale, and that the moved furniture reached the imported mesh. The sample scene has two cameras, three actors (standing with a walk-and-sit path, leaning, lying), a spot, a point and an area light, a wall with a door and a window, a side wall, a 4x8 kit flat, a director's chair, an apple box, a 4x8 platform and steps, two audio cues, and a scan whose table was moved past the floor's edge. On 2026-12-10 against UE 5.8: 236 values matched for the JSON, 439 for the GLB-original package and 439 for the PLY-original package (the packages add a textured two-mesh model placed twice, an OBJ upload and a textured Photo original registered by a centimetre Z-up conversion and an Align, with no warnings). `test/unreal-headless.py` first compiles the importer with Unreal's own Python 3.11 and stops on a syntax error. The run leaves `/Game/SetView/Props/custom_model_1` and `/Game/SetView/Props/custom_model_2` in the project: shared model folders are never deleted by the importer. `test/unreal-headless.py` deletes those two folders, and nothing else, before its first import, so every run imports the models afresh (the GLB package imports them, the PLY package reuses them). Defaults are the `/Volumes/Unreal` engine and project; `SETVIEW_UE_EDITOR` and `SETVIEW_UE_PROJECT` override them. Not part of CI. In CI, `test/import-test.py` runs the real importer against a fake `unreal` module (Unreal's import simulated as measured on UE 5.8) for the same three scenes and checks those reports, with injected failures, and tests the checker on reports corrupted in each way it must catch, read-back geometry included. Because the actor transforms are compared with the importer's own recipes, only the read-back statistics (bounds, area, centroid and facing of the imported meshes) can show a placement that differs from SetView's.
+
+**Found by the report (fixed 2026-12-10):** Unreal's OBJ import (Interchange) negates Y, so the scan used to land mirrored across Unreal's Y axis, away from the cameras, actors and walls (they were right). The OBJ now carries Y negated and keeps SetView's triangle order; the report confirms the position and that Unreal's normals point the way SetView's faces do. The importer also deletes its temporary OBJ in `Saved/SetViewTemp` after importing.
 
 ### 2. `import_people.py`
 Asset pipeline utility for batch-importing character models (MetaHumans, GLB/FBX avatars) and 3D furniture models into `/Game/SetView/People` and `/Game/SetView/Furniture`.
@@ -158,11 +192,11 @@ SetView includes a procedural set dressing engine and Gemini AI Omni Set Directo
    - Scan room or set up blocking, place actors with stances, place cameras with target optics.
    - Open Set Dressing Studio (via wrist menu or desktop toolbar) to procedurally scatter props or run Gemini AI Omni Director prompts.
    - Audit camera continuity using the in-VR HUD or desktop Storyboards modal.
-   - Click **Export JSON** on the prep panel or wrist menu to download `scene-name.setview.json`.
+   - Click **Export** on the scene card to download `scene-name.setview.json`, or **Package** for `scene-name.setviewpkg` (the scene with its files).
 
 2. **Run Importer in Unreal Engine**:
    - Open your UE 5.8 project.
-   - Run `import_setview.py` passing the path to `scene-name.setview.json`.
+   - Run `import_setview.py` passing the path to `scene-name.setview.json` or `scene-name.setviewpkg`.
    - Run `setview_setdressing_bridge.py` to procedurally spawn and settle dressed props.
 
 3. **Review & Render**:

@@ -134,18 +134,35 @@ export function ueYawToSvHeading(yawDeg: number): number {
 }
 
 /**
- * Extracts an Unreal FRotator from an Unreal orthonormal frame.
- * Mirrors Unreal's own FRotationMatrix rows:
+ * Extracts an Unreal FRotator from an Unreal frame, the way Unreal's own
+ * FMatrix::Rotator() does. FRotationMatrix rows are
  *   forward = (CP*CY, CP*SY, SP)
  *   right   = (SR*SP*CY - CR*SY, SR*SP*SY + CR*CY, -SR*CP)
  *   up      = (-(CR*SP*CY + SR*SY), CY*SR - CR*SP*SY, CR*CP)
- * so yaw/pitch come from forward and roll from atan2(-right.z, up.z).
+ * Yaw and pitch come from forward; roll compares the frame with the
+ * zero-roll frame's right axis SY = (-SY, CY, 0): roll = atan2(up.SY, right.SY).
+ *
+ * `right` is rebuilt as up x forward rather than trusted. The old version
+ * took atan2(-right.z, up.z) from whatever right it was handed, and the actor
+ * path handed it local +X, which for a body facing +Z is its LEFT side: every
+ * stance with a roll (the leans, lying on a side) imported mirrored. It also
+ * read yaw from a vertical forward (lying flat, a camera looking straight
+ * down), where atan2 of floating-point noise picked the heading.
  */
-export function ueBasisToRotator(forward: UeVec3, right: UeVec3, up: UeVec3): UeRotator {
-  const yawDeg = Math.atan2(forward.y, forward.x) * RAD2DEG;
+export function ueBasisToRotator(forward: UeVec3, _right: UeVec3, up: UeVec3): UeRotator {
   const horiz = Math.sqrt(forward.x * forward.x + forward.y * forward.y);
   const pitchDeg = Math.atan2(forward.z, horiz) * RAD2DEG;
-  const rollDeg = Math.atan2(-right.z, up.z) * RAD2DEG;
+  // Straight up or down, yaw is undefined: hold it at 0 and let roll carry the heading.
+  const yawRad = horiz > 1e-9 ? Math.atan2(forward.y, forward.x) : 0;
+  const right = {
+    x: up.y * forward.z - up.z * forward.y,
+    y: up.z * forward.x - up.x * forward.z,
+    z: up.x * forward.y - up.y * forward.x,
+  };
+  const syx = -Math.sin(yawRad);
+  const syy = Math.cos(yawRad);
+  const rollDeg = Math.atan2(up.x * syx + up.y * syy, right.x * syx + right.y * syy) * RAD2DEG;
+  const yawDeg = yawRad * RAD2DEG;
   return {
     pitch: Number.isFinite(pitchDeg) ? pitchDeg : 0,
     yaw: Number.isFinite(yawDeg) ? yawDeg : 0,
@@ -226,6 +243,123 @@ export function svQuatToBasis(q: { x: number; y: number; z: number; w: number })
 export function svQuatToUeRotator(q: { x: number; y: number; z: number; w: number }): UeRotator {
   const b = svQuatToBasis(q);
   return ueBasisToRotator(svDirectionToUe(b.forward), svDirectionToUe(b.right), svDirectionToUe(b.up));
+}
+
+/** Three.js Quaternion.setFromEuler for the two orders SetView uses ('XYZ' default, 'YXZ'). */
+export function svEulerToQuat(x: number, y: number, z: number, order: 'XYZ' | 'YXZ' = 'XYZ'): UeQuat {
+  const c1 = Math.cos(finite(x) / 2);
+  const c2 = Math.cos(finite(y) / 2);
+  const c3 = Math.cos(finite(z) / 2);
+  const s1 = Math.sin(finite(x) / 2);
+  const s2 = Math.sin(finite(y) / 2);
+  const s3 = Math.sin(finite(z) / 2);
+  if (order === 'YXZ') {
+    return {
+      x: s1 * c2 * c3 + c1 * s2 * s3,
+      y: c1 * s2 * c3 - s1 * c2 * s3,
+      z: c1 * c2 * s3 - s1 * s2 * c3,
+      w: c1 * c2 * c3 + s1 * s2 * s3,
+    };
+  }
+  return {
+    x: s1 * c2 * c3 + c1 * s2 * s3,
+    y: c1 * s2 * c3 - s1 * c2 * s3,
+    z: c1 * c2 * s3 + s1 * s2 * c3,
+    w: c1 * c2 * c3 - s1 * s2 * s3,
+  };
+}
+
+function quatMul(a: UeQuat, b: UeQuat): UeQuat {
+  return {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
+}
+
+function quatRotate(q: UeQuat, v: UeVec3): UeVec3 {
+  const tx = 2 * (q.y * v.z - q.z * v.y);
+  const ty = 2 * (q.z * v.x - q.x * v.z);
+  const tz = 2 * (q.x * v.y - q.y * v.x);
+  return {
+    x: v.x + q.w * tx + (q.y * tz - q.z * ty),
+    y: v.y + q.w * ty + (q.z * tx - q.x * tz),
+    z: v.z + q.w * tz + (q.x * ty - q.y * tx),
+  };
+}
+
+/**
+ * Unreal FRotator of an actor (or prop): heading rotationY (0 faces +Z) about
+ * the feet, then the stance's whole-body Euler (pose.ts bodyRot, Three.js
+ * 'XYZ'), exactly as src/actors.ts nests them. The Unreal actor's +X is the
+ * body's forward and +Z its up. Pass {0,0,0} for no stance.
+ */
+export function svActorToUeRotator(rotationYRad: number, bodyRot: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }): UeRotator {
+  return svBodyQuatToUeRotator(quatMul(svEulerToQuat(0, rotationYRad, 0), svEulerToQuat(bodyRot.x, bodyRot.y, bodyRot.z)));
+}
+
+/** Unreal FRotator of a SetView body (actor, prop, wall) that faces its local +Z with +Y up. */
+export function svBodyQuatToUeRotator(q: UeQuat): UeRotator {
+  const forward = svDirectionToUe(quatRotate(q, { x: 0, y: 0, z: 1 }));
+  const up = svDirectionToUe(quatRotate(q, { x: 0, y: 1, z: 0 }));
+  return ueBasisToRotator(forward, { x: 0, y: 0, z: 0 }, up);
+}
+
+/**
+ * A prop's SetView rotation: Euler (rotationX, rotationY, rotationZ) in the
+ * 'YXZ' order the transform gizmo writes. Heading only unless it was tilted.
+ */
+export function svPropQuat(p: { rotationY: number; rotationX?: number; rotationZ?: number }): UeQuat {
+  const n = (v: number | undefined) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  return svEulerToQuat(n(p.rotationX), n(p.rotationY), n(p.rotationZ), 'YXZ');
+}
+
+/**
+ * Unreal FRotator of a scene light. A SetView light aims down its local -Z
+ * (like a camera) with Euler (rotationX, rotationY, 0, 'YXZ'), which is how
+ * volumetrics.ts draws the beam; so heading 0 aims at -Z = Unreal +X, yaw 0.
+ * The handoff used to give lights the actor heading (yaw 180 - deg), which
+ * aimed every light backwards.
+ */
+export function svLightToUeRotator(rotationYRad: number, rotationXRad: number): UeRotator {
+  return svQuatToUeRotator(svEulerToQuat(rotationXRad, rotationYRad, 0, 'YXZ'));
+}
+
+/** SetView quaternion of an actor or prop body: heading about +Y, then the stance's body rotation. */
+export function svBodyQuat(rotationYRad: number, bodyRot: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }): UeQuat {
+  return quatMul(svEulerToQuat(0, rotationYRad, 0), svEulerToQuat(bodyRot.x, bodyRot.y, bodyRot.z));
+}
+
+// --- OpenUSD (Z-up, right-handed) ---------------------------------------------
+//
+// Unreal's USD importer reads a Z-up stage as right-handed and negates Y on the
+// way in (UE 5.8 USDTypesConversion.cpp, ConvertVectorInner; ConvertAxes for
+// transforms). Writing Unreal-space values into a USD file therefore came out
+// mirrored. A USD stage is written in its own right-handed frame instead:
+// SetView (x, y, z) -> USD (-z, -x, y). That map is a proper rotation (det +1),
+// and the importer's Y flip then lands every point on svToUeLocation exactly.
+// USD cameras and UsdLux lights look down local -Z with +Y up, as SetView
+// cameras and lights do, so their orientation is that rotation applied to the
+// SetView quaternion; prim geometry is authored in SetView local axes.
+
+/** The rotation SetView -> USD Z-up as a quaternion: (x, y, z) -> (-z, -x, y). */
+export const SV_TO_USD_QUAT: UeQuat = { x: 0.5, y: -0.5, z: -0.5, w: 0.5 };
+
+/** A SetView point (metres) in USD Z-up stage units (`scale` per metre, 100 for metersPerUnit 0.01). */
+export function svToUsdLocation(v: { x: number; y: number; z: number }, scale = SV_TO_UE_SCALE): UeVec3 {
+  return { x: noNegZero(finite(-v.z * scale)), y: noNegZero(finite(-v.x * scale)), z: noNegZero(finite(v.y * scale)) };
+}
+
+/** World orientation on the USD Z-up stage of a prim whose SetView orientation is `q`. */
+export function svQuatToUsdQuat(q: { x: number; y: number; z: number; w: number }): UeQuat {
+  const len = Math.hypot(q.x, q.y, q.z, q.w) || 1;
+  return quatMul(SV_TO_USD_QUAT, { x: q.x / len, y: q.y / len, z: q.z / len, w: q.w / len });
+}
+
+/** Rotates a SetView vector by a quaternion (exported for tests and exporters). */
+export function svQuatRotate(q: UeQuat, v: UeVec3): UeVec3 {
+  return quatRotate(q, v);
 }
 
 /**

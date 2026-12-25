@@ -4,25 +4,23 @@
   "name": "Unreal Handoff Verification Scene",
   "createdAt": 1720500000000,
   "updatedAt": 1720500100000,
-  "walkSpeed": 1.4,
   "actors": [
     {
       "id": "act-1",
       "name": "Actor 1 (Director)",
       "color": "#e5484d",
       "position": {
-        "x": 0.0,
-        "y": 0.0,
-        "z": 2.0
+        "x": 0,
+        "y": 0,
+        "z": 2
       },
-      "rotationY": 0.0,
-      "stance": "standing",
+      "rotationY": 0,
       "keyframes": [
         {
           "position": {
             "x": 1.5,
-            "y": 0.0,
-            "z": 2.0
+            "y": 0,
+            "z": 2
           },
           "rotationY": 1.57,
           "stance": "standing"
@@ -30,8 +28,8 @@
         {
           "position": {
             "x": 1.5,
-            "y": 0.0,
-            "z": 4.0
+            "y": 0,
+            "z": 4
           },
           "rotationY": 3.14,
           "stance": "seated-chair"
@@ -44,21 +42,45 @@
           "text": "Walks to chair and sits.",
           "createdAt": 1720500050000
         }
-      ]
+      ],
+      "stance": "standing",
+      "scale": 1,
+      "rigType": "stylized_mannequin",
+      "animationSpeed": 1
     },
     {
       "id": "act-2",
       "name": "Actor 2 (Lead)",
       "color": "#3e9bf0",
       "position": {
-        "x": -1.0,
-        "y": 0.0,
-        "z": 3.0
+        "x": -1,
+        "y": 0,
+        "z": 3
       },
       "rotationY": 0.785,
-      "stance": "seated-lounge",
       "keyframes": [],
-      "notes": []
+      "notes": [],
+      "stance": "lean-left",
+      "scale": 1,
+      "rigType": "stylized_mannequin",
+      "animationSpeed": 1
+    },
+    {
+      "id": "act-3",
+      "name": "Actor 3 (On the floor)",
+      "color": "#46a758",
+      "position": {
+        "x": 0.5,
+        "y": 0,
+        "z": 4.5
+      },
+      "rotationY": -0.6,
+      "keyframes": [],
+      "notes": [],
+      "stance": "lying-left",
+      "scale": 1,
+      "rigType": "stylized_mannequin",
+      "animationSpeed": 1
     }
   ],
   "cameras": [
@@ -66,20 +88,21 @@
       "id": "cam-a",
       "name": "CAM A",
       "position": {
-        "x": 0.0,
+        "x": 0,
         "y": 1.6,
-        "z": -1.0
+        "z": -1
       },
       "rotation": {
-        "x": 0.0,
-        "y": 0.0,
-        "z": 0.0,
-        "w": 1.0
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 1
       },
-      "lensFocalLength": 35.0,
+      "lensFocalLength": 35,
       "aspect": "16:9",
       "tStop": 2.8,
-      "formatId": "super35"
+      "formatId": "super35",
+      "focusDistanceM": 3.2
     },
     {
       "id": "cam-b",
@@ -87,18 +110,19 @@
       "position": {
         "x": 2.5,
         "y": 1.1,
-        "z": 2.0
+        "z": 2
       },
       "rotation": {
-        "x": 0.0,
-        "y": 0.707,
-        "z": 0.0,
-        "w": 0.707
+        "x": 0,
+        "y": 0.7071068,
+        "z": 0,
+        "w": 0.7071068
       },
-      "lensFocalLength": 85.0,
+      "lensFocalLength": 50,
       "aspect": "2.39:1",
-      "tStop": 1.4,
-      "formatId": "fullframe"
+      "tStop": 2,
+      "formatId": "anamorphic35",
+      "focusTargetActorId": "act-1"
     }
   ],
   "lights": [
@@ -106,26 +130,46 @@
       "id": "light-1",
       "name": "Key Spot Light",
       "type": "spot",
-      "position": {
-        "x": 2.0,
-        "y": 2.8,
-        "z": 0.0
-      },
-      "intensity": 5000.0,
-      "color": "#ffffff",
-      "coneAngle": 45.0
+      "position": [
+        2,
+        2.8,
+        0
+      ],
+      "rotationY": 0.6,
+      "rotationX": -0.5,
+      "intensity": 1.5,
+      "colorKelvin": 3200,
+      "coneAngleDeg": 40
     },
     {
       "id": "light-2",
       "name": "Fill Point Light",
       "type": "point",
-      "position": {
-        "x": -2.0,
-        "y": 2.0,
-        "z": 2.0
-      },
-      "intensity": 2000.0,
-      "color": "#3e9bf0"
+      "position": [
+        -2,
+        2,
+        2
+      ],
+      "rotationY": 0,
+      "rotationX": 0,
+      "intensity": 0.6,
+      "colorKelvin": 5600,
+      "coneAngleDeg": 45
+    },
+    {
+      "id": "light-3",
+      "name": "Soft Area Light",
+      "type": "area",
+      "position": [
+        0,
+        2.4,
+        3.5
+      ],
+      "rotationY": 3.141592653589793,
+      "rotationX": -0.3,
+      "intensity": 1,
+      "colorKelvin": 4300,
+      "coneAngleDeg": 90
     }
   ],
   "audioCues": [
@@ -136,35 +180,661 @@
       "timestampS": 1.5,
       "durationS": 2.8,
       "volume": 0.9,
+      "pitch": 1,
+      "loop": false,
       "spatial": true,
       "attachedActorId": "act-1",
-      "transcript": "We have to get moving before sunrise."
+      "refDistanceM": 1,
+      "maxDistanceM": 20,
+      "rolloffFactor": 1,
+      "coneInnerAngleDeg": 360,
+      "coneOuterAngleDeg": 360,
+      "coneOuterGain": 0,
+      "synthTone": {
+        "frequencyHz": 320,
+        "waveform": "triangle"
+      },
+      "color": "#46a758"
     },
     {
       "id": "cue-2",
       "name": "Rain Ambience",
       "type": "ambience",
-      "timestampS": 0.0,
-      "durationS": 10.0,
+      "timestampS": 0,
+      "durationS": 10,
       "volume": 0.4,
-      "spatial": false
+      "pitch": 1,
+      "loop": true,
+      "spatial": false,
+      "position": {
+        "x": 0,
+        "y": 1.5,
+        "z": 0
+      },
+      "refDistanceM": 1,
+      "maxDistanceM": 20,
+      "rolloffFactor": 1,
+      "coneInnerAngleDeg": 360,
+      "coneOuterAngleDeg": 360,
+      "coneOuterGain": 0,
+      "synthTone": {
+        "frequencyHz": 80,
+        "waveform": "sine"
+      },
+      "color": "#3e9bf0"
     }
   ],
+  "props": [
+    {
+      "id": "prop-1",
+      "assetId": "directors_chair",
+      "name": "Director's Chair",
+      "category": "furniture",
+      "position": {
+        "x": -1.5,
+        "y": 0,
+        "z": 0.5
+      },
+      "rotationY": 0.4,
+      "rotationX": 0,
+      "rotationZ": 0,
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "colorHex": "#1e293b",
+      "isLocked": false,
+      "visible": true,
+      "sourceType": "builtin"
+    },
+    {
+      "id": "prop-2",
+      "assetId": "apple_box_full",
+      "name": "Apple Box",
+      "category": "grip_camera",
+      "position": {
+        "x": 1,
+        "y": 0,
+        "z": 1
+      },
+      "rotationY": 0,
+      "rotationX": 0,
+      "rotationZ": 0,
+      "scale": {
+        "x": 1,
+        "y": 2,
+        "z": 1
+      },
+      "colorHex": "#b45309",
+      "isLocked": false,
+      "visible": true,
+      "sourceType": "builtin"
+    },
+    {
+      "id": "prop-3",
+      "assetId": "platform_4x8_16",
+      "name": "Platform",
+      "category": "architecture",
+      "position": {
+        "x": -2,
+        "y": 0,
+        "z": 4.2
+      },
+      "rotationY": 1.5707963267948966,
+      "rotationX": 0,
+      "rotationZ": 0,
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "colorHex": "#71717a",
+      "isLocked": false,
+      "visible": true,
+      "sourceType": "builtin"
+    },
+    {
+      "id": "prop-4",
+      "assetId": "steps_16",
+      "name": "Steps",
+      "category": "architecture",
+      "position": {
+        "x": -2,
+        "y": 0,
+        "z": 2.9
+      },
+      "rotationY": 3.141592653589793,
+      "rotationX": 0,
+      "rotationZ": 0,
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "colorHex": "#a1a1aa",
+      "isLocked": false,
+      "visible": true,
+      "sourceType": "builtin"
+    }
+  ],
+  "atmosphere": {
+    "enabled": false,
+    "preset": "clear",
+    "density": 0,
+    "tintHex": "#ffffff",
+    "scatteringFactor": 0.1,
+    "heightFalloff": 0,
+    "dustMotesCount": 0,
+    "beamIntensity": 0
+  },
+  "architecture": {
+    "id": "arch-1",
+    "name": "Sample Room",
+    "walls": [
+      {
+        "id": "wall-back",
+        "name": "Back Wall",
+        "start": {
+          "x": -3,
+          "y": 0,
+          "z": 6
+        },
+        "end": {
+          "x": 3,
+          "y": 0,
+          "z": 6
+        },
+        "heightM": 2.8,
+        "thicknessM": 0.15,
+        "finish": "painted_drywall",
+        "tintHex": "#f1f5f9",
+        "roughness": 0.85,
+        "uvTiling": [
+          1,
+          1
+        ],
+        "windows": [
+          {
+            "id": "win-1",
+            "name": "Window",
+            "type": "casement",
+            "offsetAlongWallM": 1,
+            "heightFromFloorM": 0.9,
+            "widthM": 1.2,
+            "heightM": 1.2,
+            "glassTintHex": "#e0f2fe",
+            "glassRoughness": 0.1,
+            "glassOpacity": 0.35,
+            "frameColorHex": "#334155"
+          }
+        ],
+        "doors": [
+          {
+            "id": "door-1",
+            "name": "Door",
+            "type": "single_swing",
+            "offsetAlongWallM": 4,
+            "widthM": 0.9,
+            "heightM": 2.1,
+            "openAngleDeg": 0,
+            "finishHex": "#78350f"
+          }
+        ]
+      },
+      {
+        "id": "wall-side",
+        "name": "Side Wall",
+        "start": {
+          "x": 3,
+          "y": 0,
+          "z": 6
+        },
+        "end": {
+          "x": 3,
+          "y": 0,
+          "z": 0
+        },
+        "heightM": 2.8,
+        "thicknessM": 0.2,
+        "finish": "painted_drywall",
+        "tintHex": "#f1f5f9",
+        "roughness": 0.85,
+        "uvTiling": [
+          1,
+          1
+        ],
+        "windows": [],
+        "doors": []
+      },
+      {
+        "id": "wall-flat",
+        "name": "4' x 8' flat",
+        "start": {
+          "x": -3,
+          "y": 0,
+          "z": 6
+        },
+        "end": {
+          "x": -3,
+          "y": 0,
+          "z": 4.7808
+        },
+        "heightM": 2.4384,
+        "thicknessM": 0.0762,
+        "finish": "painted_drywall",
+        "tintHex": "#f1f5f9",
+        "roughness": 0.85,
+        "uvTiling": [
+          1,
+          1
+        ],
+        "windows": [],
+        "doors": [],
+        "kitId": "flat_4x8"
+      }
+    ]
+  },
+  "livelink": {
+    "enabled": true,
+    "serverUrl": "ws://127.0.0.1:8088",
+    "port": 8088,
+    "subjectName": "SetView_VCam",
+    "subjectType": "camera",
+    "protocolMode": "tcp_relay",
+    "targetFps": 72,
+    "smoothingPreset": "handheld_subtle",
+    "smoothingPosWeight": 0.15,
+    "smoothingRotWeight": 0.2,
+    "autoReconnect": true,
+    "reconnectIntervalMs": 2000,
+    "timecodeSource": "system",
+    "streamFocalLength": true,
+    "streamAperture": true,
+    "streamFocusDistance": true,
+    "streamFilmback": true
+  },
+  "gaussianClouds": [],
+  "dmxBridge": {
+    "enabled": false,
+    "protocol": "artnet",
+    "targetIp": "127.0.0.1",
+    "targetPort": 6454,
+    "localPort": 6454,
+    "subnet": 0,
+    "universeOffset": 0,
+    "refreshRateHz": 30,
+    "priority": 100,
+    "syncWithSceneLights": true
+  },
+  "dmxPatches": [],
+  "dmxCues": [],
+  "icvfx": {
+    "enabled": false,
+    "stageName": "Horseshoe 270 Volume Stage",
+    "walls": [
+      {
+        "id": "wall_horse_270_main",
+        "name": "Horseshoe 270° Curve",
+        "type": "curved_perimeter",
+        "radiusM": 9,
+        "arcAngleDeg": 270,
+        "heightM": 6,
+        "widthM": 42.41,
+        "center": {
+          "x": 0,
+          "y": 3,
+          "z": 0
+        },
+        "rotationY": 0,
+        "pixelPitchMm": 2.3,
+        "brightnessNits": 1200,
+        "colorTempKelvin": 6500,
+        "nDisplayNodeId": "node_horseshoe_main",
+        "enabled": true
+      },
+      {
+        "id": "wall_horse_wild_left",
+        "name": "Mobile Wild Wall Left",
+        "type": "wild_wall",
+        "radiusM": 0,
+        "arcAngleDeg": 0,
+        "heightM": 4.5,
+        "widthM": 4,
+        "center": {
+          "x": -6,
+          "y": 2.25,
+          "z": 6
+        },
+        "rotationY": -0.5236,
+        "pixelPitchMm": 2.3,
+        "brightnessNits": 1200,
+        "colorTempKelvin": 6500,
+        "nDisplayNodeId": "node_wild_left",
+        "enabled": true
+      },
+      {
+        "id": "wall_horse_wild_right",
+        "name": "Mobile Wild Wall Right",
+        "type": "wild_wall",
+        "radiusM": 0,
+        "arcAngleDeg": 0,
+        "heightM": 4.5,
+        "widthM": 4,
+        "center": {
+          "x": 6,
+          "y": 2.25,
+          "z": 6
+        },
+        "rotationY": 0.5236,
+        "pixelPitchMm": 2.3,
+        "brightnessNits": 1200,
+        "colorTempKelvin": 6500,
+        "nDisplayNodeId": "node_wild_right",
+        "enabled": true
+      }
+    ],
+    "lutProfile": "acescc",
+    "targetWhitePoint": "d65",
+    "cameraOverscanPercent": 10
+  },
+  "acoustics": {
+    "enabled": false,
+    "presetId": "dialogue_soundstage",
+    "ambientNoiseFloorDba": 35,
+    "airTemperatureC": 20,
+    "relativeHumidityPercent": 50,
+    "boomMics": [
+      {
+        "id": "boom-1",
+        "name": "Boom 1 (MKH 416)",
+        "capsuleId": "sennheiser_mkh416",
+        "pole": {
+          "lengthM": 3.8,
+          "extensionM": 2.5,
+          "pivotHeightM": 1.75,
+          "operatorPosition": {
+            "x": 0,
+            "y": 0,
+            "z": 2.8
+          },
+          "targetPoint": {
+            "x": 0,
+            "y": 1.65,
+            "z": 0
+          },
+          "dampingFactor": 0.85
+        },
+        "position": {
+          "x": 0,
+          "y": 2.2,
+          "z": 0.3
+        },
+        "orientation": {
+          "x": 0.3826834,
+          "y": 0,
+          "z": 0,
+          "w": 0.9238795
+        },
+        "gainDb": 36,
+        "lowCutHz": 80,
+        "isMuted": false
+      }
+    ],
+    "lavalierMics": [],
+    "defaultCapsuleId": "sennheiser_mkh416",
+    "customRoomVolumeM3": 450,
+    "customAbsorptionCoeff": 0.45
+  },
+  "solar": {
+    "enabled": true,
+    "presetId": "golden_hour_sunset",
+    "location": {
+      "latitude": 34.0928,
+      "longitude": -118.3287,
+      "elevationM": 100,
+      "timezoneOffsetHours": -8,
+      "locationName": "Hollywood, Los Angeles, CA"
+    },
+    "date": {
+      "year": 2026,
+      "month": 12,
+      "day": 9
+    },
+    "timeOfDayHours": 18.25,
+    "timePlaybackSpeed": 0,
+    "northHeadingDeg": 0,
+    "weather": {
+      "cloudCoveragePercent": 15,
+      "cloudDensity": 0.3,
+      "fogDensityPercent": 5,
+      "rainIntensityPercent": 0,
+      "windSpeedMps": 1.5,
+      "windHeadingDeg": 270,
+      "airTurbidity": 3.5
+    },
+    "skyTurbidity": 3.8,
+    "groundAlbedo": 0.25,
+    "castShadows": true,
+    "sunIntensityMultiplier": 1.1
+  },
+  "screenplay": {
+    "enabled": true,
+    "scriptText": "Title: THE MIDNIGHT ENCOUNTER\nCredit: Written by\nAuthor: Arthur Pendelton\nDraft date: 2026-08-16\n\nEXT. CITY ALLEYWAY - NIGHT #1#\n\nRain slicks the cobblestones. Steam curls from a manhole cover.\n\nDETECTIVE MILLER (40s, drenched trench coat) steps out from the shadows, flicking an unlit match against the brick wall.\n\nMILLER\n(under his breath)\nLate. She is never late.\n\nA silhouette emerges from behind an iron fire escape. MAYA (30s, leather jacket, observant eyes) steps forward into the amber streetlight.\n\nMAYA\nFootsteps echoed three blocks back. You were followed, Miller.\n\nMILLER\n(turning sharply)\nNobody follows me unless I want them to. Where is the ledger?\n\nMaya pulls a slim microdrive from her coat pocket, keeping it close to her chest.\n\nMAYA\nSafe. But it comes with a price.\n\nMILLER\nWe had an agreement, Maya. The volume wall at dawn.\n\nMAYA\n(stepping closer)\nThe deal changed when they tapped your comms. Look up.\n\nA red drone beacon blinks silently above the rooftop cornice.\n\nCUT TO:\n\nINT. WAREHOUSE SAFE HOUSE - NIGHT #2#\n\nRain patters against the corrugated zinc ceiling.",
+    "format": "fountain",
+    "activeSceneIndex": 0,
+    "parsedScript": {
+      "title": "THE MIDNIGHT ENCOUNTER",
+      "author": "Arthur Pendelton",
+      "format": "fountain",
+      "scenes": [
+        {
+          "sceneNumber": 1,
+          "heading": "EXT. CITY ALLEYWAY - NIGHT #1#",
+          "intExt": "EXT",
+          "location": "CITY ALLEYWAY",
+          "timeOfDay": "NIGHT",
+          "characters": [
+            "MILLER",
+            "MAYA"
+          ],
+          "dialogueBlocks": [
+            {
+              "character": "MILLER",
+              "parenthetical": "under his breath",
+              "text": "Late. She is never late.",
+              "wordCount": 5,
+              "estimatedDurationSec": 2.5
+            },
+            {
+              "character": "MAYA",
+              "text": "Footsteps echoed three blocks back. You were followed, Miller.",
+              "wordCount": 9,
+              "estimatedDurationSec": 3
+            },
+            {
+              "character": "MILLER",
+              "parenthetical": "turning sharply",
+              "text": "Nobody follows me unless I want them to. Where is the ledger?",
+              "wordCount": 12,
+              "estimatedDurationSec": 4.8
+            },
+            {
+              "character": "MAYA",
+              "text": "Safe. But it comes with a price.",
+              "wordCount": 7,
+              "estimatedDurationSec": 2.3
+            },
+            {
+              "character": "MILLER",
+              "text": "We had an agreement, Maya. The volume wall at dawn.",
+              "wordCount": 10,
+              "estimatedDurationSec": 3.3
+            },
+            {
+              "character": "MAYA",
+              "parenthetical": "stepping closer",
+              "text": "The deal changed when they tapped your comms. Look up.",
+              "wordCount": 10,
+              "estimatedDurationSec": 4.1
+            }
+          ],
+          "actionBeats": [
+            {
+              "text": "Rain slicks the cobblestones. Steam curls from a manhole cover.",
+              "characterMentions": []
+            },
+            {
+              "text": "DETECTIVE MILLER (40s, drenched trench coat) steps out from the shadows, flicking an unlit match against the brick wall.",
+              "characterMentions": []
+            },
+            {
+              "text": "A silhouette emerges from behind an iron fire escape. MAYA (30s, leather jacket, observant eyes) steps forward into the amber streetlight.",
+              "characterMentions": []
+            },
+            {
+              "text": "Maya pulls a slim microdrive from her coat pocket, keeping it close to her chest.",
+              "characterMentions": [
+                "MAYA"
+              ]
+            },
+            {
+              "text": "A red drone beacon blinks silently above the rooftop cornice.",
+              "characterMentions": []
+            }
+          ],
+          "estimatedDurationSec": 52.99999999999999,
+          "rawText": "EXT. CITY ALLEYWAY - NIGHT #1#"
+        },
+        {
+          "sceneNumber": 2,
+          "heading": "INT. WAREHOUSE SAFE HOUSE - NIGHT #2#",
+          "intExt": "INT",
+          "location": "WAREHOUSE SAFE HOUSE",
+          "timeOfDay": "NIGHT",
+          "characters": [],
+          "dialogueBlocks": [],
+          "actionBeats": [
+            {
+              "text": "Rain patters against the corrugated zinc ceiling.",
+              "characterMentions": []
+            }
+          ],
+          "estimatedDurationSec": 4.8,
+          "rawText": "INT. WAREHOUSE SAFE HOUSE - NIGHT #2#"
+        }
+      ],
+      "totalEstimatedDurationSec": 57.8,
+      "totalWordCount": 135,
+      "rawText": "Title: THE MIDNIGHT ENCOUNTER\nCredit: Written by\nAuthor: Arthur Pendelton\nDraft date: 2026-08-16\n\nEXT. CITY ALLEYWAY - NIGHT #1#\n\nRain slicks the cobblestones. Steam curls from a manhole cover.\n\nDETECTIVE MILLER (40s, drenched trench coat) steps out from the shadows, flicking an unlit match against the brick wall.\n\nMILLER\n(under his breath)\nLate. She is never late.\n\nA silhouette emerges from behind an iron fire escape. MAYA (30s, leather jacket, observant eyes) steps forward into the amber streetlight.\n\nMAYA\nFootsteps echoed three blocks back. You were followed, Miller.\n\nMILLER\n(turning sharply)\nNobody follows me unless I want them to. Where is the ledger?\n\nMaya pulls a slim microdrive from her coat pocket, keeping it close to her chest.\n\nMAYA\nSafe. But it comes with a price.\n\nMILLER\nWe had an agreement, Maya. The volume wall at dawn.\n\nMAYA\n(stepping closer)\nThe deal changed when they tapped your comms. Look up.\n\nA red drone beacon blinks silently above the rooftop cornice.\n\nCUT TO:\n\nINT. WAREHOUSE SAFE HOUSE - NIGHT #2#\n\nRain patters against the corrugated zinc ceiling."
+    },
+    "autoSyncCameraCoverage": false,
+    "autoEnforce180Line": true
+  },
+  "profiler": {
+    "enabled": true,
+    "targetFps": 72,
+    "thresholds": {
+      "targetFps": 72,
+      "maxAllowableFrameTimeMs": 13.88,
+      "maxDrawCallsPerFrame": 150,
+      "maxTrianglesPerFrame": 750000,
+      "maxHeapAllocationsBytesPerFrame": 0,
+      "maxP95FrameTimeMs": 13.5,
+      "maxDroppedFramesRatio": 0.01
+    },
+    "showDiagnosticHud": false,
+    "recordTelemetry": false,
+    "activeScenarioId": "walkthrough_soundstage"
+  },
+  "comfort": {
+    "enabled": true,
+    "locomotionMode": "snap_turn",
+    "snapTurnAngleDeg": 45,
+    "vignette": {
+      "enabled": true,
+      "maxVignetteRadius": 1,
+      "minVignetteRadius": 0.35,
+      "speedThresholdMPerSec": 0.8,
+      "turnThresholdDegPerSec": 35,
+      "fadeSpeedMs": 120
+    },
+    "maxLinearAccelerationMPerSec2": 3,
+    "maxLinearJerkMPerSec3": 6,
+    "maxAngularVelocityDegPerSec": 60,
+    "maxAngularJerkDegPerSec3": 180,
+    "userEyeHeightM": 1.65,
+    "userArmLengthM": 0.65,
+    "userIpdM": 0.063
+  },
+  "setDressing": {
+    "enabled": true,
+    "activeTheme": "film_noir_office",
+    "scatterConfig": {
+      "theme": "film_noir_office",
+      "density": "medium",
+      "minDistanceM": 0.35,
+      "seed": 42,
+      "alignToWalls": true,
+      "enablePhysicsSettling": true,
+      "groundY": 0,
+      "maxItems": 35,
+      "customPrompt": ""
+    },
+    "aiConfig": {
+      "model": "gemini-2.5-flash",
+      "systemInstruction": "You are the Virtual Set Director for SetView.",
+      "temperature": 0.4
+    },
+    "regions": [],
+    "settledItems": []
+  },
+  "walkSpeed": 1.4,
   "scan": {
     "id": "scan-456",
     "capturedAt": 1720500000000,
-    "vertices": 4,
-    "triangles": 2,
+    "vertices": 8,
+    "triangles": 4,
     "boundsMin": {
-      "x": -2.0,
-      "y": 0.0,
-      "z": -2.0
+      "x": -2,
+      "y": 0,
+      "z": -2
     },
     "boundsMax": {
-      "x": 2.0,
-      "y": 0.0,
-      "z": 2.0
-    }
+      "x": 2,
+      "y": 0.75,
+      "z": 2
+    },
+    "furniture": [
+      {
+        "meshIndex": 1,
+        "dx": 2.25,
+        "dz": -0.25,
+        "rotY": 1.5707963267948966
+      }
+    ]
   },
-  "scanData": "AQAAAAAAUKlcCXlCAQAAAAsAAABnbG9iYWwgbWVzaAwAAAACBgAAAAAAAMAAAAAAAAAAwAAAAEAAAAAAAAAAwAAAAEAAAAAAAAAAQAAAAMAAAAAAAAAAQAAAAQACAAAAAgADAA=="
+  "scanData": "AQAAAAAAUKlcCXlCAgAAAAsAAABwbGFuZTpmbG9vcgwAAAACBgAAAAAAAMAAAAAAAAAAwAAAAEAAAAAAAAAAwAAAAEAAAAAAAAAAQAAAAMAAAAAAAAAAQAAAAgABAAAAAwACAAUAAAB0YWJsZQwAAAACBgAAAAAAAAAAAEA/AAAAAAAAgD8AAEA/AAAAAAAAgD8AAEA/AACAPwAAAAAAAEA/AACAPwAAAgABAAAAAwACAA==",
+  "propDimensionsM": {
+    "directors_chair": {
+      "width": 0.62,
+      "height": 1.18,
+      "depth": 0.54
+    },
+    "apple_box_full": {
+      "width": 0.3048,
+      "height": 0.2032,
+      "depth": 0.508
+    },
+    "platform_4x8_16": {
+      "width": 1.2192,
+      "height": 0.4064,
+      "depth": 2.4384
+    },
+    "steps_16": {
+      "width": 0.9144,
+      "height": 0.4064,
+      "depth": 0.508
+    }
+  }
 }

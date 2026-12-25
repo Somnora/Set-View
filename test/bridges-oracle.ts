@@ -1,0 +1,474 @@
+// Prints the TypeScript side of test/bridges-test.py as one JSON object: the
+// values each Python bridge must reproduce (DMX profiles and packets, the
+// nDisplay XML, the coordinate math the UE importer shares with ueCoords) and,
+// for the importer's package path (P4), what SetView's REAL renderer code
+// draws: uploaded models through PropRenderer.createPropMesh inside a prop
+// root built like PropsManager.buildObject, steps through
+// buildProceduralProp, the Photo-mode original through parseModelBytes and
+// LocationRenderer.setPhoto, glTF node matrices through Object3D.applyMatrix4,
+// and the package path and prop source rules of bundle.ts and props.ts.
+// Run by the Python test; not a test on its own.
+//
+// three's loaders run here, so the DOM shims of test/unit/props.test.ts (plus
+// ProgressEvent, which FileLoader needs for data: URIs) are set before they
+// load, and console.log is sent to stderr (PLYLoader logs unknown header
+// lines; GLTFLoader reports the textures Node cannot decode): stdout carries
+// only the JSON.
+import * as THREE from 'three';
+import { encodeArtDmxPacket, encodeSacnPacket, exportDmxPatchListCsv, mapDmxChannelsToLight } from '../src/dmxEngine.ts';
+import { DMX_FIXTURE_PROFILES, type DmxPatchEntry } from '../src/dmxConfig.ts';
+import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
+import { generateNDisplayConfigXml } from '../src/icvfxExports.ts';
+import { STANCES } from '../src/pose.ts';
+import {
+  svActorToUeRotator,
+  svBodyQuatToUeRotator,
+  svEulerToQuat,
+  svLightToUeRotator,
+  svPropQuat,
+  svQuatToUeRotator,
+} from '../src/ueCoords.ts';
+import { wallPieces, type WallData } from '../src/architecture.ts';
+import { applyFurniturePlacements, type LocationScan } from '../src/scan.ts';
+import { packageBlobPath, packagePathId, packagePropPath } from '../src/bundle.ts';
+import { createPropData, resolvePropSourceType, type PropData } from '../src/props.ts';
+import { STEPS } from '../src/setKit.ts';
+import {
+  buildSampleNodeTurnGlb,
+  buildSampleObjText,
+  buildSamplePhotoGlb,
+  buildSamplePhotoPly,
+  buildSamplePropGlb,
+  buildSampleQuantizedGlb,
+  buildSampleStripFanGlb,
+  sampleDataUriGltf,
+  sampleIrregularObjText,
+  samplePackageProps,
+  samplePhotoTransform,
+  samplePlyVariants,
+} from './helpers/sampleAssets.ts';
+
+// --- shims, before any three.js loader runs ------------------------------------------------------
+
+const g = globalThis as unknown as Record<string, unknown>;
+const noop: unknown = new Proxy(function () {}, {
+  get: (_t, k) => (k === 'measureText' ? () => ({ width: 10 }) : noop),
+  apply: () => noop,
+  set: () => true,
+});
+if (!('document' in g)) g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => noop, style: {} }) };
+if (!('self' in g)) g.self = globalThis;
+if (!('ProgressEvent' in g)) {
+  g.ProgressEvent = class NodeProgressEvent extends Event {
+    constructor(type: string, init: Record<string, unknown> = {}) {
+      super(type);
+      Object.assign(this, init);
+    }
+  };
+}
+console.log = (...args: unknown[]) => console.error(...args);
+
+const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+const b64 = (b: Uint8Array) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('base64');
+
+/** A standalone ArrayBuffer copy (three's loaders and the prop store take ArrayBuffers). */
+function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+// One universe with every profile's channels populated deterministically.
+const universe = new Uint8Array(512);
+for (let i = 0; i < 512; i++) universe[i] = (i * 37 + 11) % 256;
+
+const dmxLights = DMX_FIXTURE_PROFILES.flatMap((p) =>
+  [1, 100, 509, 512].map((start) => {
+    const out = mapDmxChannelsToLight(universe, p, start);
+    const hasCct = p.mappings.some((m) => m.parameter === 'cct');
+    const hasRgb = p.mappings.some((m) => ['red', 'green', 'blue'].includes(m.parameter));
+    return { profileId: p.id, start, intensity: out.intensity, kelvin: out.kelvin, colorHex: out.colorHex, hasCct, hasRgb };
+  }),
+);
+
+const patches: DmxPatchEntry[] = [
+  { patchId: 'p1', lightId: 'l1', lightName: 'Key, warm "hero"', universe: 2, startAddress: 17, fixtureProfileId: 'aputure-600d-16bit', enabled: true },
+  { patchId: 'p2', lightId: 'l2', lightName: 'Fill\nback', universe: 0, startAddress: 505, fixtureProfileId: 'generic-rgbw', enabled: false },
+];
+
+const volume = createLedVolumeConfig('horseshoe_270');
+const ndisplayXml = generateNDisplayConfigXml(volume, [
+  { id: 'cam-a', name: 'A Cam', position: { x: 0, y: 1.6, z: 2 }, focalLength: 35 },
+]);
+const enabledWalls = volume.walls.filter((w) => w.enabled).length;
+
+const heading = 0.7;
+const quats = [
+  { x: 0, y: 0, z: 0, w: 1 },
+  svEulerToQuat(-0.3, 2.1, 0.25, 'YXZ'),
+  svEulerToQuat(1.2, -0.4, 0.9, 'XYZ'),
+  svEulerToQuat(Math.PI / 2 - 1e-9, 0.3, 0, 'YXZ'),
+];
+
+const wall: WallData = {
+  id: 'w',
+  name: 'North',
+  start: { x: 1, y: 0, z: 2 },
+  end: { x: 5, y: 0, z: -1 },
+  heightM: 2.6,
+  thicknessM: 0.15,
+  finish: 'drywall',
+  tintHex: '#ffffff',
+  roughness: 0.8,
+  uvTiling: [1, 1],
+  doors: [{ id: 'd', name: 'Door', type: 'single', offsetAlongWallM: 0.4, widthM: 0.9, heightM: 2.1 }],
+  windows: [
+    { id: 'n', name: 'Win', type: 'fixed', offsetAlongWallM: 2.2, widthM: 1.2, heightM: 1.1, heightFromFloorM: 0.9 },
+    { id: 'n2', name: 'Tall', type: 'fixed', offsetAlongWallM: 4.6, widthM: 3, heightM: 9, heightFromFloorM: -1 },
+  ],
+} as unknown as WallData;
+
+const scan: LocationScan = {
+  version: 1,
+  id: 's',
+  capturedAt: 0,
+  meshes: [
+    { label: 'floor', positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 0, 1]), indices: new Uint32Array([0, 1, 2]) },
+    { label: 'table', positions: new Float32Array([0.5, 0.7, 0.75, 1.5, 0.7, 0.75, 1.5, 0.7, 1.25, 0.5, 0.7, 1.25]), indices: new Uint32Array([0, 2, 1, 0, 3, 2]) },
+  ],
+};
+const furniture = [{ meshIndex: 1, dx: 2, dz: -1, rotY: 1.1 }];
+
+const props = [
+  { rotationY: 1.1 },
+  { rotationX: 0.3, rotationY: -0.8, rotationZ: 0.5 },
+];
+
+// --- P4: package paths and prop source rules -------------------------------------------------------
+
+const pathIds = ['custom-model-1', 'a b', 'x/y', 'café', 'a..b', '-lead', 'ok.id_1', 'x'.repeat(130)];
+const pathExts = ['glb', 'GLB', 'ply-mesh', '', 'tar.gz!'];
+const packagePaths = pathIds.flatMap((id) =>
+  pathExts.map((ext) => ({ id, ext, pathId: packagePathId(id), blob: packageBlobPath(id, ext), prop: packagePropPath(id, ext) })),
+);
+
+// undefined travels as JSON null (resolvePropSourceType treats both alike).
+const sourceTypes: unknown[] = [undefined, 'builtin', 'indexeddb', 'custom_url', 'procedural', 'junk'];
+const sourceKeys: unknown[] = ['', 'k', undefined];
+const propSourceTypes = sourceTypes.flatMap((sourceType) =>
+  sourceKeys.map((key) => ({ sourceType: sourceType ?? null, key: key ?? null, out: resolvePropSourceType(sourceType, key) })),
+);
+
+// --- P4: glTF node matrices as GLTFLoader applies them ----------------------------------------------
+
+// p4-rev/gen_matrices.mjs: a node with a glTF 'matrix' M gets node.applyMatrix4(M)
+// (premultiplied onto the identity, then decomposed), and its local matrix is
+// compose(position, quaternion, scale) again.
+let seed = 12345;
+const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648) * 2 - 1;
+function randomTrs(mirror: boolean): number[] {
+  const q = new THREE.Quaternion(rnd(), rnd(), rnd(), rnd()).normalize();
+  const s = new THREE.Vector3(0.2 + Math.abs(rnd()) * 3, 0.2 + Math.abs(rnd()) * 3, 0.2 + Math.abs(rnd()) * 3);
+  if (mirror) s.y = -s.y;
+  return new THREE.Matrix4().compose(new THREE.Vector3(rnd() * 5, rnd() * 5, rnd() * 5), q, s).toArray();
+}
+const matrixCases: { kind: string; m: number[] }[] = [];
+for (let i = 0; i < 20; i++) matrixCases.push({ kind: 'trs', m: randomTrs(false) });
+for (let i = 0; i < 10; i++) matrixCases.push({ kind: 'trs-mirror', m: randomTrs(true) });
+for (let i = 0; i < 10; i++) {
+  const m = randomTrs(false);
+  m[4] += 0.3 * rnd();
+  m[1] += 0.2 * rnd();
+  matrixCases.push({ kind: 'shear', m });
+}
+for (let i = 0; i < 5; i++) {
+  const m = randomTrs(false);
+  m[3] = 0.1 * rnd();
+  matrixCases.push({ kind: 'projective', m });
+}
+// Rotation-heavy TRS matrices that reach every Quaternion.setFromRotationMatrix branch.
+const branchAxes: [number, number, number, number][] = [[1, 0, 0, 3.0], [0, 1, 0, 3.0], [0, 0, 1, 3.0], [1, 1, 0, 2.9]];
+for (const [x, y, z, angle] of branchAxes) {
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z).normalize(), angle);
+  matrixCases.push({ kind: 'branch', m: new THREE.Matrix4().compose(new THREE.Vector3(1, 2, 3), q, new THREE.Vector3(1, 2, 0.5)).toArray() });
+}
+const nodeMatrices: { kind: string; m: number[]; local: number[]; node?: Record<string, number[]> }[] = matrixCases.map((c) => {
+  const o = new THREE.Object3D();
+  o.applyMatrix4(new THREE.Matrix4().fromArray(c.m));
+  o.updateMatrix();
+  return { kind: c.kind, m: c.m, local: o.matrix.toArray() };
+});
+// TRS nodes: raw translation, rotation (not renormalised) and scale through compose.
+const trsNodes: Record<string, number[]>[] = [
+  { translation: [1, 2, 3], rotation: [0.1, 0.2, 0.3, 0.9], scale: [1, 2, 0.5] },
+  { translation: [-0.5, 0, 4], rotation: [0, 0.7071067811865476, 0, 0.7071067811865476], scale: [-1, 1, 1] },
+  { rotation: [0.3, -0.5, 0.1, 0.8] },
+  { scale: [2, 3, 4] },
+  { translation: [0.25, -1.5, 2] },
+];
+for (const node of trsNodes) {
+  const o = new THREE.Object3D();
+  if (node.translation) o.position.fromArray(node.translation);
+  if (node.rotation) o.quaternion.fromArray(node.rotation);
+  if (node.scale) o.scale.fromArray(node.scale);
+  o.updateMatrix();
+  nodeMatrices.push({ kind: 'trs-node', m: o.matrix.toArray(), local: o.matrix.toArray(), node });
+}
+
+// --- P4: SetView's real renderer --------------------------------------------------------------------
+
+const { globalPropStore } = await import('../src/propStore.ts');
+const { globalPropRenderer } = await import('../src/propRenderer.ts');
+const { parseModelBytes } = await import('../src/locationImport.ts');
+const { LocationRenderer } = await import('../src/location.ts');
+const { buildSampleScene } = await import('./make-sample-scene.ts');
+
+globalPropStore.onError = () => {}; // no IndexedDB in Node: uploads stay in memory
+const loadErrors: string[] = [];
+globalPropRenderer.onLoadError = (key, err) => loadErrors.push(`${key}: ${(err as Error)?.message ?? String(err)}`);
+
+/** A prop root exactly as PropsManager.buildObject builds it. */
+function propRoot(prop: PropData): THREE.Group {
+  const root = new THREE.Group();
+  root.position.set(prop.position.x, prop.position.y, prop.position.z);
+  root.rotation.set(prop.rotationX ?? 0, prop.rotationY, prop.rotationZ ?? 0, 'YXZ');
+  root.scale.set(prop.scale.x, prop.scale.y, prop.scale.z);
+  return root;
+}
+
+const isMesh = (o: THREE.Object3D): o is THREE.Mesh => (o as THREE.Mesh).isMesh === true;
+
+/** Every mesh vertex under `root` in world space (flat xyz) with the indices, offset per mesh. */
+function worldMesh(root: THREE.Object3D): { world: number[]; index: number[] } {
+  root.updateMatrixWorld(true);
+  const world: number[] = [];
+  const index: number[] = [];
+  const v = new THREE.Vector3();
+  root.traverse((o) => {
+    if (!isMesh(o)) return;
+    const pos = o.geometry.getAttribute('position');
+    const base = world.length / 3;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      world.push(v.x, v.y, v.z);
+    }
+    const idx = o.geometry.index;
+    if (idx) for (let i = 0; i < idx.count; i++) index.push(base + idx.getX(i));
+    else for (let i = 0; i < pos.count; i++) index.push(base + i);
+  });
+  return { world, index };
+}
+
+interface OracleModelMesh {
+  model: number[];
+  world: number[];
+  index: number[];
+}
+
+/**
+ * An uploaded model as SetView shows it: the asset in the prop store, the
+ * prop's createPropMesh content in a buildObject root. `offset` is the
+ * recentre (minus the recentred root's position); per mesh, `model` is each
+ * vertex in the model root's frame (gltf.scene or the OBJ group: the node
+ * matrices below it applied) and `world` the same vertex in the scene.
+ */
+async function customModel(name: string, fileType: 'glb' | 'gltf' | 'obj', bytes: Uint8Array, prop: PropData) {
+  const key = prop.customModelKey;
+  if (!key) throw new Error(`${name}: the prop has no customModelKey`);
+  if (!(await globalPropStore.getAssetMeta(key))) {
+    await globalPropStore.putAsset({
+      id: key,
+      name: key,
+      fileName: `${key}.${fileType}`,
+      fileType,
+      category: 'custom',
+      dimensions: { width: 1, height: 1, depth: 1 },
+      sizeBytes: bytes.length,
+      uploadedAt: 0,
+      buffer: arrayBufferOf(bytes),
+    });
+  }
+  const root = propRoot(prop);
+  const content = await globalPropRenderer.createPropMesh(prop);
+  root.add(content);
+  root.updateMatrixWorld(true);
+  // content > the model's clone (wrapper) > the recentred root > gltf.scene / the OBJ group
+  const recentred = content.children[0]?.children[0];
+  const modelRoot = recentred?.children[0];
+  if (loadErrors.length > 0 || !recentred || !modelRoot || isMesh(recentred)) {
+    throw new Error(`${name}: SetView did not load the model (${loadErrors.join('; ') || 'placeholder shown'})`);
+  }
+  const meshes: OracleModelMesh[] = [];
+  const v = new THREE.Vector3();
+  const w = new THREE.Vector3();
+  modelRoot.traverse((o) => {
+    if (!isMesh(o)) return;
+    // The node matrices between the model root and this mesh, composed as three composes them.
+    const rel = new THREE.Matrix4();
+    for (let n: THREE.Object3D | null = o; n && n !== modelRoot; n = n.parent) rel.premultiply(n.matrix);
+    const pos = o.geometry.getAttribute('position');
+    const model: number[] = [];
+    const world: number[] = [];
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      w.copy(v).applyMatrix4(o.matrixWorld);
+      v.applyMatrix4(rel);
+      model.push(v.x, v.y, v.z);
+      world.push(w.x, w.y, w.z);
+    }
+    const idx = o.geometry.index;
+    const index = idx ? Array.from({ length: idx.count }, (_, i) => idx.getX(i)) : Array.from({ length: pos.count }, (_, i) => i);
+    meshes.push({ model, world, index });
+  });
+  return { name, fileType, bytesB64: b64(bytes), prop, offset: [-recentred.position.x, -recentred.position.y, -recentred.position.z], meshes };
+}
+
+const [prop5, prop6, prop7] = samplePackageProps();
+const oracleProp = (key: string, position: { x: number; y: number; z: number }, extra: Partial<PropData>) =>
+  createPropData(key, key, position, { id: `oracle-${key}`, customModelKey: key, sourceType: 'indexeddb', category: 'custom', ...extra });
+const customModels = [
+  await customModel('prop-5', 'glb', buildSamplePropGlb(), prop5),
+  await customModel('prop-6', 'glb', buildSamplePropGlb(), prop6),
+  await customModel('prop-7', 'obj', new TextEncoder().encode(buildSampleObjText()), prop7),
+  await customModel(
+    'data-uri-gltf',
+    'gltf',
+    sampleDataUriGltf(),
+    oracleProp('oracle-data-uri', { x: 0.7, y: 0.1, z: 2.2 }, { rotationX: 0.25, rotationY: 2.4, rotationZ: -0.4, scale: { x: 1.3, y: 0.7, z: 2.2 } }),
+  ),
+  await customModel(
+    'node-turn',
+    'glb',
+    buildSampleNodeTurnGlb(),
+    oracleProp('oracle-node-turn', { x: 1.25, y: 0.4, z: -2.1 }, { rotationX: 0.2, rotationY: 0.7, rotationZ: -0.35, scale: { x: 1.5, y: 0.8, z: 1.2 } }),
+  ),
+  await customModel(
+    'quantized',
+    'glb',
+    buildSampleQuantizedGlb(),
+    oracleProp('oracle-quantized', { x: -0.9, y: 0, z: 0.6 }, { rotationX: -0.15, rotationY: -1.3, rotationZ: 0.1, scale: { x: 0.9, y: 1.7, z: 0.6 } }),
+  ),
+  await customModel(
+    'obj-irregular',
+    'obj',
+    new TextEncoder().encode(sampleIrregularObjText()),
+    oracleProp('oracle-obj-irregular', { x: 2.3, y: 0.15, z: 1.4 }, { rotationX: 0.4, rotationY: -1.1, rotationZ: 0.3, scale: { x: 1.7, y: 0.6, z: 2.5 } }),
+  ),
+  // Strips and fans: GLTFLoader expands them with toTrianglesDrawMode (review PAR-3).
+  await customModel(
+    'strip-fan',
+    'glb',
+    buildSampleStripFanGlb(),
+    oracleProp('oracle-strip-fan', { x: -1.6, y: 0.2, z: 1.1 }, { rotationX: 0.1, rotationY: 0.9, rotationZ: -0.25, scale: { x: 1.2, y: 0.9, z: 1.6 } }),
+  ),
+];
+
+// Steps: the blocks of the real procedural flight, from each box's parameters
+// and position (doubles; BoxGeometry stores its vertices as float32).
+const steps = STEPS.map((piece) => {
+  const flight = globalPropRenderer.buildProceduralProp(createPropData(piece.id, piece.id, { x: 0, y: 0, z: 0 }, { id: `oracle-${piece.id}` }));
+  const blocks = flight.children.map((c) => {
+    const { width, height, depth } = (c as THREE.Mesh<THREE.BoxGeometry>).geometry.parameters;
+    const p = c.position;
+    return { min: [p.x - width / 2, p.y - height / 2, p.z - depth / 2], max: [p.x + width / 2, p.y + height / 2, p.z + depth / 2] };
+  });
+  return { id: piece.id, widthM: piece.widthM, heightM: piece.heightM, depthM: piece.depthM, count: flight.children.length, blocks };
+});
+
+const sample = buildSampleScene();
+function placedSteps(prop: PropData) {
+  const root = propRoot(prop);
+  root.add(globalPropRenderer.buildProceduralProp(prop));
+  return { prop, ...worldMesh(root) };
+}
+const prop4 = (sample.scene.props ?? []).find((p) => p.id === 'prop-4');
+if (!prop4) throw new Error('the sample scene has no prop-4 (steps)');
+const stepsProp = placedSteps(prop4);
+const stepsPropTilted = placedSteps(
+  createPropData('steps_24', 'Steps (tilted)', { x: 1.1, y: 0.2, z: -0.7 }, { id: 'oracle-steps-tilted', rotationX: 0.15, rotationY: 0.9, rotationZ: -0.25, scale: { x: 1.2, y: 0.9, z: 1.4 } }),
+);
+
+// --- P4: the Photo-mode original through parseModelBytes and setPhoto --------------------------------
+
+const photoTransform = samplePhotoTransform();
+interface PhotoPart {
+  baked: number[];
+  world: number[];
+  color: number[] | null;
+  index: number[] | null;
+  vertexColors: boolean;
+}
+async function photoOf(bytes: Uint8Array, kind: 'glb' | 'ply-mesh'): Promise<{ textured: boolean; parts: PhotoPart[] }> {
+  const model = await parseModelBytes(arrayBufferOf(bytes), kind, { textures: true });
+  const loc = new LocationRenderer();
+  loc.setPhoto(model.root, photoTransform, 'oracle-photo');
+  loc.group.updateMatrixWorld(true);
+  const parts: PhotoPart[] = [];
+  const v = new THREE.Vector3();
+  loc.group.traverse((o) => {
+    if (!isMesh(o) || o.name !== 'location-photo-part') return;
+    const pos = o.geometry.getAttribute('position');
+    const world: number[] = [];
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      world.push(v.x, v.y, v.z);
+    }
+    const color = o.geometry.getAttribute('color');
+    const index = o.geometry.index;
+    parts.push({
+      baked: Array.from(pos.array as Float32Array),
+      world,
+      color: color ? Array.from(color.array as Float32Array) : null,
+      index: index ? Array.from(index.array) : null,
+      vertexColors: (o.material as THREE.MeshBasicMaterial).vertexColors,
+    });
+  });
+  return { textured: model.textured, parts };
+}
+const photoGlbBytes = buildSamplePhotoGlb(sample.scan, photoTransform);
+const photoPlyBytes = buildSamplePhotoPly(sample.scan, photoTransform);
+const photo = {
+  transform: photoTransform,
+  glb: { bytesB64: b64(photoGlbBytes), parts: (await photoOf(photoGlbBytes, 'glb')).parts },
+  ply: { bytesB64: b64(photoPlyBytes), parts: (await photoOf(photoPlyBytes, 'ply-mesh')).parts },
+  plyVariants: [] as { name: string; bytesB64: string; textured: boolean; parts: PhotoPart[] }[],
+};
+for (const variant of samplePlyVariants()) {
+  const drawn = await photoOf(variant.bytes, 'ply-mesh');
+  photo.plyVariants.push({ name: variant.name, bytesB64: b64(variant.bytes), textured: drawn.textured, parts: drawn.parts });
+}
+
+process.stdout.write(
+  `${JSON.stringify({
+    dmxProfiles: DMX_FIXTURE_PROFILES.map((p) => ({
+      id: p.id,
+      totalChannels: p.totalChannels,
+      mappings: p.mappings.map((m) => [m.channelOffset, m.parameter, m.bitDepth, m.minValue ?? null, m.maxValue ?? null]),
+    })),
+    universeHex: hex(universe),
+    dmxLights,
+    artnetHex: hex(encodeArtDmxPacket({ universe: 5, subnet: 3, net: 2, channels: universe.slice(0, 512), sequence: 9 })),
+    sacnHex: hex(encodeSacnPacket({ universe: 7, channels: universe.slice(0, 512), sequence: 4 })),
+    patchCsv: exportDmxPatchListCsv(patches, DMX_FIXTURE_PROFILES),
+    patches,
+    ndisplayXml,
+    ndisplayEnabledWalls: enabledWalls,
+    actorRotators: STANCES.map((s) => ({ stance: s.id, heading, rot: svActorToUeRotator(heading, s.bodyRot) })),
+    lightRotators: [[0, 0], [0.9, -0.6], [-2.4, 0.3], [0, -Math.PI / 2 + 1e-9]].map(([ry, rx]) => ({ ry, rx, rot: svLightToUeRotator(ry, rx) })),
+    cameraRotators: quats.map((q) => ({ q, rot: svQuatToUeRotator(q) })),
+    propRotators: props.map((p) => ({ prop: p, rot: svBodyQuatToUeRotator(svPropQuat(p)) })),
+    wall,
+    wallPieces: wallPieces(wall),
+    scan: { meshes: scan.meshes.map((m) => ({ label: m.label, positions: Array.from(m.positions), indices: Array.from(m.indices) })) },
+    furniture,
+    movedPositions: applyFurniturePlacements(scan, furniture).meshes.map((m) => Array.from(m.positions)),
+    packagePaths,
+    propSourceTypes,
+    steps,
+    stepsProp,
+    stepsPropTilted,
+    customModels,
+    nodeMatrices,
+    photo,
+  })}\n`,
+);

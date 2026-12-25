@@ -1,0 +1,162 @@
+<!doctype html>
+<!-- The Shot Book (P3) through the real app, from both buttons that make it:
+       1. The landing prep bar's "📖 Shot Book" (ui/landingPrep.ts) on the
+          current scene: one download named <slug>-shotbook.html, a
+          text/html;charset=utf-8 Blob whose text is the print packet (@media
+          print, page breaks, the blocking plan and the lighting plot, one shot
+          card per camera, the pull list) with every hostile scene string
+          escaped and no script anywhere.
+       2. The NLE & EDL Export dialog's "📖 Shot Book (HTML)" (ui/modals/
+          nleExport.ts): a second download of the same packet; the button is
+          disabled while the packet is built and enabled again after.
+     Downloads are captured, not saved: URL.createObjectURL is wrapped to keep
+     each Blob and HTMLAnchorElement.prototype.click records the download name.
+     The seeded scene (hostile names, one actor, one camera, one light, one kit
+     flat) replaces this origin's SetView storage for the run and the old
+     storage is put back on pagehide. No hooks beyond __setviewTest readiness.
+     Serve: npm run smoke:headless -- shot-book (starts vite.http.config.ts) -->
+<html>
+  <head><meta charset="utf-8" /><title>Shot Book smoke</title></head>
+  <body>
+    <div id="landing"></div>
+    <div id="overlay" hidden></div>
+    <pre id="out" style="position:fixed;top:4px;right:8px;z-index:100000;color:#9f6;background:#000c;max-width:60vw;white-space:pre-wrap;font-size:11px">running…</pre>
+    <script type="module">
+      import { createActor, createCameraSetup, createLight, createScene } from '../src/model.ts';
+      import { findKitPiece, kitFlatToWall } from '../src/setKit.ts';
+
+      const out = document.getElementById('out');
+      const lines = [];
+      let failed = false;
+      const check = (cond, msg) => {
+        lines.push(`${cond ? 'ok  ' : 'FAIL'} ${msg}`);
+        if (!cond) failed = true;
+      };
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, ms = 8000) => {
+        const end = performance.now() + ms;
+        for (;;) {
+          const v = fn();
+          if (v || performance.now() > end) return v;
+          await sleep(50);
+        }
+      };
+      const buttonByText = (root, text) => Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === text);
+      const count = (s, sub) => s.split(sub).length - 1;
+      // exporters.ts slug(): lower case, runs of anything but a-z0-9 become '-', 'scene' when empty.
+      const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'scene';
+
+      // Capture downloads instead of saving them.
+      const blobsByUrl = new Map();
+      const downloads = [];
+      const createObjectURL = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (obj) => {
+        const url = createObjectURL(obj);
+        if (obj instanceof Blob) blobsByUrl.set(url, obj);
+        return url;
+      };
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) downloads.push({ name: this.download, blob: blobsByUrl.get(this.href) ?? null });
+      };
+      const shotBooks = () => downloads.filter((d) => d.name.endsWith('-shotbook.html'));
+
+      // '<\/' keeps the HTML parser from reading the end of this inline script here.
+      const EVIL = '<script>alert(1)<\/script>"\'&';
+      const ESCAPED = '&lt;script&gt;alert(1)&lt;/script&gt;';
+
+      /** The packet's own markers (shotBook.ts buildShotBookHtml). */
+      const checkPacket = (text, where, cameras) => {
+        check(text.startsWith('<!doctype html>'), `${where}: an HTML document`);
+        check(text.includes('@media print') && text.includes('break-after: page'), `${where}: print CSS with page breaks`);
+        check(count(text, '<section class="page plan">') === 2, `${where}: the blocking plan and the lighting plot (${count(text, '<section class="page plan">')} plan pages)`);
+        check(count(text, '<section class="page shots">') === 1 && count(text, '<article class="card">') === cameras, `${where}: ${count(text, '<article class="card">')} shot card(s) for ${cameras} camera(s)`);
+        check(text.includes('<section class="page kit">'), `${where}: the grip and set kit pull list`);
+        check(!/<script/i.test(text), `${where}: no <script anywhere`);
+        check(text.includes(ESCAPED) && !text.includes(EVIL.slice(0, 20)), `${where}: hostile names only escaped`);
+        check(count(text, '<svg') === count(text, '</svg>') && count(text, '<svg') >= 2, `${where}: ${count(text, '<svg')} inline SVG plans, balanced`);
+        check(text.includes(`Cam ${ESCAPED}`) && text.includes(`Light ${ESCAPED}`), `${where}: the camera and light names print (escaped)`);
+      };
+
+      try {
+        // --- seed: one scene with hostile names as the current scene ---
+        const saved = {};
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('setview.')) saved[k] = localStorage.getItem(k);
+        }
+        for (const k of Object.keys(saved)) localStorage.removeItem(k);
+        addEventListener('pagehide', () => {
+          for (const k of Object.keys(localStorage)) if (k.startsWith('setview.') && !(k in saved)) localStorage.removeItem(k);
+          for (const [k, v] of Object.entries(saved)) localStorage.setItem(k, v);
+        });
+        const scene = createScene(`Smoke ${EVIL}`);
+        const actor = createActor(scene, { x: 0, y: 0, z: -3 }, 0);
+        actor.name = `Actor ${EVIL}`;
+        const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+        cam.name = `Cam ${EVIL}`;
+        const light = createLight(scene, [1.5, 2.4, -1], 0.4, -0.6, 'spot', 5600, 1, 40);
+        light.name = `Light ${EVIL}`;
+        const flat = kitFlatToWall(findKitPiece('flat_4x8'), { x: -1.2, y: 0, z: -4.5 }, 0);
+        flat.name = `Flat ${EVIL}`;
+        scene.architecture.walls.push(flat);
+        const seeded = JSON.parse(JSON.stringify(scene));
+        localStorage.setItem('setview.scene.' + seeded.id, JSON.stringify(seeded));
+        localStorage.setItem('setview.currentScene', seeded.id);
+        localStorage.setItem('setview.sceneIndex', JSON.stringify([{ id: seeded.id, name: seeded.name, updatedAt: Date.now(), actors: 1, cameras: 1 }]));
+        const fileName = `${slug(seeded.name)}-shotbook.html`;
+
+        await import('../src/main.ts');
+        const hook = await waitFor(() => window.__setviewTest, 8000);
+        check(!!hook, 'dev test hook installed');
+        check(hook?.currentSceneId() === seeded.id, 'the seeded scene is current');
+
+        // --- 1. the landing prep bar ---
+        const det = await waitFor(() => document.querySelector(`details.prep[data-scene-id="${seeded.id}"]`));
+        check(!!det, 'the scene row has its Shots & exports panel');
+        det.open = true;
+        const landingBtn = await waitFor(() => buttonByText(det, '📖 Shot Book'));
+        check(!!landingBtn, 'the prep bar has 📖 Shot Book');
+        landingBtn.click();
+        const first = await waitFor(() => shotBooks()[0]);
+        check(!!first, `the landing button downloads a Shot Book (${downloads.map((d) => d.name).join(', ') || 'nothing'})`);
+        if (first) {
+          check(first.name === fileName, `file name ${first.name} (want ${fileName})`);
+          check(first.blob?.type === 'text/html;charset=utf-8', `Blob type ${first.blob?.type}`);
+          const text = first.blob ? await first.blob.text() : '';
+          lines.push(`     landing packet: ${text.length} chars`);
+          checkPacket(text, 'landing', 1);
+        }
+
+        // --- 2. the NLE & EDL Export dialog ---
+        const nleBtn = buttonByText(det, '🎬 NLE & EDL Export');
+        check(!!nleBtn, 'the prep bar has 🎬 NLE & EDL Export');
+        nleBtn?.click();
+        const dlgBtn = await waitFor(() => document.getElementById('nle-shotbook-btn'));
+        check(!!dlgBtn && dlgBtn.textContent.trim() === '📖 Shot Book (HTML)', `the NLE dialog has 📖 Shot Book (HTML) (${dlgBtn?.textContent})`);
+        if (dlgBtn) {
+          dlgBtn.click();
+          check(dlgBtn.disabled === true, 'the dialog button is disabled while the packet is built');
+          const second = await waitFor(() => shotBooks()[1]);
+          check(!!second, `the dialog button downloads a second Shot Book (${shotBooks().length})`);
+          if (second) {
+            check(second.name === fileName, `file name ${second.name}`);
+            check(second.blob?.type === 'text/html;charset=utf-8', `Blob type ${second.blob?.type}`);
+            const text = second.blob ? await second.blob.text() : '';
+            checkPacket(text, 'NLE dialog', 1);
+          }
+          const enabled = await waitFor(() => !dlgBtn.disabled, 3000);
+          check(!!enabled && dlgBtn.textContent.trim() === '📖 Shot Book (HTML)', `the dialog button is enabled again (${dlgBtn.textContent.trim()})`);
+        }
+        check(shotBooks().length === 2, `exactly two Shot Book downloads (${shotBooks().length})`);
+        document.querySelector('.ai-modal-overlay .ai-modal-close')?.click();
+
+        out.textContent = `SHOTBOOK-SMOKE ${failed ? 'FAIL' : 'PASS'}\n${lines.join('\n')}`;
+        if (failed) out.style.color = '#f66';
+      } catch (e) {
+        out.textContent = `SHOTBOOK-SMOKE ERROR ${e.message}\n${lines.join('\n')}`;
+        out.style.color = '#f66';
+        console.error(e);
+      }
+    </script>
+  </body>
+</html>

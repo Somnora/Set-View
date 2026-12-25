@@ -10,7 +10,8 @@
 //   - Grid layout and search filtering
 // ---------------------------------------------------------------------------
 
-import type { Vec3 } from './model.ts';
+import type { Vec3 } from './types/primitives.ts';
+import { APPLE_BOXES, PLATFORMS, STEPS, type KitPiece } from './setKit.ts';
 
 export type PropSourceType = 'builtin' | 'custom_url' | 'indexeddb' | 'procedural';
 
@@ -85,6 +86,31 @@ export interface PropAABB {
 
 // --- Built-in Stock Catalog -------------------------------------------------
 
+/**
+ * Kit pieces that are props (setKit.ts): apple boxes, platforms and steps, at
+ * their exact sizes. Flats are walls, not props.
+ */
+function kitPropDefinition(piece: KitPiece): PropDefinition {
+  const apple = piece.kind === 'apple_box';
+  return {
+    id: piece.id,
+    name: piece.label,
+    category: apple ? 'grip_camera' : 'architecture',
+    sourceType: 'builtin',
+    dimensions: { width: piece.widthM, height: piece.heightM, depth: piece.depthM },
+    defaultColorHex: apple ? '#b45309' : piece.kind === 'steps' ? '#a1a1aa' : '#71717a',
+    description: `${piece.label}. Set kit piece at its exact size.`,
+    tags: apple
+      ? ['apple box', 'grip', 'wood', piece.id.replace('apple_box_', '')]
+      : piece.kind === 'steps'
+        ? ['steps', 'stairs', 'set kit', 'platform']
+        : ['platform', 'deck', 'riser', 'set kit'],
+    iconSymbol: apple ? '📦' : piece.kind === 'steps' ? '🪜' : '🟫',
+  };
+}
+
+const KIT_PROPS: readonly PropDefinition[] = [...APPLE_BOXES, ...PLATFORMS, ...STEPS].map(kitPropDefinition);
+
 export const BUILTIN_PROPS: readonly PropDefinition[] = [
   {
     id: 'directors_chair',
@@ -97,39 +123,7 @@ export const BUILTIN_PROPS: readonly PropDefinition[] = [
     tags: ['chair', 'seating', 'director', 'furniture', 'wood'],
     iconSymbol: '🪑',
   },
-  {
-    id: 'apple_box_full',
-    name: 'Apple Box (Full)',
-    category: 'grip_camera',
-    sourceType: 'builtin',
-    dimensions: { width: 0.3, height: 0.2, depth: 0.5 },
-    defaultColorHex: '#b45309',
-    description: 'Standard 8x12x20 inch wooden full apple box for camera and actor staging.',
-    tags: ['apple box', 'grip', 'wood', 'support', 'staging'],
-    iconSymbol: '📦',
-  },
-  {
-    id: 'apple_box_half',
-    name: 'Apple Box (Half)',
-    category: 'grip_camera',
-    sourceType: 'builtin',
-    dimensions: { width: 0.3, height: 0.1, depth: 0.5 },
-    defaultColorHex: '#92400e',
-    description: 'Standard 4x12x20 inch wooden half apple box.',
-    tags: ['apple box', 'grip', 'wood', 'half'],
-    iconSymbol: '📦',
-  },
-  {
-    id: 'apple_box_quarter',
-    name: 'Apple Box (Quarter)',
-    category: 'grip_camera',
-    sourceType: 'builtin',
-    dimensions: { width: 0.3, height: 0.05, depth: 0.5 },
-    defaultColorHex: '#78350f',
-    description: 'Standard 2x12x20 inch wooden quarter apple box (pancake).',
-    tags: ['apple box', 'grip', 'wood', 'quarter', 'pancake'],
-    iconSymbol: '📦',
-  },
+  // Apple boxes at exact sizes come from the set kit (KIT_PROPS, appended below).
   {
     id: 'c_stand_with_arm',
     name: 'C-Stand with Grip Arm',
@@ -273,6 +267,7 @@ export const BUILTIN_PROPS: readonly PropDefinition[] = [
     tags: ['green screen', 'chroma', 'vfx', 'virtual production', 'grip'],
     iconSymbol: '🟩',
   },
+  ...KIT_PROPS,
 ] as const;
 
 // --- Category Display Metadata ----------------------------------------------
@@ -610,3 +605,63 @@ export function formatDimensions(d: PropDimensions): string {
   const formatM = (v: number) => (v < 1.0 ? `${Math.round(v * 100)}cm` : `${v.toFixed(2)}m`);
   return `${formatM(d.width)} × ${formatM(d.height)} × ${formatM(d.depth)}`;
 }
+
+// --- Radial Scale and Nudge (P2.6) -----------------------------------------
+
+/** One Scale press multiplies by this (Scale + then Scale - returns exactly). */
+export const PROP_SCALE_STEP = 1.1;
+/** Scale stays within these factors of the catalog size. */
+export const PROP_SCALE_MIN = 0.1;
+export const PROP_SCALE_MAX = 10;
+
+/**
+ * The prop's scale after `steps` Scale presses (+1 bigger, -1 smaller), every
+ * axis by the same factor, clamped so no axis leaves [MIN, MAX]. Written into
+ * `out` and returned.
+ */
+export function stepPropScaleInto(scale: Vec3, steps: number, out: Vec3): Vec3 {
+  let f = Math.pow(PROP_SCALE_STEP, steps);
+  const largest = Math.max(scale.x, scale.y, scale.z);
+  const smallest = Math.min(scale.x, scale.y, scale.z);
+  if (largest * f > PROP_SCALE_MAX) f = PROP_SCALE_MAX / largest;
+  if (smallest * f < PROP_SCALE_MIN) f = PROP_SCALE_MIN / smallest;
+  out.x = scale.x * f;
+  out.y = scale.y * f;
+  out.z = scale.z * f;
+  return out;
+}
+
+/** One Nudge step: 1 in with feet and inches, 1 cm in metric. */
+export function propNudgeStepM(unit: 'imperial' | 'metric'): number {
+  return unit === 'imperial' ? 0.0254 : 0.01;
+}
+
+/**
+ * The floor-plane move for one stick push while nudging a prop: stick right
+ * moves it to the viewer's right, stick forward (stepY -1, the WebXR sign) away
+ * from the viewer, one `stepM` each. The viewer's heading is squared to the
+ * nearest room axis first, so repeated nudges stay on the grid. `viewerYawRad`
+ * is the content-space heading of the view direction (0 = looking down -Z).
+ * Writes x and z into `out` (no allocation).
+ */
+export function propNudgeDeltaInto(
+  stepX: number,
+  stepY: number,
+  viewerYawRad: number,
+  stepM: number,
+  out: { x: number; z: number },
+): { x: number; z: number } {
+  const q = Math.round(viewerYawRad / (Math.PI / 2));
+  // Squared heading: 0 = -Z, 1 = -X, 2 = +Z, 3 = +X (yaw grows counter-clockwise).
+  const k = ((q % 4) + 4) % 4;
+  const fx = k === 1 ? -1 : k === 3 ? 1 : 0;
+  const fz = k === 0 ? -1 : k === 2 ? 1 : 0;
+  // Right of forward (f) is (-fz, fx) on the x,z floor plane.
+  const rx = -fz;
+  const rz = fx;
+  const forward = -stepY;
+  out.x = (rx * stepX + fx * forward) * stepM;
+  out.z = (rz * stepX + fz * forward) * stepM;
+  return out;
+}
+

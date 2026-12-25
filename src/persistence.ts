@@ -13,22 +13,48 @@ import {
   type SceneData,
   type ScanSourceFile,
 } from './model.ts';
+import { base64ToBytes, bytesToBase64, decodeScan, encodeScan, summarizeScan, type LocationScan } from './scan.ts';
 import {
-  createSyntheticLocationScan,
-  downloadFloorplan,
-  downloadLocationScanPackage,
-  downloadScanGeoJson,
-  downloadScanObj,
-  downloadScanPly,
-  downloadScanUsd,
-  downloadShotList,
-} from './exporters.ts';
-import { decodeScan, encodeScan, summarizeScan, type LocationScan } from './scan.ts';
+  cloudHasInlineSplats,
+  cloudNeedsSplats,
+  cloudSummary,
+  hydrateCloud,
+  splatBlobIdFor,
+  type GaussianCloudData,
+  type GaussianSplat,
+} from './gaussianSplat.ts';
 import { ScanStore } from './scanStore.ts';
 import { BlobStore } from './blobStore.ts';
+import { TakeStore } from './takeStore.ts';
+import { globalPropStore, type PropStore } from './propStore.ts';
+import type { PackageConflictChoice, PackageExport, PackageImportResult } from './packageIo.ts';
+export type { PackageConflictChoice, PackageExport, PackageImportResult } from './packageIo.ts';
+import { getBuiltinPropDefinition } from './props.ts';
 
-/** Exported scene files optionally embed the scan geometry as base64. */
-export type SceneFile = SceneData & { scanData?: string };
+/**
+ * The exporters (and the Unreal importer script they embed) load on first use:
+ * nothing at boot or in an AR session needs them.
+ */
+const loadExporters = () => import('./exporters.ts');
+/** The .splat codec (exportCompactSplat, parseCompactSplat): loaded when a cloud is stored or read. */
+const loadSplatTools = () => import('./gaussianSplatTools.ts');
+/** Package export and import (.setviewpkg): loaded on first use, never at boot. */
+const loadPackageIo = () => import('./packageIo.ts');
+
+/** Splat clouds kept parsed in memory (by blob id), so undo, redo and re-renders do not re-read them. */
+const SPLAT_CACHE_CLOUDS = 2;
+
+/**
+ * Exported scene files optionally embed the scan geometry as base64, and carry
+ * the catalog size of each built-in prop they use, so a reader without the
+ * SetView catalog (the Unreal importer) can build a right-sized proxy.
+ */
+export type SceneFile = SceneData & {
+  scanData?: string;
+  propDimensionsM?: Record<string, { width: number; height: number; depth: number }>;
+  /** Splat clouds' .splat bytes as base64, by blob id (a .setviewpkg carries them as files instead). */
+  splatData?: Record<string, string>;
+};
 
 const INDEX_KEY = 'setview.sceneIndex';
 const CURRENT_KEY = 'setview.currentScene';
@@ -42,9 +68,27 @@ export const HEAVY_IMPORT_BYTES = 1024 * 1024;
  * Builds the .setview.json payload: the scene plus, when its geometry blob is
  * available, the scan embedded as base64. Pure: the caller fetches the blob.
  */
-export function buildSceneFile(scene: SceneData, scan: LocationScan | null): SceneFile {
+export function buildSceneFile(
+  scene: SceneData,
+  scan: LocationScan | null,
+  splats?: ReadonlyMap<string, Uint8Array>,
+): SceneFile {
   const file: SceneFile = { ...scene };
   if (scene.scan && scan) file.scanData = encodeScan(scan);
+  if (splats && splats.size > 0) {
+    const data: Record<string, string> = {};
+    for (const cloud of scene.gaussianClouds ?? []) {
+      const bytes = cloud.blobId ? splats.get(cloud.blobId) : undefined;
+      if (bytes && !Object.hasOwn(data, cloud.blobId!)) data[cloud.blobId!] = bytesToBase64(bytes);
+    }
+    if (Object.keys(data).length > 0) file.splatData = data;
+  }
+  const dims: NonNullable<SceneFile['propDimensionsM']> = {};
+  for (const prop of scene.props ?? []) {
+    const def = getBuiltinPropDefinition(prop.assetId);
+    if (def && !Object.hasOwn(dims, prop.assetId)) dims[prop.assetId] = { ...def.dimensions };
+  }
+  if (Object.keys(dims).length > 0) file.propDimensionsM = dims;
   return file;
 }
 
@@ -69,6 +113,8 @@ export interface ParsedSceneFile {
   scan: LocationScan | null;
   /** The file had a scan summary but no decodable geometry, so it was dropped. */
   scanDropped: boolean;
+  /** Embedded .splat bytes by blob id, to write to the blob store (only ids a cloud references). */
+  splats: Map<string, Uint8Array>;
 }
 
 /**
@@ -91,6 +137,15 @@ export function parseSceneFile(text: string): ParsedSceneFile | null {
   data.name = `${data.name} (imported)`;
   const embedded = typeof data.scanData === 'string' ? decodeScan(data.scanData) : null;
   delete data.scanData; // never let megabytes of base64 hit localStorage
+  delete data.propDimensionsM; // export-only hint; the catalog is the source of truth here
+  const splats = new Map<string, Uint8Array>();
+  const embeddedSplats = data.splatData && typeof data.splatData === 'object' ? data.splatData : {};
+  delete data.splatData;
+  for (const cloud of data.gaussianClouds ?? []) {
+    const b64 = cloud.blobId && Object.hasOwn(embeddedSplats, cloud.blobId) ? embeddedSplats[cloud.blobId] : undefined;
+    const bytes = typeof b64 === 'string' ? base64ToBytes(b64) : null;
+    if (bytes && bytes.length % 32 === 0) splats.set(cloud.blobId!, bytes);
+  }
   let scanDropped = false;
   if (embedded) {
     const furniture = data.scan?.furniture?.filter((p) => p.meshIndex < embedded.meshes.length);
@@ -100,7 +155,7 @@ export function parseSceneFile(text: string): ParsedSceneFile | null {
     scanDropped = !!data.scan;
     data.scan = null;
   }
-  return { scene: data, scan: embedded, scanDropped };
+  return { scene: data, scan: embedded, scanDropped, splats };
 }
 
 export type SceneImportResult =
@@ -127,6 +182,10 @@ export interface StorageReport {
   scanBytes: number;
   /** Original files of imported locations (BlobStore); omitted or 0 when there are none. */
   blobBytes?: number;
+  /** Uploaded custom prop models (PropStore); omitted or 0 when there are none. */
+  propBytes?: number;
+  /** Recorded takes and stills (TakeStore); omitted or 0 when there are none. */
+  takeBytes?: number;
 }
 
 /** "512 B", "3.4 KB", "12.0 MB", "1.95 GB". */
@@ -142,6 +201,8 @@ export function formatBytes(n: number): string {
 export function formatStorageLine(r: StorageReport): string {
   let line = `Storage: scenes ${formatBytes(r.sceneBytes)}, scans ${formatBytes(r.scanBytes)}`;
   if (r.blobBytes) line += `, original files ${formatBytes(r.blobBytes)}`;
+  if (r.propBytes) line += `, custom props ${formatBytes(r.propBytes)}`;
+  if (r.takeBytes) line += `, takes and stills ${formatBytes(r.takeBytes)}`;
   if (r.usageBytes !== null && r.quotaBytes !== null && r.quotaBytes > 0) {
     line += `; browser total ${formatBytes(r.usageBytes)} of ${formatBytes(r.quotaBytes)}`;
   }
@@ -164,6 +225,89 @@ export interface SceneListEntry extends SceneIndexEntry {
   unsaved?: boolean;
 }
 
+function isIndexEntry(v: unknown): v is SceneIndexEntry {
+  const e = v as SceneIndexEntry;
+  return !!e && typeof e === 'object' && typeof e.id === 'string' && e.id.length > 0;
+}
+
+/** Scene ids that have a stored record, read from the keys themselves. Throws when storage does. */
+function sceneIdsFromKeys(): string[] {
+  const ids: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith(SCENE_PREFIX) && key.length > SCENE_PREFIX.length) ids.push(key.slice(SCENE_PREFIX.length));
+  }
+  return ids;
+}
+
+/** Result of duplicateScene: the copy, and whether it and its scan reached storage. */
+export interface DuplicateSceneResult {
+  scene: SceneData;
+  /** False when the copy could not be written (it is listed as unsaved; Export keeps it). */
+  saved: boolean;
+  /** False when the copied scan geometry is only held in memory. True when there is no scan. */
+  scanSaved: boolean;
+}
+
+/**
+ * Gives a copied scene a fresh id for every actor, camera, light and prop, and
+ * points every reference between them at the new ids: actor look-at targets,
+ * camera focus and look-at targets (keyframes too), audio cue attachments, boom
+ * and lavalier mic actors, the screenplay dialogue pair, the LED volume's
+ * latched camera and DMX patches. A reference to an entity the scene does not
+ * hold is dropped, as normalizeScene drops it. Pure: edits `copy` in place.
+ */
+export function remapDuplicateIds(copy: SceneData, makeId: () => string = uid): void {
+  const fresh = <T extends { id: string }>(list: T[] | undefined): Map<string, string> => {
+    const map = new Map<string, string>();
+    for (const item of list ?? []) {
+      const next = makeId();
+      map.set(item.id, next);
+      item.id = next;
+    }
+    return map;
+  };
+  const actors = fresh(copy.actors);
+  const cameras = fresh(copy.cameras);
+  const lights = fresh(copy.lights);
+  fresh(copy.props);
+
+  /** Sets obj[key] to the new id, or deletes it when it points at nothing. */
+  const remap = <O extends object>(obj: O, key: keyof O & string, map: Map<string, string>): void => {
+    const rec = obj as Record<string, unknown>;
+    const old = rec[key];
+    if (old === undefined || old === null) return;
+    const next = typeof old === 'string' ? map.get(old) : undefined;
+    if (next !== undefined) rec[key] = next;
+    else delete rec[key];
+  };
+
+  for (const a of copy.actors) {
+    remap(a, 'lookAtTargetActorId', actors);
+    remap(a, 'lookAtTargetCameraId', cameras);
+  }
+  for (const c of copy.cameras) {
+    remap(c, 'focusTargetActorId', actors);
+    remap(c, 'lookAtTargetActorId', actors);
+    for (const kf of c.keyframes ?? []) remap(kf, 'focusTargetActorId', actors);
+  }
+  for (const cue of copy.audioCues ?? []) {
+    remap(cue, 'attachedActorId', actors);
+    remap(cue, 'attachedCameraId', cameras);
+  }
+  if (copy.acoustics) {
+    for (const boom of copy.acoustics.boomMics ?? []) remap(boom, 'targetActorId', actors);
+    // A lavalier's actorId is required: an unknown one becomes '' (what normalize writes).
+    for (const lav of copy.acoustics.lavalierMics ?? []) lav.actorId = actors.get(lav.actorId) ?? '';
+  }
+  if (copy.screenplay) {
+    remap(copy.screenplay, 'dialoguePartnerAId', actors);
+    remap(copy.screenplay, 'dialoguePartnerBId', actors);
+  }
+  if (copy.icvfx) remap(copy.icvfx, 'latchedCameraId', cameras);
+  for (const patch of copy.dmxPatches ?? []) patch.lightId = lights.get(patch.lightId) ?? '';
+}
+
 function indexEntryFor(scene: SceneData): SceneIndexEntry {
   return {
     id: scene.id,
@@ -177,9 +321,13 @@ function indexEntryFor(scene: SceneData): SceneIndexEntry {
 
 export class Persistence {
   /** Scan geometry blobs (IndexedDB) — scene JSON carries only the summary. */
-  readonly scans = new ScanStore();
+  readonly scans: ScanStore;
   /** Original files of imported locations (IndexedDB 'setview_blobs'); scenes hold only ids. */
-  readonly blobs = new BlobStore();
+  readonly blobs: BlobStore;
+  /** Uploaded prop models, counted in the storage report. The app wires its errors itself. */
+  readonly props: PropStore;
+  /** Takes and stills (IndexedDB 'setview_takes'): kept until the user deletes them, never swept. */
+  readonly takes: TakeStore;
 
   private saveTimer: number | null = null;
   /** The scene the pending debounced save is for. A save of another scene writes it
@@ -195,11 +343,20 @@ export class Persistence {
   private storageReportCache: { at: number; report: Promise<StorageReport> } | null = null;
   /** Good news from the stores, e.g. scans held in memory saved after a late open. */
   onNotice: (msg: string) => void = () => {};
+  /** Parsed splat clouds by blob id, most recent last (SPLAT_CACHE_CLOUDS of them). */
+  private splatCache = new Map<string, GaussianSplat[]>();
+  /** Loads in flight by blob id, so two callers share one read and parse. */
+  private splatLoads = new Map<string, Promise<GaussianSplat[] | null>>();
 
-  constructor() {
+  /** Tests pass stores built on a fake IndexedDB; the app uses the defaults. */
+  constructor(opts: { scans?: ScanStore; blobs?: BlobStore; props?: PropStore; takes?: TakeStore } = {}) {
+    this.scans = opts.scans ?? new ScanStore();
+    this.blobs = opts.blobs ?? new BlobStore();
+    this.props = opts.props ?? globalPropStore;
+    this.takes = opts.takes ?? new TakeStore();
     this.scans.onError = (m) => this.onError(m);
     this.blobs.onError = (m) => this.onError(m);
-    this.scans.onNotice = this.blobs.onNotice = (m) => {
+    this.scans.onNotice = this.blobs.onNotice = this.takes.onNotice = (m) => {
       this.storageReportCache = null;
       this.onNotice(m);
     };
@@ -230,25 +387,104 @@ export class Persistence {
    * them back) and swept on the next launch.
    */
   async pruneOrphanScans(): Promise<void> {
-    const referenced = new Set<string>();
-    const scenes: SceneData[] = [];
-    for (const e of this.listScenes()) {
-      const s = this.loadScene(e.id);
-      if (!s) continue;
-      scenes.push(s);
-      if (s.scan) referenced.add(s.scan.id);
+    // The keep-set comes from every stored scene record, not the index alone: a
+    // corrupt or unreadable index used to give an empty keep-set, and the sweep
+    // then deleted every scan and original on the device. When the records
+    // themselves cannot all be read, nothing is swept this launch.
+    const scenes = this.everyKnownScene();
+    if (!scenes) {
+      console.warn('[setview] launch sweep skipped: the saved scenes could not all be read, so nothing is deleted');
+      return;
     }
+    const referenced = new Set<string>();
+    for (const s of scenes) if (s.scan) referenced.add(s.scan.id);
     await this.scans.pruneOrphans(referenced);
     // Original files of imported locations: same rule, swept only at launch.
-    // Never deleted with a scene, because a duplicate shares its original.
     await this.blobs.pruneOrphans(collectBlobRefs(scenes));
+  }
+
+  /**
+   * Every scene this device holds: each stored record (found through the index
+   * and through the `setview.scene.*` keys, so a lost or corrupt index hides
+   * nothing), the in-memory copies whose saves failed and the scene waiting on
+   * the autosave. Null when storage cannot be read, or when a stored record does
+   * not parse or validate: what it references is then unknown, so a caller
+   * deciding what to delete must delete nothing.
+   */
+  private everyKnownScene(): SceneData[] | null {
+    let ids: Set<string>;
+    try {
+      const index = this.readIndex();
+      const keyed = sceneIdsFromKeys();
+      // A corrupt index and no scene keys: nothing left to trust.
+      if (!index.ok && keyed.length === 0) return null;
+      ids = new Set([...index.entries.map((e) => e.id), ...keyed]);
+    } catch {
+      return null;
+    }
+    const scenes = new Map<string, SceneData>();
+    for (const id of ids) {
+      let raw: string | null;
+      try {
+        raw = localStorage.getItem(SCENE_PREFIX + id);
+      } catch {
+        return null;
+      }
+      if (raw === null) continue; // an index row without a record references nothing
+      let data: unknown;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        return null;
+      }
+      if (!isSceneData(data)) return null;
+      scenes.set(id, normalizeScene(data));
+    }
+    for (const s of this.unsaved.values()) scenes.set(s.id, s);
+    if (this.pendingScene) scenes.set(this.pendingScene.id, this.pendingScene);
+    return [...scenes.values()];
+  }
+
+  /**
+   * The stored index. `ok` is false when the key holds something that is not a
+   * list (corrupt JSON, a truncated write): the entries are then empty and the
+   * caller must not read that as "no scenes". Throws when storage access does.
+   */
+  private readIndex(): { entries: SceneIndexEntry[]; ok: boolean } {
+    const raw = localStorage.getItem(INDEX_KEY);
+    if (raw === null) return { entries: [], ok: true };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { entries: [], ok: false };
+    }
+    if (!Array.isArray(parsed)) return { entries: [], ok: false };
+    return { entries: parsed.filter(isIndexEntry), ok: true };
+  }
+
+  /**
+   * The index rebuilt from the stored scene records, for when the index itself
+   * is corrupt. Every record is parsed, so this runs only on that path.
+   */
+  private indexFromRecords(): SceneIndexEntry[] {
+    const out: SceneIndexEntry[] = [];
+    for (const id of sceneIdsFromKeys()) {
+      const s = this.loadScene(id);
+      if (s) out.push(indexEntryFor(s));
+    }
+    return out;
   }
 
   listScenes(): SceneIndexEntry[] {
     try {
-      const raw = localStorage.getItem(INDEX_KEY);
-      const list = raw ? (JSON.parse(raw) as SceneIndexEntry[]) : [];
-      return list.sort((a, b) => b.updatedAt - a.updatedAt);
+      const index = this.readIndex();
+      let list = index.entries;
+      if (!index.ok) {
+        console.warn('[setview] the scene index is corrupt; rebuilding it from the stored scenes');
+        list = this.indexFromRecords();
+      }
+      return list.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
     } catch {
       return [];
     }
@@ -287,7 +523,10 @@ export class Persistence {
 
   /** Loads the current scene, or creates a fresh one. */
   loadCurrentOrCreate(): SceneData {
-    const id = localStorage.getItem(CURRENT_KEY);
+    // currentId, loadScene, listScenes, saveNow and setCurrent each catch a
+    // storage that throws (SecurityError when storage is disabled or sandboxed),
+    // so startup degrades to an unsaved scene instead of failing.
+    const id = this.currentId();
     if (id) {
       const scene = this.loadScene(id);
       if (scene) return scene;
@@ -310,7 +549,11 @@ export class Persistence {
   }
 
   currentId(): string | null {
-    return localStorage.getItem(CURRENT_KEY);
+    try {
+      return localStorage.getItem(CURRENT_KEY);
+    } catch {
+      return null;
+    }
   }
 
   /** Debounced autosave — call on every mutation. */
@@ -352,14 +595,31 @@ export class Persistence {
 
   private write(scene: SceneData): boolean {
     scene.updatedAt = Date.now();
+    const key = SCENE_PREFIX + scene.id;
+    let wroteRecord = false;
+    let wasIndexed = false;
     try {
-      localStorage.setItem(SCENE_PREFIX + scene.id, JSON.stringify(scene));
-      const index = this.listScenes().filter((e) => e.id !== scene.id);
+      const listed = this.listScenes();
+      wasIndexed = listed.some((e) => e.id === scene.id);
+      localStorage.setItem(key, JSON.stringify(scene));
+      wroteRecord = true;
+      const index = listed.filter((e) => e.id !== scene.id);
       index.push(indexEntryFor(scene));
       localStorage.setItem(INDEX_KEY, JSON.stringify(index));
       this.unsaved.delete(scene.id);
       return true;
     } catch (e) {
+      // The record went in but the index did not: a scene that was never listed
+      // would be an orphan record taking quota that no list shows, so it is
+      // removed (the in-memory copy below keeps the work). A scene already
+      // listed keeps its newer record; only its index row is stale.
+      if (wroteRecord && !wasIndexed) {
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          // Removal failing too: the launch index rebuild still finds the record.
+        }
+      }
       console.warn('[setview] save failed', e);
       this.unsaved.set(scene.id, scene);
       this.onError('⚠ storage full — Export this scene to JSON to avoid losing it');
@@ -383,38 +643,70 @@ export class Persistence {
   deleteScene(id: string): void {
     // Its pending autosave would write it back into storage and the index.
     if (this.pendingScene?.id === id) this.takePendingSave();
-    this.unsaved.delete(id);
+    // Read before forgetting the in-memory copy: a scene whose every save failed
+    // exists only there, and its scan was left behind when this ran after.
     const scene = this.loadScene(id);
+    this.unsaved.delete(id);
     if (scene?.scan) void this.scans.deleteScan(scene.scan.id);
-    localStorage.removeItem(SCENE_PREFIX + id);
-    localStorage.setItem(INDEX_KEY, JSON.stringify(this.listScenes().filter((e) => e.id !== id)));
-    if (this.currentId() === id) localStorage.removeItem(CURRENT_KEY);
+    if (scene) this.deleteOriginalsOnlyIn(scene);
+    try {
+      localStorage.removeItem(SCENE_PREFIX + id);
+      localStorage.setItem(INDEX_KEY, JSON.stringify(this.listScenes().filter((e) => e.id !== id)));
+      if (this.currentId() === id) localStorage.removeItem(CURRENT_KEY);
+    } catch (e) {
+      console.warn('[setview] deleting the scene from storage failed', e);
+    }
   }
 
-  async duplicateScene(id: string): Promise<SceneData | null> {
+  /**
+   * Deletes the imported originals a deleted scene referenced, unless another
+   * scene still does (a duplicate shares its original). When the other scenes
+   * cannot all be read, nothing is deleted here and the launch sweep decides.
+   */
+  private deleteOriginalsOnlyIn(scene: SceneData): void {
+    const mine = collectBlobRefs([scene]);
+    if (mine.size === 0) return;
+    const others = this.everyKnownScene();
+    if (!others) return;
+    const stillUsed = collectBlobRefs(others.filter((s) => s.id !== scene.id));
+    for (const blobId of mine) if (!stillUsed.has(blobId)) void this.blobs.deleteBlob(blobId);
+  }
+
+  /**
+   * Copies a scene under a new id: every entity gets a fresh id with the
+   * references between them remapped (remapDuplicateIds), and the scan geometry
+   * is copied under its own id so deleting either scene never strands the
+   * other's. Resolves null when the scene is gone, or when its scan cannot be
+   * read because storage has not opened yet (a duplicate made then used to drop
+   * the location silently); try again once storage is open.
+   */
+  async duplicateScene(id: string): Promise<DuplicateSceneResult | null> {
     const src = this.loadScene(id);
     if (!src) return null;
     const copy: SceneData = JSON.parse(JSON.stringify(src));
     copy.id = uid();
     copy.name = `${src.name} copy`;
     copy.createdAt = Date.now();
-    // New ids so duplicated scenes never share object identity.
-    for (const a of copy.actors) a.id = uid();
-    for (const c of copy.cameras) c.id = uid();
+    remapDuplicateIds(copy);
+    let scanSaved = true;
     if (copy.scan) {
-      // Copy the geometry blob under a fresh id so deleting either scene
-      // never strands the other's scan.
       const scan = await this.scans.getScan(copy.scan.id);
       if (scan) {
         const dup = { ...scan, id: uid() };
-        await this.scans.putScan(dup);
+        scanSaved = await this.scans.putScan(dup); // a failure reports itself; the copy is held in memory
         copy.scan = { ...copy.scan, id: dup.id };
+      } else if (this.scans.storageState === 'opening' || this.scans.storageState === 'waiting') {
+        this.onError('storage is still opening, so the scan could not be copied; try Duplicate again in a moment');
+        return null;
+      } else if (this.scans.storageState === 'closed') {
+        this.onError('storage could not be opened, so the scan could not be copied; the scene was not duplicated');
+        return null;
       } else {
-        copy.scan = null; // blob missing — don't carry a dangling reference
+        copy.scan = null; // blob missing: don't carry a dangling reference
       }
     }
-    this.saveNow(copy);
-    return copy;
+    const saved = this.saveNow(copy);
+    return { scene: copy, saved, scanSaved };
   }
 
   /**
@@ -434,7 +726,8 @@ export class Persistence {
     const scene = this.sceneForExport(id, live);
     if (!scene) return null;
     const scan = scene.scan ? await this.scans.getScan(scene.scan.id) : null;
-    return { name: scene.name, text: JSON.stringify(buildSceneFile(scene, scan), null, 2) };
+    const splats = await this.splatBytesFor(scene);
+    return { name: scene.name, text: JSON.stringify(buildSceneFile(scene, scan, splats), null, 2) };
   }
 
   async exportScene(id: string, live?: SceneData | null): Promise<boolean> {
@@ -450,16 +743,57 @@ export class Persistence {
     return true;
   }
 
+  // --- portable packages (.setviewpkg, roadmap P4.1): packageIo.ts, loaded on first use
+
+  /** See packageIo.exportPackage. */
+  async exportPackage(id: string, live?: SceneData | null): Promise<PackageExport | null> {
+    return (await loadPackageIo()).exportPackage(this, id, live);
+  }
+
+  /** See packageIo.importPackage. */
+  async importPackage(
+    file: Blob,
+    opts: { fileName?: string; choose?: (existing: { id: string; name: string }) => Promise<PackageConflictChoice> } = {},
+  ): Promise<PackageImportResult> {
+    return (await loadPackageIo()).importPackage(this, file, opts);
+  }
+
+  /** Downloads a scene as .setviewpkg. Resolves what was left out, or null when there is nothing to export. */
+  async downloadPackage(id: string, live?: SceneData | null): Promise<{ missing: string[] } | null> {
+    const pkg = await this.exportPackage(id, live);
+    if (!pkg) return null;
+    const url = URL.createObjectURL(pkg.blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = pkg.fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    return { missing: pkg.missing };
+  }
+
+  /** A stored (or unsaved, in-memory) scene with this id, as the package importer asks. */
+  findScene(id: string): { id: string; name: string } | null {
+    const listed = this.listScenes().find((e) => e.id === id);
+    if (listed) return { id: listed.id, name: listed.name };
+    const pending = this.unsaved.get(id);
+    return pending ? { id, name: pending.name } : null;
+  }
+
+  /** The storage line is re-measured on its next read (a store changed). */
+  invalidateStorageReport(): void {
+    this.storageReportCache = null;
+  }
+
   /** Downloads a printable top-down blocking floorplan (PNG). */
-  exportFloorplan(id: string): void {
+  async exportFloorplan(id: string): Promise<void> {
     const scene = this.loadScene(id);
-    if (scene) downloadFloorplan(scene);
+    if (scene) (await loadExporters()).downloadFloorplan(scene);
   }
 
   /** Downloads a Markdown shot list (cameras + blocking). */
-  exportShotList(id: string): void {
+  async exportShotList(id: string): Promise<void> {
     const scene = this.loadScene(id);
-    if (scene) downloadShotList(scene);
+    if (scene) (await loadExporters()).downloadShotList(scene);
   }
 
   /** Downloads Wavefront OBJ + MTL 3D scan mesh files. */
@@ -467,7 +801,7 @@ export class Persistence {
     const scene = this.loadScene(id);
     if (!scene?.scan) return;
     const scan = await this.scans.getScan(scene.scan.id);
-    if (scan) downloadScanObj(scan, `${scene.name}_scan`);
+    if (scan) (await loadExporters()).downloadScanObj(scan, `${scene.name}_scan`, scene.scan.furniture);
   }
 
   /** Downloads Stanford PLY 3D mesh file. */
@@ -475,7 +809,7 @@ export class Persistence {
     const scene = this.loadScene(id);
     if (!scene?.scan) return;
     const scan = await this.scans.getScan(scene.scan.id);
-    if (scan) downloadScanPly(scan, `${scene.name}_scan`, binary);
+    if (scan) (await loadExporters()).downloadScanPly(scan, `${scene.name}_scan`, binary, scene.scan.furniture);
   }
 
   /** Downloads USDA OpenUSD 3D mesh representation. */
@@ -483,7 +817,7 @@ export class Persistence {
     const scene = this.loadScene(id);
     if (!scene?.scan) return;
     const scan = await this.scans.getScan(scene.scan.id);
-    if (scan) downloadScanUsd(scan, `${scene.name}_scan`);
+    if (scan) (await loadExporters()).downloadScanUsd(scan, `${scene.name}_scan`, scene.scan.furniture);
   }
 
   /** Downloads RFC 7946 2D architectural room and furniture GeoJSON. */
@@ -491,7 +825,7 @@ export class Persistence {
     const scene = this.loadScene(id);
     if (!scene?.scan) return;
     const scan = await this.scans.getScan(scene.scan.id);
-    if (scan) downloadScanGeoJson(scan, `${scene.name}_footprint`);
+    if (scan) (await loadExporters()).downloadScanGeoJson(scan, `${scene.name}_footprint`, scene.scan.furniture);
   }
 
   /** Downloads comprehensive 3D scan deliverable package (OBJ, PLY, USD, GeoJSON). */
@@ -499,7 +833,7 @@ export class Persistence {
     const scene = this.loadScene(id);
     if (!scene?.scan) return;
     const scan = await this.scans.getScan(scene.scan.id);
-    if (scan) downloadLocationScanPackage(scan, `${scene.name}_scan`);
+    if (scan) (await loadExporters()).downloadLocationScanPackage(scan, `${scene.name}_scan`, scene.scan.furniture);
   }
 
   /**
@@ -517,6 +851,7 @@ export class Persistence {
     heightM = 2.8,
     furnitureLabels = ['couch', 'table', 'desk'],
   ): Promise<{ scan: LocationScan; scene: SceneData } | null> {
+    const { createSyntheticLocationScan } = await loadExporters();
     const scan = createSyntheticLocationScan(widthM, depthM, heightM, furnitureLabels);
     await this.scans.putScan(scan);
     // Resolved after the blob write, so an undo, redo or restore that replaced the
@@ -563,6 +898,123 @@ export class Persistence {
     return { scene, scanSaved };
   }
 
+  // --- splat clouds in the blob store (roadmap P3.1) ----------------------------
+
+  /**
+   * Writes a cloud's splats to the blob store as .splat bytes and resolves the
+   * summary scenes store (no splats, a blobId). The blob id comes from the
+   * bytes, so an unchanged cloud is not written again. A cloud without inline
+   * splats is returned as it is. When the bytes only reached memory (storage
+   * full or unavailable), the cloud stays inline (`saved` false): a summary
+   * would point at bytes that are gone after a reload.
+   */
+  async storeCloudSplats(cloud: GaussianCloudData): Promise<{ cloud: GaussianCloudData; saved: boolean }> {
+    if (!cloudHasInlineSplats(cloud)) return { cloud, saved: true };
+    const { exportCompactSplat } = await loadSplatTools();
+    const bytes = exportCompactSplat(cloud);
+    const blobId = splatBlobIdFor(bytes);
+    // A summary only ever names a blob that was saved, so the same id means stored.
+    if (cloud.blobId !== blobId) {
+      const put = await this.blobs.putBlob({ id: blobId, data: bytes, format: 'splat', name: `${cloud.name || 'splats'}.splat` });
+      if (!put.saved) return { cloud, saved: false };
+      this.storageReportCache = null;
+    }
+    this.cacheSplats(blobId, cloud.splats);
+    return { cloud: cloudSummary(cloud, blobId), saved: true };
+  }
+
+  /**
+   * Moves the scene's inline splat clouds (scenes saved before P3.1, or a cloud
+   * just imported or edited) into the blob store, in place, and saves the
+   * scene when any moved. A cloud whose bytes could not be saved stays inline.
+   * A cloud replaced in the scene while its bytes were written is left alone.
+   */
+  async migrateInlineSplats(scene: SceneData, opts: { save?: boolean } = {}): Promise<{ migrated: number; failed: number }> {
+    let migrated = 0;
+    let failed = 0;
+    for (const cloud of [...(scene.gaussianClouds ?? [])]) {
+      if (!cloudHasInlineSplats(cloud)) continue;
+      let stored: { cloud: GaussianCloudData; saved: boolean };
+      try {
+        stored = await this.storeCloudSplats(cloud);
+      } catch (e) {
+        console.warn('[setview] storing a splat cloud failed', e);
+        stored = { cloud, saved: false };
+      }
+      const list = scene.gaussianClouds ?? [];
+      const at = list.indexOf(cloud);
+      if (!stored.saved || at < 0) {
+        failed += stored.saved ? 0 : 1;
+        continue;
+      }
+      list[at] = stored.cloud;
+      migrated++;
+    }
+    if (failed > 0) this.onError(`${failed} splat cloud(s) are still held inside the scene: storage did not take them`);
+    if (migrated > 0 && opts.save !== false) this.saveNow(scene);
+    return { migrated, failed };
+  }
+
+  /**
+   * A cloud's splats: its own when inline, else read from the blob store and
+   * parsed (cached, and shared with a load already in flight). Null when the
+   * bytes are missing or unreadable.
+   */
+  async loadCloudSplats(cloud: GaussianCloudData): Promise<GaussianSplat[] | null> {
+    if (!cloudNeedsSplats(cloud)) return cloud.splats;
+    const id = cloud.blobId!;
+    const hit = this.splatCache.get(id);
+    if (hit) {
+      this.cacheSplats(id, hit); // most recently used
+      return hit;
+    }
+    let load = this.splatLoads.get(id);
+    if (!load) {
+      load = (async () => {
+        try {
+          const bytes = await this.blobs.getBytes(id);
+          if (!bytes || bytes.byteLength === 0 || bytes.byteLength % 32 !== 0) return null;
+          const { parseCompactSplat } = await loadSplatTools();
+          const splats = parseCompactSplat(bytes).splats;
+          this.cacheSplats(id, splats);
+          return splats;
+        } catch (e) {
+          console.warn('[setview] reading a splat cloud failed', e);
+          return null;
+        } finally {
+          this.splatLoads.delete(id);
+        }
+      })();
+      this.splatLoads.set(id, load);
+    }
+    return load;
+  }
+
+  /** The cloud with its splats loaded (a new object), or null when they cannot be read. */
+  async hydrateCloud(cloud: GaussianCloudData): Promise<GaussianCloudData | null> {
+    if (!cloudNeedsSplats(cloud)) return cloud;
+    const splats = await this.loadCloudSplats(cloud);
+    return splats ? hydrateCloud(cloud, splats) : null;
+  }
+
+  private cacheSplats(blobId: string, splats: GaussianSplat[]): void {
+    this.splatCache.delete(blobId);
+    this.splatCache.set(blobId, splats);
+    while (this.splatCache.size > SPLAT_CACHE_CLOUDS) this.splatCache.delete(this.splatCache.keys().next().value!);
+  }
+
+  /** The .splat bytes of the scene's stored clouds, by blob id (exports embed them). */
+  private async splatBytesFor(scene: SceneData): Promise<Map<string, Uint8Array>> {
+    const out = new Map<string, Uint8Array>();
+    for (const cloud of scene.gaussianClouds ?? []) {
+      if (!cloud.blobId || out.has(cloud.blobId)) continue;
+      const bytes = await this.blobs.getBytes(cloud.blobId);
+      if (bytes) out.set(cloud.blobId, new Uint8Array(bytes));
+      else this.onError(`the splat cloud "${cloud.name}" has no stored data on this device; it is exported without its splats`);
+    }
+    return out;
+  }
+
   /**
    * Imports a .setview.json file as a new scene. The file is read with
    * arrayBuffer() so a browser that blocks the read (reported on Quest) is told
@@ -596,6 +1048,12 @@ export class Persistence {
     }
     if (parsed.scan) await this.scans.putScan(parsed.scan);
     if (parsed.scanDropped) this.onError('imported scene had an unreadable scan (geometry dropped)');
+    for (const [blobId, bytes] of parsed.splats) {
+      if (await this.blobs.hasBlob(blobId)) continue;
+      await this.blobs.putBlob({ id: blobId, data: bytes, format: 'splat', name: 'splats.splat' });
+    }
+    // Files written before P3.1 hold their clouds inline.
+    await this.migrateInlineSplats(parsed.scene, { save: false });
     const saved = this.saveNow(parsed.scene);
     this.storageReportCache = null;
     return {
@@ -653,6 +1111,8 @@ export class Persistence {
       const sceneBytes = this.localSceneBytes();
       const scanBytes = await this.scans.getTotalStorageBytes().catch(() => 0);
       const blobBytes = await this.blobs.getTotalBytes().catch(() => 0);
+      const propBytes = await this.props.getTotalBytes().catch(() => 0);
+      const takeBytes = await this.takes.getTotalBytes().catch(() => 0);
       let usageBytes: number | null = null;
       let quotaBytes: number | null = null;
       let persisted: boolean | null = null;
@@ -667,7 +1127,7 @@ export class Persistence {
       } catch {
         // Estimates are informational; missing ones are simply not shown.
       }
-      return { usageBytes, quotaBytes, persisted, sceneBytes, scanBytes, blobBytes };
+      return { usageBytes, quotaBytes, persisted, sceneBytes, scanBytes, blobBytes, propBytes, takeBytes };
     })();
     this.storageReportCache = { at: now, report };
     return report;

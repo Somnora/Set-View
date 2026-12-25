@@ -6,7 +6,7 @@
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --window-size=1280,800 \
          --virtual-time-budget=9000 \
-         --screenshot=preview-smoke.png https://localhost:5173/test/preview-smoke.html
+         --screenshot=preview-smoke.png http://localhost:5174/test/preview-smoke.html
 
      Inspect the PNG: grid + three posed gray-box actors (one seated at the
      end of a dotted path, one lying, one standing) + a camera gizmo + the
@@ -14,7 +14,40 @@
 
      ?scan adds the synthetic test room the way a reload restores it (scene
      JSON normalized, so locationMode defaults to Ghost) and asserts it is
-     visible and that the toolbar's Room button cycles the display mode. -->
+     visible and that the toolbar's Room button cycles the display mode.
+
+     ?walls adds three walls of a room around the actors (a window in the back
+     wall, a door in the left wall, the open side toward the camera) through
+     ArchitectureRenderer, and asserts flat Lambert materials, the merged mesh
+     count (8: plain wall 1, window wall 3, door wall 4) and the draw calls one
+     frame of walls costs.
+     ?set (P3.3 preview upgrade) builds a set to author on a laptop: a flat in
+     front of CAM A marked wild for CAM A only, two lights with haze, a floor
+     plan, and a scan of plane pieces (an 8 x 7 m room with a door and a
+     window). It checks through the toolbar: the Walls toggle; the camera cut
+     (the wild flat is not drawn for CAM A in orbit, lens and Video Village
+     views, is drawn for CAM B, and lens views also drop the paths); Lights
+     (stands and beams); the Plan opacity (view only); Convert room to walls
+     (ghost, then Apply: 4 walls, one undo step, one collab patch); the frame
+     stats chip; and that closing puts every toggle back (?set&keep skips the
+     close and leaves the converted room on screen for a screenshot;
+     ?set&keep=ghost stops at the Convert room ghost, ?set&keep=blockout at
+     set blockout B (P4.7: a pending blockout, its toolbar buttons and Accept).
+     ?edit (the desktop blocking editor, P1) boots the REAL app (walls-smoke
+     pattern) on a seeded scene: actor A, a seated realistic actor B, a spot
+     light, one wall, no camera, metric units. It opens the preview from the
+     scene card and drives the editor with synthetic pointer and key events:
+     click-select A (the inspector shows 16 stances), drag A 1 m along x and z
+     onto the 10 cm grid without moving the orbit, Ctrl+Z and Ctrl+Shift+Z
+     (one undo step), R+drag (-30 degrees), a held ArrowRight (+3 cm, one
+     step), Match Cam to View (CAM A at the view, camera_add, the view backs
+     off 0.75 m), click B through its pick proxy and Delete it (actor_remove),
+     the light's Kelvin in the inspector (light_update), Place: Actor, and the
+     Escape cascade. Headed only (rAF); the seeded scene and the saved keys are
+     restored afterwards. Run: npm run smoke:headless -- --headed 'preview?edit'.
+     Serve: npm run smoke:headless -- preview --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/preview-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>desktop preview smoke</title>
   <link rel="stylesheet" href="../src/style.css" /></head>
@@ -32,9 +65,23 @@
       import { LocationRenderer } from '../src/location.ts';
       import { createSyntheticLocationScan } from '../src/scanExporters.ts';
       import { summarizeScan } from '../src/scan.ts';
+      import { createArchitecturalSet, createDoorData, createWallData, createWindowData } from '../src/architecture.ts';
+      import { ArchitectureRenderer } from '../src/architectureRenderer.ts';
+      // ?set fixtures (P3.3).
+      import { createLight } from '../src/model.ts';
+      import { createAtmosphereConfig } from '../src/atmosphere.ts';
+      import { LightRigRenderer } from '../src/lightRigRenderer.ts';
+      import { FloorPlanRenderer } from '../src/floorPlanRenderer.ts';
+      import { VolumetricManager } from '../src/volumetrics.ts';
+      import { RoomConversion } from '../src/controllers/roomConvert.ts';
+      import { planeLabel, transformPositions, triangulatePolygon } from '../src/scan.ts';
+      import { SetDressingRenderer } from '../src/setDressingRenderer.ts';
+      import { BlockoutSession } from '../src/controllers/blockout.ts';
+      import { parseSetBlockoutPrompt, solveSetBlockout } from '../src/layoutSolver.ts';
 
       const out = document.getElementById('out');
-      try {
+      const EDIT = new URLSearchParams(location.search).has('edit');
+      if (EDIT) runEditSmoke().catch((e) => { out.textContent = `PREVIEW-SMOKE FAIL (edit): threw ${e?.message ?? e}`; out.style.color = '#f66'; }); else try {
         const renderer = new THREE.WebGLRenderer({ antialias: true });
         renderer.setSize(innerWidth, innerHeight);
         renderer.domElement.style.position = 'fixed';
@@ -72,7 +119,15 @@
           addKeyframe(walker, { x: 0, y: 0, z: 1.6 }, 0, 'standing');
           addKeyframe(walker, { x: 0.9, y: 0, z: -1.2 }, 0, 'standing');
           addKeyframe(walker, { x: 0.9, y: 0, z: -1.2 }, 1.2, 'seated-chair');
-          createCameraSetup(scene, { x: -2.4, y: 1.5, z: 2.4 }, { x: 0, y: 0.38, z: 0, w: 0.925 }, 35, '2.39:1');
+          if (params.has('set')) {
+            // CAM A on the +z side looking down -z at the actors, CAM B on +x looking down -x.
+            const a = createCameraSetup(scene, { x: 0, y: 1.5, z: 4 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '2.39:1');
+            a.name = 'CAM A';
+            const b = createCameraSetup(scene, { x: 3.5, y: 1.5, z: 0.5 }, { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }, 35, '2.39:1');
+            b.name = 'CAM B';
+          } else {
+            createCameraSetup(scene, { x: -2.4, y: 1.5, z: 2.4 }, { x: 0, y: 0.38, z: 0, w: 0.925 }, 35, '2.39:1');
+          }
         }
 
         const session = new SessionManager(renderer, () => {});
@@ -83,7 +138,16 @@
         contentRoot.add(keyframes.vizGroup);
         keyframes.setScene(scene);
 
-        const preview = new DesktopPreview(renderer, scene3, contentRoot, keyframes, []);
+        // ?set: lights with haze (beams), shared with the preview as the app shares its own.
+        let vol = null;
+        if (params.has('set')) {
+          scene.atmosphere = createAtmosphereConfig('subtle_haze');
+          const k = createLight(scene, [-1.5, 2.4, 1.5], 'spot');
+          k.rotationX = -0.6;
+          createLight(scene, [2, 2.2, -1.5], 'spot');
+          vol = new VolumetricManager(scene3, contentRoot);
+        }
+        const preview = new DesktopPreview(renderer, scene3, contentRoot, keyframes, [], vol);
         let scanLoc = null;
         if (params.has('scan')) {
           const room = createSyntheticLocationScan(6, 5, 2.8, ['couch', 'table', 'desk']);
@@ -97,11 +161,31 @@
           preview.getLocationMode = () => scanLoc.mode;
           preview.onCycleLocationMode = () => scanLoc.cycleMode();
         }
+        let walls = null;
+        if (params.has('walls')) {
+          // Back wall at z = -3 with a window, left wall at x = -3.5 with a door, right wall at x = 4.
+          scene.architecture = createArchitecturalSet('smoke room', {
+            walls: [
+              createWallData({ name: 'Back', start: { x: -3.5, y: 0, z: -3 }, end: { x: 4, y: 0, z: -3 }, heightM: 2.7, thicknessM: 0.12,
+                windows: [createWindowData({ type: 'sash', offsetAlongWallM: 4.2, widthM: 1.4, heightM: 1.3 })] }),
+              createWallData({ name: 'Left', start: { x: -3.5, y: 0, z: 3 }, end: { x: -3.5, y: 0, z: -3 }, heightM: 2.7, thicknessM: 0.12,
+                doors: [createDoorData({ type: 'single_swing', offsetAlongWallM: 3.6, widthM: 0.9, heightM: 2.1, openAngleDeg: 30 })] }),
+              createWallData({ name: 'Right', start: { x: 4, y: 0, z: -3 }, end: { x: 4, y: 0, z: 1.5 }, heightM: 2.7, thicknessM: 0.12, tintHex: '#cbd5e1' }),
+            ],
+          });
+          walls = new ArchitectureRenderer();
+          contentRoot.add(walls.group);
+          walls.setArchitecture(normalizeScene(JSON.parse(JSON.stringify(scene))).architecture);
+        }
+        let set = null;
+        if (params.has('set')) set = await buildSet(scene, contentRoot, preview, keyframes);
         // ?focus=x,z zooms the orbit onto one spot (stance close-ups).
         const focus = params.get('focus');
         let bounds = new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(2, 1.8, 2.2));
         if (params.has('gallery')) {
           bounds = new THREE.Box3(new THREE.Vector3(-11.5, 0, -1), new THREE.Vector3(11.5, 1.9, 1));
+        } else if (walls || set) {
+          bounds = new THREE.Box3(new THREE.Vector3(-3.6, 0, -3.1), new THREE.Vector3(4.1, 2.7, 3));
         } else if (focus) {
           const [fx, fz] = focus.split(',').map(Number);
           bounds = new THREE.Box3(new THREE.Vector3(fx - 0.8, 0, fz - 0.8), new THREE.Vector3(fx + 0.8, 1.6, fz + 0.8));
@@ -118,7 +202,7 @@
 
         // Give the loop a few frames, then report.
         let frames = 0;
-        const check = () => {
+        const check = async () => {
           frames++;
           if (frames < 10) return requestAnimationFrame(check);
           const gl = renderer.getContext();
@@ -146,22 +230,628 @@
             })
             .map((b) => b.textContent.trim());
           if (offscreen.length) scanNote += ` offscreen=[${offscreen.join(', ')}]`;
+          let wallsOk = true;
+          if (walls) {
+            const meshes = [];
+            walls.group.traverse((o) => o.isMesh && meshes.push(o));
+            const lambert = meshes.every((m) => m.material.type === 'MeshLambertMaterial' && !m.castShadow);
+            // Draw calls for the walls alone, from the preview camera.
+            const hidden = [];
+            for (const c of contentRoot.children) if (c !== walls.group && c.visible) { c.visible = false; hidden.push(c); }
+            for (const c of scene3.children) if (c !== contentRoot && !c.isLight && c.visible) { c.visible = false; hidden.push(c); }
+            renderer.info.reset();
+            renderer.info.autoReset = false;
+            renderer.render(scene3, preview['camera']);
+            const calls = renderer.info.render.calls;
+            renderer.info.autoReset = true;
+            for (const c of hidden) c.visible = true;
+            wallsOk = walls.wallCount === 3 && meshes.length === 8 && lambert && calls <= meshes.length;
+            scanNote += ` walls=${walls.wallCount} meshes=${meshes.length} lambert=${lambert} wallDrawCalls=${calls}`;
+          }
+          // Read before the ?set checks, which end by closing the preview.
+          const wasActive = preview.active;
+          const hadBar = document.querySelector('.preview-bar') !== null;
+          let setOk = true;
+          if (set) {
+            try {
+              const r = await runSetChecks(set, preview, renderer, keyframes);
+              setOk = r.ok;
+              scanNote += ` ${r.note}`;
+            } catch (e) {
+              setOk = false;
+              scanNote += ` setChecks threw: ${e.message}`;
+            }
+          }
           const ok =
+            setOk &&
             err === 0 &&
-            preview.active &&
-            document.querySelector('.preview-bar') !== null &&
+            wasActive &&
+            hadBar &&
             offscreen.length === 0 &&
             scanOk &&
+            wallsOk &&
             (params.has('gallery') || keyframes.duration > 0); // gallery has no moves
           out.textContent = ok
-            ? `PREVIEW-SMOKE PASS${scanLoc ? ' (scan)' : ''}`
-            : `PREVIEW-SMOKE FAIL: glError=${err} active=${preview.active} dur=${keyframes.duration}${scanNote}`;
+            ? `PREVIEW-SMOKE PASS${scanLoc ? ' (scan)' : ''}${walls ? ` (walls)${scanNote}` : ''}${set ? ` (set)${scanNote}` : ''}`
+            : `PREVIEW-SMOKE FAIL: glError=${err} active=${wasActive} dur=${keyframes.duration}${scanNote}`;
           out.style.color = ok ? '#9f6' : '#f66';
         };
         requestAnimationFrame(check);
       } catch (e) {
         out.textContent = `PREVIEW-SMOKE FAIL: ${e.message}`;
         out.style.color = '#f66';
+      }
+
+      // --- ?set (P3.3 preview upgrade) -------------------------------------------------
+
+      /** A plane piece as scanner.ts builds one (a rectangle in plane space, posed, ear-clipped). */
+      function planePiece(center, X, n, hx, hz, raw) {
+        const Z = [X[1] * n[2] - X[2] * n[1], X[2] * n[0] - X[0] * n[2], X[0] * n[1] - X[1] * n[0]];
+        const m = [X[0], X[1], X[2], 0, n[0], n[1], n[2], 0, Z[0], Z[1], Z[2], 0, center[0], center[1], center[2], 1];
+        const outline = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+        const positions = new Float32Array(12);
+        const xz = new Float32Array(8);
+        outline.forEach(([x, z], i) => { positions[i * 3] = x; positions[i * 3 + 2] = z; xz[i * 2] = x; xz[i * 2 + 1] = z; });
+        transformPositions(positions, m);
+        return { label: planeLabel(raw), positions, indices: triangulatePolygon(xz) };
+      }
+
+      /** Walls (a flat wild for CAM A), light stands, a floor plan, a plane scan and the preview hooks. */
+      async function buildSet(scene, contentRoot, preview, keyframes) {
+        const [camA, camB] = scene.cameras;
+        const flat = createWallData({ name: 'Wild flat', start: { x: -1.2, y: 0, z: 2.2 }, end: { x: 1.2, y: 0, z: 2.2 }, heightM: 2.4, thicknessM: 0.08,
+          hiddenForCameraIds: [camA.id] });
+        scene.architecture = createArchitecturalSet('set', { walls: [flat] });
+        const walls = new ArchitectureRenderer();
+        contentRoot.add(walls.group);
+        walls.setArchitecture(scene.architecture);
+
+        const rig = new LightRigRenderer();
+        contentRoot.add(rig.group);
+        rig.setLights(scene.lights);
+
+        // A 64 x 48 checker as the plan image.
+        const c = document.createElement('canvas');
+        c.width = 64; c.height = 48;
+        const g = c.getContext('2d');
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 8; x++) { g.fillStyle = (x + y) % 2 ? '#94a3b8' : '#1e293b'; g.fillRect(x * 8, y * 8, 8, 8); }
+        const png = await new Promise((r) => c.toBlob(r, 'image/png'));
+        scene.floorPlan = { blobId: 'plan', format: 'png', name: 'plan.png', widthPx: 64, heightPx: 48, metersPerPixel: 0.125,
+          position: { x: 0, y: 0, z: 0 }, rotationY: 0, opacity: 0.5, calibrated: true };
+        const plan = new FloorPlanRenderer(async () => png);
+        contentRoot.add(plan.group);
+        plan.setPlan(scene.floorPlan);
+
+        // A planes-only capture of an 8 x 7 m room (Quest labels): a door in the +x wall, a window in the -x wall.
+        const hw = 4, hd = 3.5, h = 2.8;
+        const scan = { version: 1, id: 'smoke-planes', capturedAt: 0, meshes: [
+          planePiece([0, 0, 0], [1, 0, 0], [0, 1, 0], hw, hd, 'FLOOR'),
+          planePiece([0, h, 0], [1, 0, 0], [0, -1, 0], hw, hd, 'CEILING'),
+          planePiece([0, h / 2, -hd], [1, 0, 0], [0, 0, 1], hw, h / 2, 'WALL_FACE'),
+          planePiece([hw, h / 2, 0], [0, 0, 1], [-1, 0, 0], hd, h / 2, 'WALL_FACE'),
+          planePiece([0, h / 2, hd], [-1, 0, 0], [0, 0, -1], hw, h / 2, 'WALL_FACE'),
+          planePiece([-hw, h / 2, 0], [0, 0, -1], [1, 0, 0], hd, h / 2, 'WALL_FACE'),
+          planePiece([hw - 0.01, 1.025, 1], [0, 0, 1], [-1, 0, 0], 0.45, 1.025, 'DOOR_FRAME'),
+          planePiece([-hw + 0.01, 1.5, 0], [0, 0, -1], [1, 0, 0], 0.8, 0.6, 'WINDOW_FRAME'),
+        ] };
+        scene.scan = summarizeScan(scan);
+        const counts = { dirty: 0, patches: [] };
+        const host = {
+          get sceneData() { return scene; },
+          contentRoot,
+          location: { scanData: scan },
+          persistence: { scans: { getScan: async () => scan } },
+          collab: { broadcast: (p) => counts.patches.push(p) },
+          refreshWalls: () => walls.setArchitecture(scene.architecture),
+          markDirty: () => counts.dirty++,
+          noteStatus: () => {},
+          bumpContentVersion: () => {},
+        };
+        const conv = new RoomConversion(host);
+        // Set blockout (P4.7): the ghost through a set dressing layer, the session the studio would fill.
+        const dressing = new SetDressingRenderer();
+        contentRoot.add(dressing.group);
+        const bcounts = { dirty: 0, props: 0, patches: [] };
+        const blockout = new BlockoutSession({
+          get sceneData() { return scene; },
+          ghostLayer: async () => dressing,
+          refreshWalls: () => walls.setArchitecture(scene.architecture),
+          refreshProps: () => bcounts.props++,
+          markDirty: () => bcounts.dirty++,
+          broadcast: (p) => bcounts.patches.push(p),
+          noteStatus: () => {},
+          inXRSession: () => false,
+          spawnPoint: () => ({ x: 0, y: 0, z: 0 }),
+          faceViewerYaw: () => 0,
+        });
+        preview.hooks = {
+          walls,
+          location: { beginCameraPass() {}, endCameraPass() {} },
+          lightRig: () => rig.group,
+          floorPlan: () => plan,
+          cameraHidden: () => [keyframes.vizGroup, rig.group, plan.group, conv.ghost.group],
+          layers: () => ['lightRig', 'floorPlan'],
+          roomConvert: {
+            start: async () => { const r = await conv.start(); return { message: r.message, walls: r.pending?.result.walls.length ?? 0 }; },
+            apply: () => conv.apply(),
+            cancel: () => conv.cancel(),
+          },
+          blockout: {
+            state: () => (blockout.candidate ? { id: blockout.candidate.id, index: blockout.active, count: blockout.count } : null),
+            next: () => blockout.next(),
+            accept: () => blockout.accept(),
+            discard: () => blockout.discard(),
+          },
+        };
+        return { scene, walls, flat, rig, plan, conv, counts, dressing, blockout, bcounts, vol: preview['sharedVolumetrics'], camA, camB };
+      }
+
+      /** Frames: wait for n animation frames (the preview renders in its own loop). */
+      const frames = (n) => new Promise((r) => { let i = 0; const f = () => (++i >= n ? r() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+      const button = (prefix) => [...document.querySelectorAll('.preview-bar button')].find((b) => b.textContent.startsWith(prefix));
+
+      async function runSetChecks(set, preview, renderer, keyframes) {
+        const fails = [];
+        const expect = (cond, what) => { if (!cond) fails.push(what); };
+        // Count renders of the wild flat and of the paths, per frame.
+        let flatDraws = 0;
+        let flatDrawsA = 0; // drawn from CAM A's position (its lens view or Village slot)
+        const camAPos = new THREE.Vector3(set.camA.position.x, set.camA.position.y, set.camA.position.z);
+        set.walls.group.getObjectByName(`wall_${set.flat.id}`).traverse((o) => {
+          if (o.isMesh) o.onBeforeRender = (_r, _s, cam) => { flatDraws++; if (cam.position.distanceTo(camAPos) < 1e-3) flatDrawsA++; };
+        });
+        let pathDraws = 0;
+        keyframes.vizGroup.traverse((o) => { if (o.isMesh || o.isLine || o.isPoints) { const prev = o.onBeforeRender; o.onBeforeRender = (...a) => { pathDraws++; prev?.apply(o, a); }; } });
+        const measure = async () => { flatDraws = 0; flatDrawsA = 0; pathDraws = 0; await frames(3); return { flat: flatDraws, flatA: flatDrawsA, paths: pathDraws }; };
+
+        for (const p of ['Walls (1): On', 'Cut: Off', 'Lights (2): On', 'Plan: 50%', '🧱 Walls from scan']) expect(button(p), `button ${p}`);
+
+        const keep = new URLSearchParams(location.search).get('keep');
+        // Walls toggle.
+        button('Walls').click();
+        await frames(2);
+        expect(set.walls.group.visible === false, 'walls hide');
+        button('Walls').click();
+        await frames(2);
+        expect(set.walls.group.visible === true, 'walls show');
+
+        // Camera cut in orbit view: Off draws the flat; CAM A hides it; CAM B draws it.
+        const off = await measure();
+        expect(off.flat > 0, `orbit, cut off: flat drawn (${off.flat})`);
+        button('Cut').click(); // CAM A
+        expect(button('Cut').textContent === 'Cut: CAM A', `cut label ${button('Cut').textContent}`);
+        const cutA = await measure();
+        expect(cutA.flat === 0, `orbit, cut CAM A: flat not drawn (${cutA.flat})`);
+        expect(set.walls.group.getObjectByName(`wall_${set.flat.id}`).visible === true, 'flat visible again after the pass');
+        button('Cut').click(); // CAM B
+        const cutB = await measure();
+        expect(cutB.flat > 0, `orbit, cut CAM B: flat drawn (${cutB.flat})`);
+        button('Cut').click(); // off
+        expect(button('Cut').textContent === 'Cut: Off', 'cut cycles back to off');
+
+        // Lens view of CAM A: off draws the flat and the paths; cut on drops both (Camera View's frame).
+        const viewBtn = button('View:');
+        viewBtn.click(); // CAM A lens
+        const lensOff = await measure();
+        expect(lensOff.flat > 0, `lens A, cut off: flat drawn (${lensOff.flat})`);
+        button('Cut').click();
+        expect(button('Cut').textContent === 'Cut: CAM A', 'lens cut follows CAM A');
+        const lensCut = await measure();
+        expect(lensCut.flat === 0, `lens A, cut: flat not drawn (${lensCut.flat})`);
+        expect(lensCut.paths === 0, `lens A, cut: paths not drawn (${lensCut.paths})`);
+        expect(keyframes.vizGroup.visible === true, 'paths visible again after the pass');
+        button('Cut').click();
+        expect(button('Cut').textContent === 'Cut: Off', 'lens view: Cut toggles off');
+        button('Cut').click();
+        // Video Village (2 cams), cut on: the flat is drawn once per frame at most (CAM B's slot, if in its frame), never for CAM A.
+        viewBtn.click(); // CAM B lens
+        viewBtn.click(); // Village
+        const village = await measure();
+        expect(village.flatA === 0, `village: flat not drawn in CAM A's slot (${village.flatA})`);
+        viewBtn.click(); // back to orbit
+        button('Cut').click(); // off (orbit: cut was CAM A, now CAM B)
+        for (let i = 0; i < 4 && button('Cut').textContent !== 'Cut: Off'; i++) button('Cut').click();
+        expect(button('Cut').textContent === 'Cut: Off', 'cut off again in orbit');
+
+        // Lights: stands and beams.
+        await frames(2);
+        const beams = set.vol.group.parent ? contentRoot_find(set.vol) : null;
+        expect(set.rig.group.visible === true, 'stands shown');
+        button('Lights').click();
+        await frames(2);
+        expect(set.rig.group.visible === false, 'stands hidden');
+        expect(!beams || beams.visible === false, 'beams hidden');
+        button('Lights').click();
+        await frames(2);
+        expect(set.rig.group.visible === true, 'stands back');
+        expect(!beams || beams.visible === true, 'beams back');
+
+        // Plan: view-only opacity.
+        button('Plan').click();
+        await frames(2);
+        expect(Math.abs(set.plan.mesh.material.opacity - 0.75) < 1e-6, `plan 75% (${set.plan.mesh.material.opacity})`);
+        expect(set.scene.floorPlan.opacity === 0.5, 'saved opacity unchanged');
+
+        // Set blockout (P4.7): a pending blockout puts its buttons on the toolbar; Accept is one step.
+        expect(button('🧱 Blockout')?.style.display === 'none', 'blockout buttons hidden with none pending');
+        const office = parseSetBlockoutPrompt('three-wall office 14 by 12, 10 ft walls, door stage left, window upstage, desk and two chairs').spec;
+        await set.blockout.show(solveSetBlockout(office, { origin: { x: 0, y: 0, z: -0.5 } }));
+        await frames(20);
+        expect(button('🧱 Blockout A (1/3)')?.style.display === '', `blockout button (${button('🧱 Blockout')?.textContent})`);
+        expect(set.dressing.blockoutWallCount === 3 && set.dressing.blockoutPropCount === 3, 'blockout ghost: 3 walls, 3 props');
+        button('🧱 Blockout').click();
+        expect(button('🧱 Blockout B (2/3)'), 'next candidate');
+        expect(button('✅ Accept Blockout B'), 'accept names B');
+        if (keep === 'blockout') {
+          overview(preview);
+          return { ok: fails.length === 0, note: `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} (kept open with blockout B)` };
+        }
+        button('✅ Accept Blockout').click();
+        await frames(2);
+        expect(set.walls.wallCount === 4, `walls after the blockout (${set.walls.wallCount})`);
+        expect(set.bcounts.dirty === 1 && set.bcounts.props === 1, 'one undo step, one prop rebuild');
+        expect(set.bcounts.patches.map((p) => p.type).join() === 'architecture_update,prop_add,prop_add,prop_add', `blockout patches ${set.bcounts.patches.map((p) => p.type)}`);
+        expect(set.dressing.blockoutWallCount === 0, 'blockout ghost gone');
+        expect(button('🧱 Blockout')?.style.display === 'none', 'blockout buttons hidden again');
+
+        // Convert room to walls: ghost, then Apply.
+        button('🧱 Walls from scan').click();
+        for (let i = 0; i < 60 && !button('🧱 Apply'); i++) await frames(1);
+        expect(button('🧱 Apply 4 walls'), `apply button (${button('🧱')?.textContent})`);
+        expect(set.conv.ghost.group.visible && set.conv.ghost.wallCount === 4, 'ghost of 4 walls');
+        expect(set.walls.wallCount === 4, 'nothing written before Apply');
+        if (keep === 'ghost' || keep === '') overview(preview);
+        if (keep === 'ghost') return { ok: fails.length === 0, note: `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} (kept open with the ghost)` };
+        button('🧱 Apply').click();
+        await frames(2);
+        expect(set.walls.wallCount === 8, `walls after apply (${set.walls.wallCount})`);
+        expect(set.counts.dirty === 1 && set.counts.patches.length === 1 && set.counts.patches[0].type === 'architecture_update', 'one undo step, one patch');
+        expect(!set.conv.ghost.group.visible, 'ghost gone');
+        expect(button('Walls (8)'), 'walls label counts the converted walls');
+        expect(/Converted the room: 4 walls, 1 door and 1 window/.test(document.querySelector('.preview-msg')?.textContent ?? ''), 'message');
+
+        // Frame stats chip.
+        await frames(20);
+        const chip = document.querySelector('.preview-stats')?.textContent ?? '';
+        expect(/^\d+ draw calls · [\d.]+k? tris · .*walls 8.*lights 2.*plan 75%/.test(chip), `stats chip "${chip}"`);
+
+        // ?keep leaves the preview open with the converted room (keep=ghost: before Apply), for a screenshot.
+        if (keep !== null) {
+          return { ok: fails.length === 0, note: `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} (kept open) chip="${chip}"` };
+        }
+        // Close puts every view toggle back.
+        button('Lights').click();
+        button('Walls').click();
+        await frames(2);
+        preview.close();
+        expect(set.walls.group.visible && set.rig.group.visible, 'walls and stands visible after close');
+        expect(Math.abs(set.plan.mesh.material.opacity - 0.5) < 1e-6, 'plan opacity back after close');
+        expect(renderer.info.autoReset === true, 'renderer info autoReset restored');
+        expect(!document.querySelector('.preview-stats'), 'chip removed');
+        const note = `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} chip="${chip}"`;
+        return { ok: fails.length === 0, note };
+      }
+
+      /** A high three-quarter view over the whole set (the orbit resumes from the last lens camera otherwise). */
+      function overview(preview) {
+        preview['camera'].position.set(6.5, 7.5, 9);
+        preview['controls'].target.set(0, 0.6, 0);
+        preview['controls'].update();
+      }
+
+      /** The volumetric beams group (the manager hangs it under contentRoot). */
+      function contentRoot_find(vol) {
+        let found = null;
+        vol.group.parent?.traverse((o) => { if (o.name === 'VolumetricLightBeams') found = o; });
+        return found;
+      }
+
+      // --- ?edit (P1): the desktop blocking editor through the real app ------------------
+
+      /**
+       * Runs only with ?edit. It is called while the module body is still evaluating, so it awaits first:
+       * the module-level helpers above (frames, button) are consts that sit in their temporal dead zone
+       * until the body has run, and this function uses its own helpers instead of them.
+       */
+      async function runEditSmoke() {
+        await Promise.resolve();
+        const KEYS = ['setview.currentScene', 'setview.sceneIndex', 'setview.units'];
+        const SCENE_PREFIX = 'setview.scene.';
+        const saved = KEYS.map((k) => localStorage.getItem(k));
+        const fails = [];
+        const notes = [];
+        const expect = (cond, what) => { if (!cond) fails.push(what); return !!cond; };
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const waitFrames = (n) => new Promise((r) => { let i = 0; const f = () => (++i >= n ? r() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+        const until = async (fn, ms = 15000) => {
+          const end = Date.now() + ms;
+          while (Date.now() < end) {
+            const v = await fn();
+            if (v) return v;
+            await sleep(50);
+          }
+          return null;
+        };
+        const barButton = (prefix) => [...document.querySelectorAll('.preview-bar button')].find((b) => (b.textContent ?? '').startsWith(prefix));
+        const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+        const fmt = (p) => (p ? `(${p.x.toFixed(3)}, ${p.y.toFixed(3)}, ${p.z.toFixed(3)})` : 'null');
+        const onGrid = (v) => Math.abs(v * 10 - Math.round(v * 10)) < 1e-6; // the metric 10 cm grid
+        let t = null;
+        let pe = null;
+        const pointer = (type, x, y, opts = {}) => {
+          pe.canvas().dispatchEvent(new PointerEvent(type, {
+            clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0,
+            buttons: type === 'pointerup' ? 0 : 1, shiftKey: !!opts.shift, bubbles: true, cancelable: true,
+          }));
+        };
+        const key = (type, k, code, opts = {}) => {
+          window.dispatchEvent(new KeyboardEvent(type, { key: k, code, ctrlKey: !!opts.ctrl, shiftKey: !!opts.shift, repeat: !!opts.repeat, bubbles: true, cancelable: true }));
+        };
+        const click = async (p) => {
+          pointer('pointerdown', p.x, p.y);
+          pointer('pointerup', p.x, p.y);
+          await waitFrames(2);
+        };
+        /** Down at `from`, `steps` moves to `to`, up at `to`. */
+        const drag = async (from, to, steps = 6) => {
+          pointer('pointerdown', from.x, from.y);
+          for (let i = 1; i <= steps; i++) pointer('pointermove', from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);
+          pointer('pointerup', to.x, to.y);
+          await waitFrames(2);
+        };
+        const typesSince = (n) => t.sentPatches().slice(n).map((s) => JSON.parse(s).type);
+        const actorA = () => t.actorPositions()[0];
+        const sel = () => pe.selection();
+        const FIRST_VIEW = [{ x: 0, y: 6, z: 8 }, { x: 0, y: 0.6, z: 0 }];
+
+        // 1. Seed: actor A, a seated realistic actor B (picked through its proxy), a spot light, one wall,
+        //    no camera; metric units (a 10 cm grid and 1 cm nudges).
+        const scene = createScene('preview edit smoke');
+        const A = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
+        const B = createActor(scene, { x: 1.5, y: 0, z: -1 }, 0);
+        B.rigType = 'realistic_humanoid';
+        B.stance = 'seated-chair';
+        createLight(scene, [-2, 2.2, 1], 'spot');
+        scene.architecture = createArchitecturalSet('edit smoke', {
+          walls: [createWallData({ name: 'Back', start: { x: -3, y: 0, z: -3 }, end: { x: 3, y: 0, z: -3 }, heightM: 2.7, thicknessM: 0.12 })],
+        });
+        let stage = 'seed';
+        let verdict = '';
+        let ok = false;
+        // The app saves the open scene when the page goes away (main.ts flushSave on beforeunload, pagehide
+        // and a hidden tab), which would put the seeded scene back after the clean-up. These listeners are
+        // registered before the app's, so once the clean-up has run they stop that save.
+        let cleaned = false;
+        const keepClean = (e) => { if (cleaned) e.stopImmediatePropagation(); };
+        window.addEventListener('beforeunload', keepClean);
+        window.addEventListener('pagehide', keepClean);
+        document.addEventListener('visibilitychange', keepClean);
+        try {
+          localStorage.setItem(SCENE_PREFIX + scene.id, JSON.stringify(scene));
+          const index = JSON.parse(localStorage.getItem('setview.sceneIndex') || '[]');
+          index.push({ id: scene.id, name: scene.name, updatedAt: Date.now(), actors: 2, cameras: 0, hasScan: false });
+          localStorage.setItem('setview.sceneIndex', JSON.stringify(index));
+          localStorage.setItem('setview.currentScene', scene.id);
+          localStorage.setItem('setview.units', 'metric');
+
+          // 2. The real app; the preview from the scene card.
+          stage = 'boot';
+          for (const [id, hidden] of [['landing', false], ['overlay', true]]) {
+            if (document.getElementById(id)) continue;
+            const div = document.createElement('div');
+            div.id = id;
+            div.hidden = hidden;
+            document.body.appendChild(div);
+          }
+          await import('../src/main.ts');
+          t = await until(() => window.__setviewTest);
+          if (!t) throw new Error('no __setviewTest hooks (not the dev server?)');
+          const card = await until(() =>
+            [...document.querySelectorAll('#landing .scene.current button')].find((b) => (b.textContent ?? '').trim() === 'Preview') ??
+            [...document.querySelectorAll('#landing button')].find((b) => (b.textContent ?? '').trim() === 'Preview'));
+          if (!card) throw new Error('no Preview button on the scene card');
+          card.click();
+          if (!(await until(() => document.querySelector('.preview-bar')))) throw new Error('the preview did not open');
+          await waitFrames(10);
+          if (!(await until(() => t.loadedLayers().includes('lightRig'), 10000))) throw new Error('the light rig layer never loaded');
+          pe = t.previewEdit();
+          if (!pe) throw new Error('previewEdit() is null: the preview is not active');
+
+          // 3. The first view.
+          pe.setOrbitView(...FIRST_VIEW);
+          await waitFrames(3);
+
+          // 4. Click-select A at its chest.
+          stage = 'select';
+          const chest = pe.screenPoint(0, 1.2, 0);
+          await click(chest);
+          expect(sel()?.kind === 'actor' && sel()?.id === A.id, `select: A selected (${JSON.stringify(sel())})`);
+          const pill = document.querySelector('.preview-inspector');
+          expect(pill && pill.style.display !== 'none', 'select: the inspector is shown');
+          const stances = document.querySelectorAll('.preview-inspector select[data-field=stance] option').length;
+          expect(stances === 16, `select: 16 stances in the inspector (${stances})`);
+          expect(!t.canUndo(), 'select: a selection is not an undo step');
+
+          // 5. Drag A 1 m along x and z. The editor keeps the base's screen offset from the pointer, so the
+          //    pointer ends at the base's target point plus the chest-to-base offset.
+          stage = 'drag';
+          const b0 = pe.screenPoint(0, 0, 0);
+          const b1 = pe.screenPoint(1, 0, 1);
+          const target = { x: b1.x + chest.x - b0.x, y: b1.y + chest.y - b0.y };
+          const viewBefore = pe.viewPose();
+          await drag(chest, target);
+          const a1 = actorA();
+          notes.push(`drag A to ${fmt(a1)}`);
+          expect(dist(a1, { x: 1, y: 0, z: 1 }) <= 0.051, `drag: A at ${fmt(a1)}, not within 5 cm of (1, 0, 1)`);
+          expect(onGrid(a1.x) && onGrid(a1.z), `drag: A ${fmt(a1)} off the 10 cm grid`);
+          const viewAfter = pe.viewPose();
+          expect(dist(viewBefore.position, viewAfter.position) < 1e-6 && Math.abs(viewBefore.quaternion.w - viewAfter.quaternion.w) < 1e-6 &&
+            Math.abs(viewBefore.quaternion.y - viewAfter.quaternion.y) < 1e-6, 'drag: the orbit view moved');
+          expect(pe.orbitEnabled(), 'drag: OrbitControls back on after the drag');
+          expect(t.canUndo(), 'drag: one undo step');
+
+          // 6. Undo and redo by keyboard: exactly one step each way, the selection kept.
+          stage = 'undo-redo';
+          key('keydown', 'z', 'KeyZ', { ctrl: true });
+          key('keyup', 'z', 'KeyZ', { ctrl: true });
+          await waitFrames(3);
+          expect(dist(actorA(), { x: 0, y: 0, z: 0 }) < 1e-6, `undo: A back at the origin (${fmt(actorA())})`);
+          expect(!t.canUndo(), 'undo: the drag was exactly one step');
+          expect(sel()?.id === A.id, `undo: A still selected (${JSON.stringify(sel())})`);
+          key('keydown', 'Z', 'KeyZ', { ctrl: true, shift: true });
+          key('keyup', 'Z', 'KeyZ', { ctrl: true, shift: true });
+          await waitFrames(3);
+          expect(dist(actorA(), a1) < 1e-6, `redo: A back at ${fmt(a1)} (${fmt(actorA())})`);
+          expect(!t.canRedo(), 'redo: nothing left to redo');
+
+          // 7. R + drag 60 px right: -30 degrees (0.5 degree per px, clockwise seen from above).
+          stage = 'rotate';
+          const chestA = pe.screenPoint(a1.x, 1.2, a1.z);
+          key('keydown', 'r', 'KeyR');
+          await drag(chestA, { x: chestA.x + 60, y: chestA.y });
+          key('keyup', 'r', 'KeyR');
+          await waitFrames(2);
+          expect(Math.abs(actorA().rotationY + Math.PI / 6) < 1e-6, `rotate: A heading ${actorA().rotationY}, not -PI/6`);
+          t.undo();
+          await waitFrames(3);
+
+          // 8. A held ArrowRight: three moves of 1 cm, one undo step.
+          stage = 'nudge';
+          key('keydown', 'ArrowRight', 'ArrowRight');
+          key('keydown', 'ArrowRight', 'ArrowRight', { repeat: true });
+          key('keydown', 'ArrowRight', 'ArrowRight', { repeat: true });
+          key('keyup', 'ArrowRight', 'ArrowRight');
+          await waitFrames(2);
+          expect(Math.abs(actorA().x - (a1.x + 0.03)) < 1e-6, `nudge: A.x ${actorA().x}, not ${a1.x + 0.03}`);
+          t.undo();
+          await waitFrames(3);
+          expect(Math.abs(actorA().x - a1.x) < 1e-6, `nudge: one undo puts A.x back (${actorA().x})`);
+
+          // 9. Match Cam to View: CAM A at the orbit camera's pose, then the view backs off 0.75 m.
+          stage = 'match';
+          pe.setOrbitView({ x: 2, y: 1.7, z: 5 }, { x: 0, y: 1, z: 0 });
+          await waitFrames(3);
+          const view = pe.viewPose();
+          const sentBeforeMatch = t.sentPatches().length;
+          const matchBtn = barButton('🎥 Match Cam');
+          if (!matchBtn || matchBtn.disabled) throw new Error(`no enabled Match Cam to View button (${matchBtn ? 'disabled' : 'missing'})`);
+          matchBtn.click();
+          await waitFrames(3);
+          const cams = t.cameraPoses();
+          expect(cams.length === 1 && cams[0].name === 'CAM A', `match: one camera, CAM A (${cams.map((c) => c.name).join(', ')})`);
+          if (cams[0]) {
+            expect(dist(cams[0].position, view.position) < 1e-6, `match: CAM A at ${fmt(cams[0].position)}, the view was at ${fmt(view.position)}`);
+            const q = cams[0].rotation;
+            const v = view.quaternion;
+            const dot = Math.abs(q.x * v.x + q.y * v.y + q.z * v.z + q.w * v.w);
+            expect(dot > 0.9999, `match: CAM A aims as the view did (|dot| ${dot})`);
+          }
+          expect(typesSince(sentBeforeMatch).includes('camera_add'), `match: a camera_add patch (${typesSince(sentBeforeMatch).join(', ')})`);
+          expect(barButton('Cut'), 'match: the Cut button appeared with the first camera');
+          const backed = pe.viewPose().position;
+          const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(view.quaternion.x, view.quaternion.y, view.quaternion.z, view.quaternion.w));
+          const off = new THREE.Vector3(backed.x - view.position.x, backed.y - view.position.y, backed.z - view.position.z);
+          expect(Math.abs(off.length() - 0.75) < 1e-3, `match: the view backed off ${off.length().toFixed(4)} m, not 0.75`);
+          expect(off.length() > 0 && -off.normalize().dot(fwd) > 0.9999, 'match: the view backed off along its own axis');
+          t.undo();
+          await waitFrames(3);
+          expect(t.cameraPoses().length === 0, 'match: undo removes CAM A');
+          expect(!barButton('Cut'), 'match: the Cut button goes with the last camera');
+
+          // 10. Click B (seated, realistic: picked through its proxy) from a side vantage where nothing else
+          //     lies near the ray, then Delete it.
+          stage = 'delete';
+          const vantage = { x: 5.5, y: 2.2, z: -1.2 };
+          pe.setOrbitView(vantage, { x: 1.5, y: 0.6, z: -1 });
+          await waitFrames(3);
+          const c = pe.actorCenter(B.id);
+          if (!c) throw new Error('no B to click');
+          // Clearance of the click ray from A's body (its axis, feet to label, minus a 0.3 m body radius) and the light head.
+          const fromRay = (p) => {
+            const u = { x: c.x - vantage.x, y: c.y - vantage.y, z: c.z - vantage.z };
+            const s = Math.max(0, Math.min(1, ((p.x - vantage.x) * u.x + (p.y - vantage.y) * u.y + (p.z - vantage.z) * u.z) / (u.x * u.x + u.y * u.y + u.z * u.z)));
+            return dist(p, { x: vantage.x + u.x * s, y: vantage.y + u.y * s, z: vantage.z + u.z * s });
+          };
+          let clearA = Infinity;
+          for (let y = 0; y <= 2.0001; y += 0.05) clearA = Math.min(clearA, fromRay({ x: a1.x, y, z: a1.z }) - 0.3);
+          const clearLight = fromRay({ x: -2, y: 2.2, z: 1 });
+          notes.push(`B center ${fmt(c)}, clearance A ${clearA.toFixed(2)} m, light ${clearLight.toFixed(2)} m`);
+          expect(clearA > 0.15 && clearLight > 0.15, 'delete: the vantage leaves 15 cm around the ray to B');
+          await click(pe.screenPoint(c.x, c.y, c.z));
+          expect(sel()?.kind === 'actor' && sel()?.id === B.id, `delete: B selected (${JSON.stringify(sel())})`);
+          const sentBeforeDelete = t.sentPatches().length;
+          key('keydown', 'Delete', 'Delete');
+          key('keyup', 'Delete', 'Delete');
+          await waitFrames(3);
+          expect(t.actorPositions().length === 1, `delete: one actor left (${t.actorPositions().length})`);
+          expect(typesSince(sentBeforeDelete).includes('actor_remove'), `delete: an actor_remove patch (${typesSince(sentBeforeDelete).join(', ')})`);
+          t.undo();
+          await waitFrames(3);
+          expect(t.actorPositions().length === 2, `delete: undo brings B back (${t.actorPositions().length})`);
+
+          // 11. The light: click its head, then 3200 K in the inspector.
+          stage = 'light';
+          pe.setOrbitView(...FIRST_VIEW);
+          await waitFrames(3);
+          await click(pe.screenPoint(-2, 2.2, 1));
+          expect(sel()?.kind === 'light', `light: selected (${JSON.stringify(sel())})`);
+          const kelvin = document.querySelector('.preview-inspector select[data-field=kelvin]');
+          if (expect(kelvin, 'light: a Kelvin select in the inspector')) {
+            const sentBeforeLight = t.sentPatches().length;
+            kelvin.value = '3200';
+            kelvin.dispatchEvent(new Event('change', { bubbles: true }));
+            await waitFrames(2);
+            expect(t.sceneLights()[0]?.kelvin === 3200, `light: 3200 K (${t.sceneLights()[0]?.kelvin})`);
+            expect(typesSince(sentBeforeLight).includes('light_update'), `light: a light_update patch (${typesSince(sentBeforeLight).join(', ')})`);
+          }
+
+          // 12. Place: Actor, then a click on the floor.
+          stage = 'place';
+          const placeSel = document.querySelector('select.preview-place');
+          if (expect(placeSel, 'place: the Place picker on the toolbar')) {
+            placeSel.value = 'actor';
+            placeSel.dispatchEvent(new Event('change', { bubbles: true }));
+            await click(pe.screenPoint(-1, 0, 1.5));
+            await until(() => t.actorPositions().length === 3, 5000);
+            expect(t.actorPositions().length === 3, `place: three actors (${t.actorPositions().length})`);
+            const placed = t.actorPositions()[2];
+            if (placed) notes.push(`placed at ${fmt(placed)}`);
+            expect((document.querySelector('select.preview-place')?.value ?? '') === '', 'place: the picker disarms');
+            expect(sel()?.kind === 'actor' && sel()?.id !== A.id && sel()?.id !== B.id, `place: the new actor selected (${JSON.stringify(sel())})`);
+          }
+
+          // 13. Escape clears the selection, then closes the preview.
+          stage = 'escape';
+          key('keydown', 'Escape', 'Escape');
+          key('keyup', 'Escape', 'Escape');
+          await waitFrames(2);
+          expect(sel() === null, `esc: the selection cleared (${JSON.stringify(sel())})`);
+          key('keydown', 'Escape', 'Escape');
+          key('keyup', 'Escape', 'Escape');
+          await waitFrames(2);
+          expect(!document.querySelector('.preview-bar'), 'esc: the second Escape closes the preview');
+
+          ok = fails.length === 0;
+          verdict = ok
+            ? `PREVIEW-SMOKE PASS (edit) select drag undo redo rotate nudge match delete-realistic light place esc | ${notes.join(' | ')}`
+            : `PREVIEW-SMOKE FAIL (edit): ${fails.join('; ')} | ${notes.join(' | ')}`;
+        } catch (e) {
+          ok = false;
+          verdict = `PREVIEW-SMOKE FAIL (edit): threw at ${stage}: ${e?.message ?? e}${fails.length ? ` | ${fails.join('; ')}` : ''} | ${notes.join(' | ')}`;
+        } finally {
+          // The last edit's autosave is debounced (800 ms): let it land, then put storage back as it was.
+          // The verdict is written last, so the runner moves on only after the clean-up.
+          await sleep(1000);
+          cleaned = true;
+          try {
+            localStorage.removeItem(SCENE_PREFIX + scene.id);
+            KEYS.forEach((k, i) => (saved[i] === null ? localStorage.removeItem(k) : localStorage.setItem(k, saved[i])));
+          } catch {
+            /* storage blocked */
+          }
+          out.textContent = verdict || 'PREVIEW-SMOKE FAIL (edit): no verdict';
+          out.style.color = ok ? '#9f6' : '#f66';
+        }
       }
     </script>
   </body>

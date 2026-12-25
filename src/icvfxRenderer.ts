@@ -12,22 +12,39 @@
 import * as THREE from 'three';
 import {
   type InnerFrustumBounds,
-  type LedVolumeConfig,
-  type LedVolumeWall,
   type MoireAnalysisResult,
   calculateInnerFrustumIntersection,
   calculateMoireRisk,
-  createLedVolumeConfig,
-  normalizeLedVolumeConfig,
 } from './icvfxEngine.ts';
+import { type LedVolumeConfig, type LedVolumeWall, createLedVolumeConfig, normalizeLedVolumeConfig } from './icvfxConfig.ts';
 
-/** Cache for procedural canvas textures to conserve WebGL memory on mobile WebXR. */
+/**
+ * Cache of procedural LED grid canvases, keyed by pixel pitch and colour
+ * temperature. Bounded (LRU): every pitch/kelvin combination a user scrubs
+ * through used to stay resident forever (a 512x512 canvas, ~1 MB each).
+ *
+ * The cached texture is a TEMPLATE and is never drawn directly. Each wall
+ * renders a clone with its own `repeat`: clones share the template's Source,
+ * so three uploads the pixels once, but the per-wall tiling no longer
+ * overwrites a shared `repeat` (last wall built used to win for every wall).
+ */
+export const LED_TEXTURE_CACHE_MAX = 8;
 const _textureCache = new Map<string, THREE.CanvasTexture>();
+
+/** Distinct LED grid templates currently cached (tests, diagnostics). */
+export function ledTextureCacheSize(): number {
+  return _textureCache.size;
+}
 
 function getOrCreateLedGridTexture(pixelPitchMm: number, colorTempKelvin: number): THREE.CanvasTexture {
   const key = `led_grid_${pixelPitchMm.toFixed(2)}_${colorTempKelvin}`;
   let tex = _textureCache.get(key);
-  if (tex) return tex;
+  if (tex) {
+    // LRU touch: re-insert so the oldest entry is first in iteration order.
+    _textureCache.delete(key);
+    _textureCache.set(key, tex);
+    return tex;
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -68,6 +85,14 @@ function getOrCreateLedGridTexture(pixelPitchMm: number, colorTempKelvin: number
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   _textureCache.set(key, tex);
+  while (_textureCache.size > LED_TEXTURE_CACHE_MAX) {
+    const oldestKey = _textureCache.keys().next().value as string;
+    const oldest = _textureCache.get(oldestKey);
+    _textureCache.delete(oldestKey);
+    // Templates are never drawn, so this frees nothing on the GPU; live wall
+    // clones keep the shared Source (the canvas) alive on their own.
+    oldest?.dispose();
+  }
   return tex;
 }
 
@@ -76,7 +101,9 @@ export class LedVolumeRenderer {
 
   private config: LedVolumeConfig;
   private wallMeshes: THREE.Mesh[] = [];
-  private gridMaterials: THREE.MeshStandardMaterial[] = [];
+  private gridMaterials: THREE.MeshLambertMaterial[] = [];
+  /** Per-wall clones of the cached grid template (own `repeat`), freed on rebuild. */
+  private wallTextures: THREE.Texture[] = [];
   private frustumLineGroup = new THREE.Group();
   private frustumCornerLines: THREE.LineSegments | null = null;
   private frustumPolyMesh: THREE.Mesh | null = null;
@@ -88,6 +115,27 @@ export class LedVolumeRenderer {
   // Cached vector math to avoid GC allocations in XR render loop
   private readonly tempCamPos = new THREE.Vector3();
   private readonly tempCamQuat = new THREE.Quaternion();
+  private readonly tempColor = new THREE.Color();
+  /**
+   * Result returned while the volume is disabled. update() runs every frame
+   * from main.ts whether or not ICVFX is on; it used to build two fresh
+   * result objects plus arrays per frame just to say "disabled".
+   */
+  private readonly disabledResult: { bounds: InnerFrustumBounds; moire: MoireAnalysisResult } = {
+    bounds: { corners: [], activeWalls: [], surfaceAreaSqm: 0, overscanFactor: 1 },
+    moire: {
+      riskLevel: 'safe',
+      nyquistFrequencyRatio: 0,
+      sensorNyquistLpMm: 0,
+      projectedPitchLpMm: 0,
+      pixelPitchMm: 2.3,
+      cameraDistanceM: 5,
+      focalLengthMm: 35,
+      sensorWidthMm: 24.89,
+      minSafeDistanceM: 2,
+      message: 'ICVFX Volume disabled',
+    },
+  };
 
   constructor(initialConfig?: LedVolumeConfig) {
     this.group.name = 'LedVolumeRoot';
@@ -143,21 +191,10 @@ export class LedVolumeRenderer {
   ): { bounds: InnerFrustumBounds; moire: MoireAnalysisResult } {
     if (!this.config.enabled) {
       this.group.visible = false;
-      return {
-        bounds: { corners: [], activeWalls: [], surfaceAreaSqm: 0, overscanFactor: 1 },
-        moire: {
-          riskLevel: 'safe',
-          nyquistFrequencyRatio: 0,
-          sensorNyquistLpMm: 0,
-          projectedPitchLpMm: 0,
-          pixelPitchMm: 2.3,
-          cameraDistanceM: 5,
-          focalLengthMm,
-          sensorWidthMm,
-          minSafeDistanceM: 2,
-          message: 'ICVFX Volume disabled',
-        },
-      };
+      const r = this.disabledResult;
+      r.moire.focalLengthMm = focalLengthMm;
+      r.moire.sensorWidthMm = sensorWidthMm;
+      return r;
     }
 
     this.group.visible = true;
@@ -181,13 +218,14 @@ export class LedVolumeRenderer {
     let minDistance = 10.0;
     let targetPixelPitch = 2.3;
 
-    for (const wall of this.config.walls.filter((w) => w.enabled)) {
+    for (const wall of this.config.walls) {
+      if (!wall.enabled) continue;
       const dx = this.tempCamPos.x - wall.center.x;
       const dz = this.tempCamPos.z - wall.center.z;
-      const distToCenter = Math.hypot(dx, dz);
+      const distToCenter = Math.sqrt(dx * dx + dz * dz); // not Math.hypot: V8 allocates its result (per frame)
       const distToSurface = wall.type === 'curved_perimeter' && wall.radiusM > 0
         ? Math.abs(distToCenter - wall.radiusM)
-        : Math.hypot(dx, this.tempCamPos.y - wall.center.y, dz);
+        : Math.sqrt(dx * dx + (this.tempCamPos.y - wall.center.y) * (this.tempCamPos.y - wall.center.y) + dz * dz);
 
       if (distToSurface < minDistance) {
         minDistance = distToSurface;
@@ -232,18 +270,19 @@ export class LedVolumeRenderer {
   }
 
   private buildWallMesh(wall: LedVolumeWall): void {
-    const tex = getOrCreateLedGridTexture(wall.pixelPitchMm, wall.colorTempKelvin);
+    // Own clone per wall: `repeat` is per texture, and the cached template is
+    // shared by every wall with the same pitch and colour temperature.
+    const tex = getOrCreateLedGridTexture(wall.pixelPitchMm, wall.colorTempKelvin).clone();
     const repeatU = Math.max(1, Math.round(wall.widthM / 0.5));
     const repeatV = Math.max(1, Math.round(wall.heightM / 0.5));
     tex.repeat.set(repeatU, repeatV);
+    this.wallTextures.push(tex);
 
-    // Calibrated PBR emissive LED material
-    const mat = new THREE.MeshStandardMaterial({
+    // Emissive LED surface, flat Lambert per the Quest 3 budget (CLAUDE.md).
+    const mat = new THREE.MeshLambertMaterial({
       color: new THREE.Color('#1e293b'),
       emissive: new THREE.Color('#0f172a'),
       emissiveIntensity: Math.min(2.0, wall.brightnessNits / 1000.0),
-      roughness: 0.85,
-      metalness: 0.1,
       map: tex,
       side: THREE.DoubleSide,
     });
@@ -424,7 +463,7 @@ export class LedVolumeRenderer {
         break;
     }
 
-    const col = new THREE.Color(colorHex);
+    const col = this.tempColor.set(colorHex);
     for (const hm of this.heatmapMeshes) {
       const mat = hm.material as THREE.MeshBasicMaterial;
       mat.color.copy(col);
@@ -443,6 +482,9 @@ export class LedVolumeRenderer {
       mat.dispose();
     }
     this.gridMaterials = [];
+
+    for (const tex of this.wallTextures) tex.dispose();
+    this.wallTextures = [];
 
     for (const hm of this.heatmapMeshes) {
       this.group.remove(hm);

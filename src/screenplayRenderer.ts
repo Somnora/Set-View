@@ -10,24 +10,49 @@
 //       * Red   = 180-Degree Axis Cross Violation
 //   - Actor Eyeline Sightline Rays projecting towards conversation partner
 //   - WebXR Meta Quest 3 72fps / 90fps Zero-Allocation Update Loop
+//
+// Off by default: draws only when the Screenplay studio's overlay checkbox
+// set config.showOverlay (screenplayOverlayWanted). update() re-writes GPU
+// buffers only when an actor or camera input actually moved.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { ScreenplayConfig } from './screenplayEngine.ts';
-import {
-  check180LineOfActionPair,
-  normalizeScreenplayConfig,
-} from './screenplayEngine.ts';
+import type { ScreenplayConfig } from './screenplayConfig.ts';
+import { check180LineOfActionPair } from './screenplayEngine.ts';
+import { screenplayOverlayWanted } from './screenplayConfig.ts';
+import { normalizeScreenplayConfig } from './screenplayConfig.ts';
 import type { ActorData, CameraSetupData } from './model.ts';
 
 const MAX_CAM_TRANSITION_LINES = 16;
 const ARC_SEGMENTS = 24;
+/** Floats per camera in the dirty-check snapshot: x, y, z, has-target flag. */
+const CAM_SNAPSHOT_STRIDE = 4;
+/** Header floats: actor A index, B index, A xyz, B xyz, camera count. */
+const SNAPSHOT_HEADER = 9;
+const DEFAULT_LOOK_AT = Object.freeze({ x: 0, y: 1.6, z: 0 });
+
+function findActorIndex(actors: readonly ActorData[], id: string | undefined): number {
+  if (!id) return -1;
+  for (let i = 0; i < actors.length; i++) if (actors[i].id === id) return i;
+  return -1;
+}
 
 export class ScreenplayContinuityRenderer {
   public readonly group: THREE.Group;
 
   private config: ScreenplayConfig | null = null;
   private isVisible: boolean = true;
+
+  /**
+   * Inputs the last buffer write was made from. update() compares against it
+   * and returns early when nothing moved, so a static set costs no buffer
+   * uploads and no continuity math per frame. Grown only when the camera
+   * count grows.
+   */
+  private snapshot = new Float64Array(SNAPSHOT_HEADER + 4 * CAM_SNAPSHOT_STRIDE);
+  private snapshotValid = false;
+  /** Times the GPU buffers were rewritten (tests / profiling). */
+  public bufferWrites = 0;
 
   // 1. Line of Action Visual Elements
   private lineOfActionGeo: THREE.BufferGeometry;
@@ -75,6 +100,8 @@ export class ScreenplayContinuityRenderer {
     if (initialConfig) {
       this.config = normalizeScreenplayConfig(initialConfig);
     }
+    // Hidden until the studio opts in (see screenplayOverlayWanted).
+    this.group.visible = this.isVisible && screenplayOverlayWanted(this.config);
 
     // Line of Action Line
     this.lineOfActionGeo = new THREE.BufferGeometry();
@@ -131,13 +158,20 @@ export class ScreenplayContinuityRenderer {
       transparent: true,
       opacity: 0.85,
     });
+    // Dashed lines need a lineDistance attribute. Line.computeLineDistances()
+    // would supply one, but it calls setAttribute with a NEW attribute every
+    // call, and three keeps the replaced attribute's GL buffer until the
+    // geometry is disposed: per frame, that leaked two VBOs a frame. The
+    // attribute is allocated once here and written in place instead.
     this.eyelineAGeo = new THREE.BufferGeometry();
     this.eyelineAGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    this.eyelineAGeo.setAttribute('lineDistance', new THREE.Float32BufferAttribute(new Float32Array(2), 1));
     this.eyelineALine = new THREE.Line(this.eyelineAGeo, this.eyelineMat);
     this.group.add(this.eyelineALine);
 
     this.eyelineBGeo = new THREE.BufferGeometry();
     this.eyelineBGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    this.eyelineBGeo.setAttribute('lineDistance', new THREE.Float32BufferAttribute(new Float32Array(2), 1));
     this.eyelineBLine = new THREE.Line(this.eyelineBGeo, this.eyelineMat);
     this.group.add(this.eyelineBLine);
 
@@ -172,18 +206,69 @@ export class ScreenplayContinuityRenderer {
   }
 
   public setConfig(config?: ScreenplayConfig | null): void {
+    this.snapshotValid = false; // dialogue partners may have changed
     if (!config) {
       this.config = null;
       this.group.visible = false;
       return;
     }
     this.config = normalizeScreenplayConfig(config);
-    this.group.visible = this.isVisible && this.config.enabled;
+    this.group.visible = this.isVisible && screenplayOverlayWanted(this.config);
   }
 
   public setVisible(visible: boolean): void {
     this.isVisible = visible;
-    this.group.visible = visible && (this.config?.enabled ?? true);
+    this.snapshotValid = false;
+    this.group.visible = visible && screenplayOverlayWanted(this.config);
+  }
+
+  /**
+   * Compares this frame's inputs with the last written snapshot and records
+   * them. True when anything that feeds the overlay changed. No allocation
+   * unless the camera count outgrows the snapshot.
+   */
+  private inputsChanged(
+    aIdx: number,
+    bIdx: number,
+    actorA: ActorData,
+    actorB: ActorData,
+    cameras: readonly CameraSetupData[],
+  ): boolean {
+    const camCount = Math.min(cameras.length, MAX_CAM_TRANSITION_LINES + 1);
+    const needed = SNAPSHOT_HEADER + camCount * CAM_SNAPSHOT_STRIDE;
+    if (this.snapshot.length < needed) {
+      this.snapshot = new Float64Array(needed * 2);
+      this.snapshotValid = false;
+    }
+    this.snapChanged = !this.snapshotValid;
+    this.snap(0, aIdx);
+    this.snap(1, bIdx);
+    this.snap(2, actorA.position.x);
+    this.snap(3, actorA.position.y);
+    this.snap(4, actorA.position.z);
+    this.snap(5, actorB.position.x);
+    this.snap(6, actorB.position.y);
+    this.snap(7, actorB.position.z);
+    this.snap(8, camCount);
+    for (let c = 0; c < camCount; c++) {
+      const cam = cameras[c];
+      const k = SNAPSHOT_HEADER + c * CAM_SNAPSHOT_STRIDE;
+      this.snap(k, cam.position.x);
+      this.snap(k + 1, cam.position.y);
+      this.snap(k + 2, cam.position.z);
+      this.snap(k + 3, cam.lookAtTargetActorId || cam.focusTargetActorId ? 1 : 0);
+    }
+    this.snapshotValid = true;
+    return this.snapChanged;
+  }
+
+  private snapChanged = false;
+
+  private snap(i: number, v: number): void {
+    if (this.snapshot[i] !== v) {
+      this.snapshot[i] = v;
+      this.snapChanged = true;
+    }
   }
 
   /**
@@ -192,17 +277,23 @@ export class ScreenplayContinuityRenderer {
    */
   public update(actors: ActorData[], cameras: CameraSetupData[]): void {
     if (!this.group.visible || actors.length < 2) {
-      this.hideAll();
+      if (this.snapshotValid || actors.length < 2) this.hideAll();
+      this.snapshotValid = false;
       return;
     }
 
-    // Determine dialogue partner A and B
-    let actorA = actors.find((a) => a.id === this.config?.dialoguePartnerAId) || actors[0];
-    let actorB = actors.find((a) => a.id === this.config?.dialoguePartnerBId) || actors[1];
+    // Determine dialogue partner A and B (index loops: no per-frame closures).
+    let aIdx = findActorIndex(actors, this.config?.dialoguePartnerAId);
+    if (aIdx < 0) aIdx = 0;
+    let bIdx = findActorIndex(actors, this.config?.dialoguePartnerBId);
+    if (bIdx < 0) bIdx = 1;
+    if (actors[aIdx].id === actors[bIdx].id) bIdx = aIdx === 1 ? 0 : 1;
+    const actorA = actors[aIdx];
+    const actorB = actors[bIdx];
 
-    if (actorA.id === actorB.id && actors.length > 1) {
-      actorB = actors[1];
-    }
+    // Nothing moved: the buffers already hold this exact frame.
+    if (!this.inputsChanged(aIdx, bIdx, actorA, actorB, cameras)) return;
+    this.bufferWrites++;
 
     const eyeHeight = 1.6;
     this.vA.set(actorA.position.x, actorA.position.y + eyeHeight * 0.85, actorA.position.z);
@@ -273,7 +364,7 @@ export class ScreenplayContinuityRenderer {
     eyeAArr[4] = this.vA.y;
     eyeAArr[5] = this.vA.z + (this.vB.z - this.vA.z) * 0.7;
     eyeAPos.needsUpdate = true;
-    this.eyelineALine.computeLineDistances();
+    this.writeLineDistance(this.eyelineAGeo, eyeAArr);
     this.eyelineALine.visible = true;
 
     const eyeBPos = this.eyelineBGeo.attributes.position as THREE.BufferAttribute;
@@ -285,7 +376,7 @@ export class ScreenplayContinuityRenderer {
     eyeBArr[4] = this.vB.y;
     eyeBArr[5] = this.vB.z + (this.vA.z - this.vB.z) * 0.7;
     eyeBPos.needsUpdate = true;
-    this.eyelineBLine.computeLineDistances();
+    this.writeLineDistance(this.eyelineBGeo, eyeBArr);
     this.eyelineBLine.visible = true;
 
     // 4. Camera Cut Transition Arcs
@@ -303,9 +394,9 @@ export class ScreenplayContinuityRenderer {
             actorA.position,
             actorB.position,
             camA.position,
-            targetA ? actorA.position : { x: 0, y: 1.6, z: 0 },
+            targetA ? actorA.position : DEFAULT_LOOK_AT,
             camB.position,
-            targetB ? actorB.position : { x: 0, y: 1.6, z: 0 },
+            targetB ? actorB.position : DEFAULT_LOOK_AT,
             camA.name,
             camB.name,
             camA.id,
@@ -359,6 +450,17 @@ export class ScreenplayContinuityRenderer {
     }
   }
 
+  /** Writes a 2-vertex line's dash distances into its preallocated attribute. */
+  private writeLineDistance(geo: THREE.BufferGeometry, pos: Float32Array): void {
+    const attr = geo.attributes.lineDistance as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const d = Math.hypot(pos[3] - pos[0], pos[4] - pos[1], pos[5] - pos[2]);
+    if (arr[0] === 0 && arr[1] === Math.fround(d)) return;
+    arr[0] = 0;
+    arr[1] = d;
+    attr.needsUpdate = true;
+  }
+
   private hideAll(): void {
     this.lineOfActionLine.visible = false;
     this.nodeAMesh.visible = false;
@@ -366,9 +468,7 @@ export class ScreenplayContinuityRenderer {
     this.exclusionZoneMesh.visible = false;
     this.eyelineALine.visible = false;
     this.eyelineBLine.visible = false;
-    for (const arc of this.transitionArcLines) {
-      arc.visible = false;
-    }
+    for (let i = 0; i < this.transitionArcLines.length; i++) this.transitionArcLines[i].visible = false;
   }
 
   public dispose(): void {

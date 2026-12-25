@@ -2,14 +2,21 @@
 <!-- LAN drop box through the REAL app (roadmap P1.5). Needs the dev server
      (the drop box API and the test hooks exist only there) and a headed browser.
        1. uploads a GLB of the synthetic test room the way public/drop.html does;
-       2. boots src/main.ts: "Files on your computer" lists it as a glTF binary,
-          and "Use as location" attaches it to the current scene;
-       3. "Send to computer" posts the scene's .setview.json to the drop box, and
-          "Open scene" on that file opens it as a new "(imported)" scene;
-       4. public/drop.html lists both files.
+       2. boots src/main.ts: "Files on your computer" lists it as a glTF binary;
+       2a. "Send to computer" on the scene, which holds no files yet, posts its
+          .setview.json (P3);
+       2b. "Use as location" attaches the GLB to the current scene;
+       3. "Send to computer" now posts a .setviewpkg (the scene holds a scan,
+          P3), and "Open package" on that file asks about the scene this
+          device already has: "Import as copy" opens it as a new "(imported)"
+          scene with the scan;
+       4. public/drop.html lists all three files.
      Everything it uploads or creates is deleted afterwards.
 
-     Headed (vite.http.config.ts): http://localhost:5174/test/drop-box-smoke.html -->
+     Headed (vite.http.config.ts): http://localhost:5174/test/drop-box-smoke.html
+     Serve: npm run smoke:headless -- drop-box --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/drop-box-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>drop box smoke</title></head>
   <body>
@@ -93,39 +100,60 @@
         await import('../src/main.ts');
         const t = await until(() => window.__setviewTest);
         if (!t) throw new Error('no __setviewTest hooks (not the dev server?)');
-        const row = await until(() => dropRow(upBody.name));
-        if (!row) throw new Error('the upload is not listed under Files on your computer');
-        const meta = row.querySelector('.drop-meta').textContent;
+        const listed = await until(() => dropRow(upBody.name));
+        if (!listed) throw new Error('the upload is not listed under Files on your computer');
+        const meta = listed.querySelector('.drop-meta').textContent;
         const panelVisible = !document.querySelector('.drop-panel').hidden;
+
+        // 2a. Send the scene while it holds no files: its .setview.json (P3: a package only when needed).
+        const sendNow = () => {
+          const b = [...document.querySelectorAll('.scene.current .send-to-computer')][0];
+          const visible = !!b && getComputedStyle(b).display !== 'none';
+          b?.click();
+          return visible;
+        };
+        const sentAs = (ext) =>
+          until(async () => {
+            const list = await (await fetch('/drop/list')).json();
+            return list.find((e) => e.name.startsWith(scene.name) && e.name.endsWith(ext))?.name;
+          });
+        const jsonVisible = sendNow();
+        const jsonName = await sentAs('.setview.json');
+        if (jsonName) uploaded.push(jsonName);
+        notes.push(`send=${jsonVisible} json=${jsonName ?? 'none'}`);
+
+        // 2b. Use the GLB as the scene's location (the list re-rendered after the send).
+        const row = await until(() => dropRow(upBody.name));
+        if (!row) throw new Error('the upload is no longer listed under Files on your computer');
         clickIn(row, 'Use as location');
         const scan = await until(() => t.currentScan());
         const shown = await until(() => scan && t.displayedScanId() === scan.id);
         const ok1 = panelVisible && /glTF binary/.test(meta) && scan?.triangles === roomTris && !!shown;
         notes.push(`listed=${!!row} kind="${meta}" tris=${scan?.triangles}/${roomTris}`);
 
-        // 3. Send the scene to the computer, then open it from there.
-        const sendBtn = [...document.querySelectorAll('.scene.current .send-to-computer')][0];
-        const sendVisible = !!sendBtn && getComputedStyle(sendBtn).display !== 'none';
-        sendBtn?.click();
-        const sentName = await until(async () => {
-          const list = await (await fetch('/drop/list')).json();
-          return list.find((e) => e.name.startsWith(scene.name) && e.name.endsWith('.setview.json'))?.name;
-        });
+        // 3. Send it again: with a scan it goes as a .setviewpkg. Open that here, as a copy.
+        const pkgVisible = sendNow();
+        const sentName = await sentAs('.setviewpkg');
         if (sentName) uploaded.push(sentName);
         const before = new Set(JSON.parse(localStorage.getItem(INDEX_KEY) || '[]').map((e) => e.id));
         document.querySelector('.drop-panel button')?.click(); // Refresh
         const sentRow = await until(() => sentName && dropRow(sentName));
-        if (sentRow) clickIn(sentRow, 'Open scene');
+        const openLabel = sentRow ? [...sentRow.querySelectorAll('button')].map((b) => b.textContent).find((l) => l.startsWith('Open')) : null;
+        if (sentRow) clickIn(sentRow, 'Open package');
+        // The package holds this device's own scene: update it or import a copy.
+        const conflict = await until(() => document.querySelector('.pkg-conflict-overlay'));
+        if (conflict) clickIn(conflict, 'Import as copy');
         const opened = await until(() => {
           const now = JSON.parse(localStorage.getItem(INDEX_KEY) || '[]');
           return now.find((e) => !before.has(e.id) && e.name === `${scene.name} (imported)`);
         });
         if (opened) createdScenes.add(opened.id);
         const openedScene = opened ? JSON.parse(localStorage.getItem(SCENE_PREFIX + opened.id) || 'null') : null;
-        const ok2 = sendVisible && !!sentName && !!opened && openedScene?.scan?.triangles === roomTris;
-        notes.push(`send=${sendVisible} sent=${sentName ?? 'none'} opened=${opened?.name ?? 'none'} openedTris=${openedScene?.scan?.triangles}`);
+        const ok2 =
+          jsonVisible && !!jsonName && pkgVisible && !!sentName && openLabel === 'Open package' && !!conflict && !!opened && openedScene?.scan?.triangles === roomTris;
+        notes.push(`pkg=${sentName ?? 'none'} button=${openLabel ?? 'none'} conflict=${!!conflict} opened=${opened?.name ?? 'none'} openedTris=${openedScene?.scan?.triangles}`);
 
-        // 4. The phone page lists both files.
+        // 4. The phone page lists all three files.
         const page = await (await fetch('/drop.html')).text();
         const list = await (await fetch('/drop/list')).json();
         const ok3 = /SetView drop box/.test(page) && uploaded.every((n) => list.some((e) => e.name === n));

@@ -236,10 +236,11 @@ export class GaussianSplatRenderer {
     // Build floorplan wall outlines
     const points: THREE.Vector3[] = [];
     for (const w of floorplan.walls) {
-      const p1 = new THREE.Vector3(w.start.x, 0.01, w.start.z);
-      const p2 = new THREE.Vector3(w.end.x, 0.01, w.end.z);
-      const p3 = new THREE.Vector3(w.end.x, w.heightM, w.end.z);
-      const p4 = new THREE.Vector3(w.start.x, w.heightM, w.start.z);
+      // Scene space, standing on each wall's own base (y), not on y = 0.
+      const p1 = new THREE.Vector3(w.start.x, w.start.y + 0.01, w.start.z);
+      const p2 = new THREE.Vector3(w.end.x, w.end.y + 0.01, w.end.z);
+      const p3 = new THREE.Vector3(w.end.x, w.end.y + w.heightM, w.end.z);
+      const p4 = new THREE.Vector3(w.start.x, w.start.y + w.heightM, w.start.z);
 
       // Bottom
       points.push(p1, p2);
@@ -267,6 +268,14 @@ export class GaussianSplatRenderer {
     this.group.position.set(t.position.x, t.position.y, t.position.z);
     this.group.quaternion.set(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w);
     this.group.scale.setScalar(t.scale);
+    // The floorplan overlay is scene data (WallData is in scene space): undo the
+    // cloud transform for it, so it lines up with the walls the app draws
+    // instead of riding along with the splats.
+    const s = t.scale > 1e-6 ? t.scale : 1;
+    const w = this.wireframeGroup;
+    w.quaternion.copy(this.group.quaternion).invert();
+    w.position.set(-t.position.x, -t.position.y, -t.position.z).applyQuaternion(w.quaternion).divideScalar(s);
+    w.scale.setScalar(1 / s);
   }
 
   private updateAlignmentWireframe(): void {

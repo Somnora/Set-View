@@ -252,29 +252,71 @@ def audit_trajectory_comfort(
     }
 
 
+COMFORT_TAG = "SetView:Comfort"
+
+
+def comfort_vignette_settings(vignette_intensity: float, enable_vignette: bool = True) -> Dict[str, Any]:
+    """
+    The PostProcessSettings fields the comfort volume sets: the engine's own
+    vignette (0-1; 0.4 is the engine default). It darkens the edges all the
+    time; a vignette that tightens only while the camera moves needs a
+    post-process material driven per frame, which this bridge does not build.
+    """
+    return {
+        "override_vignette_intensity": True,
+        "vignette_intensity": clamp(float(vignette_intensity), 0.0, 1.0) if enable_vignette else 0.0,
+    }
+
+
 def configure_ue5_vr_comfort(
     vignette_intensity: float = 0.45,
     min_radius: float = 0.35,
     enable_vignette: bool = True,
 ) -> bool:
-    """Configures Unreal Engine 5 VR PostProcess volume and console settings."""
+    """
+    Puts the comfort vignette on an unbound PostProcessVolume tagged
+    SetView:Comfort (found, or spawned once). The old version ran
+    r.PostProcessing.Vignette console variables, which do not exist in Unreal,
+    so nothing changed. min_radius has no engine equivalent (the stock vignette
+    has no radius) and is only reported.
+    """
+    settings_values = comfort_vignette_settings(vignette_intensity, enable_vignette)
     if not IN_UNREAL:
-        print("[SetView Comfort Bridge] Unreal Engine Python API not detected. Operating in standalone simulation mode.")
+        print(f"[SetView Comfort Bridge] Unreal not detected. Would set {settings_values} "
+              f"on an unbound PostProcessVolume (min_radius {min_radius} has no engine setting).")
         return True
 
-    unreal.log("[SetView Comfort Bridge] Configuring UE5 VR PostProcess Vignette...")
+    editor_actor_subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    volume = None
+    for actor in editor_actor_subsystem.get_all_level_actors():
+        if isinstance(actor, unreal.PostProcessVolume):
+            try:
+                if COMFORT_TAG in [str(t) for t in actor.get_editor_property("tags")]:
+                    volume = actor
+                    break
+            except Exception:
+                continue
     try:
-        if enable_vignette:
-            unreal.SystemLibrary.execute_console_command(None, "r.PostProcessing.Vignette 1")
-            unreal.SystemLibrary.execute_console_command(None, f"r.PostProcessing.Vignette.Intensity {vignette_intensity}")
-            unreal.log(f"[SetView Comfort Bridge] Set vignette intensity to {vignette_intensity}")
-        else:
-            unreal.SystemLibrary.execute_console_command(None, "r.PostProcessing.Vignette 0")
-            unreal.log("[SetView Comfort Bridge] Disabled peripheral vignette.")
-        return True
+        if volume is None:
+            volume = editor_actor_subsystem.spawn_actor_from_class(
+                unreal.PostProcessVolume, unreal.Vector(0.0, 0.0, 0.0),
+                unreal.Rotator(roll=0.0, pitch=0.0, yaw=0.0))
+            volume.set_actor_label("SetView_ComfortVignette")
+            volume.set_folder_path("SetView/Comfort")
+            volume.set_editor_property("tags", [unreal.Name("SetView"), unreal.Name(COMFORT_TAG)])
+        volume.set_editor_property("unbound", True)  # affects the whole level, not just its box
+        settings = volume.get_editor_property("settings")
+        for key, value in settings_values.items():
+            settings.set_editor_property(key, value)
+        volume.set_editor_property("settings", settings)
     except Exception as ex:
-        unreal.log_error(f"[SetView Comfort Bridge] Failed to execute console commands: {ex}")
+        unreal.log_error(f"[SetView Comfort Bridge] Could not configure the comfort PostProcessVolume: {ex}")
         return False
+
+    unreal.log_warning(
+        f"[SetView Comfort Bridge] Vignette intensity {settings_values['vignette_intensity']:.2f} on "
+        f"'{volume.get_actor_label()}' (min_radius {min_radius} has no engine setting).")
+    return True
 
 
 def run_standalone_verification() -> bool:
@@ -356,7 +398,8 @@ def main():
         sys.exit(0 if success else 1)
 
     if args.vignette:
-        configure_ue5_vr_comfort(enable_vignette=True)
+        if not configure_ue5_vr_comfort(enable_vignette=True):
+            sys.exit(1)
 
     if args.scene:
         if not os.path.exists(args.scene):

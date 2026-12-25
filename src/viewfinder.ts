@@ -1,13 +1,18 @@
 // ---------------------------------------------------------------------------
 // Two-Hand Viewfinder Gesture & Spatial Camera Stamping
-//  - Detects when user forms a viewfinder box with both hands in front of eyes.
-//  - Computes exact framing vector, width, and focal length (18mm-135mm).
+//  - Fires only on a deliberate pose: both hands make an L (index out, thumb
+//    out, the other fingers curled), flat to the eyes, in front of the face.
+//    Hands that are merely near each other (resting, tapping the palm wheel,
+//    pointing) never frame anything.
+//  - Computes the framing vector, width, and focal length (18mm-135mm).
 //  - Displays 3D AR viewfinder brackets, aspect frame, and live optics readout.
-//  - Stamps a new CineCameraActor upon steady 0.8s hold or pinch trigger.
+//  - Stamps one camera when the frame is held still for 0.8 s; the hands have
+//    to leave the pose before it can stamp another.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import { InputManager } from './input.ts';
+import type { Hand, InputManager } from './input.ts';
+import { aspectValue, sensorFormat, type AspectName } from './model.ts';
 
 export interface ViewfinderState {
   active: boolean;
@@ -19,18 +24,77 @@ export interface ViewfinderState {
   progress: number; // 0.0 to 1.0 hold progress
 }
 
-const _v1 = new THREE.Vector3();
-const _v2 = new THREE.Vector3();
-const _v3 = new THREE.Vector3();
-const _v4 = new THREE.Vector3();
-const _dir = new THREE.Vector3();
+/** What the next camera is made with (CameraSystem holds these); the frame and its label show it. */
+export interface ViewfinderLens {
+  readonly currentFormat: string;
+  readonly currentTStop: number;
+  readonly currentAspect: AspectName;
+}
+
+/** The joints of one hand a framing pose is read from (world space). */
+export interface FramingHand {
+  wrist: THREE.Vector3;
+  thumbBase: THREE.Vector3;
+  thumbTip: THREE.Vector3;
+  indexBase: THREE.Vector3;
+  indexTip: THREE.Vector3;
+  middleBase: THREE.Vector3;
+  middleTip: THREE.Vector3;
+  ringBase: THREE.Vector3;
+  ringTip: THREE.Vector3;
+}
+
+/** The WebXR joint behind each point of a FramingHand. */
+const FRAMING_JOINTS: readonly (readonly [keyof FramingHand, string])[] = [
+  ['wrist', 'wrist'],
+  ['thumbBase', 'thumb-phalanx-proximal'],
+  ['thumbTip', 'thumb-tip'],
+  ['indexBase', 'index-finger-phalanx-proximal'],
+  ['indexTip', 'index-finger-tip'],
+  ['middleBase', 'middle-finger-phalanx-proximal'],
+  ['middleTip', 'middle-finger-tip'],
+  ['ringBase', 'ring-finger-phalanx-proximal'],
+  ['ringTip', 'ring-finger-tip'],
+];
+
+export function createFramingHand(): FramingHand {
+  const v = () => new THREE.Vector3();
+  return { wrist: v(), thumbBase: v(), thumbTip: v(), indexBase: v(), indexTip: v(), middleBase: v(), middleTip: v(), ringBase: v(), ringTip: v() };
+}
+
+export function createViewfinderState(): ViewfinderState {
+  return { active: false, center: new THREE.Vector3(), direction: new THREE.Vector3(), widthM: 0, heightM: 0, focalLengthMm: 35, progress: 0 };
+}
+
+/** A finger points on from its knuckle (cosine to the line from the wrist) above this, and is curled below the other. */
+const FINGER_OUT = 0.6;
+const FINGER_CURLED = 0.3;
+/** Thumb and index 50 to 130 degrees apart, and the L they make within 50 degrees of flat to the eyes. */
+const COS_50 = Math.cos((50 * Math.PI) / 180);
+/** The frame is within 35 degrees of where the head points. */
+const COS_35 = Math.cos((35 * Math.PI) / 180);
+const HOLD_S = 0.8;
+/** A frame that drifts further than this from where the hold began starts the hold again. */
+const STEADY_M = 0.03;
+/** A pose lost for less than this (a joint hidden for a moment) goes on where it was. */
+const POSE_GAP_S = 0.15;
+/** ...and gone for this long, the next one may stamp again. */
+const REARM_S = 0.5;
+
+const _reach = new THREE.Vector3();
+const _finger = new THREE.Vector3();
+const _thumb = new THREE.Vector3();
+const _index = new THREE.Vector3();
+const _toEyes = new THREE.Vector3();
 const _head = new THREE.Vector3();
+const _gaze = new THREE.Vector3();
 
 const STANDARD_PRIMES = [18, 24, 35, 50, 85, 100, 135];
 
 /**
- * Computes estimated focal length (mm) for a Super35 sensor given hand frame width (m)
- * and distance from eye/head position (m).
+ * Computes estimated focal length (mm) for a gate this wide (Super 35 by default; an
+ * anamorphic one counts unsqueezed) given hand frame width (m) and distance from
+ * eye/head position (m).
  */
 export function computeViewfinderFocalLength(
   frameWidthM: number,
@@ -48,48 +112,60 @@ export function computeViewfinderFocalLength(
   return Math.max(16, Math.min(135, Math.round(f)));
 }
 
+/** Yes or no, not the cosine: a double returned every frame would be boxed. */
+function fingerOut(wrist: THREE.Vector3, base: THREE.Vector3, tip: THREE.Vector3): boolean {
+  return _finger.subVectors(tip, base).normalize().dot(_reach.subVectors(base, wrist).normalize()) >= FINGER_OUT;
+}
+
+function fingerCurled(wrist: THREE.Vector3, base: THREE.Vector3, tip: THREE.Vector3): boolean {
+  return _finger.subVectors(tip, base).normalize().dot(_reach.subVectors(base, wrist).normalize()) <= FINGER_CURLED;
+}
+
+/** One hand of a frame: an L of index and thumb, the other fingers curled, its flat side to the eyes. */
+export function isFramingHand(h: FramingHand, eyes: THREE.Vector3): boolean {
+  if (!fingerOut(h.wrist, h.indexBase, h.indexTip)) return false;
+  if (!fingerCurled(h.wrist, h.middleBase, h.middleTip)) return false;
+  if (!fingerCurled(h.wrist, h.ringBase, h.ringTip)) return false;
+  _index.subVectors(h.indexTip, h.indexBase).normalize();
+  _thumb.subVectors(h.thumbTip, h.thumbBase).normalize();
+  if (Math.abs(_index.dot(_thumb)) > COS_50) return false;
+  _toEyes.subVectors(eyes, h.indexBase).normalize();
+  return Math.abs(_index.cross(_thumb).normalize().dot(_toEyes)) > COS_50;
+}
+
 /**
- * Checks if two-hand joint positions form a valid viewfinder framing gesture in front of headset eyes.
+ * The frame two hands make in front of the eyes, written into `out`, or null
+ * when they are not framing. `gaze` is the way the head points (unit length);
+ * `format` is the sensor the focal length is for.
  */
 export function evaluateViewfinderGesture(
-  leftIndexTip: THREE.Vector3 | null,
-  leftThumbTip: THREE.Vector3 | null,
-  rightIndexTip: THREE.Vector3 | null,
-  rightThumbTip: THREE.Vector3 | null,
-  headPos: THREE.Vector3
+  left: FramingHand | null,
+  right: FramingHand | null,
+  eyes: THREE.Vector3,
+  gaze: THREE.Vector3,
+  out: ViewfinderState,
+  format: string
 ): ViewfinderState | null {
-  if (!leftIndexTip || !leftThumbTip || !rightIndexTip || !rightThumbTip) return null;
+  if (!left || !right) return null;
 
   // Frame center is midpoint between left index and right index
-  const center = new THREE.Vector3().addVectors(leftIndexTip, rightIndexTip).multiplyScalar(0.5);
-
-  // Distance from head/eyes to frame center
-  const distToHead = center.distanceTo(headPos);
+  out.center.addVectors(left.indexTip, right.indexTip).multiplyScalar(0.5);
+  const distToHead = out.center.distanceTo(eyes);
   if (distToHead < 0.18 || distToHead > 0.85) return null; // must be comfortably in front of face
+  out.direction.subVectors(out.center, eyes).normalize();
+  if (out.direction.dot(gaze) < COS_35) return null;
 
-  // Check frame dimensions
-  const widthM = leftIndexTip.distanceTo(rightIndexTip);
-  const leftHandSpan = leftIndexTip.distanceTo(leftThumbTip);
-  const rightHandSpan = rightIndexTip.distanceTo(rightThumbTip);
+  out.widthM = left.indexTip.distanceTo(right.indexTip);
+  if (out.widthM < 0.08 || out.widthM > 0.55) return null; // reasonable hand span
 
-  if (widthM < 0.08 || widthM > 0.55) return null; // reasonable hand span
-  if (leftHandSpan < 0.02 || rightHandSpan < 0.02) return null;
+  if (!isFramingHand(left, eyes) || !isFramingHand(right, eyes)) return null;
 
-  // Direction vector from eyes through frame center
-  _dir.subVectors(center, headPos).normalize();
-
-  const heightM = (leftHandSpan + rightHandSpan) * 0.5;
-  const focalLengthMm = computeViewfinderFocalLength(widthM, distToHead);
-
-  return {
-    active: true,
-    center,
-    direction: _dir.clone(),
-    widthM,
-    heightM,
-    focalLengthMm,
-    progress: 0,
-  };
+  out.heightM = (left.indexTip.distanceTo(left.thumbTip) + right.indexTip.distanceTo(right.thumbTip)) * 0.5;
+  const sensor = sensorFormat(format);
+  out.focalLengthMm = computeViewfinderFocalLength(out.widthM, distToHead, sensor.gateWidthMm * sensor.squeeze);
+  out.active = true;
+  out.progress = 0;
+  return out;
 }
 
 export class ViewfinderRig {
@@ -102,6 +178,14 @@ export class ViewfinderRig {
 
   private active = false;
   private holdTimer = 0;
+  private lostS = 0;
+  /** This pose has stamped its camera. */
+  private stamped = false;
+  private readonly holdFrom = new THREE.Vector3();
+  private holdWidth = 0;
+  private readonly left = createFramingHand();
+  private readonly right = createFramingHand();
+  private readonly scratch = createViewfinderState();
   private lastState: ViewfinderState | null = null;
 
   get isGestureActive(): boolean { return this.active; }
@@ -112,7 +196,7 @@ export class ViewfinderRig {
   constructor() {
     this.group.visible = false;
 
-    // 1. Bracket geometry (corner reticles for 16:9 frame)
+    // 1. Bracket geometry (corner reticles; update() gives them the camera's aspect)
     const bracketGeo = new THREE.BufferGeometry();
     const positions: number[] = [];
 
@@ -143,8 +227,9 @@ export class ViewfinderRig {
       this.hudTexture = new THREE.CanvasTexture(this.canvas);
       this.hudTexture.minFilter = THREE.LinearFilter;
     } else {
-      this.canvas = {} as any;
-      this.ctx = {} as any;
+      // No DOM (Node tests): inert stand-ins, never drawn.
+      this.canvas = {} as HTMLCanvasElement;
+      this.ctx = {} as CanvasRenderingContext2D;
       this.hudTexture = new THREE.Texture() as unknown as THREE.CanvasTexture;
     }
 
@@ -163,58 +248,84 @@ export class ViewfinderRig {
   update(
     inputs: InputManager,
     camera: THREE.Camera,
-    dt: number
+    dt: number,
+    lens: ViewfinderLens
   ): void {
-    if (!inputs.isHand('left') || !inputs.isHand('right')) {
-      this.active = false;
-      this.group.visible = false;
-      this.holdTimer = 0;
-      return;
+    let state: ViewfinderState | null = null;
+    if (inputs.isHand('left') && inputs.isHand('right')) {
+      camera.getWorldPosition(_head);
+      camera.getWorldDirection(_gaze);
+      state = evaluateViewfinderGesture(
+        this.readHand(inputs, 'left', this.left),
+        this.readHand(inputs, 'right', this.right),
+        _head,
+        _gaze,
+        this.scratch,
+        lens.currentFormat
+      );
     }
-
-    const lIndex = inputs.jointPosition('left', 'index-finger-tip', _v1);
-    const lThumb = inputs.jointPosition('left', 'thumb-tip', _v2);
-    const rIndex = inputs.jointPosition('right', 'index-finger-tip', _v3);
-    const rThumb = inputs.jointPosition('right', 'thumb-tip', _v4);
-
-    camera.getWorldPosition(_head);
-
-    const state = evaluateViewfinderGesture(lIndex, lThumb, rIndex, rThumb, _head);
 
     if (!state) {
-      this.active = false;
-      this.group.visible = false;
-      this.holdTimer = 0;
+      this.lostS += dt;
+      if (this.lostS > POSE_GAP_S) {
+        this.active = false;
+        this.group.visible = false;
+        this.holdTimer = 0;
+      }
+      if (this.lostS > REARM_S) this.stamped = false;
       return;
     }
 
+    this.lostS = 0;
     this.active = true;
     this.group.visible = true;
     this.lastState = state;
 
-    // Position and orient 3D viewfinder reticle at frame center looking away from eyes
+    // The reticle at the frame's center, its readable side to the eyes
     this.group.position.copy(state.center);
-    const lookTarget = _v1.copy(state.center).add(state.direction);
-    this.group.lookAt(lookTarget);
+    this.group.lookAt(_head);
 
-    // Scale brackets to hand span width
+    // Brackets (0.2 x 0.12 m) as wide as the hands and as high as the camera's aspect, the label clear above
     const s = Math.max(0.6, Math.min(2.5, state.widthM / 0.2));
-    this.brackets.scale.set(s, s, 1);
+    const height = (s * 0.2) / aspectValue(lens.currentAspect);
+    this.brackets.scale.set(s, height / 0.12, 1);
+    this.hudMesh.position.y = height / 2 + 0.04;
 
-    // Accumulate hold timer for auto-stamping
+    if (this.stamped) {
+      state.progress = 1;
+      this.drawHud(state, lens);
+      return;
+    }
+
+    // Accumulate hold timer for auto-stamping, from the start again when the frame moves
+    const moved =
+      state.center.distanceTo(this.holdFrom) > STEADY_M || Math.abs(state.widthM - this.holdWidth) > STEADY_M;
+    if (this.holdTimer === 0 || moved) {
+      this.holdFrom.copy(state.center);
+      this.holdWidth = state.widthM;
+      this.holdTimer = 0;
+    }
     this.holdTimer += dt;
-    state.progress = Math.min(1.0, this.holdTimer / 0.8);
-
-    this.drawHud(state);
+    state.progress = Math.min(1.0, this.holdTimer / HOLD_S);
 
     // Stamp camera upon full hold
-    if (this.holdTimer >= 0.8) {
+    if (this.holdTimer >= HOLD_S) {
+      this.stamped = true;
       this.onStampCamera?.(_head.clone(), state.direction.clone(), state.focalLengthMm);
-      this.holdTimer = -0.5; // Cooldown beat
     }
+    this.drawHud(state, lens);
   }
 
-  private drawHud(st: ViewfinderState): void {
+  /** Reads one hand's joints into `out`; null while any of them is out of sight. */
+  private readHand(inputs: InputManager, hand: Hand, out: FramingHand): FramingHand | null {
+    for (let i = 0; i < FRAMING_JOINTS.length; i++) {
+      const joint = FRAMING_JOINTS[i];
+      if (!inputs.jointPosition(hand, joint[1], out[joint[0]])) return null;
+    }
+    return out;
+  }
+
+  private drawHud(st: ViewfinderState, lens: ViewfinderLens): void {
     if (typeof document === 'undefined' || !this.ctx || !this.ctx.clearRect) return;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, 512, 128);
@@ -233,10 +344,14 @@ export class ViewfinderRig {
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 36px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`🎥 ${st.focalLengthMm}mm T2.0 (S35)`, 256, 52);
+    ctx.fillText(`🎥 ${st.focalLengthMm}mm T${lens.currentTStop} (${sensorFormat(lens.currentFormat).short})`, 256, 52);
 
-    // Progress bar or hold prompt
-    if (st.progress > 0) {
+    // Stamped, progress bar or hold prompt
+    if (this.stamped) {
+      ctx.fillStyle = '#00f0ff';
+      ctx.font = '22px sans-serif';
+      ctx.fillText('CAMERA ADDED · LOWER YOUR HANDS', 256, 92);
+    } else if (st.progress > 0) {
       ctx.fillStyle = 'rgba(0, 240, 255, 0.3)';
       ctx.fillRect(40, 80, 432, 18);
 

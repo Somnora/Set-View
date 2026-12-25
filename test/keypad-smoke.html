@@ -1,0 +1,146 @@
+<!doctype html>
+<!-- Size card and keypad smoke (P2.8): opens the real KeypadView on a wall,
+     parked in front of an eye at 1.6 m, and drives it ONLY by rays through the
+     panels' UVs (UIPanel.update + handleTriggerDown, as the trigger does in AR):
+     tap Length on the card, type 1 3 ft' 6 in" Enter on the keypad, and check
+     the edit applied was 4.1148 m and the card came back. Key positions are
+     found by sweeping rays over each panel, so the test does not depend on
+     the layout constants.
+
+       npm run smoke:headless -- keypad   (starts vite.http.config.ts)
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/keypad-smoke.html -->
+<html>
+  <head><meta charset="utf-8" /><title>keypad smoke</title></head>
+  <body style="margin:0;background:#000">
+    <pre id="out" style="position:fixed;top:6px;left:8px;z-index:9;color:#9f6;font:14px monospace">running…</pre>
+    <script type="module">
+      import * as THREE from 'three';
+      import { KeypadView } from '../src/keypadView.ts';
+      import { createWallData } from '../src/architecture.ts';
+      import { resizeWall, wallDimensionRows } from '../src/dimensions.ts';
+
+      const out = document.getElementById('out');
+      try {
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(1000, 560);
+        document.body.appendChild(renderer.domElement);
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x14181f);
+        const eye = new THREE.Vector3(0, 1.6, 0);
+        const camera = new THREE.PerspectiveCamera(50, 1000 / 560, 0.01, 10);
+        camera.position.copy(eye);
+        camera.lookAt(0, 1.42, -0.55);
+
+        let wall = createWallData({ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }, { id: 'w1', name: 'North wall' });
+        const applied = [];
+        let closed = 0;
+        const view = new KeypadView({
+          unitSystem: () => 'imperial',
+          apply: (_t, field, value) => {
+            applied.push([field, value]);
+            const r = resizeWall(wall, field, value);
+            if (!r.ok) return r.reason;
+            wall = r.wall;
+            return null;
+          },
+          reread: (t) => ({ ...t, rows: wallDimensionRows(wall) }),
+          closed: () => closed++,
+        });
+        scene.add(view.group);
+        view.open({ kind: 'wall', id: 'w1', name: wall.name, rows: wallDimensionRows(wall) }, eye, new THREE.Quaternion());
+        scene.updateMatrixWorld(true);
+        if (!view.group.visible || !view.card.group.visible || view.pad.group.visible) throw new Error('card did not open alone');
+
+        const rc = new THREE.Raycaster();
+        const target = new THREE.Vector3();
+        const aimAt = (panel, p) => {
+          rc.set(eye, target.copy(p).sub(eye).normalize());
+          return panel.update(rc, false);
+        };
+        // Sweeps rays over a panel's mesh and records where each id is hit
+        // (centre of its hits), pressing with a recorder in place of onPress.
+        const mapPanel = (panel) => {
+          const mesh = panel.group.children[0];
+          const { width, height } = mesh.geometry.parameters;
+          const real = panel.onPress;
+          const hits = new Map();
+          let id = null;
+          panel.onPress = (x) => (id = x);
+          for (let i = 1; i < 60; i++) {
+            for (let j = 1; j < 60; j++) {
+              const p = mesh.localToWorld(new THREE.Vector3(((i / 60) - 0.5) * width, ((j / 60) - 0.5) * height, 0));
+              if (!aimAt(panel, p)) continue;
+              id = null;
+              panel.handleTriggerDown();
+              if (!id) continue;
+              const h = hits.get(id) ?? { sum: new THREE.Vector3(), n: 0 };
+              h.sum.add(p);
+              h.n++;
+              hits.set(id, h);
+            }
+          }
+          panel.onPress = real;
+          aimAt(panel, new THREE.Vector3(0, 9, 0)); // off the panel: clears the hover
+          return new Map([...hits].map(([k, h]) => [k, h.sum.divideScalar(h.n)]));
+        };
+        const tap = (panel, map, id) => {
+          const p = map.get(id);
+          if (!p) throw new Error(`no hit area for ${id} (have ${[...map.keys()].join(' ')})`);
+          if (!aimAt(panel, p)) throw new Error(`ray missed ${id}`);
+          if (!panel.handleTriggerDown()) throw new Error(`${id} did not take the press`);
+        };
+
+        const cardMap = mapPanel(view.card);
+        for (const id of ['dim-width', 'dim-height', 'dim-depth', 'dim-rotation', 'dim-close']) {
+          if (!cardMap.has(id)) throw new Error(`card has no ${id}`);
+        }
+        tap(view.card, cardMap, 'dim-width');
+        if (!view.isTyping || !view.pad.group.visible || view.card.group.visible) throw new Error('Length did not swap in the keypad');
+
+        const padMap = mapPanel(view.pad);
+        const keys = ['1', '3', 'major', '6', 'minor', 'enter'];
+        for (const k of keys) tap(view.pad, padMap, `kp-${k}`);
+        if (applied.length !== 1) throw new Error(`expected one edit, got ${JSON.stringify(applied)}`);
+        const [field, value] = applied[0];
+        if (field !== 'width' || Math.abs(value - 4.1148) > 1e-9) throw new Error(`edit was ${field} ${value}`);
+        if (view.isTyping || !view.card.group.visible) throw new Error('the card did not come back after Enter');
+
+        // A refused value stays on the keypad with its reason.
+        tap(view.card, cardMap, 'dim-height');
+        for (const k of ['1', '0', '0', 'enter']) tap(view.pad, padMap, `kp-${k}`);
+        if (!view.isTyping || !/out of range/.test(view.keypad?.error ?? '')) throw new Error(`100 ft height was not refused: ${view.keypad?.error}`);
+        tap(view.pad, padMap, 'kp-cancel');
+        if (view.isTyping) throw new Error('Cancel did not go back to the card');
+        tap(view.card, cardMap, 'dim-close');
+        if (view.isOpen || closed !== 1) throw new Error('Close did not close');
+
+        // Leave it drawn for the screenshot.
+        view.open({ kind: 'wall', id: 'w1', name: wall.name, rows: wallDimensionRows(wall) }, eye, new THREE.Quaternion());
+        view.edit('width');
+        scene.updateMatrixWorld(true);
+        // What the eye sees, not what the canvas holds: a panel drawn again but not
+        // sent to the GPU keeps its first picture, and you type without seeing it.
+        const gl = renderer.getContext();
+        const seen = () => {
+          view.update(null, false);
+          renderer.render(scene, camera);
+          const px = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+          gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          return px;
+        };
+        const empty = seen();
+        if (!empty.some((v, i) => v !== empty[i % 4])) throw new Error('nothing was drawn');
+        for (const k of ['1', '3', 'major', '6']) view.press(k);
+        const typed = seen();
+        let changed = 0;
+        for (let i = 0; i < typed.length; i += 4) if (Math.abs(typed[i] - empty[i]) > 24) changed++;
+        if (changed < 100) throw new Error(`the typed digits are not on the panel (${changed} pixels changed)`);
+        out.textContent = `KEYPAD-SMOKE PASS (${cardMap.size} card rows, ${padMap.size} keypad keys hit by ray; 13'6" = ${value} m)`;
+      } catch (e) {
+        out.textContent = `KEYPAD-SMOKE FAIL: ${e.message}`;
+        console.error(e);
+      }
+    </script>
+  </body>
+</html>

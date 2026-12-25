@@ -6,7 +6,7 @@
 // camera anchors are created and read back in reference space (actors.ts
 // reanchor, updateFromAnchors), so an offset there would misplace every
 // anchored object. Alignment is baked into the scene data instead
-// (applyRigidToScan in scan.ts, transformSceneRigid for the whole set), as a
+// (applyRigidToScan below, transformSceneRigid for the whole set), as a
 // rigid delta: a turn about world up (+Y) followed by a translation.
 //
 // Rotation convention (three.js Object3D.rotation.y / Matrix4.makeRotationY):
@@ -14,7 +14,11 @@
 //   z' = -x sin(a) + z cos(a)
 // ---------------------------------------------------------------------------
 
-import type { Vec3 } from './model.ts';
+import { uid, type FloorPlanData, type FurniturePlacement, type Vec3 } from './model.ts';
+// Runtime import of scan.ts is safe: scan.ts no longer imports this module, so
+// registration.ts stays out of the startup bundle (it loads with Align and the
+// floor-plan layer).
+import { meshFootprintCenter, type LocationScan } from './scan.ts';
 
 /** A rigid move in scene space: turn rotY (radians) about world up through the origin, then translate. */
 export interface RigidDelta {
@@ -25,6 +29,19 @@ export interface RigidDelta {
 }
 
 export const IDENTITY_DELTA: Readonly<RigidDelta> = { dx: 0, dy: 0, dz: 0, rotY: 0 };
+
+/** True when every component of a delta is a finite number (a NaN turns every position it touches into NaN). */
+export function isFiniteRigidDelta(d: unknown): d is RigidDelta {
+  const r = d as RigidDelta;
+  return (
+    !!r &&
+    typeof r === 'object' &&
+    Number.isFinite(r.dx) &&
+    Number.isFinite(r.dy) &&
+    Number.isFinite(r.dz) &&
+    Number.isFinite(r.rotY)
+  );
+}
 
 /** Closest two picked points may be, horizontally, for a stable two-point solve (m). */
 export const MIN_TWO_POINT_SPAN_M = 0.5;
@@ -76,8 +93,16 @@ export type TwoPointSolution =
   | {
       ok: true;
       delta: RigidDelta;
-      /** RMS horizontal distance between the moved scan points and the real ones (m). */
+      /**
+       * RMS distance between the moved scan points and the real ones (m), in
+       * 3D: the vertical disagreement counts too. The height shift is the mean
+       * of the two vertical differences, so when the two pairs disagree in
+       * height (a point on the floor matched to one on a table) the fit is off
+       * by half that disagreement at each point, and was never flagged.
+       */
       residual: number;
+      /** RMS vertical part of the residual alone (m). */
+      verticalResidual: number;
       /** The residual is large enough to doubt the fit. */
       warn: boolean;
     }
@@ -115,10 +140,11 @@ export function solveTwoPoint(srcA: Vec3, srcB: Vec3, dstA: Vec3, dstB: Vec3, mi
   const delta: RigidDelta = { dx: md.x - r.x, dy: md.y - ms.y, dz: md.z - r.z, rotY };
   const a = applyRigidToPoint(delta, srcA);
   const b = applyRigidToPoint(delta, srcB);
+  const vertical = ((a.y - dstA.y) ** 2 + (b.y - dstB.y) ** 2) / 2;
   const residual = Math.sqrt(
-    ((a.x - dstA.x) ** 2 + (a.z - dstA.z) ** 2 + (b.x - dstB.x) ** 2 + (b.z - dstB.z) ** 2) / 2,
+    ((a.x - dstA.x) ** 2 + (a.z - dstA.z) ** 2 + (b.x - dstB.x) ** 2 + (b.z - dstB.z) ** 2) / 2 + vertical,
   );
-  return { ok: true, delta, residual, warn: residual > TWO_POINT_WARN_RESIDUAL_M };
+  return { ok: true, delta, residual, verticalResidual: Math.sqrt(vertical), warn: residual > TWO_POINT_WARN_RESIDUAL_M };
 }
 
 // --- two-point flow ----------------------------------------------------------
@@ -277,6 +303,7 @@ export const RIGID_SCENE_SCHEMA = {
     'architecture.walls[].start',
     'architecture.walls[].end',
     'gaussianClouds[].transform.position',
+    'floorPlan.position',
     'icvfx.walls[].center',
     'acoustics.boomMics[].position',
     'acoustics.boomMics[].pole.operatorPosition',
@@ -290,6 +317,7 @@ export const RIGID_SCENE_SCHEMA = {
     'lights[].rotationY',
     'props[].rotationY',
     'icvfx.walls[].rotationY',
+    'floorPlan.rotationY',
   ],
   /** World orientations (quaternions): turned about world up. */
   orientations: [
@@ -326,8 +354,9 @@ export const RIGID_SCENE_SCHEMA = {
 
 type AnyRec = Record<string, unknown>;
 const isObj = (v: unknown): v is AnyRec => !!v && typeof v === 'object' && !Array.isArray(v);
+/** A finite vector. A NaN or Infinity component is left alone, not spread into the move. */
 const isVec = (v: unknown): v is { x: number; y: number; z: number } =>
-  isObj(v) && typeof v.x === 'number' && typeof v.y === 'number' && typeof v.z === 'number';
+  isObj(v) && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 
 /** Calls fn on every value at a schema path ('a[].b.c'). */
 function visitPath(root: unknown, path: string, fn: (parent: AnyRec, key: string, value: unknown) => void): void {
@@ -364,6 +393,9 @@ function visitPath(root: unknown, path: string, fn: (parent: AnyRec, key: string
  * plus the Photo source transform), and anchors must be re-queued afterwards.
  */
 export function transformSceneRigid<T extends object>(scene: T, d: RigidDelta): T {
+  // A delta with a non-finite component would write NaN into every position
+  // and heading of the scene: refused whole, the scene is returned unchanged.
+  if (!isFiniteRigidDelta(d)) return scene;
   const S = RIGID_SCENE_SCHEMA;
   const moveVec = (v: { x: number; y: number; z: number }) => {
     const p = applyRigidToPoint(d, v);
@@ -374,7 +406,7 @@ export function transformSceneRigid<T extends object>(scene: T, d: RigidDelta): 
   for (const path of S.positions) {
     visitPath(scene, path, (parent, key, value) => {
       if (isVec(value)) moveVec(value);
-      else if (Array.isArray(value) && value.length === 3 && value.every((n) => typeof n === 'number')) {
+      else if (Array.isArray(value) && value.length === 3 && value.every((n) => Number.isFinite(n))) {
         const p = applyRigidToPoint(d, { x: value[0], y: value[1], z: value[2] });
         parent[key] = [p.x, p.y, p.z];
       }
@@ -388,7 +420,10 @@ export function transformSceneRigid<T extends object>(scene: T, d: RigidDelta): 
   for (const path of S.orientations) {
     visitPath(scene, path, (parent, key, value) => {
       const q = value as Q;
-      if (isObj(q) && typeof q.w === 'number' && typeof q.x === 'number') parent[key] = yawQuat(q, d.rotY);
+      // Every component, not just w and x: a missing or NaN y or z became NaN in all four.
+      if (isObj(q) && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z) && Number.isFinite(q.w)) {
+        parent[key] = yawQuat(q, d.rotY);
+      }
     });
   }
   for (const path of S.eulers) {
@@ -429,4 +464,149 @@ export function transformSceneRigid<T extends object>(scene: T, d: RigidDelta): 
     });
   }
   return scene;
+}
+
+// --- floor-plan underlay (roadmap P4.6) ----------------------------------------------
+
+/** A pixel on the plan image: (0, 0) is the top-left corner, x right, y down. */
+export interface PlanPixel {
+  px: number;
+  py: number;
+}
+
+/** Plan textures are drawn at most this many pixels on their longer side (Quest texture budget). */
+export const PLAN_MAX_TEXTURE_PX = 2048;
+/** Calibration picks closer than this on the image (pixels) are too close to measure from. */
+export const PLAN_MIN_CALIBRATION_PX = 8;
+/** Opacity steps the wheel cycles through; 0 hides the plan. */
+export const PLAN_OPACITY_STEPS: readonly number[] = [0.35, 0.6, 0.85, 0];
+
+/** Where a plan pixel lies in the scene (on the plan's floor). */
+export function planPixelToScene(plan: FloorPlanData, px: PlanPixel): Vec3 {
+  const lx = (px.px - plan.widthPx / 2) * plan.metersPerPixel;
+  const lz = (px.py - plan.heightPx / 2) * plan.metersPerPixel;
+  const r = rotateXZ(plan.rotationY, lx, lz);
+  return { x: plan.position.x + r.x, y: plan.position.y, z: plan.position.z + r.z };
+}
+
+/** The plan pixel under a scene point (its height is ignored). */
+export function scenePointToPlanPixel(plan: FloorPlanData, p: Vec3): PlanPixel {
+  const local = rotateXZ(-plan.rotationY, p.x - plan.position.x, p.z - plan.position.z);
+  return { px: local.x / plan.metersPerPixel + plan.widthPx / 2, py: local.z / plan.metersPerPixel + plan.heightPx / 2 };
+}
+
+export type PlanCalibration =
+  | { ok: true; plan: FloorPlanData; metersPerPixel: number; pixelDistance: number }
+  | { ok: false; reason: string };
+
+/**
+ * Sets a plan's scale from two points picked on it and the real distance
+ * between them (typed on the keypad): meters per pixel is the distance over
+ * the pixel span. The plan is scaled about point A, so A stays where it lies
+ * on the floor and only B moves. Returns a new plan (calibrated); the input
+ * is untouched.
+ */
+export function calibratePlanScale(plan: FloorPlanData, a: PlanPixel, b: PlanPixel, knownDistanceM: number): PlanCalibration {
+  if (![a.px, a.py, b.px, b.py].every(Number.isFinite)) return { ok: false, reason: 'the picked points are not on the plan' };
+  if (!Number.isFinite(knownDistanceM) || knownDistanceM <= 0) return { ok: false, reason: 'the distance must be more than zero' };
+  const pixelDistance = Math.sqrt((b.px - a.px) ** 2 + (b.py - a.py) ** 2);
+  if (pixelDistance < PLAN_MIN_CALIBRATION_PX) return { ok: false, reason: 'the two points are too close together: pick two far apart' };
+  const metersPerPixel = knownDistanceM / pixelDistance;
+  const longer = Math.max(plan.widthPx, plan.heightPx);
+  if (metersPerPixel * longer > 10000) return { ok: false, reason: 'that would make the plan over 10 km across' };
+  // Keep A fixed: the new centre is A's floor point minus A's new offset from the centre.
+  const anchor = planPixelToScene(plan, a);
+  const offset = rotateXZ(plan.rotationY, (a.px - plan.widthPx / 2) * metersPerPixel, (a.py - plan.heightPx / 2) * metersPerPixel);
+  return {
+    ok: true,
+    metersPerPixel,
+    pixelDistance,
+    plan: {
+      ...plan,
+      metersPerPixel,
+      position: { x: anchor.x - offset.x, y: plan.position.y, z: anchor.z - offset.z },
+      calibrated: true,
+    },
+  };
+}
+
+/** The real distance between two plan pixels at the plan's current scale (the keypad's starting value). */
+export function planPixelDistanceM(plan: FloorPlanData, a: PlanPixel, b: PlanPixel): number {
+  return Math.sqrt((b.px - a.px) ** 2 + (b.py - a.py) ** 2) * plan.metersPerPixel;
+}
+
+/** A plan moved by a rigid delta (two-point Align of the plan): its centre moved, its turn added. */
+export function applyRigidToPlan(plan: FloorPlanData, d: RigidDelta): FloorPlanData {
+  return { ...plan, position: applyRigidToPoint(d, plan.position), rotationY: wrapAngle(plan.rotationY + d.rotY) };
+}
+
+/** The plan with its centre at a floor point (Plan > Bring here), turn and scale kept. */
+export function movePlanCenterTo(plan: FloorPlanData, p: Vec3): FloorPlanData {
+  return { ...plan, position: { x: p.x, y: p.y, z: p.z } };
+}
+
+/** The texture size a plan image is drawn at: its own size, or scaled down to PLAN_MAX_TEXTURE_PX on the longer side. */
+export function planTextureSize(widthPx: number, heightPx: number, max = PLAN_MAX_TEXTURE_PX): { width: number; height: number } {
+  const longer = Math.max(widthPx, heightPx);
+  if (longer <= max) return { width: Math.max(1, Math.round(widthPx)), height: Math.max(1, Math.round(heightPx)) };
+  const k = max / longer;
+  return { width: Math.max(1, Math.round(widthPx * k)), height: Math.max(1, Math.round(heightPx * k)) };
+}
+
+/** The next opacity step after `opacity` (PLAN_OPACITY_STEPS, wrapping; 0 is hidden). */
+export function nextPlanOpacity(opacity: number): number {
+  const steps = PLAN_OPACITY_STEPS;
+  const i = steps.findIndex((o) => Math.abs(o - opacity) < 0.01);
+  return steps[(i + 1) % steps.length];
+}
+
+// --- the scan half of a rigid move (moved from scan.ts) ----------------------
+
+/**
+ * Bakes a rigid move (turn about world up, then translate) into a scan: every
+ * position moves, the result gets a new id (the blob store never rewrites a
+ * blob under its id, so undo can return to the old one), and furniture
+ * placements are rewritten so each moved piece lands exactly where the same
+ * move takes it. A placement is relative to its mesh's footprint centre (an
+ * axis-aligned box centre, which does not turn with the mesh), so the offset
+ * picks up a correction: with R the turn, c and c' the centre before and
+ * after, and e = R c + t - c', the new offset is R d + e - Ry(rotY_f) e and the
+ * piece's own yaw is unchanged. Input is not mutated.
+ */
+export function applyRigidToScan(
+  scan: LocationScan,
+  furniture: readonly FurniturePlacement[] | undefined,
+  d: RigidDelta,
+): { scan: LocationScan; furniture: FurniturePlacement[] | undefined } {
+  const c = Math.cos(d.rotY);
+  const s = Math.sin(d.rotY);
+  const meshes = scan.meshes.map((m) => {
+    const p = new Float32Array(m.positions.length);
+    for (let i = 0; i + 2 < m.positions.length; i += 3) {
+      const x = m.positions[i];
+      const z = m.positions[i + 2];
+      p[i] = x * c + z * s + d.dx;
+      p[i + 1] = m.positions[i + 1] + d.dy;
+      p[i + 2] = -x * s + z * c + d.dz;
+    }
+    return { label: m.label, positions: p, indices: m.indices };
+  });
+  let placed: FurniturePlacement[] | undefined;
+  if (furniture && furniture.length) {
+    placed = [];
+    for (const f of furniture) {
+      const before = scan.meshes[f.meshIndex];
+      const after = meshes[f.meshIndex];
+      if (!before || !after) continue;
+      const c0 = meshFootprintCenter(before.positions);
+      const c1 = meshFootprintCenter(after.positions);
+      const rc = rotateXZ(d.rotY, c0.x, c0.z);
+      const ex = rc.x + d.dx - c1.x;
+      const ez = rc.z + d.dz - c1.z;
+      const rd = rotateXZ(d.rotY, f.dx, f.dz);
+      const re = rotateXZ(f.rotY, ex, ez);
+      placed.push({ meshIndex: f.meshIndex, dx: rd.x + ex - re.x, dz: rd.z + ez - re.z, rotY: wrapAngle(f.rotY) });
+    }
+  }
+  return { scan: { version: 1, id: uid(), capturedAt: scan.capturedAt, meshes }, furniture: placed };
 }

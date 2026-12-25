@@ -1,0 +1,556 @@
+/* icvfx studio styles: loaded with the modal (imported by its module), never at boot.
+   Every selector carries a class only this modal's markup uses (the rules
+   are in the header of src/style.css). */
+
+/* --- Virtual Production ICVFX & nDisplay Studio Styles --- */
+
+.icvfx-modal-dialog {
+  background: #0b0f19;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: var(--sv-modal-radius);
+  width: 100%;
+  max-width: 980px;
+  max-height: var(--sv-modal-max-height);
+  box-shadow: 0 25px 60px rgba(0, 0, 0, 0.75), 0 0 30px rgba(14, 165, 233, 0.15);
+  color: #f1f5f9;
+  overflow: hidden;
+}
+
+.icvfx-modal-header {
+  padding: 18px 24px;
+  background: #0f172a;
+  border-bottom: 1px solid #1e293b;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.icvfx-header-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.icvfx-header-title h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #38bdf8;
+  letter-spacing: -0.01em;
+}
+
+.icvfx-scene-badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  background: #1e293b;
+  color: #94a3b8;
+  border-radius: 4px;
+  border: 1px solid #334155;
+}
+
+.icvfx-modal-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 18px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: all 0.15s;
+}
+
+.icvfx-modal-close:hover {
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.icvfx-tab-bar {
+  display: flex;
+  background: #0a0d16;
+  border-bottom: 1px solid #1e293b;
+  padding: 0 16px;
+  gap: 4px;
+}
+
+.icvfx-tab-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #94a3b8;
+  padding: 12px 18px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.icvfx-tab-btn:hover {
+  color: #f1f5f9;
+}
+
+.icvfx-tab-btn.active {
+  color: #38bdf8;
+  border-bottom-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.05);
+}
+
+.icvfx-modal-body {
+  padding: 20px 24px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.icvfx-modal-footer {
+  padding: 14px 24px;
+  background: #0f172a;
+  border-top: 1px solid #1e293b;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.icvfx-footer-right {
+  display: flex;
+  gap: 10px;
+}
+
+.icvfx-btn-primary {
+  background: #0284c7;
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.icvfx-btn-primary:hover {
+  background: #0369a1;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.35);
+}
+
+.icvfx-btn-secondary {
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.icvfx-btn-secondary:hover {
+  background: #334155;
+  color: #f8fafc;
+}
+
+.icvfx-btn-danger {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.icvfx-btn-danger:hover {
+  background: rgba(239, 68, 68, 0.3);
+  color: #fecaca;
+}
+
+/* Presets Grid */
+
+.icvfx-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.icvfx-preset-card {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: all 0.15s ease;
+}
+
+.icvfx-preset-card:hover {
+  border-color: #38bdf8;
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.icvfx-preset-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.icvfx-preset-icon {
+  font-size: 24px;
+}
+
+.icvfx-preset-title-wrap h4 {
+  margin: 0;
+  font-size: 14px;
+  color: #f1f5f9;
+}
+
+.icvfx-preset-badge {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.icvfx-preset-desc {
+  margin: 0;
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.4;
+  flex: 1;
+}
+
+.icvfx-preset-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Moiré Layout */
+
+.icvfx-moire-layout {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+@media (max-width: 768px) {
+  .icvfx-moire-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.icvfx-moire-controls,
+.icvfx-moire-telemetry {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.icvfx-moire-controls h3,
+.icvfx-moire-telemetry h3 {
+  margin: 0 0 4px 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #38bdf8;
+}
+
+.icvfx-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.icvfx-field-group label {
+  font-size: 12px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.icvfx-field-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.icvfx-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+.icvfx-input,
+.icvfx-select {
+  background: #090d16;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  color: #f8fafc;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.icvfx-input:focus,
+.icvfx-select:focus {
+  outline: none;
+  border-color: #38bdf8;
+}
+
+.icvfx-slider {
+  accent-color: #0284c7;
+  height: 6px;
+}
+
+/* Risk Card */
+
+.icvfx-risk-card {
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.icvfx-risk-card.safe {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.icvfx-risk-card.low_risk {
+  border-color: rgba(234, 179, 8, 0.4);
+  background: rgba(234, 179, 8, 0.08);
+}
+
+.icvfx-risk-card.high_risk {
+  border-color: rgba(249, 115, 22, 0.4);
+  background: rgba(249, 115, 22, 0.08);
+}
+
+.icvfx-risk-card.severe_moire {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.12);
+  animation: pulse-border 2s infinite ease-in-out;
+}
+
+@keyframes pulse-border {
+  0%, 100% { border-color: rgba(239, 68, 68, 0.5); }
+  50% { border-color: rgba(239, 68, 68, 0.9); box-shadow: 0 0 16px rgba(239, 68, 68, 0.3); }
+}
+
+.icvfx-risk-badge-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.icvfx-nyquist-ratio {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.icvfx-risk-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f1f5f9;
+}
+
+.icvfx-risk-msg {
+  margin: 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.icvfx-metrics-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.icvfx-metric-box {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.icvfx-metric-title {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.icvfx-metric-value {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  color: #38bdf8;
+}
+
+.icvfx-info-callout {
+  background: rgba(15, 23, 42, 0.6);
+  border-left: 3px solid #38bdf8;
+  padding: 10px 14px;
+  border-radius: 0 6px 6px 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+/* Geometry Styles */
+
+.icvfx-geometry-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.icvfx-global-props {
+  display: flex;
+  gap: 12px;
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 14px;
+  flex-wrap: wrap;
+}
+
+.icvfx-walls-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.icvfx-walls-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.icvfx-walls-header h3 {
+  margin: 0;
+  font-size: 14px;
+  color: #38bdf8;
+}
+
+.icvfx-walls-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.icvfx-wall-card {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.icvfx-wall-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.icvfx-wall-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.icvfx-toggle-lbl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.icvfx-wall-props-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+/* Export Styles */
+
+.icvfx-export-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.icvfx-export-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 768px) {
+  .icvfx-export-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.icvfx-export-card {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+.icvfx-export-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.icvfx-export-card-header h4 {
+  margin: 0;
+  font-size: 13px;
+  color: #f1f5f9;
+}
+
+.icvfx-code-preview {
+  background: #070a11;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  padding: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #38bdf8;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre;
+  margin-top: 8px;
+}
+
+.icvfx-python-companion-card {
+  background: #0f172a;
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 10px;
+  padding: 16px;
+}
+
+/* Compact buttons. Scoped to the dialog, so they beat the base button rules
+   by specificity rather than by where they sit in the file. */
+.icvfx-modal-dialog .icvfx-btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+}

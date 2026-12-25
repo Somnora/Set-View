@@ -5,11 +5,16 @@
 
 import * as THREE from 'three';
 import type { SceneData } from './model.ts';
-import type {
-  ScatterRegion,
-  SettledPropItem,
-  SetDressingConfig,
-} from './setDressingEngine.ts';
+import type { ScatterRegion, SettledPropItem, SetDressingConfig } from './setDressingConfig.ts';
+import { ArchitectureRenderer } from './architectureRenderer.ts';
+import { createArchitecturalSet, type WallData } from './architecture.ts';
+import { getBuiltinPropDefinition, type PropData } from './props.ts';
+
+/** A set blockout candidate shown as a ghost (P4.7): its walls with openings, and its props and kit pieces. */
+export interface BlockoutGhostData {
+  walls: readonly WallData[];
+  props: readonly PropData[];
+}
 
 // Scratch objects to ensure zero per-frame garbage collection
 const _c1 = new THREE.Color();
@@ -47,6 +52,15 @@ export class SetDressingRenderer {
 
   private isVisible: boolean = true;
 
+  // Set blockout ghost (P4.7): one candidate at a time, walls through a ghost
+  // ArchitectureRenderer, props and kit pieces as translucent boxes at their
+  // catalog size. Rebuilt per pick (user-paced), never per frame.
+  /** The blockout ghost's root (Camera View hides it: a preview, not set). */
+  public readonly blockoutGroup: THREE.Group;
+  private blockoutWalls: ArchitectureRenderer | null = null;
+  private readonly blockoutPropMeshes: THREE.Mesh[] = [];
+  private readonly blockoutPropMat: THREE.MeshBasicMaterial;
+
   constructor(initialConfig?: SetDressingConfig) {
     this.group = new THREE.Group();
     this.group.name = 'SetDressingRenderer';
@@ -63,6 +77,12 @@ export class SetDressingRenderer {
     this.ghostPropsGroup = new THREE.Group();
     this.ghostPropsGroup.name = 'GhostProps';
     this.group.add(this.ghostPropsGroup);
+
+    this.blockoutGroup = new THREE.Group();
+    this.blockoutGroup.name = 'BlockoutGhost';
+    this.blockoutGroup.visible = false;
+    this.group.add(this.blockoutGroup);
+    this.blockoutPropMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.35, depthWrite: false });
 
     // Reusable Unit Geometries
     this.unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -265,6 +285,58 @@ export class SetDressingRenderer {
     }
   }
 
+  /**
+   * Shows one set blockout candidate as a ghost (null hides it). Walls keep
+   * their doors and windows as gaps; props are boxes their catalog size.
+   */
+  public setBlockoutGhost(candidate: BlockoutGhostData | null): void {
+    if (!candidate) {
+      this.blockoutGroup.visible = false;
+      this.blockoutWalls?.setArchitecture(null);
+      for (const m of this.blockoutPropMeshes) m.visible = false;
+      return;
+    }
+    if (!this.blockoutWalls) {
+      this.blockoutWalls = new ArchitectureRenderer({ ghost: true });
+      this.blockoutWalls.group.name = 'BlockoutGhostWalls';
+      this.blockoutGroup.add(this.blockoutWalls.group);
+    }
+    this.blockoutWalls.setArchitecture(createArchitecturalSet('Blockout preview', { walls: [...candidate.walls] }));
+    while (this.blockoutPropMeshes.length < candidate.props.length) {
+      const mesh = new THREE.Mesh(this.unitBoxGeo, this.blockoutPropMat);
+      mesh.name = `Blockout_Prop_${this.blockoutPropMeshes.length}`;
+      mesh.raycast = () => {};
+      this.blockoutGroup.add(mesh);
+      this.blockoutPropMeshes.push(mesh);
+    }
+    for (let i = 0; i < this.blockoutPropMeshes.length; i++) {
+      const mesh = this.blockoutPropMeshes[i];
+      const p = candidate.props[i];
+      mesh.visible = !!p;
+      if (!p) continue;
+      const d = getBuiltinPropDefinition(p.assetId)?.dimensions ?? { width: 0.5, height: 0.5, depth: 0.5 };
+      const sx = d.width * (p.scale?.x ?? 1);
+      const sy = d.height * (p.scale?.y ?? 1);
+      const sz = d.depth * (p.scale?.z ?? 1);
+      mesh.scale.set(sx, sy, sz);
+      mesh.position.set(p.position.x, p.position.y + sy / 2, p.position.z);
+      mesh.rotation.set(0, p.rotationY, 0);
+    }
+    this.blockoutGroup.visible = true;
+  }
+
+  /** Props in the blockout ghost on show (tests, smokes). */
+  public get blockoutPropCount(): number {
+    let n = 0;
+    for (const m of this.blockoutPropMeshes) if (m.visible) n++;
+    return this.blockoutGroup.visible ? n : 0;
+  }
+
+  /** Walls in the blockout ghost on show. */
+  public get blockoutWallCount(): number {
+    return this.blockoutGroup.visible ? (this.blockoutWalls?.wallCount ?? 0) : 0;
+  }
+
   private syncGhostProps(ghosts: SettledPropItem[]): void {
     // Hide extra ghost meshes
     while (this.ghostMeshes.length < ghosts.length) {
@@ -303,6 +375,8 @@ export class SetDressingRenderer {
     this.wallWireMat.dispose();
     this.wallFillMat.dispose();
     this.ghostMaterial.dispose();
+    this.blockoutPropMat.dispose();
+    this.blockoutWalls?.dispose();
 
     for (const entry of this.regionMeshes.values()) {
       this.regionsGroup.remove(entry.box);

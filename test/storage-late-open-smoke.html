@@ -11,7 +11,10 @@
           adopt them, write what they held and send a notice;
        3. fresh stores (a later session) read all three back from IndexedDB.
      The throwaway databases are deleted afterwards. The app's own data is not touched.
-     Headed (vite.http.config.ts): http://localhost:5174/test/storage-late-open-smoke.html -->
+     Headed (vite.http.config.ts): http://localhost:5174/test/storage-late-open-smoke.html
+     Serve: npm run smoke:headless -- storage-late-open --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/storage-late-open-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>storage late open smoke</title></head>
   <body>

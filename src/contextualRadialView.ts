@@ -10,6 +10,47 @@ import {
   type ContextQuickAction,
 } from './spatialInteraction.ts';
 import { globalSpatialFeedback } from './spatialFeedback.ts';
+import type { RadialEntityType } from './controllers/contextActions.ts';
+
+const BUTTON_RADIUS_M = 0.065;
+const HOVER_SCALE = 1.15;
+/** Between neighbours' centres: a hovered button still clears the next one. */
+const BUTTON_SPACING_M = 0.15;
+const ARC_RADIUS_M = 0.32;
+/** Height of the arc's lowest buttons in the group. */
+const ARC_BASE_M = 0.13;
+/** Up to here (m from the eyes) the pop-up has its own size; past it, it grows to look the same. */
+const FULL_SIZE_M = 1.4;
+/** ...up to this many times: about 11 m away. */
+const MAX_GROWTH = 8;
+
+/** How many times its own size the pop-up is drawn at `distanceM` from the eyes. */
+export function radialScale(distanceM: number): number {
+  return Math.min(MAX_GROWTH, Math.max(1, distanceM / FULL_SIZE_M));
+}
+
+/** A button's label on one line, or on two when that is shorter. */
+export function radialLabelLines(label: string): string[] {
+  let best = [label];
+  let width = label.length;
+  if (width <= 8) return best;
+  for (let i = label.indexOf(' '); i > 0; i = label.indexOf(' ', i + 1)) {
+    const longer = Math.max(i, label.length - i - 1);
+    if (longer < width) {
+      width = longer;
+      best = [label.slice(0, i), label.slice(i + 1)];
+    }
+  }
+  return best;
+}
+
+/** Where button `i` of `count` stands: evenly along an arc, its two ends the lowest. */
+export function radialButtonPosition(i: number, count: number, out: THREE.Vector3): THREE.Vector3 {
+  const step = 2 * Math.asin(BUTTON_SPACING_M / 2 / ARC_RADIUS_M);
+  const end = ((count - 1) / 2) * step;
+  const angle = i * step - end;
+  return out.set(Math.sin(angle) * ARC_RADIUS_M, (Math.cos(angle) - Math.cos(end)) * ARC_RADIUS_M + ARC_BASE_M, 0);
+}
 
 export interface RadialActionCallback {
   (action: ContextQuickAction, entityId: string, entityType: string): void;
@@ -25,6 +66,8 @@ interface RadialButtonEntry {
 
 export class ContextualRadialView {
   readonly group = new THREE.Group();
+  /** Whether this session can show a page dialog (dom-overlay): without it, no button that opens one. */
+  pageDialogs = false;
 
   private buttons: RadialButtonEntry[] = [];
   /** Button meshes, kept in step with `buttons` so the per-frame raycast doesn't rebuild the list. */
@@ -54,7 +97,7 @@ export class ContextualRadialView {
    * Displays the contextual radial arc menu for the selected entity at its world position.
    */
   public show(
-    entityType: 'camera' | 'actor' | 'light' | 'prop' | 'wall' | 'splat',
+    entityType: RadialEntityType,
     entityId: string,
     worldPosition: THREE.Vector3,
     metadata?: Record<string, unknown>,
@@ -64,13 +107,14 @@ export class ContextualRadialView {
     this.activeEntityType = entityType;
     this.activeEntityId = entityId;
 
-    const actions = generateEntityContextActions(entityType, entityId, metadata);
+    const actions = generateEntityContextActions(entityType, entityId, { ...metadata, pageDialogs: this.pageDialogs });
     if (actions.length === 0) {
       this.hide();
       return;
     }
 
     this.setAnchor(worldPosition);
+    this.group.scale.setScalar(1); // until update() knows how far the eyes are
 
     this.buildActionButtons(actions);
     this.group.visible = true;
@@ -132,19 +176,9 @@ export class ContextualRadialView {
 
   private buildActionButtons(actions: ContextQuickAction[]): void {
     const count = actions.length;
-    const arcRadius = 0.32; // Meters from center
-    const totalArcRad = Math.min(Math.PI * 0.85, count * 0.38);
-    const startAngle = -totalArcRad * 0.5;
-    const angleStep = count > 1 ? totalArcRad / (count - 1) : 0;
-
     for (let i = 0; i < count; i++) {
       const action = actions[i];
-      const angle = count === 1 ? 0 : startAngle + i * angleStep;
-
-      // Arc layout on XY plane of local group
-      const x = Math.sin(angle) * arcRadius;
-      const y = Math.cos(angle) * arcRadius * 0.5 + 0.1;
-      const z = 0;
+      const basePosition = radialButtonPosition(i, count, new THREE.Vector3());
 
       const texture = this.createButtonCanvasTexture(action.label, action.icon);
       const mat = new THREE.MeshBasicMaterial({
@@ -154,9 +188,9 @@ export class ContextualRadialView {
         depthTest: false,
       });
 
-      const geo = new THREE.CircleGeometry(0.065, 32);
+      const geo = new THREE.CircleGeometry(BUTTON_RADIUS_M, 32);
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(x, y, z);
+      mesh.position.copy(basePosition);
       mesh.userData = { isRadialButton: true, actionId: action.id, index: i };
       mesh.renderOrder = 999;
 
@@ -167,7 +201,7 @@ export class ContextualRadialView {
         material: mat,
         texture,
         action,
-        basePosition: new THREE.Vector3(x, y, z),
+        basePosition,
       };
 
       this.buttons.push(entry);
@@ -190,16 +224,22 @@ export class ContextualRadialView {
     ctx.strokeStyle = 'rgba(74, 158, 255, 0.75)';
     ctx.stroke();
 
-    // Icon
-    ctx.font = '64px sans-serif';
+    // Icon: white where it is a plain character, not an emoji with its own colours.
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '56px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(icon, 128, 96);
+    ctx.fillText(icon, 128, 66);
 
-    // Label
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    ctx.fillText(label, 128, 178);
+    // Label: as large as its longer line allows, held inside the disc at its height.
+    const lines = radialLabelLines(label);
+    const px = Math.max(32, Math.min(42, Math.floor(380 / Math.max(...lines.map((l) => l.length)))));
+    ctx.font = `bold ${px}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    if (lines.length === 1) ctx.fillText(label, 128, 154, 218);
+    else {
+      ctx.fillText(lines[0], 128, 134, 228);
+      ctx.fillText(lines[1], 128, 134 + px * 1.1, 184);
+    }
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.generateMipmaps = false;
@@ -208,7 +248,7 @@ export class ContextualRadialView {
   }
 
   /**
-   * Smoothly orients radial menu towards the viewer camera.
+   * Turns the pop-up to the viewer, and sizes it so its labels read the same from across the room.
    */
   public update(camera: THREE.Camera): void {
     if (!this.group.visible) return;
@@ -216,6 +256,7 @@ export class ContextualRadialView {
     camera.getWorldPosition(this.tempCamPos);
     this.tempTarget.copy(this.group.position);
     this.group.lookAt(this.tempCamPos);
+    this.group.scale.setScalar(radialScale(this.tempCamPos.distanceTo(this.group.position)));
   }
 
   /**
@@ -233,8 +274,9 @@ export class ContextualRadialView {
 
       if (entry) {
         if (this.hoveredButton !== entry) {
+          this.hoveredButton?.mesh.scale.setScalar(1);
           this.hoveredButton = entry;
-          entry.mesh.scale.set(1.15, 1.15, 1.15);
+          entry.mesh.scale.setScalar(HOVER_SCALE);
           globalSpatialFeedback.triggerHaptic('both', 'tick');
         }
 

@@ -6,9 +6,12 @@
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --enable-logging=stderr --v=0 \
          --virtual-time-budget=8000 --dump-dom \
-         https://localhost:5173/test/dof-smoke.html | grep -o "DOF-SMOKE [A-Z]*"
+         http://localhost:5174/test/dof-smoke.html | grep -o "DOF-SMOKE [A-Z]*"
 
-     PASS = shader compiled and ran; FAIL = compile/link/runtime error. -->
+     PASS = shader compiled and ran; FAIL = compile/link/runtime error.
+     Serve: npm run smoke:headless -- dof --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/dof-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>dof shader smoke</title></head>
   <body>

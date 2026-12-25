@@ -1,0 +1,410 @@
+# SetView control map
+
+The bindings for every in-headset tool, including the Phase 2 build tools (P2.3 to P2.6). This resolves review note R6 in `roadmap-scan-import-build.md`: grip is the carry button, the pointer hand's stick click is teleport, and the left palm and Y belong to the tool wheel. New tools use inputs that are free today, and anything a controller does with a button also has a path for hand tracking.
+
+The right hand is the pointer by default (`InputManager.pointerHand()`). "Left" means the non-pointer hand.
+
+## Existing bindings (unchanged)
+
+| Input | Action |
+|---|---|
+| Right trigger or pinch | Press the wheel or wrist menu; select; place when a tool is armed |
+| Right grip (hold) | Carry an actor, camera or prop (Block); furniture or a prop (Dress); the miniature (Mini); the monitor (Camera View); a light (Block): hold it and the right stick aims it (P3, see Lights in AR) |
+| Right stick left or right | Spin what you hold; aim a held light (also up and down); focal length (Camera View, frame lines); snap-turn |
+| Right stick click | Teleport to the reticle (Full view) |
+| A | Commit camera (frame lines); capture PNG (Camera View) |
+| B (Block) | Mark a move for the selected actor, else a camera mark |
+| B (Align) | One Align step back |
+| Left stick | Glide (Full view) |
+| X | Cycle Place: Off, Actor, Cam, Prop |
+| Y | Park the tool wheel in front of your face, or put it back on your hand |
+| Left palm | The tool wheel |
+
+## Tracked hands (no controllers)
+
+Put the controllers down and the menus move to the left hand. A hand has no sticks and no grip, so gliding, snap turns, teleport, carrying and the light aim hold need a controller.
+
+| Hand | What it does |
+|---|---|
+| Left palm to your face | The tool wheel floats off the palm, with the wrist panel under it, both facing you |
+| Back of the left wrist to your face | The watch, worn like a real one, with the **Wrist panel** tab under it |
+| Right hand | Points: a thin line shows where. Pinch to press, select or place |
+| Right index fingertip | Taps a wheel sector or a button on the watch |
+| Both hands in an L (index and thumb out, the other fingers curled), flat to your eyes | The two-hand viewfinder: hold the frame still for 0.8 s and it adds one camera, at your eyes, panned and tilted through the middle of the frame and always level. The lens fits the width of your hands on the scene's sensor format; the brackets show its aspect. Lower your hands before framing another |
+
+If the left hand drops out of sight for less than half a second, the menus stay where they were.
+
+## Build tools (Dress mode, Full view)
+
+Open them from the Dress ring: **Build ▸**.
+
+| Build sector | What it does |
+|---|---|
+| Walls | Arms wall tracing |
+| Room box | Arms the room box (4 walls); press again for 3 walls open toward you; again to disarm |
+| Set pieces ▸ | Flats, door and window flats, a platform, steps and apple boxes at real sizes |
+| Props ▸ | Furniture and gear: press one, then the trigger places it where you point, like a set piece (see [Props and uploads](#props-and-uploads)) |
+| My models ▸ | Your uploaded models (P2.7), newest first, seven to a page; the eighth sector shows the next page. Press one, then the trigger places it where you point. Also on the Props ring. Upload on the 2D page (Prop Library) or through the drop box. |
+| Height | Wall height for new walls and room boxes: 8, 10 or 12 ft |
+| Snap | Snapping on or off |
+| Finish | Finishes the wall run in progress. Shown while Walls is armed; B and the last corner again finish too |
+| Convert room | Shown when Walls is not armed. Turns the scan's walls, doors and windows into editable walls (P3.3): the first press shows them as a see-through ghost and the sector reads Apply N walls; the next press builds them as one undo step. Arming another build tool, or leaving Dress, drops the ghost |
+
+### Tracing walls
+
+| Input | Action |
+|---|---|
+| Right trigger or pinch | Add a corner where the ray meets the floor (the hit point within reach, else the floor plane) |
+| Trigger on the first corner | Closes the loop and builds the run |
+| Trigger on the last corner again | Finishes an open run (works with hands: no B button needed) |
+| B, or the Finish sector | Finishes the run |
+| Walls again (disarms), or switching to Block mode | Drops the corners not yet built |
+
+Each corner snaps to 6 in (10 cm in metric) lengths and 15 degree turns, with square corners winning within 8 degrees, and lands on an existing wall end within 10 cm. A live label shows the length in feet and inches (or meters), and there is a haptic tick when a snap engages. A finished run is one undo step and one collab patch.
+
+### Room box
+
+Two triggers: the first corner, then the opposite corner. A 3-wall box leaves out the wall nearest you.
+
+### Set pieces
+
+Every piece is placed where you point, facing you, and snaps flush to walls, onto wall ends and to the grid; a see-through box shows where. The piece stays armed, one per trigger; its sector again, or B, puts it away, and then the trigger selects again. Platforms, steps and apple boxes also stand on a platform, an apple box or a table the ray lands on, exactly where you point (no grid up there), and once placed they are props: carry, scale and nudge them like any other. The hub's Back goes to Build ▸.
+
+### Props and uploads
+
+Props ▸ and My models ▸ work like Set pieces: a sector arms that prop (it shows ●), each trigger puts one where you point, facing you, and its sector again puts it away. In Dress, B puts it away too, and a see-through box shows where it will stand and snaps as a set piece does; an upload's box takes the model's real size once it has loaded. In Block (Edit ▸ Props ▸) it is the Place: Prop tool: the prop lands on the floor ring, X moves on to the next thing to place, and with tracked hands it places one per press. No pop-up opens on a prop you have just placed while the tool is armed; put the tool away, or in Block just point at the prop, and the trigger selects it. Full view only.
+
+While you carry a prop or kit piece (grip), a cyan ring with a heading tick shows where it would land if you let go, labelled with the snap (wall end, flush to wall, square to wall, surface, grid, angle), with one haptic tick when it starts snapping. The release lands exactly there. No ring means no snap.
+
+### Snapping (all build tools and prop release)
+
+| Input | Action |
+|---|---|
+| Hold left trigger (left pinch with hands) | Suspends snapping while held. Grip is NOT used: it is the carry button. |
+| Left stick click | Toggles snapping on or off (the right stick click stays teleport) |
+| Snap sector (Build ▸) | Toggles snapping, the path for hand tracking |
+
+With hand tracking, snapping cannot be suspended, and a corner or piece is only committed when the ray has been steady for 150 ms (hand rays jitter).
+
+Surfaces a piece rests on: the floor, the tops of placed platforms and apple boxes, and (R10) the horizontal planes of a loaded room capture (tables, desks, counters; P1.8 plane pieces). Planes exist only where the headset reported them, and floor planes are left out because the floor is already a surface.
+
+## Actors and cameras in AR
+
+In Block mode, point at an actor or a camera and pull the trigger (or pinch). It is selected, and a ring of buttons opens: over a camera, at chest height on a standing actor (lower on one who sits or lies). Past 1.4 m from your eyes every such ring, on props and walls too, grows with distance, so its labels stay the same size to the eye:
+
+| On | Buttons |
+|---|---|
+| Actor | Set Dialogue Pair, Cycle Stance, Drop Mark, Duplicate, and Aim Boom Cue when the scene has a boom mic |
+| Camera | Step Lens, Record Take, Duplicate |
+
+A Quest cannot show page dialogs in AR, so the buttons that open a studio (Script Breakdown on an actor; 180° Axis Audit, AI Coverage, ICVFX Moiré and Boom Clearance on a camera) appear only in a browser that can. The studios themselves are on the 2D page. A camera is picked by its body or within 3 cm of its view lines, so an actor standing next to those lines can still be picked.
+
+## Takes and photos
+
+**Camera ▸ Photo** takes a still of the active camera's shot with a slate; **Camera ▸ Rec** (also Rec on the wrist, the watch and a camera's pop-up) rolls a video take of it, up to 5 minutes, with the headset's microphone. Both show virtual content only.
+
+- **Saved means stored.** A photo, or a take when you stop it, is written to this device's browser storage, and only then does the wrist say "Take 1 saved on this device". If storage is full or blocked it says NOT saved: the page still holds the file, so exit AR and press Save on it before you close or reload the page. A take is stored when it ends, so one that is still rolling when the browser crashes is lost.
+- **Takes and stills on the 2D page.** Everything stored, newest first, from every scene, until you delete it; deleting a scene leaves its footage. Play or View shows it, Save asks the browser for a download, Send to computer puts it in the drop box (LAN dev server only), Delete asks first. A page is never told whether a download happened, so check Downloads before you delete anything here.
+- **The automatic download is still tried** when a photo or take ends, so where the browser allows it the file is in Downloads as well.
+- **Clearing the browser's site data deletes them**, like the scenes. The first one asks the browser to keep the page's storage when space runs low.
+- **Waiting for the microphone.** The first Rec asks for permission. Until it is answered the Rec sector says "Waiting for mic", the wrist says what to do and the watch shows MIC?; pressing Rec again cancels. Refused, the take rolls without sound.
+
+## Props in AR: Scale, Nudge and Size
+
+In Dress mode, point at a prop or kit piece and pull the trigger. Besides Floor, Grid, Duplicate and Delete, the radial offers:
+
+| Action | Effect |
+|---|---|
+| Scale - / Scale + | 10% smaller or larger on every axis, proportions kept, between 0.1x and 10x. One undo step and one collab patch each. |
+| Nudge | The right stick moves the piece one step per push: 1 in (1 cm in metric). Push right to move it to your right, forward to move it away, along the room axis nearest your view. The trigger or B ends Nudge. |
+| Size | The size card (below) |
+
+## Size card and keypad (P2.8)
+
+**Size** on a wall's or prop's radial opens a card parked in front of you (world-locked where it opened; not on the left palm, not on Y) listing:
+
+- for a wall or flat: Length, Height, Thickness and Heading;
+- for a prop or kit piece: Width, Height, Depth and Heading.
+
+Tap a value and the keypad takes the card's place. Type the new value and press Enter, then the card comes back with it applied:
+
+- **Imperial:** `1 3 ft' 6 in" Enter` is 13 ft 6 in. The inch mark is optional after feet. A bare number is feet, and `6 in"` alone is 6 inches.
+- **Metric:** a bare number is meters. Use the `m` and `cm` keys for 2 m 30 cm or 260 cm.
+- **Unit key:** switches imperial and metric and clears the entry.
+- **Backspace:** removes a whole mark.
+- **Enter on an empty entry** keeps the value.
+- **Headings** are degrees, with 0 along +Z.
+
+A refused value stays on the keypad with the reason (out of range, not a length, or a door or window in the way). Openings are never cut silently: shorten or lower a wall past one and the edit is refused.
+
+Edits work like this:
+
+- **Wall length** keeps the start corner.
+- **Wall heading** turns the wall about its middle.
+- **Prop sizes** scale that axis only, between 0.1x and 10x of the catalog size.
+- Each edit is one undo step and one collab patch.
+
+Cancel or B backs out of the keypad; Close or B closes the card. Opening the card sends a head-locked wheel back to the left hand so the two do not overlap.
+
+While the headset's system UI is over the session (visibilityState 'visible-blurred', for example the OS menu or a system keyboard), input routing and the build tools pause. Rays, presses, sticks, new grabs and glide all stop, and a release still lands. Rendering continues.
+
+## Walls in AR (P2.4)
+
+In Dress mode, point at a wall and pull the trigger. The radial offers:
+
+| Action | Effect |
+|---|---|
+| Add Door | A 3 ft door centred where you pointed, slid inside the wall's ends; refused when it would overlap an opening |
+| Add Window | A 4 ft window at a 3 ft sill, the same way |
+| Cycle Finish | The next finish preset (drywall, brick, wood, concrete, damask, geometric, foam) |
+| Mark Wild | Hides the wall from the active camera only (its Camera View and takes); the headset still shows it. Again to unmark. With no active camera, wild for every camera. |
+| Delete Wall | Removes it |
+
+Each is one undo step and one collab patch. There is no Duplicate for walls.
+
+Review note R8 (scanned furniture): Delete and Duplicate on scanned furniture still only report that they cannot be done. Walls and kit pieces have real Delete because they are authored data; scanned furniture is part of the captured location, and removing it from the scan is a Phase 3 decision (P3.3).
+
+## Lights in AR (P4.5)
+
+Block mode. **X** (or the Place sector) cycles Off, Actor, Cam, Prop, **Light**. With Place: Light armed, trigger on the floor ring: a light goes on a stand there, its head 2 m above the ring, facing the way you face and tipped down 15 degrees. It is selected for the Lights ring. Point at a fixture's head and pull the trigger to select another light.
+
+**Lights ▸** sits on the Block root ring (where Help was; Help is now in **Edit ▸**, and the wrist "?" button still shows the guide). It edits the selected light, or the scene's last light when none is selected:
+
+| Sector | Effect |
+|---|---|
+| Temp | Next Kelvin preset: 3200, 4300, 5600, 6500 K |
+| Dim − / Bright + | Half a stop down or up (0.1x to 10x) |
+| Cone − / Cone + | 5 degrees narrower or wider (10 to 120). A point light has no cone. |
+| Type | Spot, then point, then area |
+| Duplicate | A copy half a meter to the light's right, selected |
+| Delete | Removes it |
+
+Each press is one undo step and one collab patch (light_add, light_update with type and aim, light_remove), and pushes the scene's patched lights to DMX output when the bridge is running with scene sync. Fixtures are small stands with a lens in the light's colour; they are hidden from Camera View and takes. Beams follow the scene's atmosphere settings, and now hang under the set (contentRoot), so they stay on their fixtures through glide, teleport and Align.
+
+**Re-aim (P3).** Point at a fixture's head and hold the right grip: the light is selected and the right stick aims it for as long as you hold. Stick right turns the beam clockwise seen from above, left counter-clockwise (up to 90 degrees a second at full push); push forward to tilt it up, pull back to tilt it down (up to 60 degrees a second), between straight down and straight up. Past a small deadzone the speed follows how far you push. The fixture head and the beam follow as you go. Let go of the grip and the new aim is one undo step and one collab patch (light_update), and the wrist shows "Key aimed: pan 40 degrees, tilt -20 degrees". A grip tap without the stick only selects the light (no undo step).
+
+- While you hold a light the right stick does nothing else: no snap-turn and no focal step. Letting go with the stick still pushed does not snap-turn either; centre the stick and the next push turns as usual. The same now holds after carrying a prop or dragging an actor. The left stick still glides.
+- During a hold the trigger, A, B (Mark) and the Lights ring do nothing; the wrist says "Let go of the light first: the grip is aiming it."
+- Only the right controller aims. With only a left controller, or a tracked right hand, the grip on a fixture only selects the light. A hold ends like a release when the right controller drops out or turns into a tracked hand, and when the session ends.
+- A light selected with the trigger does not take the stick: the right stick keeps snap-turning. To aim, hold the grip on the fixture.
+- An undo, a scene load or a collaborator removing the light during a hold ends it without recording anything.
+
+## Smartwatch (P3)
+
+The director's watch rides the left wrist: scene and camera readouts, timecode, transport and quick buttons, and a scrub bar. With hand tracking it sits on the back of the wrist; tap it with the right index fingertip. With the right controller, point at it: the button under the ray lights up and a trigger press presses it once. A trigger press on the scrub bar jumps there; keep the trigger held and move the ray along the bar to scrub, and let go to stop. A press elsewhere on the watch face does nothing, and while the ray is on the watch nothing behind it is hovered, placed or built. The wheel and the size card come first where they overlap the watch.
+
+The wrist panel hangs in front of the watch, so the two take turns. With the hand low or held level, the panel is there. Tilt the watch toward your face and look at it, and the panel steps aside, leaving a **Wrist panel** tab under the watch. Point at the tab and pull the trigger (or pinch) to bring the panel back; it then stays until the wrist has been down for a second. On a tracked hand, turn the hand over instead: the palm shows the panel, the back of the wrist the watch. The tool wheel and Y do not depend on any of this.
+
+The panel shows only what the session can open. The studios, + Note and AI are page dialogs, which a Quest cannot show in AR: they are left off there, and are on the 2D page. A browser that grants dom-overlay in AR gets three more rows with them.
+
+The ray reaches the watch only from a right controller, only on the front of the face, and only while the left controller or hand is tracked (the watch follows the left grip, or a tracked left hand's wrist).
+
+## Floor-plan underlay (P4.6)
+
+On the 2D page, the scene card's **Plan** button (or **Use as floor plan** on a PNG or JPEG in the drop box) adds a plan image to the scene. It starts 10 m across its longer side, centred on the scene origin (or where the previous plan lay). In AR, Dress mode, **Plan ▸** sits on the root ring (where Help was):
+
+| Sector | Effect |
+|---|---|
+| Plan: % | Opacity 35, 60, 85 percent, then hidden |
+| Scale | Trigger on two points of the plan whose real distance you know (a dimensioned wall), then type it on the keypad. The first point stays where it lies. B or Scale again cancels. |
+| Align plan | Two-point Align of the plan: two points on the plan, then the same two in the room, then Apply. Grab & Turn stays a location tool. |
+| Bring here | Centres the plan on the floor ring (a quick first placement before Align plan) |
+| Remove plan | Takes the plan off the scene (P3). The image stays on the device until the next launch, so Undo brings the plan back. Without a plan the wrist says how to add one |
+
+On the 2D page (P3) the scene's Shots & exports panel has a plan row on the Scene & Environment card: the plan's name, size, whether it is to scale and its opacity, with **Add plan...** or **Replace plan...**, and **Remove plan**. The 2D page has no undo, so Remove plan asks first; for the open scene it is still one step on the AR undo stack and reaches collaborators.
+
+**Across devices.** Every change to the open scene's plan (an import, a Plan ring change, Remove plan) reaches collaborators, but the image itself does not travel in the patch: a collaborator whose device does not hold it sees the notice "the floor plan ... is not stored on this device" instead of the plan. In the same way a collaborator without a recorded cue take hears that cue's synth tone (Audio Cues Studio, below). Send to computer (a `.setviewpkg` for such a scene) or Package carries both.
+
+Each change is one undo step and one collab patch (floor_plan_update). The plan lies 4 mm above its floor, is never a hover target (tracing walls is unaffected), and is hidden from Camera View and takes. Align with Everything moves the plan with the rest of the set. The image is drawn at most 2048 px on its longer side. PDF plans are not supported yet; photographed plans carry perspective distortion, so use a scan or an export.
+
+## Placing on the scan and Occlude (P3.5)
+
+Where an armed tool lands depends on what you see. The Room mode decides:
+
+| Room mode | Placing, dragging an actor, teleport and the build tools land on |
+|---|---|
+| Solid, Photo | The scan and the scene walls first, then the real room (hit-test), then the floor (y = 0) |
+| Hidden, Ghost, Wireframe, Occlude | The real room (hit-test) first, then the floor (y = 0) |
+
+So in Solid you can put an actor on a scanned table, stand a prop on the scanned floor past the real room's walls, and teleport onto it. Pointing at a wall face does not stand anything on the wall: it lands on the floor just in front of it (15 cm). Pointing at a ceiling gives no ring. Teleport moves you across the floor only; it does not lift you onto a table.
+
+**Releasing a prop (P3).** In Solid and Photo a prop you let go of settles on what is straight under its base: the top of the scan (a scanned table, the scanned floor) or the top of a scene wall, when that surface is level enough to stand on. When the first thing under it is steep (a wall face) or there is nothing under it, it lands as before: on the real surface right under it, else the floor. The release snaps still apply after the settle: a snap to a plane keeps that plane's height, and a snap that moves the prop sideways (grid, wall) settles it again where it lands. In Hidden, Ghost, Wireframe and Occlude a release is unchanged. The first release after the scan changed may pause once while the triangle grid builds (below).
+
+The query runs only while a tool is armed (Place: Actor, Prop or Light, an actor drag, a build tool) and on a teleport press. With nothing armed, the ring shows the real hit-test as before, so in Solid the idle ring can sit somewhere other than where a teleport lands. Align's real points and the floor check always use the real hit-test.
+
+**Room: Occlude** comes after Wireframe (and Photo) in the Room cycle. The scan is drawn into depth only, before anything else, so you see the real room through passthrough and virtual actors, props and lights behind real walls are hidden. Edges are as rough as the scan (the Quest Scene Mesh is coarse), and a scanned floor a few centimetres above y = 0 can clip feet. Camera View and takes still film the scan as Solid (or Photo); the wearer's view returns to Occlude after each camera frame.
+
+The first armed query in Solid or Photo after the scan changes (a new scan, an Align, a moved piece of furniture) builds the scan's triangle grid once. A 500k-triangle import built in 55 to 70 ms on the dev Mac in the unit test (expect several times that on Quest; not measured there); scans over 2 million triangles get no grid and place on the real room and the floor.
+
+## Convert room to walls (P3.3)
+
+A scanned room becomes walls you can edit, mark wild, strike or extend, with its doors and windows as openings. The scan itself stays, for display and Occlude.
+
+| Where | How |
+|---|---|
+| AR | Dress ring: Build ▸ Convert room, then Apply N walls |
+| 2D page | Scene card, Shots & exports: **Walls from scan** opens the 3D preview with the ghost up; the toolbar button reads Apply N walls, with Cancel next to it |
+| 3D preview | **Walls from scan** on the toolbar, when the scene has a scan |
+
+What it reads: the plane pieces a headset capture keeps (Quest Space Setup walls, doors, windows, floor and ceiling; Android XR planes). Each vertical wall plane becomes a 0.1 m wall whose room-side face lies on the scanned surface, standing on the floor plane and reaching the ceiling plane. Pieces in line (within 5 cm and 2 degrees, touching or overlapping) merge into one wall, and wall ends that meet are joined at the corner. Door and window planes become openings on the nearest wall in their plane. Planes with no label (Android XR) are read by orientation and height: a vertical plane inside a larger one in the same plane is a door when it reaches the floor and is at least 1.5 m tall, a window when its sill is clear of the floor.
+
+Converting again replaces the walls an earlier conversion made; walls you built by hand stay. An imported mesh (OBJ, GLB and so on) has no planes, so there is nothing to convert: trace walls with Build ▸ Walls over it instead.
+
+Not verified on a headset: the label strings Quest emits for doors and windows (spike S1; the label lists are `WALL_LABELS`, `DOOR_LABELS` and `WINDOW_LABELS` at the top of `src/planeConvert.ts`), how rough Space Setup walls come out against a tape, and how Android XR splits walls around doors.
+
+## Set blockout (P4.7)
+
+Describe a set and get two or three buildable blockouts to choose from, previewed as ghosts before anything is built.
+
+| Where | How |
+|---|---|
+| 2D page or 3D preview | Set Dressing Studio, **Set Blockout** tab: type or pick a description, **Generate blockouts**, then **Show** A, B or C, **View in 3D**, **Accept Blockout** or **Discard** |
+| 3D preview | While a blockout is pending: **Blockout A (1/3)** steps through the candidates, **Accept Blockout**, **Discard blockout** |
+| AR | Dress ring: Build ▸ Blockout ▸ (the last Build sector, while a blockout made on the 2D page is pending): Show A, B, C, Accept, Discard |
+
+It runs offline by default (no network). Choosing Gemini uses the key and model from the AI Set Director tab; whatever comes back is repaired by the layout solver, and if Gemini fails or answers with no blockout the offline grammar is used and the status line says why.
+
+Phrases it understands: sizes (`14 by 12`, `14' x 12'6"`, `4m x 5m`), wall height ("10 ft walls", "3m walls"), "three-wall", "box set", "corner set", "open stage left", doors and windows with their wall ("door stage left", "window upstage", "door upstage left", "double door SR", "3 ft door camera left", "two windows upstage"), and furniture and kit ("desk and two chairs", "sofa, coffee table and a lamp", "4x8 platform at 16 in and steps", "two apple boxes"). Upstage is away from camera, stage left is camera right; plain "left" and "right" mean camera left and right. Bare numbers are feet unless the text uses metres.
+
+Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors and windows keep their minimum sizes and 6 in of wall to corners and each other; furniture stays inside, apart and clear of doors; the set is fitted inside the scanned room when there is one. Anything changed or left out is listed under the candidates. Accept is one undo step for the walls, the kit pieces and the props together.
+
+## Desktop 3D preview toolbar (P3.3 upgrade)
+
+| Button | What it does |
+|---|---|
+| Room: ... | Cycles the scan display: Hidden, Ghost, Solid, Wireframe, Photo (textured scans), Occlude |
+| Walls (N): On/Off | Shows or hides the scene walls |
+| Cut: Off / Cut: CAM | Camera cut preview. In orbit view it cycles Off, then each camera: the walls wild for that camera are hidden, as its Camera View hides them. In a lens view it toggles the cut for the camera you look through, and also leaves out what Camera View leaves out (paths and marks, camera gizmos, light stands, the floor plan; the scan films as Solid in Occlude). In Video Village each slot is cut for its own camera |
+| Lights (N): On/Off | Light stands and their volumetric beams |
+| Plan: N% | Floor-plan underlay opacity in the preview only (0, 25, 50, 75, 100%); the saved opacity is unchanged |
+| Walls from scan | Convert room to walls (above) |
+| Match Cam to View | Orbit view only (greyed out in a lens view and in Video Village). Moves the active camera to this view and aims it the same way, roll removed, its lens kept. With no camera it adds one here (CAM A in an empty scene) with the lens Place: Camera would choose. One undo step. Then the view backs off 0.75 m along its own axis so the camera shows in front of you; Look Through in its inspector gives the exact frame |
+| Place | Choose Actor, Camera, Prop (the last Props preset) or Light, then click where it goes. It lands where a drag would (see the blocking editor below), is selected, and the picker disarms; a drag while armed still orbits, and Esc disarms. Actors and props face you; a camera stands at the Eye tripod height (1.6 m), level, looking the way the view looks; a light goes 2 m up, facing the way the view looks, tipped 15 degrees down, as in AR. Placing does not snap: drag afterwards to snap |
+
+The chip at the top right is read-only frame stats, updated four times a second: draw calls and triangles for the last frame (every pass; Video Village counts each camera), the room mode, walls, the cut, lights, the plan and the optional layers loaded. It turns amber above the profiler's Quest 3 budget at 72 fps (150 draw calls, 750,000 triangles). The headset draws each eye, so its numbers run higher than the desktop's. Closing the preview puts every toggle back.
+
+## Desktop blocking editor (P1)
+
+The 3D preview (**Preview** on a scene card) edits the scene with the mouse and keyboard. Every finished edit is one undo step and reaches collaborators the way the same edit in AR does.
+
+| Input | What it does |
+|---|---|
+| Click | Selects the actor, camera, prop, light or wall under the pointer. A click on the floor, the scan or the sky clears the selection |
+| Drag the selected actor, camera, prop or light | Moves it. The orbit pauses for that drag only. Actors, cameras and lights snap their position (the grid; flush with a wall face; actors also onto a riser or an apple box) and are never turned by a snap. Props get AR's release snap: flush to wall faces, onto wall ends, onto platform and apple-box tops and the scan's planes, the grid, and the heading squared to a wall within 1 m or to the 15 degree step. The grid is 1 ft (imperial) or 10 cm (metric), from the Units setting |
+| Shift during a drag | Suspends snapping, as the off-hand trigger does in AR |
+| Any other drag | Orbits, as before. Right drag pans, the middle button dollies, the wheel zooms, Shift, Ctrl or Cmd + left drag on empty space pans |
+| R held + drag, anywhere | Turns the selection about its vertical axis, 0.5 degree per pixel (dragging right turns clockwise seen from above), snapped to 15 degree headings; with Shift it turns freely. Cameras keep their tilt |
+| [ and ] | Turn left or right to the next 15 degree heading |
+| Shift + [ and Shift + ] | Turn 1 degree |
+| Arrow keys | Nudge the selection relative to the view, squared to the room axis nearest your heading (Up moves away from you, Right to your right): 1 in or 1 cm, with Shift 1 ft or 10 cm. Height never changes. With nothing selected the arrows step frames, as before |
+| Delete or Backspace | Deletes the selection, walls included. Undo brings it back |
+| Cmd/Ctrl + Z | Undo |
+| Cmd/Ctrl + Shift + Z, or Ctrl + Y | Redo |
+| Esc | Cancels a move in progress (the start pose comes back and nothing is recorded), else disarms Place, else clears the selection, else closes the preview. Holding Esc does what one press does |
+
+During a drag, an R+drag or a held key, undo and redo only cancel that move. After a Cmd or Ctrl shortcut (Cmd + Z during an R+drag, for example), press R again to turn: macOS does not report R's release while Cmd is held. While a studio is open over the preview none of these keys reach the editor, and keys typed into a field stay in the field.
+
+The inspector (bottom left, while something is selected):
+
+| Selection | Controls |
+|---|---|
+| Actor | Stance (all 16), Height slider (0.2 to 3 times, shown in your units), Add Mark (up to 5) |
+| Camera | Lens mm (8 to 400), T-stop (0.7 to 32), sensor format, Look Through (Back to Orbit while you look through it) |
+| Light | Type (Spot, Point, Area), Kelvin (3200, 4300, 5600 or 6500, plus its own value when it is none of those), Level in half stops, Cone 10 to 120 degrees (not for point lights) |
+| Wall | Finish (cycles), Wild for the active camera (for every camera when there is none; a wall made wild for every camera says so, and the button clears that), Add Door and Add Window (where you clicked the wall, else its middle) |
+| Prop | Scale - and Scale + (1.1 times a press, within the prop limits) |
+| Every kind | Delete, and a one-line hint |
+
+Selects and number fields act when you change them; the sliders preview live and record one step when you let go (a slider let go where it started records nothing). While you type in a field or a list is open, the inspector does not redraw under you: a change made elsewhere meanwhile (by a collaborator, say) shows once you leave the field.
+
+- **What can be clicked, per view.** The orbit view: everything. A lens view (View: a camera): actors, props and walls, for blocking through the lens; the camera you look through cannot be moved, turned or nudged (its lens fields still edit). Video Village: nothing is picked, and the keys still act on the selection. While the camera cut is on, a wall that is wild for the cut's camera is not drawn, so it cannot be clicked (the click goes on to what is behind it) and it does not stop a drag.
+- **What a drag or Place lands on: what you see.** The walls on show (Walls on, and not hidden by the cut), the scan in every Room mode but Hidden (Ghost, Solid, Wireframe, Photo and Occlude), and in a lens view with the cut on also in Hidden (that view films the scan, as Camera View does), and the tops of platforms and apple boxes (not steps); else the floor (y = 0). A dragged actor or prop keeps its place on screen relative to the pointer and lands on what is under its base. When something in front hides its base (a wall, a desk, a table edge), the drag starts from the point under the pointer instead, so it does not jump onto what hides it. A wall face drops it on the floor just in front of the wall, as in AR. Near the edge of a platform, an apple box or a scanned table, the grid never moves an actor or prop off the top it is on or onto one it is beside: that move keeps the spot you aimed at (along the edge the grid still applies).
+- **The set's shell is see-through from outside.** The preview opens above and outside the room, so on the desktop the scan's ceiling band (the top 30 cm of a scan at least 1.8 m tall) and its outer walls, and the tops and outer faces of scene walls, never stop a drag or Place: you reach the floor inside. The far walls' inner faces drop what you drag in front of them, inside the room, and a single wall (or a partition through the middle of the set) keeps the drop on the side you look from. AR is unchanged.
+- **Cameras and lights keep their height, on purpose.** They slide level at their lens or lamp-head height (the tripod or stand height set in AR, or with Match Cam to View), so they do not drop to the floor or slide with parallax. This differs from the actors and props, which follow the surface.
+- **Walls do not move here.** They can be selected and edited (finish, wild, doors, windows, delete) but not moved, turned or nudged, because walls share corners: use the AR wall tools.
+- **One undo step per move.** A drag or an R+drag records once, on release. A held arrow or bracket key moves on every repeat and records once when you let go (or on a click, a selection change or closing the preview).
+- **Keyframed actors and cameras.** An edit changes the rest pose, and every edit stops playback first. While a move is in progress Space does nothing, and during a drag the arrows and brackets do nothing either. A keyframed camera still follows its marks during playback, and a later play and stop puts its first mark's focal length back.
+- **Collaboration.** An edit of something already in the scene asks for its lock first and holds it while the edit lasts; when someone else holds it, nothing changes and the message names them. When another collaborator takes the lock during a move, the move is undone and the message names them (or says the lock expired). Placing something new and undo or redo take no lock. Locks apply in LAN Live Sync only (README, "LAN collaboration"); in This Device Only every edit is allowed. Undo and redo of props, lights and walls reach collaborators like other edits.
+- **Known limit: playback from a collaborator during a drag.** A timeline transport (play, pause or a scrub) that arrives from another collaborator while you drag is not handled: on a keyframed actor or camera the playback and the drag can both move it until you let go.
+- **Match Cam to View backs the view off** 0.75 m along its own axis afterwards, so the camera stands in front of you with its frustum pointing into the shot instead of around your eye.
+- **A large scan** builds its triangle grid on the first drag or Place click over it (a one-time pause, the same cost as in AR); a scan over 2 million triangles gets no grid, and drags land on the floor.
+- The controls cheat sheet on the landing page is unchanged (it is part of the startup bundle); this section and the inspector's hint line describe the editor.
+
+## Shot Book (P3)
+
+**Shot Book** on a scene's Shots & exports bar, or **Shot Book (HTML)** in the NLE & EDL Export dialog, downloads `<scene-name>-shotbook.html` (the scene name in lower case, dashes for spaces and symbols): one self-contained page (no scripts, no web fonts, no links) to open in any browser and print or save as PDF. Each section starts a new printed page:
+
+| Section | What it holds |
+|---|---|
+| Cover | Scene name, export date (UTC), the room scan's size and file, the set walls' extent, the floor plan, running time, counts of cameras, actors, lights, walls, props and cues, and the multi-camera continuity audit score with its top issues |
+| Blocking plan | Walls with doors, windows and dashed wild walls, props, actors with numbered marks and stances, camera field-of-view wedges and move paths, lights, a north arrow and scale bars |
+| Lighting plot | The set greyed out, each light's beam to where it meets the floor, its Kelvin colour, name, type, level and DMX address, and the fixture schedule |
+| Shot breakdown | A card per camera: format, lens, T-stop, aspect, height, focus distance and where it comes from, depth of field, field size, shot size, the camera move, continuity warnings for that camera, the subject's notes, director note cues attached to the camera, and three ruled lines for notes by hand (cameras have no notes field of their own) |
+| Grip and set kit pull list | Kit flats, built walls, platforms, steps and apple boxes, catalog props and uploaded props, grouped and counted with sizes in both systems, then the lighting package |
+| Sun and ephemeris | Only when the scene's sun is on: the sun's position for the scene's date, time and place, and "below the horizon" at night |
+| Audio cues and DAW stems | Only when the scene has cues: each stem's cues with timecode in and out, type, volume, source and transcript |
+
+Every length prints in feet and inches and in metres; the Units setting on this device picks which comes first. The scene is read when you press the button, so a later edit does not change a book already building. Uploaded props print the size their model reports in the Prop Library, or "size from model" when the library does not answer within 1.5 s.
+
+## Audio Cues Studio (P3)
+
+**Audio Cues** on a scene's Shots & exports bar, or **Open Audio Cues Studio** on its Audio Cues card, opens the studio for that scene.
+
+| Control | What it does |
+|---|---|
+| + Dialogue, + SFX, + Ambience, Add other... | Adds a cue after the last one: dialogue on the first actor, the others at a point in front of the origin; ambience loops for 10 s, the rest last 2 s. Add other... adds Foley or a Director Note |
+| The list | Every cue by start time: colour, name, type, timecode in, length, volume, 3D, source, and whether it plays a recorded take or its synth tone. **▶** previews it, **Edit** selects it, the bin button deletes it (**↩ Restore** puts it back) |
+| The editor | Name, type, start (with its timecode at 24 fps), length, volume, spatial (3D) and loop, and Attach to: a world point (X, Y, Z in metres, with your units beside them), an actor or a camera. Transcript holds the line or notes for the sound team. A list, box or slider saves when you change it; a text or number field when you leave it |
+| Listen from | Where the preview is heard from: the scene origin, a camera looking through its lens, or an actor's head |
+| ■ Stop audio | Stops the preview and any cue playing |
+| DAW stem CSV | Saves `<scene_name>_audio_edl.csv` (spaces become underscores), the Pro Tools / Reaper cue sheet (one row per cue, text fields quoted) |
+| ● Record take / ■ Stop | Records a scratch take from the browser's microphone onto the selected cue, up to 120 s; the cue then lasts as long as the take. **Clear take** goes back to the synth tone (for another scene it asks first); **↩ Restore take** on the status line puts the recording back until the app is reloaded, after which an unused recording is deleted |
+
+- **Undo and collaborators.** For the open scene every change (an add, a field, a delete, a take) is one undo step and reaches collaborators. For another scene the change is saved to that scene; there is no undo there, so a delete asks first.
+- **Takes are kept.** A take is stored on the device (like a scan's original file), survives a reload and plays instead of the synth tone. Package (`.setviewpkg`) and Send to computer (which sends a scene with takes as a `.setviewpkg`) carry the takes; a `.setview.json` export carries only the scene, and its cues play their synth tones on another device.
+- **Across devices.** A collaborator whose device does not hold a recorded take hears that cue's synth tone. Send them the scene with Send to computer or Package to carry the take.
+- **The microphone.** The browser asks the first time; it works on `https://` and `localhost` only. When it is refused the studio says so and nothing is recorded. Closing the studio during a take discards the take and frees the microphone.
+- **A cue removed while recording** (an undo, a collaborator, the list) is not brought back: the take is dropped and the studio says so.
+- **Keys.** While the studio is open, keys stay in it: Enter and N do not reach the 2D page's shortcuts (Enter AR, New Scene).
+- **Memory.** Decoded takes stay in memory for the open scene only; opening another scene drops them, and they are decoded again from storage when the scene comes back. The studio on another scene decodes that scene's takes to preview them and drops them when it closes.
+
+## New Scene templates and Send to computer (P3)
+
+**+ New Scene** (or the N key) on the 2D page opens a picker with four starting points. The new scene is named Scene N, saved and opened like any new scene; it is not an undo step and is not sent to collaborators. The 2D page's keys (N, and Enter for Enter AR) do nothing while a studio or another dialog is open.
+
+| Template | What the scene holds |
+|---|---|
+| Empty Passthrough Stage | Nothing: the empty scene New Scene always made |
+| 3-Wall Interview Set | Three 10 ft walls open toward the start point, two seated actors facing each other, CAM A (50 mm) and CAM B (85 mm) aimed at the subject, key, fill and back light |
+| 4-Wall Interior Room | A closed 16 x 16 ft room around the start point with a door and a window, two standing actors, CAM A (24 mm) and CAM B (35 mm), key and fill |
+| ICVFX LED Volume | A 180 degree LED wall (5 m radius) in front of you, switched on and latched to CAM A (35 mm), one actor, a key light |
+
+The Empty card has focus when the picker opens, so N then Enter makes an empty scene as before. The arrow keys move between the cards, Enter or Space (or a click) creates, Escape or Cancel closes without creating anything. If the picker cannot load, New Scene makes an empty scene.
+
+**Send to computer** (shown while the dev server's LAN drop box answers) posts the scene's `.setview.json`, or a `.setviewpkg` when the scene holds files the JSON cannot carry: a scan, splat clouds, uploaded prop models, a floor-plan image, a Photo original or recorded cue takes. On the other device **Open package** opens it with its files (for a scene that device already holds it asks: update it, or import a copy). A package over 1 GB is refused before anything is uploaded, with a pointer to **Package** on the scene row; files the device no longer holds are listed in a warning, as Package does.
+
+## Collaboration in AR (P2)
+
+Rooms are joined on the 2D page: **Collab Session** opens the Collaboration dialog (on the Quest, use it on the 2D page before Enter AR; it does not open inside AR). It shows the mode (LAN Live Sync through the bridge, or This Device Only, and why), the room code with Copy code, Copy link and New code, your name and role, Connect, Disconnect and Resync from host, the people in the room with their role and device, and which items are locked and by whom. Setup and limits: README, "LAN collaboration".
+
+In AR, while the room is live:
+
+| Input | Action |
+|---|---|
+| Edit ▸ Ping (the eighth sector, after Help) | Arms a ping. The next trigger pings what the ray is on (an actor, prop, camera, light or wall, by name), else the spot on the surface it hits. B cancels it; it lapses after 10 s with no trigger. Without a live room it says "Ping needs a live room: join from the 2D page first." and arms nothing |
+
+A ping from someone else shows a ring and a beacon in their role colour at the spot for 4 s, with a tick haptic, a click at the spot and a wrist line ("Jane pinged Actor 2.").
+
+**Edit locks (LAN Live Sync only).** While you carry an actor, prop or camera, hold a light to aim it, or Nudge a prop, that item is locked to you, and the lock goes when you let go. An item someone else holds is refused before anything changes, with a wrist line naming them ("Jane is moving Actor 2.") and an error haptic. That covers the grip on actors, props, cameras and the light hold; the radial on the item; Delete and Duplicate; the selected actor's stance and height; the Mark (B and the wheel) on the selected actor or the active camera; the lens ring's focal steps on the active camera; and the Lights ring on the selected light. If someone else gets the lock while you are already moving the item (both started within one round trip), it goes back to where it was and the wrist says who took it; an expired lock says so too. Scanned furniture and the monitor take no lock: they stay on your device.
+
+An edit that still reaches an item someone else holds (from a studio, say) is refused by the bridge, and the wrist says "Jane is moving Actor 2: your other changes to it are sent when they let go." Your change is sent when they let go, and kept where they did not change the same thing.
+
+**Align Everything** in a live room moves the set for everyone in the room (camera grip rigs and actor IK targets do not travel yet): with Moves: Everything set, the first Align line and the Apply line add "LAN Live Sync is on: everyone in the room sees the set move.", as does switching the scope to Everything.
+
+A change too large to share live (over 512 KB, such as an actor with a long mocap take) is not sent: the wrist says so, and the Collaboration dialog counts it.
+
+## Decided for later items
+
+- **Keypad (P2.8):** built as decided: parked in front, never on the left palm or Y (see Size card and keypad above).
+- **Real-plane snap candidates (R10):** built; detected horizontal planes of the loaded capture are snap surfaces (see Snapping above).
+- **System keyboard for names (P2.8):** not built. A hidden focused `<input>` to raise the Quest system keyboard for free text is still to do, and depends on spike S3 (does the keyboard rise in immersive-ar, and does the session return cleanly from 'visible-blurred'). The pause under system UI is in place for it.

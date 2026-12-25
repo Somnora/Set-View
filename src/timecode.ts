@@ -1,6 +1,13 @@
 // ---------------------------------------------------------------------------
-// SMPTE 24fps Timecode, Frame Calculation, & Transport State Machine
-// Pure, portable, zero Three.js/DOM imports. Tested in test/domain.test.ts.
+// SMPTE timecode (the one implementation: the NLE exporters, dailies slates,
+// audio cue sheets and the transport all use it) and the transport state
+// machine. Pure, portable, zero Three.js/DOM imports.
+//
+// Rates: 23.976, 24, 25, 29.97 (DF or NDF), 30, 50, 59.94 (DF or NDF), 60.
+// Drop-frame exists only at the NTSC rates 29.97 and 59.94: a drop-frame
+// request at any other rate is ignored (labels use ':' and no frames are
+// skipped). DF skips 2 frame labels (4 at 59.94) at the start of every minute
+// except each tenth, and its labels use ';' before the frames.
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_TIMECODE_FPS = 24;
@@ -23,52 +30,91 @@ export interface TransportState {
   isLooping: boolean;
 }
 
-/** Converts seconds to 24fps (or specified fps) SMPTE timecode HH:MM:SS:FF. Pure. */
-export function secondsToSmpte(totalSeconds: number, fps = DEFAULT_TIMECODE_FPS): SmpteTimecode {
-  const safeSec = Math.max(0, isFinite(totalSeconds) ? totalSeconds : 0);
-  const totalFrames = Math.floor(safeSec * fps + 1e-4);
-  
-  const frames = totalFrames % fps;
-  const totalSecInt = Math.floor(totalFrames / fps);
-  const seconds = totalSecInt % 60;
-  const totalMinInt = Math.floor(totalSecInt / 60);
-  const minutes = totalMinInt % 60;
-  const hours = Math.floor(totalMinInt / 60);
-
-  const hh = String(hours).padStart(2, '0');
-  const mm = String(minutes).padStart(2, '0');
-  const ss = String(seconds).padStart(2, '0');
-  const ff = String(frames).padStart(2, '0');
-
-  return {
-    hours,
-    minutes,
-    seconds,
-    frames,
-    formatted: `${hh}:${mm}:${ss}:${ff}`,
-  };
+/** A usable frame rate: non-finite or non-positive falls back to 24. */
+function safeFps(fps: number): number {
+  return Number.isFinite(fps) && fps > 0 ? fps : DEFAULT_TIMECODE_FPS;
 }
 
-/** Converts an SMPTE timecode string (HH:MM:SS:FF or MM:SS:FF) into seconds. Pure. */
-export function smpteToSeconds(timecode: string, fps = DEFAULT_TIMECODE_FPS): number {
-  if (!timecode || typeof timecode !== 'string') return 0;
-  const parts = timecode.trim().split(':').map((p) => parseInt(p, 10));
-  if (parts.some((p) => isNaN(p) || p < 0)) return 0;
+/** True for the rates SMPTE drop-frame timecode exists for: 29.97 and 59.94. */
+export function isDropFrameRate(fps: number): boolean {
+  return Math.abs(fps - 30000 / 1001) < 0.01 || Math.abs(fps - 60000 / 1001) < 0.01;
+}
 
-  if (parts.length === 4) {
-    const [h, m, s, f] = parts;
-    const clampedFrames = Math.min(fps - 1, f);
-    return h * 3600 + m * 60 + s + clampedFrames / fps;
-  } else if (parts.length === 3) {
-    const [m, s, f] = parts;
-    const clampedFrames = Math.min(fps - 1, f);
-    return m * 60 + s + clampedFrames / fps;
-  } else if (parts.length === 2) {
-    const [s, f] = parts;
-    const clampedFrames = Math.min(fps - 1, f);
-    return s + clampedFrames / fps;
+/** Drop-frame timecode only where the rate has it: at 24 or 25 fps a DF request is ignored. */
+export function effectiveDropFrame(fps: number, dropFrame: boolean | undefined): boolean {
+  return !!dropFrame && isDropFrameRate(fps);
+}
+
+/** Frame labels skipped at the start of each non-tenth minute: 2 at 29.97, 4 at 59.94, else 0. */
+export function dropFramesPerMinute(fps: number): number {
+  if (!isDropFrameRate(fps)) return 0;
+  return Math.round(fps) === 60 ? 4 : 2;
+}
+
+function pad2(n: number): string {
+  return String(Math.floor(Math.max(0, n))).padStart(2, '0');
+}
+
+/** Hours, minutes, seconds and frames of a frame count's label. */
+function frameLabel(totalFrames: number, fps: number, dropFrame: boolean): [number, number, number, number] {
+  const rate = safeFps(fps);
+  const nominal = Math.max(1, Math.round(rate));
+  let n = Math.max(0, Math.floor(Number.isFinite(totalFrames) ? totalFrames : 0));
+  if (effectiveDropFrame(rate, dropFrame)) {
+    const drop = dropFramesPerMinute(rate);
+    const framesPerMinute = nominal * 60 - drop;
+    const framesPer10Minutes = nominal * 600 - 9 * drop;
+    const d = Math.floor(n / framesPer10Minutes);
+    const m = n % framesPer10Minutes;
+    n += 9 * drop * d + (m > drop ? drop * Math.floor((m - drop) / framesPerMinute) : 0);
   }
-  return 0;
+  const ff = n % nominal;
+  const totalSeconds = Math.floor(n / nominal);
+  return [Math.floor(totalSeconds / 3600), Math.floor(totalSeconds / 60) % 60, totalSeconds % 60, ff];
+}
+
+/**
+ * Formats a frame count from 00:00:00:00 as SMPTE timecode: HH:MM:SS:FF, or
+ * HH:MM:SS;FF for drop-frame at 29.97 and 59.94.
+ */
+export function framesToTimecode(totalFrames: number, fps: number, dropFrame = false): string {
+  const [hh, mm, ss, ff] = frameLabel(totalFrames, fps, dropFrame);
+  const df = effectiveDropFrame(safeFps(fps), dropFrame);
+  return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}${df ? ';' : ':'}${pad2(ff)}`;
+}
+
+/**
+ * Parses a timecode to a frame count from 00:00:00:00. Accepts HH:MM:SS:FF and
+ * the short forms MM:SS:FF, SS:FF and FF, with ':', ';' or '.' separators.
+ * Drop-frame when the label has a ';' (or `dropFrame` is true) and the rate is
+ * 29.97 or 59.94, so 01:00:00;00 is frame 107892 at 29.97, not 108000.
+ * Frames past the last one in a second are clamped; garbage reads as 0.
+ */
+export function timecodeToFrames(tc: string, fps: number, dropFrame?: boolean): number {
+  if (!tc || typeof tc !== 'string') return 0;
+  const parts = tc.trim().split(/[:;.]/).map((p) => parseInt(p, 10));
+  if (parts.length < 1 || parts.length > 4 || parts.some((n) => isNaN(n) || n < 0)) return 0;
+  while (parts.length < 4) parts.unshift(0);
+  const [h, m, s, f] = parts;
+  const rate = safeFps(fps);
+  const nominal = Math.max(1, Math.round(rate));
+  const frames = h * 3600 * nominal + m * 60 * nominal + s * nominal + Math.min(nominal - 1, f);
+  if (!effectiveDropFrame(rate, dropFrame ?? tc.includes(';'))) return frames;
+  const totalMinutes = h * 60 + m;
+  return frames - dropFramesPerMinute(rate) * (totalMinutes - Math.floor(totalMinutes / 10));
+}
+
+/** Seconds to SMPTE timecode (24 fps by default), with its fields. Pure. */
+export function secondsToSmpte(totalSeconds: number, fps = DEFAULT_TIMECODE_FPS, dropFrame = false): SmpteTimecode {
+  const rate = safeFps(fps);
+  const totalFrames = Math.floor(Math.max(0, Number.isFinite(totalSeconds) ? totalSeconds : 0) * rate + 1e-4);
+  const [hours, minutes, seconds, frames] = frameLabel(totalFrames, rate, dropFrame);
+  return { hours, minutes, seconds, frames, formatted: framesToTimecode(totalFrames, rate, dropFrame) };
+}
+
+/** SMPTE timecode (any form timecodeToFrames reads) to seconds of media time. Pure. */
+export function smpteToSeconds(timecode: string, fps = DEFAULT_TIMECODE_FPS, dropFrame?: boolean): number {
+  return timecodeToFrames(timecode, fps, dropFrame) / safeFps(fps);
 }
 
 /** Converts seconds to total discrete frames. Pure. */

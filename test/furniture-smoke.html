@@ -10,7 +10,10 @@
 
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --virtual-time-budget=8000 --dump-dom \
-         https://localhost:5173/test/furniture-smoke.html -->
+         http://localhost:5174/test/furniture-smoke.html
+     Serve: npm run smoke:headless -- furniture --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/furniture-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>furniture smoke</title></head>
   <body>

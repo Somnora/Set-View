@@ -1,0 +1,214 @@
+<!doctype html>
+<!-- Splat clouds in the blob store (P3.1) and .setviewpkg packages (P4.1) in a
+     real browser: Chrome's IndexedDB, Blob and File, not the unit tests' fakes.
+       1. A 200k-splat cloud (a real phone capture's size) is stored: the
+          scene keeps a summary, the .splat bytes go to IndexedDB.
+       2. "Reload": a fresh Persistence on the same databases reads the cloud
+          back from storage (no cache), all 200k splats.
+       3. The scene is exported as a package (a Blob assembled from parts) and
+          imported back: Update keeps the scene in place, Copy adds one beside
+          it, and both copies' splats read back.
+       4. A full Phase 2 scene: actors in four stances, two cameras, a spot, a
+          point and an area light, a wall with a door and a window, a kit flat,
+          kit and catalog props, a scan with moved furniture, a calibrated
+          floor-plan image and an uploaded prop model. Exported and imported as
+          a copy, every one of those comes back equal: the scene data, the scan
+          geometry, the plan image bytes and the model bytes.
+     The stores run on throwaway databases (a wrapper renames them) and the
+     page restores the setview.* localStorage keys it touched, so the app's own
+     data is never changed.
+     Headed (vite.http.config.ts): http://localhost:5174/test/package-smoke.html
+     Serve: npm run smoke:headless -- package --headed (starts vite.http.config.ts) -->
+<html>
+  <head><meta charset="utf-8" /><title>package smoke</title></head>
+  <body>
+    <pre id="out">running…</pre>
+    <script type="module">
+      import { Persistence } from '../src/persistence.ts';
+      import { ScanStore } from '../src/scanStore.ts';
+      import { BlobStore } from '../src/blobStore.ts';
+      import { PropStore } from '../src/propStore.ts';
+      import { addKeyframe, createActor, createCameraSetup, createFloorPlanData, createLight, createScene, normalizeScene } from '../src/model.ts';
+      import { createArchitecturalSet, createDoorData, createWallData, createWindowData } from '../src/architecture.ts';
+      import { findKitPiece, kitFlatToWall } from '../src/setKit.ts';
+      import { createPropData } from '../src/props.ts';
+      import { summarizeScan } from '../src/scan.ts';
+      import { generateSyntheticScoutSplatCloud } from '../src/gaussianSplatTools.ts';
+
+      const out = document.getElementById('out');
+      const report = (ok, msg) => {
+        out.textContent = `PACKAGE-SMOKE ${ok ? 'PASS' : 'FAIL'} | ${msg}`;
+        out.style.color = ok ? '#060' : '#a00';
+      };
+      const SUFFIX = `-package-smoke-${Date.now()}`;
+      const names = new Set();
+      const wrapper = {
+        open: (name, version) => {
+          names.add(name + SUFFIX);
+          return indexedDB.open(name + SUFFIX, version);
+        },
+      };
+      const device = () => {
+        const opts = { indexedDB: wrapper, openTimeoutMs: 4000 };
+        const p = new Persistence({ scans: new ScanStore(opts), blobs: new BlobStore(opts), props: new PropStore(opts) });
+        p.onError = (m) => errors.push(m);
+        return p;
+      };
+      const errors = [];
+      const savedKeys = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('setview.')) savedKeys[k] = localStorage.getItem(k);
+      }
+      const restoreStorage = () => {
+        for (const k of Object.keys(localStorage)) if (k.startsWith('setview.') && !(k in savedKeys)) localStorage.removeItem(k);
+        for (const [k, v] of Object.entries(savedKeys)) localStorage.setItem(k, v);
+      };
+
+      try {
+        const t0 = performance.now();
+        const p = device();
+        const scene = createScene('Package smoke');
+        const cloud = generateSyntheticScoutSplatCloud('Phone capture', 200000);
+        const stored = await p.storeCloudSplats(cloud);
+        if (!stored.saved) throw new Error(`the cloud was not saved: ${errors.join('; ')}`);
+        scene.gaussianClouds = [stored.cloud];
+        scene.activeSplatCloudId = cloud.id;
+        p.saveNow(scene);
+        const json = localStorage.getItem(`setview.scene.${scene.id}`) ?? '';
+        if (json.length > 20000) throw new Error(`the stored scene is ${json.length} characters: the splats are still inline`);
+        const tStore = performance.now();
+
+        // 2. A later session: no cache, the same databases.
+        const later = device();
+        const back = later.loadScene(scene.id);
+        const full = await later.hydrateCloud(back.gaussianClouds[0]);
+        if (!full || full.splats.length !== 200000) throw new Error(`after reload: ${full?.splats.length ?? 'no'} splats`);
+        const dx = Math.abs(full.splats[123456].position.x - cloud.splats[123456].position.x);
+        if (dx > 1e-6) throw new Error(`splat 123456 moved by ${dx}`);
+        const tReload = performance.now();
+
+        // 3. Package round trip.
+        const pkg = await later.exportPackage(scene.id, back);
+        const head = new Uint8Array(await pkg.blob.slice(0, 4).arrayBuffer());
+        if (head[0] !== 0x50 || head[1] !== 0x4b || pkg.missing.length) throw new Error(`bad package (missing: ${pkg.missing.join(', ')})`);
+        const file = new File([pkg.blob], pkg.fileName);
+        const update = await later.importPackage(file, { fileName: file.name, choose: async () => 'update' });
+        if (!update.ok || update.mode !== 'update' || update.scene.id !== scene.id) throw new Error(`update: ${JSON.stringify(update).slice(0, 200)}`);
+        const copy = await later.importPackage(file, { fileName: file.name, choose: async () => 'copy' });
+        if (!copy.ok || copy.mode !== 'copy' || copy.scene.id === scene.id) throw new Error(`copy: ${JSON.stringify(copy).slice(0, 200)}`);
+        const copySplats = await device().hydrateCloud(copy.scene.gaussianClouds[0]);
+        if (copySplats?.splats.length !== 200000) throw new Error(`the copy reads ${copySplats?.splats.length} splats`);
+        const tPkg = performance.now();
+
+        // 4. A full Phase 2 scene round trip.
+        const fullScene = createScene('Package smoke full set');
+        const a1 = createActor(fullScene, { x: 0, y: 0, z: 2 }, 0);
+        addKeyframe(a1, { x: 1.5, y: 0, z: 2 }, 1.57, 'standing');
+        addKeyframe(a1, { x: 1.5, y: 0, z: 4 }, 3.14, 'seated-chair');
+        createActor(fullScene, { x: -1, y: 0, z: 3 }, 0.785).stance = 'lean-left';
+        createActor(fullScene, { x: 0.5, y: 0, z: 4.5 }, -0.6).stance = 'lying-left';
+        createActor(fullScene, { x: 2, y: 0, z: 1 }, 1.2).stance = 'kneeling';
+        createCameraSetup(fullScene, { x: 0, y: 1.6, z: -1 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9', 2.8, 'super35');
+        createCameraSetup(fullScene, { x: 2.5, y: 1.1, z: 2 }, { x: 0, y: 0.7071068, z: 0, w: 0.7071068 }, 50, '2.39:1', 2, 'anamorphic35');
+        createLight(fullScene, [2, 2.8, 0], 0.6, -0.5, 'spot', 3200, 1.5, 40);
+        createLight(fullScene, [-2, 2, 2], 0, 0, 'point', 5600, 0.6, 45);
+        createLight(fullScene, [0, 2.4, 3.5], Math.PI, -0.3, 'area', 4300, 1, 90);
+        fullScene.architecture = createArchitecturalSet('Full set', [
+          createWallData({ x: -3, y: 0, z: 6 }, { x: 3, y: 0, z: 6 }, {
+            name: 'Back Wall', heightM: 2.8, thicknessM: 0.15,
+            windows: [createWindowData({ offsetAlongWallM: 1, heightFromFloorM: 0.9, widthM: 1.2, heightM: 1.2 })],
+            doors: [createDoorData({ offsetAlongWallM: 4, widthM: 0.9, heightM: 2.1 })],
+          }),
+          kitFlatToWall(findKitPiece('flat_4x8'), { x: -3, y: 0, z: 6 }, -Math.PI / 2),
+        ]);
+        const modelBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 12, 0, 0, 0]);
+        await p.props.putAsset({
+          id: 'custom-model-1', name: 'Uploaded model', fileName: 'custom.glb', fileType: 'glb', category: 'custom',
+          dimensions: { width: 0.5, height: 0.5, depth: 0.5 }, sizeBytes: modelBytes.byteLength, uploadedAt: Date.now(), buffer: modelBytes.buffer.slice(0),
+        });
+        fullScene.props = [
+          createPropData('platform_4x8_16', 'Platform', { x: -2, y: 0, z: 4.2 }, { rotationY: Math.PI / 2 }),
+          createPropData('steps_16', 'Steps', { x: -2, y: 0, z: 2.9 }, { rotationY: Math.PI }),
+          createPropData('apple_box_full', 'Apple Box', { x: 1, y: 0, z: 1 }, { scale: { x: 1, y: 2, z: 1 } }),
+          createPropData('directors_chair', "Director's Chair", { x: -1.5, y: 0, z: 0.5 }, { rotationY: 0.4 }),
+          createPropData('custom-model-1', 'Uploaded model', { x: 0, y: 0, z: 5 }, { sourceType: 'custom', customModelKey: 'custom-model-1' }),
+        ];
+        const scanFull = {
+          version: 1, id: `scan-full-${Date.now()}`, capturedAt: Date.now(),
+          meshes: [
+            { label: 'plane:floor', positions: new Float32Array([-2, 0, -2, 2, 0, -2, 2, 0, 2, -2, 0, 2]), indices: new Uint32Array([0, 2, 1, 0, 3, 2]) },
+            { label: 'table', positions: new Float32Array([0, 0.75, 0, 1, 0.75, 0, 1, 0.75, 1, 0, 0.75, 1]), indices: new Uint32Array([0, 2, 1, 0, 3, 2]) },
+          ],
+        };
+        if (!(await p.scans.putScan(scanFull))) throw new Error('the scan was not stored');
+        fullScene.scan = summarizeScan(scanFull);
+        fullScene.scan.furniture = [{ meshIndex: 1, dx: 2.25, dz: -0.25, rotY: Math.PI / 2 }];
+        const planCanvas = document.createElement('canvas');
+        planCanvas.width = 64;
+        planCanvas.height = 32;
+        const pg = planCanvas.getContext('2d');
+        pg.fillStyle = '#c00'; pg.fillRect(0, 0, 64, 16);
+        pg.fillStyle = '#00c'; pg.fillRect(0, 16, 64, 16);
+        const planBytes = new Uint8Array(await (await new Promise((r) => planCanvas.toBlob(r, 'image/png'))).arrayBuffer());
+        const planBlob = await p.blobs.putBlob({ data: planBytes, format: 'png', name: 'plan.png' });
+        fullScene.floorPlan = { ...createFloorPlanData({ blobId: planBlob.id, format: 'png', name: 'plan.png', widthPx: 64, heightPx: 32 }), metersPerPixel: 0.125, position: { x: 1, y: 0, z: -2 }, rotationY: 0.3, calibrated: true };
+        p.saveNow(fullScene);
+        const pkgFull = await p.exportPackage(fullScene.id, fullScene);
+        if (!pkgFull || pkgFull.missing.length) throw new Error(`full package missing: ${pkgFull?.missing.join(', ')}`);
+        const fileFull = new File([pkgFull.blob], pkgFull.fileName);
+        const other = device();
+        const copyFull = await other.importPackage(fileFull, { fileName: fileFull.name, choose: async () => 'copy' });
+        if (!copyFull.ok) throw new Error(`full copy: ${JSON.stringify(copyFull).slice(0, 200)}`);
+        const cs = copyFull.scene;
+        // The first path where two values differ, or null.
+        const diff = (a, b, path = '') => {
+          if (typeof a !== typeof b || Array.isArray(a) !== Array.isArray(b) || (a === null) !== (b === null)) return `${path}: ${JSON.stringify(a)?.slice(0, 60)} vs ${JSON.stringify(b)?.slice(0, 60)}`;
+          if (a && typeof a === 'object') {
+            for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+              const d = diff(a[k], b[k], `${path}.${k}`);
+              if (d) return d;
+            }
+            return null;
+          }
+          return a === b || (Number.isNaN(a) && Number.isNaN(b)) ? null : `${path}: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`;
+        };
+        const same = (what, a, b) => {
+          const d = diff(JSON.parse(JSON.stringify(a ?? null)), JSON.parse(JSON.stringify(b ?? null)));
+          if (d) throw new Error(`${what} changed in the round trip at ${d}`);
+        };
+        // Compared with the scene as SetView itself loads it (normalizeScene fills defaults).
+        const loaded = normalizeScene(JSON.parse(JSON.stringify(fullScene)));
+        same('actors', loaded.actors, cs.actors);
+        same('cameras', loaded.cameras, cs.cameras);
+        same('lights', loaded.lights, cs.lights);
+        same('walls', loaded.architecture.walls, cs.architecture.walls);
+        same('props', loaded.props, cs.props);
+        same('furniture moves', loaded.scan.furniture, cs.scan.furniture);
+        same('floor plan', { ...loaded.floorPlan, blobId: 0 }, { ...cs.floorPlan, blobId: 0 });
+        const scanBack = await other.scans.getScan(cs.scan.id);
+        if (!scanBack) throw new Error('the packaged scan did not come back');
+        same('scan geometry', scanFull.meshes.map((mm) => [mm.label, [...mm.positions], [...mm.indices]]), scanBack.meshes.map((mm) => [mm.label, [...mm.positions], [...mm.indices]]));
+        const planBack = new Uint8Array((await other.blobs.getBytes(cs.floorPlan.blobId)) ?? new ArrayBuffer(0));
+        same('floor plan image', [...planBytes], [...planBack]);
+        const modelBack = await other.props.getAsset('custom-model-1');
+        const modelBackBytes = modelBack ? new Uint8Array(modelBack.buffer) : new Uint8Array(0);
+        same('uploaded model', [...modelBytes], [...modelBackBytes]);
+        const kinds = { lights: cs.lights.map((l) => l.type).join('/'), stances: cs.actors.map((a) => a.stance).join('/'), walls: cs.architecture.walls.length, props: cs.props.length };
+
+        report(
+          true,
+          `200000 splats stored (${(stored.cloud.splatCount * 32 / 1e6).toFixed(1)} MB blob, scene JSON ${json.length} chars) in ${Math.round(tStore - t0)} ms; ` +
+            `read back after reload in ${Math.round(tReload - tStore)} ms; package ${(pkg.blob.size / 1e6).toFixed(1)} MB exported and imported (update, copy) in ${Math.round(tPkg - tReload)} ms; ` +
+            `full set round trip equal (${kinds.lights} lights, ${kinds.stances} actors, ${kinds.walls} walls, ${kinds.props} props, scan with a moved table, plan image, uploaded model)`,
+        );
+      } catch (e) {
+        report(false, `${e.message}${errors.length ? ` | errors: ${errors.join('; ')}` : ''}`);
+        console.error(e);
+      } finally {
+        restoreStorage();
+        for (const n of names) indexedDB.deleteDatabase(n);
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,432 @@
+/* collab studio styles: loaded with the modal (imported by its module), never at boot.
+   Every selector carries a class only this modal's markup uses (the rules
+   are in the header of src/style.css). */
+
+/* --- Multi-User Collaboration Modal Styles --- */
+
+.collab-modal-dialog {
+  background: #0f131c;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: var(--sv-modal-radius);
+  width: 100%;
+  max-width: 900px;
+  max-height: 85vh;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8), 0 0 40px rgba(59, 130, 246, 0.15);
+  overflow: hidden;
+}
+
+.collab-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px;
+  border-bottom: 1px solid #1e293b;
+  background: #141a26;
+}
+
+.collab-modal-header h2 {
+  margin: 0;
+  font-size: 20px;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.collab-modal-body {
+  padding: 20px 24px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+@media (max-width: 768px) {
+  .collab-modal-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.collab-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.collab-section h3 {
+  margin: 0;
+  font-size: 15px;
+  color: #93c5fd;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.collab-room-box {
+  background: #141a26;
+  border: 1px solid #263044;
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.collab-code-display {
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 800;
+  color: #60a5fa;
+  letter-spacing: 0.1em;
+  text-align: center;
+  padding: 10px;
+  background: #0a0d14;
+  border-radius: 8px;
+  border: 1px dashed rgba(96, 165, 250, 0.4);
+}
+
+.collab-input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.collab-input-group label {
+  font-size: 13px;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.collab-input-group input,
+.collab-input-group select {
+  background: #0a0d14;
+  border: 1px solid #263044;
+  border-radius: 6px;
+  padding: 8px 12px;
+  color: #ffffff;
+  font-size: 14px;
+  font-family: inherit;
+}
+
+.collab-input-group input:focus,
+.collab-input-group select:focus {
+  outline: none;
+  border-color: #3b82f6;
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.3);
+}
+
+.collab-role-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.collab-role-btn {
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #263044;
+  background: #141a26;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  transition: all 0.15s ease;
+}
+
+.collab-role-btn.active {
+  background: rgba(59, 130, 246, 0.25);
+  border-color: #3b82f6;
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.2);
+}
+
+.collab-btn-primary {
+  background: #2563eb;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.collab-btn-primary:hover {
+  background: #3b82f6;
+  box-shadow: 0 0 14px rgba(59, 130, 246, 0.4);
+}
+
+.collab-btn-secondary {
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.collab-btn-secondary:hover {
+  background: #334155;
+  color: #ffffff;
+}
+
+.collab-peers-container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.collab-peer-card {
+  background: #141a26;
+  border: 1px solid #263044;
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.collab-peer-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.collab-peer-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: #ffffff;
+}
+
+.collab-peer-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.collab-peer-meta {
+  font-size: 12px;
+  color: #94a3b8;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* --- Live session view (P2): mode banner, state chip, code input, people, locks, notices --- */
+
+/* The display rules in this file would beat the UA's [hidden] rule. */
+.collab-modal-dialog [hidden] {
+  display: none !important;
+}
+
+.collab-mode-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  border-radius: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  background: rgba(59, 130, 246, 0.08);
+  color: #cbd5e1;
+}
+
+.collab-mode-lan {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.1);
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.collab-mode-device {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.collab-banner-why,
+.collab-banner-voice {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.collab-room-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.collab-room-caption {
+  font-size: 13px;
+  color: #94a3b8;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.collab-state-chip {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.collab-chip-live {
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.collab-chip-busy {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.collab-chip-error {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.collab-code-input {
+  font-family: var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.collab-button-row,
+.collab-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.collab-button-row > .collab-btn-secondary {
+  flex: 1;
+}
+
+.collab-btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.collab-btn-danger {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.collab-hint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #94a3b8;
+}
+
+.collab-manual-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.collab-manual-input {
+  background: #0a0d14;
+  border: 1px solid #3b82f6;
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.collab-notices,
+.collab-locks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.collab-notice {
+  font-size: 13px;
+  line-height: 1.4;
+  color: #cbd5e1;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.collab-notice-warn {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.collab-notice-error {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.collab-empty {
+  color: #64748b;
+  padding: 14px;
+  background: #141a26;
+  border-radius: 8px;
+  text-align: center;
+  font-size: 13px;
+}
+
+.collab-peer-self {
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.collab-tag {
+  margin-left: 8px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.15);
+  color: #cbd5e1;
+}
+
+.collab-tag-host {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+
+.collab-lock-row {
+  font-size: 13px;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.collab-lock-mine {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.08);
+  border-color: rgba(59, 130, 246, 0.3);
+}
+
+.collab-footer-note {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #64748b;
+  border-top: 1px solid #1e293b;
+  padding-top: 10px;
+}

@@ -1,0 +1,371 @@
+/* acoustics studio styles: loaded with the modal (imported by its module), never at boot.
+   Every selector carries a class only this modal's markup uses (the rules
+   are in the header of src/style.css). */
+
+/* ==========================================================================
+   Soundstage Acoustics, Multi-Track Spatial Dialogue & RT60 Simulator Modal
+   ========================================================================== */
+
+.acoustics-modal-dialog {
+  background: #090e17;
+  border: var(--sv-modal-border);
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+  border-radius: 12px;
+  width: 920px;
+  max-width: 95vw;
+  max-height: var(--sv-modal-max-height);
+  overflow: hidden;
+  color: #f8fafc;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+}
+
+.acoustics-modal-header {
+  padding: 16px 20px;
+  border-bottom: 1px solid #1e293b;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #0c1322;
+}
+
+.acoustics-header-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.acoustics-header-title h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.acoustics-scene-badge {
+  background: #1e293b;
+  color: #38bdf8;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.acoustics-modal-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 18px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+  transition: all 0.15s ease;
+}
+
+.acoustics-modal-close:hover {
+  color: #f8fafc;
+  background: #1e293b;
+}
+
+.acoustics-tab-bar {
+  display: flex;
+  background: #080d1a;
+  border-bottom: 1px solid #1e293b;
+  padding: 0 16px;
+  gap: 4px;
+}
+
+.acoustics-tab-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #94a3b8;
+  padding: 12px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.acoustics-tab-btn:hover {
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.acoustics-tab-btn.active {
+  color: #38bdf8;
+  border-bottom-color: #38bdf8;
+}
+
+.acoustics-modal-body {
+  padding: 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.acoustics-modal-footer {
+  padding: 14px 20px;
+  border-top: 1px solid #1e293b;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #0c1322;
+}
+
+.acoustics-footer-right {
+  display: flex;
+  gap: 10px;
+}
+
+.acoustics-btn-primary {
+  background: #0284c7;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.acoustics-btn-primary:hover {
+  background: #0369a1;
+}
+
+.acoustics-btn-secondary {
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.acoustics-btn-secondary:hover {
+  background: #334155;
+  color: #f8fafc;
+}
+
+.acoustics-btn-danger {
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: 4px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.acoustics-btn-danger:hover {
+  background: rgba(239, 68, 68, 0.3);
+}
+
+.acoustics-env-card,
+.acoustics-controls-card,
+.acoustics-export-card {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.acoustics-mic-card {
+  background: #0d1527;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 10px;
+}
+
+.acoustics-mic-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.acoustics-mic-card-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1.2fr 1.2fr 1.4fr;
+  gap: 12px;
+}
+
+.acoustics-track-badge {
+  background: #0369a1;
+  color: #f8fafc;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-mono, monospace);
+}
+
+.acoustics-name-input {
+  background: #080d1a;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  color: #f8fafc;
+  padding: 4px 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.acoustics-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.acoustics-control-group label {
+  font-size: 11px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.acoustics-control-group input,
+.acoustics-control-group select {
+  background: #080d1a;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  color: #f8fafc;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.acoustics-button-group {
+  display: flex;
+  gap: 4px;
+}
+
+.acoustics-toggle-btn {
+  background: #080d1a;
+  border: 1px solid #334155;
+  color: #94a3b8;
+  padding: 4px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex: 1;
+}
+
+.acoustics-toggle-btn.active {
+  background: #0284c7;
+  color: #fff;
+  border-color: #38bdf8;
+  font-weight: 700;
+}
+
+.acoustics-incursion-card {
+  border-radius: 8px;
+  padding: 14px 16px;
+  border: 1px solid;
+  margin-bottom: 16px;
+}
+
+.acoustics-incursion-card.safe {
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.acoustics-incursion-card.warning_near_gate {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
+.acoustics-incursion-card.breach_in_shot {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.6);
+  animation: pulse-breach 1.5s infinite;
+}
+
+@keyframes pulse-breach {
+  0%, 100% { border-color: rgba(239, 68, 68, 0.6); }
+  50% { border-color: rgba(239, 68, 68, 1.0); box-shadow: 0 0 15px rgba(239, 68, 68, 0.3); }
+}
+
+.acoustics-incursion-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.acoustics-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  background: #0d1527;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  margin-bottom: 8px;
+}
+
+.acoustics-meter-bar-track {
+  flex: 1;
+  height: 12px;
+  background: #080d1a;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid #1e293b;
+}
+
+.acoustics-meter-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981 0%, #38bdf8 65%, #f59e0b 85%, #ef4444 100%);
+  transition: width 0.1s ease;
+}
+
+.acoustics-rt60-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+.acoustics-stat-card {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.acoustics-stat-label {
+  font-size: 11px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.acoustics-stat-val {
+  font-size: 22px;
+  font-weight: 700;
+  color: #38bdf8;
+  margin: 6px 0 2px 0;
+  font-family: var(--font-mono, monospace);
+}
+
+.acoustics-stat-sub {
+  font-size: 10px;
+  color: #64748b;
+}
+
+.acoustics-code-preview {
+  background: #070a11;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  padding: 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: #38bdf8;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre;
+}
+
+/* Compact buttons. Scoped to the dialog, so they beat the base button rules
+   by specificity rather than by where they sit in the file. */
+.acoustics-modal-dialog .acoustics-btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+}

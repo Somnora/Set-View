@@ -18,7 +18,10 @@
      Headless:
        chrome --headless=new --disable-gpu --enable-unsafe-swiftshader \
          --window-size=1280,800 --virtual-time-budget=10000 --dump-dom \
-         http://localhost:5174/test/location-mode-smoke.html | grep LOCMODE-SMOKE -->
+         http://localhost:5174/test/location-mode-smoke.html | grep LOCMODE-SMOKE
+     Serve: npm run smoke:headless -- location-mode --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/location-mode-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>location mode smoke</title></head>
   <body>

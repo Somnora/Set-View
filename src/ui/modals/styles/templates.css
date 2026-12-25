@@ -1,0 +1,125 @@
+/* New Scene template picker styles (ui/modals/templatePicker.ts): loaded with
+   the picker, never at boot. Every selector carries a class only the picker's
+   markup uses (the rules are in the header of src/style.css). The overlay's
+   own rule (background, z-index, padding) is in style.css with the other
+   modal roots; the shared .sv-modal-* classes make the dialog a column. */
+
+.template-picker-dialog {
+  background: #090e17;
+  border: var(--sv-modal-border);
+  border-radius: var(--sv-modal-radius);
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+  width: 760px;
+  max-width: 96vw;
+  max-height: var(--sv-modal-max-height);
+  overflow: auto;
+  padding: 20px 22px;
+  gap: 14px;
+  color: #e2e8f0;
+  font-family: var(--font-body, system-ui, -apple-system, sans-serif);
+  font-size: 13px;
+}
+
+.template-picker-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.template-picker-title {
+  margin: 0;
+  font-family: var(--font-heading, system-ui, sans-serif);
+  font-size: 20px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.template-picker-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.template-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.template-picker-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid #1e293b;
+  border-radius: 12px;
+  background: rgba(18, 24, 36, 0.85);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.template-picker-card:hover {
+  border-color: rgba(59, 130, 246, 0.6);
+  background: rgba(26, 35, 54, 0.95);
+}
+
+.template-picker-card:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+  border-color: #3b82f6;
+}
+
+.template-picker-name {
+  font-family: var(--font-heading, system-ui, sans-serif);
+  font-size: 15px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.template-picker-summary {
+  font-size: 13px;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+
+.template-picker-contents {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #94a3b8;
+}
+
+.template-picker-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.template-picker-cancel {
+  padding: 7px 16px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: transparent;
+  color: #cbd5e1;
+  font: inherit;
+  cursor: pointer;
+}
+
+.template-picker-cancel:hover {
+  background: #1e293b;
+  color: #ffffff;
+}
+
+.template-picker-cancel:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .template-picker-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -5,12 +5,16 @@
      push through the disc) — asserting press routing for each. A third panel
      is then navigated by ray through wheel.ts's routing tables (the same
      ones main.ts onWheelPress uses): Edit > Stance > a height preset, Back,
-     Edit > Props > a preset, and the Block-root Re-align sector.
+     Edit > Props > a preset, the Block-root Re-align sector, Block-root
+     Lights > Temp (P4.5) and Dress-root Plan > opacity (P4.6).
 
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --window-size=1000,560 \
          --virtual-time-budget=8000 --screenshot=wheel.png --dump-dom \
-         https://localhost:5173/test/wheel-smoke.html -->
+         http://localhost:5174/test/wheel-smoke.html
+     Serve: npm run smoke:headless -- wheel (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/wheel-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>palm wheel smoke</title></head>
   <body style="margin:0;background:#000">
@@ -114,9 +118,21 @@
         press('sub-edit');
         press('sub-props');
         press('prop-cstand');
+        press('wheel-back');
+        press('sub-light');
+        if (path !== 'light' || menu.sectors.length !== 8) throw new Error(`Lights sub-wheel did not open (at ${path})`);
+        press('light-kelvin');
+        press('wheel-back');
+        navCtx.mode = 'dress';
+        menu = wheelMenu(navCtx, path);
+        nav.setMenu(menu);
+        press('sub-plan');
+        if (path !== 'plan') throw new Error(`Plan sub-wheel did not open (at ${path})`);
+        press('plan-opacity');
         const want = [
           'nav:sub-edit', 'nav:sub-stance', 'wrist:h-preset-175', 'nav:wheel-back',
           'wrist:resetview', 'nav:sub-edit', 'nav:sub-props', 'prop:prop-cstand',
+          'nav:wheel-back', 'nav:sub-light', 'light:light-kelvin', 'nav:wheel-back', 'nav:sub-plan', 'plan:plan-opacity',
         ].join(',');
         if (routed.join(',') !== want) throw new Error(`nav routing: ${routed.join(',')}`);
         if (wheelPropPreset('prop-cstand') !== 'c_stand_with_arm') throw new Error('C-Stand preset');

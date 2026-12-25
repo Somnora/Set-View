@@ -11,6 +11,7 @@
 // Architecture rule: ZERO Three.js or DOM imports. 100% pure Node.js compatible.
 // ---------------------------------------------------------------------------
 
+import { effectiveDropFrame, framesToTimecode, timecodeToFrames } from './timecode.ts';
 import {
   sensorFormat,
   type ActorData,
@@ -25,6 +26,7 @@ import {
   moveStats,
   type CameraMoveClassification,
 } from './timeline.ts';
+import { escapeCsvField, escapeXml } from './escape.ts';
 
 export type NleExportFormat =
   | 'cmx3600_edl'
@@ -98,79 +100,44 @@ export function sanitizeSlug(str: string): string {
   return str.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'setview_scene';
 }
 
-function escapeXml(unsafe: string): string {
-  return unsafe
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function escapeCsvField(field: string | number): string {
-  const str = String(field);
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
-function pad2(n: number): string {
-  return Math.floor(Math.max(0, n)).toString().padStart(2, '0');
-}
 
 function pad3(n: number): string {
   return Math.floor(Math.max(0, n)).toString().padStart(3, '0');
 }
 
-/** Parses timecode string "HH:MM:SS:FF" or "HH:MM:SS;FF" to total discrete frame count. */
-export function timecodeToFrames(tc: string, fps: number): number {
-  if (!tc || typeof tc !== 'string') return 0;
-  const parts = tc.trim().split(/[:;]/).map((p) => parseInt(p, 10));
-  if (parts.length < 4 || parts.some((n) => isNaN(n) || n < 0)) return 0;
-  const [h, m, s, f] = parts;
-  const roundedFps = Math.round(fps);
-  const clampedF = Math.min(roundedFps - 1, f);
-  return h * 3600 * roundedFps + m * 60 * roundedFps + s * roundedFps + clampedF;
+/**
+ * One line of an EDL comment or an Avid marker column: a newline would end
+ * the record early and a tab would add a column, so both become spaces, with
+ * the other control characters dropped.
+ */
+export function sanitizeNleField(text: unknown): string {
+  return String(text ?? '')
+    .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    // eslint-disable-next-line no-control-regex -- NLE text fields must carry no control characters
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim();
 }
 
-/** Formats discrete frame count into SMPTE timecode string. */
-export function framesToTimecode(totalFrames: number, fps: number, dropFrame = false): string {
-  const roundedFps = Math.round(fps);
-  const safeFrames = Math.max(0, Math.floor(totalFrames));
-
-  if (dropFrame && (roundedFps === 30 || Math.abs(fps - 29.97) < 0.05)) {
-    // 29.97 drop frame calculation (drops 2 frames every minute except 10th minute)
-    const dropFrames = 2;
-    const framesPerMinute = 1800 - dropFrames; // 1798
-    const framesPer10Minutes = 17980 + dropFrames; // 17990 + 10
-
-    const d = Math.floor(safeFrames / framesPer10Minutes);
-    const m = safeFrames % framesPer10Minutes;
-
-    let adjustedFrames = safeFrames;
-    if (m > dropFrames) {
-      adjustedFrames += dropFrames * 9 * d + dropFrames * Math.floor((m - dropFrames) / framesPerMinute);
-    } else {
-      adjustedFrames += dropFrames * 9 * d;
-    }
-
-    const ff = adjustedFrames % 30;
-    const ss = Math.floor(adjustedFrames / 30) % 60;
-    const mm = Math.floor(adjustedFrames / 1800) % 60;
-    const hh = Math.floor(adjustedFrames / 108000);
-    return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)};${pad2(ff)}`;
+/** FCPXML frameDuration as num/den seconds: exact NTSC rationals (1001/24000s at 23.976). */
+export function fcpxmlRate(fps: number): { num: number; den: number } {
+  const whole = Math.round(fps);
+  if (Math.abs(fps - whole) > 0.001) {
+    const base = Math.round(fps * 1.001);
+    if (Math.abs(fps - (base * 1000) / 1001) < 0.01) return { num: 1001, den: base * 1000 };
   }
+  return { num: 1, den: Math.max(1, whole) };
+}
 
-  const ff = safeFrames % roundedFps;
-  const totalSeconds = Math.floor(safeFrames / roundedFps);
-  const ss = totalSeconds % 60;
-  const totalMinutes = Math.floor(totalSeconds / 60);
-  const mm = totalMinutes % 60;
-  const hh = Math.floor(totalMinutes / 60);
-  const sep = dropFrame ? ';' : ':';
-
-  return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}${sep}${pad2(ff)}`;
+/**
+ * FCPXML rational time for a frame count. Every FCPXML time must be a whole
+ * number of frame durations; `100/2398s` (the old 23.976 output) was neither
+ * the rate nor a format Final Cut Pro knows.
+ */
+export function fcpxmlTime(frames: number, fps: number): string {
+  const f = Math.max(0, Math.round(frames));
+  if (f === 0) return '0s';
+  const r = fcpxmlRate(fps);
+  return `${f * r.num}/${r.den}s`;
 }
 
 // --- Multi-Camera Timeline Segment Builder ----------------------------------
@@ -184,10 +151,10 @@ export function calculateSceneShotSegments(
   options?: NleExportOptions,
 ): NleShotSegment[] {
   const fps = options?.fps ?? 24;
-  const dropFrame = options?.dropFrame ?? false;
+  const dropFrame = effectiveDropFrame(fps, options?.dropFrame);
   const defaultDurationS = Math.max(1.0, options?.defaultShotDurationS ?? 4.0);
-  const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps);
-  const startSrcFrames = timecodeToFrames(options?.startSourceTimecode ?? '00:00:00:00', fps);
+  const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps, dropFrame);
+  const startSrcFrames = timecodeToFrames(options?.startSourceTimecode ?? '00:00:00:00', fps, dropFrame);
 
   // Compute actor movement maximum duration as baseline
   let maxActorDurationS = 0;
@@ -336,7 +303,7 @@ export function calculateSceneShotSegments(
  */
 export function generateCmx3600Edl(scene: SceneData, options?: NleExportOptions): string {
   const fps = options?.fps ?? 24;
-  const dropFrame = options?.dropFrame ?? false;
+  const dropFrame = effectiveDropFrame(fps, options?.dropFrame);
   const sequenceName = options?.sequenceName || scene.name || 'SetView Sequence';
   const includeAudio = options?.includeAudioCues ?? true;
   const includeTrans = options?.includeTransitions ?? false;
@@ -344,7 +311,7 @@ export function generateCmx3600Edl(scene: SceneData, options?: NleExportOptions)
   const segments = calculateSceneShotSegments(scene, options);
   const lines: string[] = [];
 
-  lines.push(`TITLE:   ${sequenceName.toUpperCase().slice(0, 60)}`);
+  lines.push(`TITLE:   ${sanitizeNleField(sequenceName).toUpperCase().slice(0, 60)}`);
   lines.push(`FCM: ${dropFrame ? 'DROP FRAME' : 'NON-DROP FRAME'}`);
   lines.push('');
 
@@ -365,7 +332,7 @@ export function generateCmx3600Edl(scene: SceneData, options?: NleExportOptions)
 
     const clipName = `${sanitizeSlug(scene.name)}_${sanitizeSlug(shot.camera.name)}_shot${shot.shotNumber}`;
     lines.push(`* FROM CLIP NAME: ${clipName.toUpperCase()}`);
-    lines.push(`* COMMENT: ${shot.description} | ${shot.notes}`);
+    lines.push(`* COMMENT: ${sanitizeNleField(`${shot.description} | ${shot.notes}`)}`);
     lines.push('');
 
     eventCounter++;
@@ -373,7 +340,7 @@ export function generateCmx3600Edl(scene: SceneData, options?: NleExportOptions)
 
   // Audio cue events if requested
   if (includeAudio && scene.audioCues && scene.audioCues.length > 0) {
-    const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps);
+    const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps, dropFrame);
     const sortedCues = [...scene.audioCues].sort((a, b) => a.timestampS - b.timestampS);
 
     for (const cue of sortedCues) {
@@ -395,7 +362,7 @@ export function generateCmx3600Edl(scene: SceneData, options?: NleExportOptions)
         `${eventNumStr}  ${reel} ${track} ${trans} ${srcInTc} ${srcOutTc} ${recInTc} ${recOutTc}`,
       );
       lines.push(`* FROM CLIP NAME: ${sanitizeSlug(cue.name).toUpperCase()}`);
-      lines.push(`* COMMENT: [${cue.type.toUpperCase()}] ${cue.transcript ? `"${cue.transcript}"` : cue.name}`);
+      lines.push(`* COMMENT: ${sanitizeNleField(`[${cue.type.toUpperCase()}] ${cue.transcript ? `"${cue.transcript}"` : cue.name}`)}`);
       lines.push('');
 
       eventCounter++;
@@ -416,7 +383,7 @@ export function generateCmx3600Edl(scene: SceneData, options?: NleExportOptions)
 export function generateFinalCutProXml(scene: SceneData, options?: NleExportOptions): string {
   const fps = options?.fps ?? 24;
   const isNtsc = Math.abs(fps - 29.97) < 0.05 || Math.abs(fps - 59.94) < 0.05 || Math.abs(fps - 23.976) < 0.05;
-  const dropFrame = options?.dropFrame ?? false;
+  const dropFrame = effectiveDropFrame(fps, options?.dropFrame);
   const sequenceName = options?.sequenceName || scene.name || 'SetView Sequence';
   const width = options?.width ?? 1920;
   const height = options?.height ?? 1080;
@@ -425,7 +392,7 @@ export function generateFinalCutProXml(scene: SceneData, options?: NleExportOpti
 
   const segments = calculateSceneShotSegments(scene, options);
   const totalDurationFrames = segments.reduce((acc, s) => acc + s.durationFrames, 0);
-  const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps);
+  const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps, dropFrame);
 
   const xml: string[] = [];
   xml.push('<?xml version="1.0" encoding="UTF-8"?>');
@@ -565,7 +532,7 @@ export function generateFinalCutProXml(scene: SceneData, options?: NleExportOpti
       xml.push(`              </media>`);
       xml.push(`            </file>`);
       xml.push(`            <comments>`);
-      xml.push(`              <mastercomment1>[${cue.type.toUpperCase()}] ${escapeXml(cue.transcript ?? cue.name)}</mastercomment1>`);
+      xml.push(`              <mastercomment1>[${escapeXml(cue.type.toUpperCase())}] ${escapeXml(cue.transcript ?? cue.name)}</mastercomment1>`);
       xml.push(`            </comments>`);
       xml.push(`          </clipitem>`);
 
@@ -599,31 +566,49 @@ export function generateFcpxml(scene: SceneData, options?: NleExportOptions): st
   const segments = calculateSceneShotSegments(scene, options);
   const totalDurationFrames = segments.reduce((acc, s) => acc + s.durationFrames, 0);
 
-  // Format frame duration string in seconds (e.g. "1/24s" or "100/2400s")
-  const frameDurStr = `${Math.round(100)}/${Math.round(fps * 100)}s`;
-  const totalSeqDurationStr = `${totalDurationFrames * 100}/${Math.round(fps * 100)}s`;
+  const dropFrame = effectiveDropFrame(fps, options?.dropFrame);
+  const rate = fcpxmlRate(fps);
+  const frameDurStr = `${rate.num}/${rate.den}s`;
+  const t = (frames: number) => fcpxmlTime(frames, fps);
+  // Apple's predefined format names describe 1920x1080 only (FFVideoFormat1080p2398
+  // at 23.976); other sizes are described by their attributes alone.
+  const rateName = rate.num === 1001 ? String(Math.round((rate.den / 1001) * 100)) : String(rate.den);
+  const formatName = width === 1920 && height === 1080 ? ` name="FFVideoFormat1080p${rateName}"` : '';
 
   const xml: string[] = [];
   xml.push('<?xml version="1.0" encoding="UTF-8"?>');
   xml.push('<!DOCTYPE fcpxml>');
   xml.push('<fcpxml version="1.9">');
   xml.push('  <resources>');
-  xml.push(`    <format id="r1" name="FFVideoFormat1080p${Math.round(fps)}" frameDuration="${frameDurStr}" width="${width}" height="${height}"/>`);
+  xml.push(`    <format id="r1"${formatName} frameDuration="${frameDurStr}" width="${width}" height="${height}"/>`);
   xml.push('  </resources>');
   xml.push('  <library>');
   xml.push(`    <event name="${escapeXml(sequenceName)}">`);
   xml.push(`      <project name="${escapeXml(sequenceName)}">`);
-  xml.push(`        <sequence format="r1" duration="${totalSeqDurationStr}" tcStart="0s" tcFormat="NDF">`);
+  xml.push(`        <sequence format="r1" duration="${t(totalDurationFrames)}" tcStart="0s" tcFormat="${dropFrame ? 'DF' : 'NDF'}">`);
   xml.push('          <spine>');
 
   let cumulativeOffsetFrames = 0;
 
   for (const shot of segments) {
-    const offsetStr = `${cumulativeOffsetFrames * 100}/${Math.round(fps * 100)}s`;
-    const durStr = `${shot.durationFrames * 100}/${Math.round(fps * 100)}s`;
     const clipName = `${shot.camera.name} (${Math.round(shot.camera.lensFocalLength)}mm ${sensorFormat(shot.camera.formatId).short})`;
 
-    xml.push(`            <clip name="${escapeXml(clipName)}" offset="${offsetStr}" duration="${durStr}" start="0s" format="r1">`);
+    xml.push(`            <clip name="${escapeXml(clipName)}" offset="${t(cumulativeOffsetFrames)}" duration="${t(shot.durationFrames)}" start="0s" format="r1">`);
+    // The FCPXML DTD puts a clip's markers before its metadata (metadata is the
+    // clip's last child): the other order fails validation on import.
+    xml.push(`              <marker start="0s" duration="${frameDurStr}" value="Shot ${shot.shotNumber}: ${escapeXml(shot.camera.name)}" note="${escapeXml(shot.description)}"/>`);
+
+    // Audio cues falling inside this shot segment
+    if (includeAudio && scene.audioCues) {
+      for (const cue of scene.audioCues) {
+        if (cue.timestampS >= shot.startTimeS && cue.timestampS < shot.endTimeS) {
+          const cueRelFrames = Math.round((cue.timestampS - shot.startTimeS) * fps);
+          const markerNote = `[${cue.type.toUpperCase()}] ${cue.transcript ?? cue.name}`;
+          xml.push(`              <marker start="${t(cueRelFrames)}" duration="${frameDurStr}" value="${escapeXml(cue.name)}" note="${escapeXml(markerNote)}"/>`);
+        }
+      }
+    }
+
     xml.push('              <metadata>');
     xml.push(`                <md key="com.apple.proapps.studio.camera" value="${escapeXml(shot.camera.name)}"/>`);
     xml.push(`                <md key="com.apple.proapps.studio.focalLength" value="${Math.round(shot.camera.lensFocalLength)}mm"/>`);
@@ -631,20 +616,6 @@ export function generateFcpxml(scene: SceneData, options?: NleExportOptions): st
     xml.push(`                <md key="com.apple.proapps.studio.aperture" value="T${shot.camera.tStop.toFixed(1)}"/>`);
     xml.push(`                <md key="com.apple.proapps.studio.notes" value="${escapeXml(shot.notes)}"/>`);
     xml.push('              </metadata>');
-    xml.push(`              <marker start="0s" duration="${frameDurStr}" value="Shot ${shot.shotNumber}: ${escapeXml(shot.camera.name)}" note="${escapeXml(shot.description)}" posterOffset="0s"/>`);
-
-    // Audio cues falling inside this shot segment
-    if (includeAudio && scene.audioCues) {
-      for (const cue of scene.audioCues) {
-        if (cue.timestampS >= shot.startTimeS && cue.timestampS < shot.endTimeS) {
-          const cueRelOffsetS = cue.timestampS - shot.startTimeS;
-          const cueRelOffsetStr = `${Math.round(cueRelOffsetS * fps * 100)}/${Math.round(fps * 100)}s`;
-          const markerNote = `[${cue.type.toUpperCase()}] ${cue.transcript ?? cue.name}`;
-          xml.push(`              <marker start="${cueRelOffsetStr}" duration="${frameDurStr}" value="${escapeXml(cue.name)}" note="${escapeXml(markerNote)}" posterOffset="0s"/>`);
-        }
-      }
-    }
-
     xml.push('            </clip>');
 
     cumulativeOffsetFrames += shot.durationFrames;
@@ -690,7 +661,7 @@ export function generateCsvShotList(scene: SceneData, options?: NleExportOptions
     'Description',
     'Notes',
   ];
-  rows.push(headers.map(escapeCsvField).join(','));
+  rows.push(headers.map((v) => escapeCsvField(v)).join(','));
 
   for (const s of segments) {
     const fmt = sensorFormat(s.camera.formatId);
@@ -711,7 +682,7 @@ export function generateCsvShotList(scene: SceneData, options?: NleExportOptions
       s.description,
       s.notes,
     ];
-    rows.push(row.map(escapeCsvField).join(','));
+    rows.push(row.map((v) => escapeCsvField(v)).join(','));
   }
 
   return rows.join('\r\n') + '\r\n';
@@ -728,7 +699,7 @@ export function generateCsvShotList(scene: SceneData, options?: NleExportOptions
  */
 export function generateAvidMarkerList(scene: SceneData, options?: NleExportOptions): string {
   const fps = options?.fps ?? 24;
-  const dropFrame = options?.dropFrame ?? false;
+  const dropFrame = effectiveDropFrame(fps, options?.dropFrame);
   const includeAudio = options?.includeAudioCues ?? true;
   const segments = calculateSceneShotSegments(scene, options);
 
@@ -738,11 +709,11 @@ export function generateAvidMarkerList(scene: SceneData, options?: NleExportOpti
   for (const shot of segments) {
     const color = shot.moveClassification.moveType === 'static' ? 'green' : 'cyan';
     const comment = `[SHOT ${shot.shotNumber}] ${shot.camera.name} (${Math.round(shot.camera.lensFocalLength)}mm ${sensorFormat(shot.camera.formatId).short}, T${shot.camera.tStop.toFixed(1)}) - ${shot.shotSize} | ${shot.moveClassification.description}`;
-    lines.push(['V1', shot.recordInTc, color, comment].join('\t'));
+    lines.push(['V1', shot.recordInTc, color, sanitizeNleField(comment)].join('\t'));
   }
 
   if (includeAudio && scene.audioCues && scene.audioCues.length > 0) {
-    const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps);
+    const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps, dropFrame);
     const sortedCues = [...scene.audioCues].sort((a, b) => a.timestampS - b.timestampS);
 
     for (const cue of sortedCues) {
@@ -751,7 +722,7 @@ export function generateAvidMarkerList(scene: SceneData, options?: NleExportOpti
       const color = cue.type === 'dialogue' ? 'magenta' : cue.type === 'director_note' ? 'red' : 'yellow';
       const track = cue.type === 'dialogue' ? 'A1' : 'A2';
       const comment = `[${cue.type.toUpperCase()}] ${cue.name}: ${cue.transcript ? `"${cue.transcript}"` : ''}`;
-      lines.push([track, cueTc, color, comment].join('\t'));
+      lines.push([track, cueTc, color, sanitizeNleField(comment)].join('\t'));
     }
   }
 

@@ -86,7 +86,9 @@ def evaluate_frame_telemetry(
             "recommendations": ["Ensure VR profiling session is active and recording."],
         }
 
-    thresholds = DEFAULT_VR_BUDGETS.get(target_fps, DEFAULT_VR_BUDGETS[72])
+    # A copy: update() on the shared dict changed the defaults for every later
+    # call in the session (one custom run loosened or tightened all the rest).
+    thresholds = dict(DEFAULT_VR_BUDGETS.get(target_fps, DEFAULT_VR_BUDGETS[72]))
     if custom_thresholds:
         thresholds.update(custom_thresholds)
 

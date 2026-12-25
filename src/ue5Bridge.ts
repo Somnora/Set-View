@@ -19,14 +19,25 @@ import {
   type Vec3,
 } from './model.ts';
 import { poseFor, type StanceId } from './pose.ts';
-import { BUILTIN_PROPS } from './props.ts';
+import { BUILTIN_PROPS, getBuiltinPropDefinition } from './props.ts';
+import { IMPORT_SETVIEW_PY } from './generated/importSetviewPy.ts';
 import {
+  svActorToUeRotator,
+  svBodyQuat,
+  svBodyQuatToUeRotator,
+  svPropQuat,
+  svEulerToQuat,
   svHeadingToUeYaw,
+  svLightToUeRotator,
   svQuatToUeRotator,
+  svQuatToUsdQuat,
   svToUeLocation,
+  svToUsdLocation,
   ueRotatorToUeQuat,
+  type UeQuat,
   type UeRotator,
 } from './ueCoords.ts';
+import { wallHeadingRad, wallPieces } from './architecture.ts';
 
 // The SetView -> Unreal coordinate contract lives in one place (./ueCoords.ts);
 // re-exported here so existing consumers of the bridge keep working.
@@ -73,85 +84,14 @@ export function slug(name: string): string {
 }
 
 /**
- * Escapes a string for a double-quoted USD (.usda) string literal.
- *
- * Line terminators matter as much as quotes here: a raw newline splits the
- * literal across source lines and makes the ENTIRE stage unparseable, not just
- * the one attribute. Actor notes routinely carry multi-line dialogue, so this is
- * reachable from ordinary scene data rather than from hostile input.
- */
-export function escapeUsdString(str: string): string {
-  let out = '';
-  for (const ch of str) {
-    if (ch === '\\') {
-      out += '\\\\';
-      continue;
-    }
-    if (ch === '"') {
-      out += '\\"';
-      continue;
-    }
-    if (ch === '\n') {
-      out += '\\n';
-      continue;
-    }
-    if (ch === '\r') {
-      out += '\\r';
-      continue;
-    }
-    if (ch === '\t') {
-      out += '\\t';
-      continue;
-    }
-    const code = ch.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f) {
-      out += `\\x${code.toString(16).padStart(2, '0')}`;
-      continue;
-    }
-    out += ch;
-  }
-  return out;
-}
-
-/**
- * Escapes a string for embedding inside a double-quoted Python literal (single
- * or triple quoted). Every backslash, quote, line terminator and C0 control
- * character is escaped, so no scene / actor / prop name can close the literal
- * early. Used for short display strings only -- bulk payloads go through
+ * String escapers for generated USD and Python, from the shared module
+ * (escape.ts). escapePythonString also escapes `'`, so a name is safe inside a
+ * literal of either quote kind. Bulk payloads still go through
  * {@link base64EncodeUtf8}, which cannot be broken at all.
  */
-export function escapePythonString(str: string): string {
-  let out = '';
-  for (const ch of str) {
-    if (ch === '\\') {
-      out += '\\\\';
-      continue;
-    }
-    if (ch === '"') {
-      out += '\\"';
-      continue;
-    }
-    if (ch === '\n') {
-      out += '\\n';
-      continue;
-    }
-    if (ch === '\r') {
-      out += '\\r';
-      continue;
-    }
-    if (ch === '\t') {
-      out += '\\t';
-      continue;
-    }
-    const code = ch.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f) {
-      out += `\\x${code.toString(16).padStart(2, '0')}`;
-      continue;
-    }
-    out += ch;
-  }
-  return out;
-}
+import { escapePyString, escapeUsdString } from './escape.ts';
+export { escapeUsdString };
+export const escapePythonString = escapePyString;
 
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -209,6 +149,45 @@ export function usdOrientLiteral(rot: UeRotator): string {
   return `(${q.w.toFixed(6)}, ${q.x.toFixed(6)}, ${q.y.toFixed(6)}, ${q.z.toFixed(6)})`;
 }
 
+/** `xformOp:orient` literal (USD writes the real part first) of a USD-frame quaternion. */
+function usdQuatLiteral(q: UeQuat): string {
+  return `(${q.w.toFixed(6)}, ${q.x.toFixed(6)}, ${q.y.toFixed(6)}, ${q.z.toFixed(6)})`;
+}
+
+function usdPoint(v: Vec3): string {
+  return `(${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)})`;
+}
+
+/**
+ * A box Mesh prim spanning [x0,x1] x [y0,y1] x [z0,z1] in its parent's local
+ * axes, faces wound counter-clockwise seen from outside (USD's default
+ * rightHanded orientation). Corner i is (x1 if i&1, y1 if i&2, z1 if i&4).
+ */
+export function usdBoxMeshLines(
+  indent: string,
+  name: string,
+  b: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number },
+  rgb: { r: number; g: number; b: number },
+): string[] {
+  const corners: Vec3[] = [];
+  for (let i = 0; i < 8; i++) corners.push({ x: i & 1 ? b.x1 : b.x0, y: i & 2 ? b.y1 : b.y0, z: i & 4 ? b.z1 : b.z0 });
+  return [
+    `${indent}def Mesh "${name}"`,
+    `${indent}{`,
+    `${indent}    float3[] extent = [${usdPoint(corners[0])}, ${usdPoint(corners[7])}]`,
+    `${indent}    int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]`,
+    `${indent}    int[] faceVertexIndices = [${USD_BOX_FACES.join(', ')}]`,
+    `${indent}    point3f[] points = [${corners.map(usdPoint).join(', ')}]`,
+    `${indent}    color3f[] primvars:displayColor = [(${rgb.r.toFixed(3)}, ${rgb.g.toFixed(3)}, ${rgb.b.toFixed(3)})] (`,
+    `${indent}        interpolation = "constant"`,
+    `${indent}    )`,
+    `${indent}}`,
+  ];
+}
+
+/** -X, +X, -Y, +Y, -Z, +Z faces of usdBoxMeshLines' corners, each counter-clockwise from outside. */
+export const USD_BOX_FACES: readonly number[] = [0, 4, 6, 2, 1, 3, 7, 5, 0, 1, 5, 4, 2, 6, 7, 3, 0, 2, 3, 1, 4, 5, 7, 6];
+
 export function sanitizePrimName(name: string): string {
   const cleaned = name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^_+/, '');
   return cleaned ? (cleaned.match(/^[0-9]/) ? `Prim_${cleaned}` : cleaned) : 'Prim';
@@ -258,13 +237,34 @@ export interface KeyframeTimeSample<T> {
   value: T;
 }
 
+/** One actor sample: Unreal location/rotator, plus the SetView pose it came from. */
+export interface ActorSampleValue {
+  location: Vec3;
+  /** Heading only (degrees); `rotation` is the full body rotator including the stance. */
+  yaw: number;
+  stance?: StanceId;
+  rotation: UeRotator;
+  svPosition: Vec3;
+  svRotationY: number;
+}
+
+/** One camera sample: Unreal location/rotator and lens, plus the SetView pose it came from. */
+export interface CameraSampleValue {
+  location: Vec3;
+  rotation: UeRotator;
+  focalLength: number;
+  focusDistanceCm: number;
+  svPosition: Vec3;
+  svRotation: UeQuat;
+}
+
 export function computeActorKeyframeSamples(
   actor: ActorData,
   walkSpeed: number,
   fps: number,
   scaleFactor: number,
-): KeyframeTimeSample<{ location: Vec3; yaw: number; stance?: StanceId }>[] {
-  const samples: KeyframeTimeSample<{ location: Vec3; yaw: number; stance?: StanceId }>[] = [];
+): KeyframeTimeSample<ActorSampleValue>[] {
+  const samples: KeyframeTimeSample<ActorSampleValue>[] = [];
   const speed = walkSpeed > 0 ? walkSpeed : 1.4;
 
   let currentTimeS = 0.0;
@@ -276,7 +276,14 @@ export function computeActorKeyframeSamples(
   samples.push({
     timeS: 0,
     frame: 0,
-    value: { location: baseLoc, yaw: baseYaw, stance: actor.stance },
+    value: {
+      location: baseLoc,
+      yaw: baseYaw,
+      stance: actor.stance,
+      rotation: svActorToUeRotator(actor.rotationY, poseFor(actor.stance).bodyRot),
+      svPosition: { ...actor.position },
+      svRotationY: actor.rotationY,
+    },
   });
 
   for (const kf of actor.keyframes) {
@@ -291,10 +298,18 @@ export function computeActorKeyframeSamples(
     const kfLoc = svToUeLocation(kfPos, scaleFactor);
     const kfYaw = svHeadingToUeYaw(kf.rotationY);
 
+    const kfStance = kf.stance ?? actor.stance;
     samples.push({
       timeS: currentTimeS,
       frame: Math.round(currentTimeS * fps),
-      value: { location: kfLoc, yaw: kfYaw, stance: kf.stance ?? actor.stance },
+      value: {
+        location: kfLoc,
+        yaw: kfYaw,
+        stance: kfStance,
+        rotation: svActorToUeRotator(kf.rotationY, poseFor(kfStance).bodyRot),
+        svPosition: { ...kfPos },
+        svRotationY: kf.rotationY,
+      },
     });
 
     lastPos = kfPos;
@@ -307,13 +322,8 @@ export function computeCameraKeyframeSamples(
   cam: CameraSetupData,
   fps: number,
   scaleFactor: number,
-): KeyframeTimeSample<{ location: Vec3; rotation: UeRotator; focalLength: number; focusDistanceCm: number }>[] {
-  const samples: KeyframeTimeSample<{
-    location: Vec3;
-    rotation: UeRotator;
-    focalLength: number;
-    focusDistanceCm: number;
-  }>[] = [];
+): KeyframeTimeSample<CameraSampleValue>[] {
+  const samples: KeyframeTimeSample<CameraSampleValue>[] = [];
 
   const baseLoc = svToUeLocation(cam.position, scaleFactor);
   const baseRot = svQuatToUeRotator(cam.rotation);
@@ -328,6 +338,8 @@ export function computeCameraKeyframeSamples(
       rotation: baseRot,
       focalLength: baseFocal,
       focusDistanceCm: baseFocusCm,
+      svPosition: { ...cam.position },
+      svRotation: { ...cam.rotation },
     },
   });
 
@@ -358,6 +370,8 @@ export function computeCameraKeyframeSamples(
         rotation: kfRot,
         focalLength: kfFocal,
         focusDistanceCm: kfFocusCm,
+        svPosition: { ...kf.position },
+        svRotation: { ...kf.rotation },
       },
     });
 
@@ -371,6 +385,8 @@ export function computeCameraKeyframeSamples(
           rotation: kfRot,
           focalLength: kfFocal,
           focusDistanceCm: kfFocusCm,
+          svPosition: { ...kf.position },
+          svRotation: { ...kf.rotation },
         },
       });
     }
@@ -524,28 +540,26 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
       }
       lines.push('            }');
 
+      // USD cameras look down local -Z with +Y up, like SetView's: the
+      // orientation is the SetView quaternion carried into the stage frame.
       lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]');
       lines.push('            double3 xformOp:translate.timeSamples = {');
       for (const s of keyframeSamples) {
-        const p = s.value.location;
-        lines.push(`                ${s.frame}: (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}),`);
+        lines.push(`                ${s.frame}: ${usdPoint(svToUsdLocation(s.value.svPosition, options.scaleFactor))},`);
       }
       lines.push('            }');
 
       lines.push('            quatf xformOp:orient.timeSamples = {');
       for (const s of keyframeSamples) {
-        lines.push(`                ${s.frame}: ${usdOrientLiteral(s.value.rotation)},`);
+        lines.push(`                ${s.frame}: ${usdQuatLiteral(svQuatToUsdQuat(s.value.svRotation))},`);
       }
       lines.push('            }');
     } else {
-      // Static Camera Properties
-      const loc = svToUeLocation(cam.position, options.scaleFactor);
-      const rot = svQuatToUeRotator(cam.rotation);
       lines.push(`            float focalLength = ${focalLengthMm.toFixed(2)}`);
       lines.push(`            float focusDistance = ${focusDistCm.toFixed(2)}`);
       lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]');
-      lines.push(`            double3 xformOp:translate = (${loc.x.toFixed(2)}, ${loc.y.toFixed(2)}, ${loc.z.toFixed(2)})`);
-      lines.push(`            quatf xformOp:orient = ${usdOrientLiteral(rot)}`);
+      lines.push(`            double3 xformOp:translate = ${usdPoint(svToUsdLocation(cam.position, options.scaleFactor))}`);
+      lines.push(`            quatf xformOp:orient = ${usdQuatLiteral(svQuatToUsdQuat(cam.rotation))}`);
     }
 
     lines.push('        }');
@@ -559,10 +573,10 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
     lines.push('    {');
     for (const light of scene.lights) {
       const lightPrimName = sanitizePrimName(light.name);
-      const loc = svToUeLocation({ x: light.position[0], y: light.position[1], z: light.position[2] }, options.scaleFactor);
-      const yawDeg = svHeadingToUeYaw(light.rotationY);
-      const pitchDeg = (light.rotationX * 180) / Math.PI;
-      const orient = usdOrientLiteral({ pitch: pitchDeg, yaw: yawDeg, roll: 0 });
+      // UsdLux lights emit down local -Z, as SetView lights aim (Euler
+      // rotationX, rotationY, 'YXZ'). This used the actor heading, 180 deg off.
+      const loc = svToUsdLocation({ x: light.position[0], y: light.position[1], z: light.position[2] }, options.scaleFactor);
+      const orient = usdQuatLiteral(svQuatToUsdQuat(svEulerToQuat(light.rotationX, light.rotationY, 0, 'YXZ')));
       const intensity = light.intensity * 2500.0; // Scaled for Lumen
       const kelvin = light.colorKelvin;
 
@@ -624,8 +638,6 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
     const heightCm = (actor.heightM && actor.heightM > 0 ? actor.heightM : 1.75) * options.scaleFactor;
     const scale = actor.scale && actor.scale > 0 ? actor.scale : 1.0;
     const stance = actor.stance ?? 'standing';
-    const stanceInfo = poseFor(stance);
-
     const keyframeSamples =
       options.generateSequencerTracks && actor.keyframes && actor.keyframes.length > 0
         ? computeActorKeyframeSamples(actor, scene.walkSpeed, options.fps, options.scaleFactor)
@@ -645,56 +657,39 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
       lines.push(`            custom string notes = "${escapeUsdString(noteTexts)}"`);
     }
 
+    // Pivot at the feet (lifted by the stance), body turned by heading and
+    // stance: the same pose svActorToUeRotator gives the Unreal import.
+    const actorOrient = (rotationY: number, st: StanceId | undefined) =>
+      usdQuatLiteral(svQuatToUsdQuat(svBodyQuat(rotationY, poseFor(st).bodyRot)));
+    const liftedUsd = (p: Vec3, st: StanceId | undefined) =>
+      usdPoint(svToUsdLocation({ x: p.x, y: p.y + (poseFor(st).bodyLift ?? 0), z: p.z }, options.scaleFactor));
     if (keyframeSamples && keyframeSamples.length > 1) {
       lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]');
       lines.push('            double3 xformOp:translate.timeSamples = {');
       for (const s of keyframeSamples) {
-        const p = s.value.location;
-        const liftCm = (poseFor(s.value.stance).bodyLift ?? 0) * options.scaleFactor;
-        lines.push(`                ${s.frame}: (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${(p.z + liftCm).toFixed(2)}),`);
+        lines.push(`                ${s.frame}: ${liftedUsd(s.value.svPosition, s.value.stance)},`);
       }
       lines.push('            }');
-
       lines.push('            quatf xformOp:orient.timeSamples = {');
       for (const s of keyframeSamples) {
-        const st = poseFor(s.value.stance);
-        const pitch = (st.bodyRot.x * 180) / Math.PI;
-        const roll = (st.bodyRot.z * 180) / Math.PI;
-        lines.push(`                ${s.frame}: ${usdOrientLiteral({ pitch, yaw: s.value.yaw, roll })},`);
+        lines.push(`                ${s.frame}: ${actorOrient(s.value.svRotationY, s.value.stance)},`);
       }
       lines.push('            }');
-      lines.push(`            float3 xformOp:scale = (${scale.toFixed(3)}, ${scale.toFixed(3)}, ${scale.toFixed(3)})`);
     } else {
-      const loc = svToUeLocation(actor.position, options.scaleFactor);
-      const yaw = svHeadingToUeYaw(actor.rotationY);
-      const liftCm = stanceInfo.bodyLift * options.scaleFactor;
-      const pitch = (stanceInfo.bodyRot.x * 180) / Math.PI;
-      const roll = (stanceInfo.bodyRot.z * 180) / Math.PI;
-
       lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]');
-      lines.push(`            double3 xformOp:translate = (${loc.x.toFixed(2)}, ${loc.y.toFixed(2)}, ${(loc.z + liftCm).toFixed(2)})`);
-      lines.push(`            quatf xformOp:orient = ${usdOrientLiteral({ pitch, yaw, roll })}`);
-      lines.push(`            float3 xformOp:scale = (${scale.toFixed(3)}, ${scale.toFixed(3)}, ${scale.toFixed(3)})`);
+      lines.push(`            double3 xformOp:translate = ${liftedUsd(actor.position, stance)}`);
+      lines.push(`            quatf xformOp:orient = ${actorOrient(actor.rotationY, stance)}`);
     }
+    lines.push(`            float3 xformOp:scale = (${scale.toFixed(3)}, ${scale.toFixed(3)}, ${scale.toFixed(3)})`);
 
-    // Proxy Box Geometry representing actor body bounds
-    const hw = (25.0 * scale).toFixed(2);
-    const hd = (15.0 * scale).toFixed(2);
-    const h = (heightCm * scale).toFixed(2);
-
-    lines.push('            def Mesh "ProxyMesh"');
-    lines.push('            {');
-    lines.push(`                float3[] extent = [(-${hw}, -${hd}, 0), (${hw}, ${hd}, ${h})]`);
-    lines.push('                int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]');
-    lines.push('                int[] faceVertexIndices = [0, 1, 2, 3, 4, 5, 6, 7, 0, 4, 7, 3, 1, 5, 6, 2, 3, 2, 6, 7, 0, 1, 5, 4]');
-    lines.push('                point3f[] points = [');
-    lines.push(`                    (-${hw}, -${hd}, 0), (${hw}, -${hd}, 0), (${hw}, ${hd}, 0), (-${hw}, ${hd}, 0),`);
-    lines.push(`                    (-${hw}, -${hd}, ${h}), (${hw}, -${hd}, ${h}), (${hw}, ${hd}, ${h}), (-${hw}, ${hd}, ${h})`);
-    lines.push('                ]');
-    lines.push(`                color3f[] primvars:displayColor = [(${colorRgb.r.toFixed(3)}, ${colorRgb.g.toFixed(3)}, ${colorRgb.b.toFixed(3)})] (`);
-    lines.push('                    interpolation = "constant"');
-    lines.push('                )');
-    lines.push('            }');
+    // Body proxy in the actor's SetView local axes (Y up, Z forward), at
+    // natural size: xformOp:scale scales it once. (It was pre-multiplied by
+    // the scale as well, so a 1.2x actor came out 1.44x.)
+    const hwCm = 25.0;
+    const hdCm = 15.0;
+    lines.push(
+      ...usdBoxMeshLines('            ', 'ProxyMesh', { x0: -hwCm, x1: hwCm, y0: 0, y1: heightCm, z0: -hdCm, z1: hdCm }, colorRgb),
+    );
 
     lines.push('        }');
   }
@@ -707,52 +702,60 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
     lines.push('    {');
     for (const prop of scene.props) {
       const propPrimName = sanitizePrimName(prop.name);
-      const loc = svToUeLocation(prop.position, options.scaleFactor);
-      const yaw = svHeadingToUeYaw(prop.rotationY);
-      const pitch = ((prop.rotationX ?? 0) * 180) / Math.PI;
-      const roll = ((prop.rotationZ ?? 0) * 180) / Math.PI;
-
       const def = BUILTIN_PROPS.find((p) => p.id === prop.assetId);
       const dim = def?.dimensions ?? { width: 0.8, height: 0.8, depth: 0.8 };
       const sx = prop.scale?.x ?? 1.0;
       const sy = prop.scale?.y ?? 1.0;
       const sz = prop.scale?.z ?? 1.0;
-
-      const halfW = ((dim.width * options.scaleFactor * sx) / 2).toFixed(2);
-      const halfD = ((dim.depth * options.scaleFactor * sz) / 2).toFixed(2);
-      const propH = (dim.height * options.scaleFactor * sy).toFixed(2);
-
-      const colorHex = prop.colorHex ?? def?.defaultColorHex ?? '#64748b';
-      const propRgb = hexToRgb(colorHex);
+      const halfW = (dim.width * options.scaleFactor) / 2;
+      const halfD = (dim.depth * options.scaleFactor) / 2;
+      const propH = dim.height * options.scaleFactor;
+      const propRgb = hexToRgb(prop.colorHex ?? def?.defaultColorHex ?? '#64748b');
 
       lines.push(`        def Xform "${propPrimName}" (`);
-      lines.push(`            doc = "SetView Prop: ${escapeUsdString(prop.name)} (${prop.category})"`);
+      lines.push(`            doc = "SetView Prop: ${escapeUsdString(prop.name)} (${escapeUsdString(String(prop.category))})"`);
       lines.push('        )');
       lines.push('        {');
-      lines.push(`            custom string assetId = "${prop.assetId}"`);
-      lines.push(`            custom string category = "${prop.category}"`);
+      lines.push(`            custom string assetId = "${escapeUsdString(prop.assetId)}"`);
+      lines.push(`            custom string category = "${escapeUsdString(String(prop.category))}"`);
       lines.push(`            custom bool unreal:useNanite = ${options.useNanite ? 1 : 0}`);
+      // Feet origin, heading plus any gizmo tilt (Euler YXZ). The proxy is in
+      // SetView local axes, so scale (x, y, z) is width, height, depth:
+      // before, the Z-up proxy took y as depth and z as height.
       lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]');
-      lines.push(`            double3 xformOp:translate = (${loc.x.toFixed(2)}, ${loc.y.toFixed(2)}, ${loc.z.toFixed(2)})`);
-      lines.push(`            quatf xformOp:orient = ${usdOrientLiteral({ pitch, yaw, roll })}`);
+      lines.push(`            double3 xformOp:translate = ${usdPoint(svToUsdLocation(prop.position, options.scaleFactor))}`);
+      lines.push(`            quatf xformOp:orient = ${usdQuatLiteral(svQuatToUsdQuat(svPropQuat(prop)))}`);
       lines.push(`            float3 xformOp:scale = (${sx.toFixed(3)}, ${sy.toFixed(3)}, ${sz.toFixed(3)})`);
-
-      lines.push('            def Mesh "ProxyMesh"');
-      lines.push('            {');
-      lines.push(`                float3[] extent = [(-${halfW}, -${halfD}, 0), (${halfW}, ${halfD}, ${propH})]`);
-      lines.push('                int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]');
-      lines.push('                int[] faceVertexIndices = [0, 1, 2, 3, 4, 5, 6, 7, 0, 4, 7, 3, 1, 5, 6, 2, 3, 2, 6, 7, 0, 1, 5, 4]');
-      lines.push('                point3f[] points = [');
-      lines.push(`                    (-${halfW}, -${halfD}, 0), (${halfW}, -${halfD}, 0), (${halfW}, ${halfD}, 0), (-${halfW}, ${halfD}, 0),`);
-      lines.push(`                    (-${halfW}, -${halfD}, ${propH}), (${halfW}, -${halfD}, ${propH}), (${halfW}, ${halfD}, ${propH}), (-${halfW}, ${halfD}, ${propH})`);
-      lines.push('                ]');
-      lines.push(`                color3f[] primvars:displayColor = [(${propRgb.r.toFixed(3)}, ${propRgb.g.toFixed(3)}, ${propRgb.b.toFixed(3)})] (`);
-      lines.push('                    interpolation = "constant"');
-      lines.push('                )');
-      lines.push('            }');
-
+      lines.push(...usdBoxMeshLines('            ', 'ProxyMesh', { x0: -halfW, x1: halfW, y0: 0, y1: propH, z0: -halfD, z1: halfD }, propRgb));
       lines.push('        }');
     }
+    lines.push('    }');
+    lines.push('');
+  }
+
+  // --- Scope: Architecture (walls with their door and window openings) ---
+  const walls = scene.architecture?.walls ?? [];
+  if (walls.length > 0) {
+    lines.push('    def Scope "Architecture"');
+    lines.push('    {');
+    walls.forEach((wall, wi) => {
+      const pieces = wallPieces(wall);
+      if (pieces.length === 0) return;
+      const halfT = ((Number(wall.thicknessM) || 0) * options.scaleFactor) / 2;
+      const wallRgb = hexToRgb(wall.tintHex || '#d8dde6');
+      lines.push(`        def Xform "${sanitizePrimName(wall.name || `Wall_${wi + 1}`)}_${wi + 1}" (`);
+      lines.push(`            doc = "SetView wall: ${escapeUsdString(wall.name ?? '')} (${pieces.length} pieces)"`);
+      lines.push('        )');
+      lines.push('        {');
+      lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]');
+      lines.push(`            double3 xformOp:translate = ${usdPoint(svToUsdLocation(wall.start, options.scaleFactor))}`);
+      lines.push(`            quatf xformOp:orient = ${usdQuatLiteral(svQuatToUsdQuat(svBodyQuat(wallHeadingRad(wall))))}`);
+      pieces.forEach((pc, pi) => {
+        const k = options.scaleFactor;
+        lines.push(...usdBoxMeshLines('            ', `Piece_${pi + 1}`, { x0: pc.x0 * k, x1: pc.x1 * k, y0: pc.y0 * k, y1: pc.y1 * k, z0: -halfT, z1: halfT }, wallRgb));
+      });
+      lines.push('        }');
+    });
     lines.push('    }');
     lines.push('');
   }
@@ -760,26 +763,37 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
   // --- Scope: Location Scan Proxy ---
   if (scene.scan) {
     const sc = scene.scan;
-    const minLoc = svToUeLocation(sc.boundsMin, options.scaleFactor);
-    const maxLoc = svToUeLocation(sc.boundsMax, options.scaleFactor);
-
+    const k = options.scaleFactor;
     lines.push('    def Scope "Scans"');
     lines.push('    {');
     lines.push('        def Xform "LocationScan" (');
     lines.push(`            doc = "SetView Location Scan bounds: ${sc.vertices} vertices, ${sc.triangles} triangles"`);
     lines.push('        )');
     lines.push('        {');
-    lines.push(`            custom string scanId = "${sc.id}"`);
+    lines.push(`            custom string scanId = "${escapeUsdString(sc.id)}"`);
     lines.push(`            custom int vertices = ${sc.vertices}`);
     lines.push(`            custom int triangles = ${sc.triangles}`);
     lines.push(`            custom bool unreal:useNanite = ${options.useNanite ? 1 : 0}`);
-    lines.push('            def Mesh "ScanBounds"');
-    lines.push('            {');
-    lines.push(`                float3[] extent = [(${minLoc.x.toFixed(2)}, ${minLoc.y.toFixed(2)}, ${minLoc.z.toFixed(2)}), (${maxLoc.x.toFixed(2)}, ${maxLoc.y.toFixed(2)}, ${maxLoc.z.toFixed(2)})]`);
-    lines.push('                color3f[] primvars:displayColor = [(0.2, 0.4, 0.6)] (');
-    lines.push('                    interpolation = "constant"');
-    lines.push('                )');
-    lines.push('            }');
+    // The bounds box in SetView axes under the SetView -> USD rotation. Mapping
+    // min and max separately swapped them on the axis that flips sign, so the
+    // old extent had min > max.
+    lines.push('            uniform token[] xformOpOrder = ["xformOp:orient"]');
+    lines.push(`            quatf xformOp:orient = ${usdQuatLiteral(svQuatToUsdQuat({ x: 0, y: 0, z: 0, w: 1 }))}`);
+    lines.push(
+      ...usdBoxMeshLines(
+        '            ',
+        'ScanBounds',
+        {
+          x0: Math.min(sc.boundsMin.x, sc.boundsMax.x) * k,
+          x1: Math.max(sc.boundsMin.x, sc.boundsMax.x) * k,
+          y0: Math.min(sc.boundsMin.y, sc.boundsMax.y) * k,
+          y1: Math.max(sc.boundsMin.y, sc.boundsMax.y) * k,
+          z0: Math.min(sc.boundsMin.z, sc.boundsMax.z) * k,
+          z1: Math.max(sc.boundsMin.z, sc.boundsMax.z) * k,
+        },
+        { r: 0.2, g: 0.4, b: 0.6 },
+      ),
+    );
     lines.push('        }');
     lines.push('    }');
     lines.push('');
@@ -793,449 +807,110 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
 // 2. Self-Contained Unreal Engine 5 Python Automation Script
 // ---------------------------------------------------------------------------
 
+/** Replaces the one module-level `NAME = ...` line of the embedded importer. */
+function setPyConstant(py: string, name: string, value: string): string {
+  const re = new RegExp(`^${name} = .*$`, 'm');
+  const hits = py.match(new RegExp(`^${name} = .*$`, 'gm'));
+  if (!hits || hits.length !== 1) throw new Error(`import_setview.py: expected one ${name} = line, found ${hits?.length ?? 0}`);
+  return py.replace(re, `${name} = ${value}`);
+}
+
+const IMPORTER_MAIN_BLOCK = '\nif __name__ == "__main__":\n    main()\n';
+
 /**
- * Generates a complete, self-contained Unreal Engine 5 Python automation script.
- * Executable inside Unreal Engine 5.3, 5.4, and 5.5 via Python Console or Editor Utility.
+ * Catalog sizes of the scene's props, keyed by asset id: what the importer
+ * sizes its prop proxies from (src/persistence.ts writes the same field).
+ */
+function propDimensionsFor(scene: SceneData): Record<string, { width: number; height: number; depth: number }> {
+  const out: Record<string, { width: number; height: number; depth: number }> = {};
+  for (const prop of scene.props ?? []) {
+    const def = getBuiltinPropDefinition(prop.assetId);
+    if (def) out[prop.assetId] = { ...def.dimensions };
+  }
+  return out;
+}
+
+/**
+ * A self-contained Unreal Engine 5 Python script for one scene: the project's
+ * own importer (Content/Python/import_setview.py, the copy verified headless in
+ * UE 5.8) with this export's settings and the scene embedded, so the browser
+ * export and the importer can no longer disagree. The hand-maintained script
+ * it replaces had drifted: positional unreal.Rotator(pitch, yaw, roll) (the
+ * constructor's order is roll, pitch, yaw), ten of sixteen stances with
+ * mirrored leans, lights aimed 180 degrees off, the removed add_master_track,
+ * transform tracks with no keys, no walls, and duplicates on every re-run.
+ *
+ * Settings applied: fps (whole frames per second), scaleFactor,
+ * generateSequencerTracks, includeProps, includeAudioCues. The importer does
+ * not build fog, post-process or Nanite settings: useLumen, useNanite and
+ * includeVolumetrics are listed in the header and otherwise left to the project.
  */
 export function generateUe5PythonImportScript(scene: SceneData, opts?: Ue5ExportOptions): string {
   const options = resolveUe5ExportOptions(opts);
-  const sequenceName = options.sequenceName.trim() || `LS_${slug(scene.name)}`;
-  const sceneJsonString = JSON.stringify(scene, null, 2);
+  let py = IMPORT_SETVIEW_PY;
+  py = setPyConstant(py, 'SEQUENCE_FPS', String(Math.max(1, Math.round(options.fps))));
+  py = setPyConstant(py, 'SCALE_M_TO_CM', options.scaleFactor.toFixed(4));
+  py = setPyConstant(py, 'GENERATE_LEVEL_SEQUENCE', options.generateSequencerTracks ? 'True' : 'False');
+  py = setPyConstant(py, 'INCLUDE_PROPS', options.includeProps ? 'True' : 'False');
+  py = setPyConstant(py, 'INCLUDE_AUDIO_CUES', options.includeAudioCues ? 'True' : 'False');
+  if (!py.endsWith(IMPORTER_MAIN_BLOCK)) throw new Error('import_setview.py no longer ends with its __main__ block');
+  py = py.slice(0, py.length - IMPORTER_MAIN_BLOCK.length);
 
-  return `"""
-SetView -> Unreal Engine 5 Automation & Scene Construction Engine
------------------------------------------------------------------
-Generated for: "${escapePythonString(scene.name)}"
-Unreal Engine Target: ${options.unrealEngineVersion} (Lumen: ${options.useLumen ? 'ON' : 'OFF'}, Nanite: ${options.useNanite ? 'ON' : 'OFF'})
-Scale Factor: ${options.scaleFactor.toFixed(1)} cm/m | Display Rate: ${options.fps} fps
+  const payload = { ...scene, propDimensionsM: propDimensionsFor(scene) };
+  const header = [
+    `# SetView -> Unreal Engine 5 scene import, generated for: "${escapePythonString(scene.name)}"`,
+    `# Settings: ${Math.round(options.fps)} fps, ${options.scaleFactor} cm per m, LevelSequence ${options.generateSequencerTracks ? 'on' : 'off'}, props ${options.includeProps ? 'on' : 'off'}, audio cues ${options.includeAudioCues ? 'on' : 'off'}.`,
+    `# Not applied by this importer (project settings): Lumen ${options.useLumen ? 'on' : 'off'}, Nanite ${options.useNanite ? 'on' : 'off'}, volumetrics ${options.includeVolumetrics ? 'on' : 'off'}.`,
+    '#',
+    '# In the Unreal Editor: Tools > Execute Python Script, or in the Python console:',
+    '#     exec(open("/path/to/this_script.py").read())',
+    '# Headless: UnrealEditor-Cmd <Project>.uproject -run=pythonscript -script=/abs/path/this_script.py',
+    '# Outside Unreal, `python3 this_script.py` verifies the embedded scene without spawning anything.',
+    '',
+  ].join('\n');
 
-Usage in Unreal Engine Python Console:
-    import unreal
-    exec(open("/path/to/this_script.py").read())
+  const embedded = `
 
-Or run via CLI / Headless Automation:
-    UnrealEditor-Cmd.exe "<ProjectDir>/<Project>.uproject" -ExecutePythonScript="/path/to/this_script.py"
-"""
-
-import os
-import sys
-import math
-import json
-import base64
-import argparse
-from typing import Dict, List, Any, Optional, Tuple
-
-try:
-    import unreal # type: ignore
-    IN_UNREAL = True
-except ImportError:
-    unreal = None
-    IN_UNREAL = False
-
-# --- Embedded Scene Data Payload ---------------------------------------------
-# The scene JSON travels as base64-encoded UTF-8. Hand-escaping it into a Python
-# literal is not safe: a quote, backslash, newline or a ''' sequence inside a
-# scene, actor or prop name closes the literal early and the script dies on
-# import. Base64 uses none of those characters, so this cannot be broken.
-SCENE_DATA_B64 = ${pythonBase64Literal(base64EncodeUtf8(sceneJsonString), '')}
+# --- Scene embedded by SetView's UE5 Python export ---------------------------
+# Base64 of the scene JSON (UTF-8): a quote, backslash, newline or \'\'\' in a
+# name cannot close the literal early.
+SCENE_DATA_B64 = ${pythonBase64Literal(base64EncodeUtf8(JSON.stringify(payload)), '')}
 
 SCENE_DATA_PAYLOAD = json.loads(base64.b64decode(SCENE_DATA_B64).decode("utf-8"))
 
-# --- Configuration & Sensor Formats ------------------------------------------
-FPS = ${options.fps}
-SCALE_FACTOR = ${options.scaleFactor.toFixed(1)}
-USE_LUMEN = ${options.useLumen ? 'True' : 'False'}
-USE_NANITE = ${options.useNanite ? 'True' : 'False'}
-GEN_SEQUENCER = ${options.generateSequencerTracks ? 'True' : 'False'}
-TARGET_UE_VERSION = "${options.unrealEngineVersion}"
-LEVEL_SEQUENCE_NAME = "${escapePythonString(sequenceName)}"
 
-SENSOR_FORMATS = {
-    'super35': {'name': 'Super 35', 'gateWidthMm': 24.89, 'cocMm': 0.025, 'squeeze': 1.0},
-    'fullframe': {'name': 'Full Frame / VV', 'gateWidthMm': 36.0, 'cocMm': 0.029, 'squeeze': 1.0},
-    'super16': {'name': 'Super 16', 'gateWidthMm': 12.52, 'cocMm': 0.015, 'squeeze': 1.0},
-    'anamorphic35': {'name': 'S35 Anamorphic 2x', 'gateWidthMm': 24.89, 'cocMm': 0.025, 'squeeze': 2.0},
-}
-
-ASPECT_RATIOS = {
-    '2.39:1': 2.39,
-    '16:9': 16.0 / 9.0,
-    '4:3': 4.0 / 3.0,
-}
-
-STANCES = {
-    'standing': {'bodyLift': 0.0, 'pitch': 0.0, 'roll': 0.0},
-    'lean-left': {'bodyLift': 0.0, 'pitch': 0.0, 'roll': 11.46},
-    'lean-right': {'bodyLift': 0.0, 'pitch': 0.0, 'roll': -11.46},
-    'seated-chair': {'bodyLift': -0.42, 'pitch': 0.0, 'roll': 0.0},
-    'seated-lounge': {'bodyLift': -0.50, 'pitch': -20.05, 'roll': 0.0},
-    'seated-cross': {'bodyLift': -0.62, 'pitch': 0.0, 'roll': 0.0},
-    'lying-up': {'bodyLift': 0.0, 'pitch': -90.0, 'roll': 0.0},
-    'lying-down': {'bodyLift': 0.0, 'pitch': 90.0, 'roll': 0.0},
-    'lying-left': {'bodyLift': 0.0, 'pitch': -90.0, 'roll': 90.0},
-    'lying-right': {'bodyLift': 0.0, 'pitch': -90.0, 'roll': -90.0},
-}
-
-
-# --- Coordinate Math Helpers -------------------------------------------------
-
-def sv_direction_to_ue(v: Tuple[float, float, float]) -> Tuple[float, float, float]:
-    """
-    Maps a SetView direction vector into Unreal's axis convention (no unit scaling).
-    Determinant -1 basis map: (x, y, z) -> (-z, x, y). A determinant +1 permutation
-    such as (z, x, y) is a pure rotation, so it mirrors the scene and reverses all
-    screen direction.
-    """
-    return (-v[2], v[0], v[1])
-
-
-def sv_to_ue_location(pos: Dict[str, float]) -> Tuple[float, float, float]:
-    """Converts SetView coordinates (meters, Y-up, right-handed) to Unreal (cm, Z-up, left-handed)."""
-    x_sv = float(pos.get('x', 0.0))
-    y_sv = float(pos.get('y', 0.0))
-    z_sv = float(pos.get('z', 0.0))
-    d = sv_direction_to_ue((x_sv, y_sv, z_sv))
-    return (d[0] * SCALE_FACTOR, d[1] * SCALE_FACTOR, d[2] * SCALE_FACTOR)
-
-
-def sv_heading_to_ue_yaw(rotation_y_rad: float) -> float:
-    """
-    Converts SetView heading rotationY (radians around +Y, 0 = +Z) to Unreal Yaw
-    (degrees around +Z, 0 = +X). SetView +Z maps to Unreal -X, hence the 180 offset.
-    """
-    return 180.0 - math.degrees(float(rotation_y_rad))
-
-
-def ue_basis_to_rotator(
-    f: Tuple[float, float, float],
-    r: Tuple[float, float, float],
-    u: Tuple[float, float, float],
-) -> Tuple[float, float, float]:
-    """Extracts an Unreal Rotator (Pitch, Yaw, Roll) from an Unreal orthonormal frame."""
-    yaw_deg = math.degrees(math.atan2(f[1], f[0]))
-    horiz_dist = math.sqrt(f[0] * f[0] + f[1] * f[1])
-    pitch_deg = math.degrees(math.atan2(f[2], horiz_dist))
-    roll_deg = math.degrees(math.atan2(-r[2], u[2]))
-    return (pitch_deg, yaw_deg, roll_deg)
-
-
-def sv_quat_to_ue_rotator(q: Dict[str, float]) -> Tuple[float, float, float]:
-    """Converts Three.js camera quaternion to Unreal Engine Rotator (Pitch, Yaw, Roll)."""
-    qx = float(q.get('x', 0.0))
-    qy = float(q.get('y', 0.0))
-    qz = float(q.get('z', 0.0))
-    qw = float(q.get('w', 1.0))
-
-    q_len = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
-    if q_len > 1e-9:
-        qx, qy, qz, qw = qx / q_len, qy / q_len, qz / q_len, qw / q_len
-    else:
-        qx, qy, qz, qw = 0.0, 0.0, 0.0, 1.0
-
-    f_sv = (
-        -2.0 * (qx * qz + qw * qy),
-        -2.0 * (qy * qz - qw * qx),
-        -(1.0 - 2.0 * (qx * qx + qy * qy)),
-    )
-    u_sv = (
-        2.0 * (qx * qy - qw * qz),
-        1.0 - 2.0 * (qx * qx + qz * qz),
-        2.0 * (qy * qz + qw * qx),
-    )
-    r_sv = (
-        1.0 - 2.0 * (qy * qy + qz * qz),
-        2.0 * (qx * qy + qw * qz),
-        2.0 * (qx * qz - qw * qy),
-    )
-
-    return ue_basis_to_rotator(
-        sv_direction_to_ue(f_sv),
-        sv_direction_to_ue(r_sv),
-        sv_direction_to_ue(u_sv),
-    )
-
-
-def hex_to_linear_color(hex_str: str) -> Tuple[float, float, float, float]:
-    """Converts hex color string (#rrggbb) to linear RGBA tuple."""
-    clean = hex_str.lstrip('#')
-    if len(clean) == 6:
-        r = int(clean[0:2], 16) / 255.0
-        g = int(clean[2:4], 16) / 255.0
-        b = int(clean[4:6], 16) / 255.0
-        return (r, g, b, 1.0)
-    return (1.0, 1.0, 1.0, 1.0)
-
-
-# --- Core Unreal Engine Scene Builder ----------------------------------------
-
-def build_scene_in_unreal(scene_data: Dict[str, Any], verbose: bool = True) -> bool:
-    """
-    Constructs the complete SetView scene inside Unreal Engine 5:
-      - CineCameraActors with filmbacks, lenses, aperture stops, and manual focus
-      - Lumen Cine Light actors (Spot/Point/Rect) with Kelvin temperatures
-      - Actor characters with stance offsets, heights, scales, and colors
-      - 3D props and set dressing with Nanite support
-      - Volumetric fog and PostProcess Lumen lighting environment
-      - LevelSequence with camera cuts, focal racks, and actor movement tracks
-    """
-    if not IN_UNREAL:
-        print("[SetView] Error: Not inside Unreal Engine Python environment (unreal module required).")
+def run_embedded_scene(verbose: bool = True) -> bool:
+    """Verifies the embedded scene and, inside Unreal, imports it (a re-run replaces the last import)."""
+    if not verify_scene_data(SCENE_DATA_PAYLOAD, verbose=verbose):
         return False
-
-    scene_name = scene_data.get('name', 'SetViewScene').strip()
-    walk_speed = float(scene_data.get('walkSpeed', 1.4))
-    package_path = f"/Game/SetView/{scene_name.replace(' ', '_')}"
-
-    print("=" * 75)
-    print(f"[SetView UE5 Bridge] Constructing scene: '{scene_name}'")
-    print(f"[SetView UE5 Bridge] Destination: {package_path} | Target: UE {TARGET_UE_VERSION}")
-    print("=" * 75)
-
-    editor_actor_subsystem = unreal.EditorActorSubsystem()
-    asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
-
-    # 1. Environment: Volumetric Fog & PostProcess Volume (Lumen)
-    atmo_data = scene_data.get('atmosphere', {})
-    if atmo_data.get('enabled', True):
-        fog_actor = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.ExponentialHeightFog, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0)
-        )
-        if fog_actor:
-            fog_actor.set_actor_label(f"Fog_{scene_name}")
-            fog_comp = fog_actor.exponential_height_fog_component
-            fog_density = float(atmo_data.get('density', 0.2)) * 0.05
-            scattering = float(atmo_data.get('scatteringFactor', 0.5))
-            height_falloff = float(atmo_data.get('heightFalloff', 0.5)) * 0.1
-            tint_rgba = hex_to_linear_color(atmo_data.get('tintHex', '#b4c6d8'))
-
-            fog_comp.set_editor_property("fog_density", fog_density)
-            fog_comp.set_editor_property("fog_height_falloff", height_falloff)
-            fog_comp.set_editor_property("volumetric_fog", True)
-            fog_comp.set_editor_property("volumetric_fog_scattering_distribution", scattering)
-            fog_comp.set_editor_property("volumetric_fog_albedo", unreal.Color(
-                int(tint_rgba[0] * 255), int(tint_rgba[1] * 255), int(tint_rgba[2] * 255), 255
-            ))
-            if verbose:
-                print(f"[SetView] Configured Volumetric ExponentialHeightFog (density={fog_density:.3f})")
-
-    if USE_LUMEN:
-        pp_actor = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.PostProcessVolume, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0)
-        )
-        if pp_actor:
-            pp_actor.set_actor_label(f"PostProcess_Lumen_{scene_name}")
-            pp_actor.unbound = True
-            if verbose:
-                print("[SetView] Configured Unbound PostProcessVolume with Lumen Dynamic GI.")
-
-    # 2. CineCameraActors Setup
-    spawned_cameras: Dict[str, Tuple[Any, Any]] = {}
-    cameras_data = scene_data.get('cameras', [])
-    for c_data in cameras_data:
-        cam_id = c_data.get('id', '')
-        cam_name = c_data.get('name', 'CAM')
-        pos_ue = sv_to_ue_location(c_data.get('position', {}))
-        rot_ue = sv_quat_to_ue_rotator(c_data.get('rotation', {}))
-
-        cam_actor = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.CineCameraActor,
-            unreal.Vector(*pos_ue),
-            unreal.Rotator(*rot_ue)
-        )
-        cam_actor.set_actor_label(cam_name)
-        cine_comp = cam_actor.get_cine_camera_component()
-
-        # Filmback & Sensor Format
-        fmt_id = c_data.get('formatId', 'super35')
-        fmt_info = SENSOR_FORMATS.get(fmt_id, SENSOR_FORMATS['super35'])
-        aspect_name = c_data.get('aspect', '16:9')
-        aspect_val = ASPECT_RATIOS.get(aspect_name, 16.0 / 9.0)
-
-        gate_width = fmt_info['gateWidthMm']
-        gate_height = gate_width / aspect_val
-
-        filmback = cine_comp.filmback
-        filmback.sensor_width = gate_width
-        filmback.sensor_height = gate_height
-        cine_comp.filmback = filmback
-
-        # Lens & Optics
-        focal_length = float(c_data.get('lensFocalLength', 35.0))
-        t_stop = float(c_data.get('tStop', 2.8))
-        cine_comp.current_focal_length = focal_length
-        cine_comp.current_aperture = t_stop
-
-        # Manual Focus Distance
-        focus_dist_m = float(c_data.get('focusDistanceM', 3.0))
-        focus_settings = cine_comp.focus_settings
-        focus_settings.focus_method = unreal.CameraFocusMethod.MANUAL
-        focus_settings.manual_focus_distance = focus_dist_m * SCALE_FACTOR
-        cine_comp.focus_settings = focus_settings
-
-        spawned_cameras[cam_id] = (cam_actor, cine_comp)
-        if verbose:
-            print(f"[SetView] Created CineCamera '{cam_name}' ({focal_length}mm, T{t_stop}, gate={gate_width:.1f}mm)")
-
-    # 3. Cine Light Actors (Lumen Dynamic Lighting)
-    lights_data = scene_data.get('lights', [])
-    for idx, l_data in enumerate(lights_data):
-        l_name = l_data.get('name', f"Light_{idx+1}")
-        l_type = l_data.get('type', 'spot').lower()
-        pos_ue = sv_to_ue_location({
-            'x': l_data.get('position', [0, 2, 0])[0],
-            'y': l_data.get('position', [0, 2, 0])[1],
-            'z': l_data.get('position', [0, 2, 0])[2]
-        })
-        yaw_ue = sv_heading_to_ue_yaw(l_data.get('rotationY', 0.0))
-        pitch_ue = math.degrees(float(l_data.get('rotationX', 0.0)))
-        kelvin = float(l_data.get('colorKelvin', 5600))
-        intensity_lux = float(l_data.get('intensity', 1.0)) * 5000.0
-        cone_angle = float(l_data.get('coneAngleDeg', 45.0))
-
-        light_class = unreal.SpotLight if l_type == 'spot' else (unreal.RectLight if l_type == 'area' else unreal.PointLight)
-        light_actor = editor_actor_subsystem.spawn_actor_from_class(
-            light_class,
-            unreal.Vector(*pos_ue),
-            unreal.Rotator(pitch_ue, yaw_ue, 0.0)
-        )
-        light_actor.set_actor_label(l_name)
-        l_comp = light_actor.light_component
-        l_comp.set_intensity(intensity_lux)
-        l_comp.set_use_temperature(True)
-        l_comp.set_temperature(kelvin)
-        l_comp.set_mobility(unreal.ComponentMobility.MOVABLE)
-
-        if l_type == 'spot':
-            l_comp.set_inner_cone_angle(cone_angle * 0.4)
-            l_comp.set_outer_cone_angle(cone_angle * 0.5)
-
-        if verbose:
-            print(f"[SetView] Created {l_type.capitalize()} Light '{l_name}' ({kelvin:.0f}K, {intensity_lux:.0f} lumens)")
-
-    # 4. Actors & Cast Placement
-    spawned_actors: Dict[str, Tuple[Any, Dict[str, Any]]] = {}
-    actors_data = scene_data.get('actors', [])
-    for a_data in actors_data:
-        a_id = a_data.get('id', '')
-        a_name = a_data.get('name', 'Actor')
-        pos_ue = sv_to_ue_location(a_data.get('position', {}))
-        yaw_ue = sv_heading_to_ue_yaw(a_data.get('rotationY', 0.0))
-        stance = a_data.get('stance', 'standing')
-        stance_info = STANCES.get(stance, STANCES['standing'])
-        height_cm = float(a_data.get('heightM', 1.75)) * SCALE_FACTOR
-        scale_val = float(a_data.get('scale', 1.0))
-
-        lift_cm = stance_info['bodyLift'] * SCALE_FACTOR
-        pos_ue = (pos_ue[0], pos_ue[1], pos_ue[2] + lift_cm)
-        rot_ue = (stance_info['pitch'], yaw_ue, stance_info['roll'])
-
-        # Spawn character placeholder actor
-        actor_obj = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.StaticMeshActor,
-            unreal.Vector(*pos_ue),
-            unreal.Rotator(*rot_ue)
-        )
-        actor_obj.set_actor_label(a_name)
-        actor_obj.set_actor_scale3d(unreal.Vector(scale_val, scale_val, scale_val))
-
-        spawned_actors[a_id] = (actor_obj, a_data)
-        if verbose:
-            print(f"[SetView] Placed Actor '{a_name}' (Stance: {stance}, Scale: {scale_val:.2f})")
-
-    # 5. Props & Set Dressing
-    props_data = scene_data.get('props', [])
-    for p_data in props_data:
-        p_name = p_data.get('name', 'Prop')
-        p_cat = p_data.get('category', 'furniture')
-        pos_ue = sv_to_ue_location(p_data.get('position', {}))
-        yaw_ue = sv_heading_to_ue_yaw(p_data.get('rotationY', 0.0))
-        pitch_ue = math.degrees(float(p_data.get('rotationX', 0.0)))
-        roll_ue = math.degrees(float(p_data.get('rotationZ', 0.0)))
-
-        scale_vec = p_data.get('scale', {'x': 1, 'y': 1, 'z': 1})
-        sx = float(scale_vec.get('x', 1.0))
-        sy = float(scale_vec.get('y', 1.0))
-        sz = float(scale_vec.get('z', 1.0))
-
-        prop_obj = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.StaticMeshActor,
-            unreal.Vector(*pos_ue),
-            unreal.Rotator(pitch_ue, yaw_ue, roll_ue)
-        )
-        prop_obj.set_actor_label(p_name)
-        prop_obj.set_actor_scale3d(unreal.Vector(sx, sy, sz))
-        if verbose:
-            print(f"[SetView] Placed Prop '{p_name}' ({p_cat}) at {pos_ue}")
-
-    # 6. LevelSequence Generation (Cinematics & Keyframe Animation)
-    if GEN_SEQUENCER:
-        seq_asset_path = f"{package_path}/Sequences"
-        sequence = asset_tools.create_asset(
-            LEVEL_SEQUENCE_NAME, seq_asset_path, unreal.LevelSequence, unreal.LevelSequenceFactoryNew()
-        )
-
-        if sequence:
-            sequence.set_display_rate(unreal.FrameRate(FPS, 1))
-
-            # Camera Cut Track
-            camera_cut_track = sequence.add_master_track(unreal.MovieSceneCameraCutTrack)
-            cut_start_frame = 0
-
-            # Add Camera Cut Sections and Possessables
-            for cam_id, (cam_actor, cine_comp) in spawned_cameras.items():
-                cam_possessable = sequence.add_possessable(cam_actor)
-                c_data = next((c for c in cameras_data if c.get('id') == cam_id), None)
-                if not c_data:
-                    continue
-
-                shot_frames = FPS * 5  # 5s per shot default
-                cut_sec = camera_cut_track.add_section()
-                cut_sec.set_range(cut_start_frame, cut_start_frame + shot_frames)
-                cut_sec.set_camera_binding_id(unreal.MovieSceneObjectBindingID(cam_possessable.get_guid()))
-                cut_start_frame += shot_frames
-
-            # Add Actor Movement Tracks
-            for a_id, (actor_obj, a_data) in spawned_actors.items():
-                act_possessable = sequence.add_possessable(actor_obj)
-                kfs = a_data.get('keyframes', [])
-                if kfs:
-                    trans_track = act_possessable.add_track(unreal.MovieSceneTransformTrack)
-                    trans_sec = trans_track.add_section()
-                    trans_sec.set_range(0, cut_start_frame)
-
-            print(f"[SetView] Generated LevelSequence '{LEVEL_SEQUENCE_NAME}' ({cut_start_frame} total frames at {FPS}fps)")
-
-    print("=" * 75)
-    print(f"[SetView UE5 Bridge] Construction completed successfully for '{scene_name}'!")
-    print("=" * 75)
+    if IN_UNREAL:
+        return bool(import_scene_to_unreal(SCENE_DATA_PAYLOAD, verbose=verbose))
     return True
 
 
-def main():
-    parser = argparse.ArgumentParser(description="SetView Unreal Engine 5 Automation Engine")
-    parser.add_argument("json_path", nargs="?", help="Optional path to external .setview.json file")
-    parser.add_argument("--verbose", "-v", action="store_true", default=True, help="Detailed console logging")
-    args = parser.parse_args()
-
-    scene_data = SCENE_DATA_PAYLOAD
-    if args.json_path and os.path.exists(args.json_path):
-        with open(args.json_path, 'r', encoding='utf-8') as f:
-            scene_data = json.load(f)
-
-    if IN_UNREAL:
-        build_scene_in_unreal(scene_data, verbose=args.verbose)
-    else:
-        print("[SetView Dry-Run] Validated scene payload: " + scene_data.get('name', ''))
-        print(f"  - Cameras: {len(scene_data.get('cameras', []))}")
-        print(f"  - Actors:  {len(scene_data.get('actors', []))}")
-        print(f"  - Lights:  {len(scene_data.get('lights', []))}")
-        print(f"  - Props:   {len(scene_data.get('props', []))}")
-        print("[SetView Dry-Run] Script syntax and payload verified. Run inside Unreal Engine to spawn assets.")
-
-
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 or os.environ.get("SETVIEW_JSON"):
+        main()  # a scene file named on the command line still wins
+    else:
+        _ok = run_embedded_scene()
+        if not IN_UNREAL:
+            sys.exit(0 if _ok else 1)
 `;
+  return header + py + embedded;
+}
+
+/**
+ * Unreal-space bounds (cm) of a SetView box. Each corner is mapped and the
+ * result re-sorted: mapping min and max directly inverted the axis whose sign
+ * flips (Unreal X = -SetView Z), so the old min was larger than the max.
+ */
+export function ueBoundsCm(min: Vec3, max: Vec3, scale: number): { boundsMinCm: Vec3; boundsMaxCm: Vec3 } {
+  const a = svToUeLocation(min, scale);
+  const b = svToUeLocation(max, scale);
+  return {
+    boundsMinCm: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), z: Math.min(a.z, b.z) },
+    boundsMaxCm: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y), z: Math.max(a.z, b.z) },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1348,12 +1023,14 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
         stance,
         stanceOffsets: {
           bodyLiftCm: stanceInfo.bodyLift * options.scaleFactor,
-          pitchDeg: (stanceInfo.bodyRot.x * 180) / Math.PI,
-          rollDeg: (stanceInfo.bodyRot.z * 180) / Math.PI,
         },
         transform: {
           locationCm: svToUeLocation(a.position, options.scaleFactor),
           yawDeg: svHeadingToUeYaw(a.rotationY),
+          // The whole body: heading and stance, by the same math as the importer.
+          // (Raw SetView Euler pitch/roll used to stand in here; in Unreal's
+          // axes every lean and side-lying stance came out mirrored.)
+          rotatorDeg: svActorToUeRotator(a.rotationY, stanceInfo.bodyRot),
         },
         notes: a.notes ?? [],
         keyframeSamples: keyframes.map((k) => ({
@@ -1361,6 +1038,7 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
           timeS: k.timeS,
           locationCm: k.value.location,
           yawDeg: k.value.yaw,
+          rotatorDeg: k.value.rotation,
           stance: k.value.stance,
         })),
       };
@@ -1373,11 +1051,8 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
         { x: l.position[0], y: l.position[1], z: l.position[2] },
         options.scaleFactor,
       ),
-      rotatorDeg: {
-        pitch: (l.rotationX * 180) / Math.PI,
-        yaw: svHeadingToUeYaw(l.rotationY),
-        roll: 0,
-      },
+      // Lights aim down local -Z (yaw 0 at heading 0); the actor heading put them 180 deg off.
+      rotatorDeg: svLightToUeRotator(l.rotationY, l.rotationX),
       intensityLumens: l.intensity * 5000.0,
       colorKelvin: l.colorKelvin,
       coneAngleDeg: l.coneAngleDeg,
@@ -1391,12 +1066,12 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
         name: p.name,
         category: p.category,
         locationCm: svToUeLocation(p.position, options.scaleFactor),
-        rotatorDeg: {
-          pitch: ((p.rotationX ?? 0) * 180) / Math.PI,
-          yaw: svHeadingToUeYaw(p.rotationY),
-          roll: ((p.rotationZ ?? 0) * 180) / Math.PI,
-        },
+        // Heading plus any gizmo tilt (Euler YXZ); the actor's X is the prop's front.
+        rotatorDeg: svBodyQuatToUeRotator(svPropQuat(p)),
+        /** SetView's own scale: x width, y height, z depth. */
         scale: p.scale ?? { x: 1, y: 1, z: 1 },
+        /** The same scale on the Unreal actor's axes (X forward = depth, Y = width, Z = height). */
+        scaleUe: { x: p.scale?.z ?? 1, y: p.scale?.x ?? 1, z: p.scale?.y ?? 1 },
         dimensionsCm: {
           width: dim.width * options.scaleFactor,
           height: dim.height * options.scaleFactor,
@@ -1424,11 +1099,35 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
           capturedAt: scene.scan.capturedAt,
           vertices: scene.scan.vertices,
           triangles: scene.scan.triangles,
-          boundsMinCm: svToUeLocation(scene.scan.boundsMin, options.scaleFactor),
-          boundsMaxCm: svToUeLocation(scene.scan.boundsMax, options.scaleFactor),
+          ...ueBoundsCm(scene.scan.boundsMin, scene.scan.boundsMax, options.scaleFactor),
           furniture: scene.scan.furniture ?? [],
         }
       : null,
+    architecture: (scene.architecture?.walls ?? []).map((w) => ({
+      id: w.id,
+      name: w.name,
+      heightCm: (Number(w.heightM) || 0) * options.scaleFactor,
+      thicknessCm: (Number(w.thicknessM) || 0) * options.scaleFactor,
+      startCm: svToUeLocation(w.start, options.scaleFactor),
+      endCm: svToUeLocation(w.end, options.scaleFactor),
+      /** Solid boxes after cutting the openings: centre (cm), rotator and size (cm, Unreal axes). */
+      pieces: wallPieces(w).map((pc) => {
+        const u = { x: w.end.x - w.start.x, z: w.end.z - w.start.z };
+        const len = Math.hypot(u.x, u.z) || 1;
+        const mid = (pc.x0 + pc.x1) / 2;
+        const centre = { x: w.start.x + (u.x / len) * mid, y: w.start.y + (pc.y0 + pc.y1) / 2, z: w.start.z + (u.z / len) * mid };
+        return {
+          centerCm: svToUeLocation(centre, options.scaleFactor),
+          rotatorDeg: svActorToUeRotator(wallHeadingRad(w)),
+          // The actor's X is the wall's local +Z (its thickness), Y its run, Z its height.
+          sizeCm: {
+            x: (Number(w.thicknessM) || 0) * options.scaleFactor,
+            y: (pc.x1 - pc.x0) * options.scaleFactor,
+            z: (pc.y1 - pc.y0) * options.scaleFactor,
+          },
+        };
+      }),
+    })),
   };
 
   return JSON.stringify(manifest, null, 2);

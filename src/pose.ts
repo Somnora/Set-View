@@ -339,8 +339,11 @@ export function isStanceId(id: unknown): id is StanceId {
 }
 
 /** Pose targets for a stance id, falling back to standing for anything unknown. */
+/** Stances by id, built once: poseFor runs every frame for held stances and must not allocate. */
+const STANCE_BY_ID: ReadonlyMap<string, PoseTargets> = new Map(STANCES.map((p) => [p.id, p]));
+
 export function poseFor(id: string | undefined): PoseTargets {
-  return STANCES.find((p) => p.id === id) ?? STANCES[0];
+  return (id !== undefined ? STANCE_BY_ID.get(id) : undefined) ?? STANCES[0];
 }
 
 /**

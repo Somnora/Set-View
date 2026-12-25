@@ -54,6 +54,11 @@ export class WheelPanel {
   }
 
   /** Swaps the displayed menu (root or sub-wheel); redraws only on change. */
+  /** The ring on show (read-only; the headset-free smoke reads its sectors). */
+  get current(): Readonly<WheelMenu> {
+    return this.menu;
+  }
+
   setMenu(menu: WheelMenu): void {
     const a = this.menu;
     if (

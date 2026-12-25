@@ -10,6 +10,10 @@
 //   wireframe - semantic wireframe overlay for scouting spatial layout.
 //   photo     - the textured original of an imported phone scan (P1.4), unlit,
 //               offered only once that original has loaded.
+//   occlude   - on location (P3.5): the scan draws into depth only, before
+//               anything else, so passthrough shows the real room and virtual
+//               actors and pieces behind real walls are hidden. Edges are as
+//               rough as the scan (Quest's Scene Mesh is coarse).
 //
 // Whatever the mode, the virtual camera pass temporarily forces photo (when
 // loaded) or solid, so the monitor and captures frame shots inside the set.
@@ -29,7 +33,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { FurniturePlacement, LocationDisplayMode } from './model.ts';
 import type { RigidDelta } from './registration.ts';
-import {
+import { horizontalPlaneSurfaces, type PlaneSurfaceRect,
   baseScanLabel,
   GLOBAL_MESH_LABEL,
   isMovableScanMesh,
@@ -68,6 +72,13 @@ export function fitTextureSize(width: number, height: number, max = PHOTO_MAX_TE
 export type PhotoState = 'none' | 'loading' | 'ready' | 'failed';
 
 const GHOST_OPACITY = 0.35;
+
+/**
+ * Draw order of the scan in Occlude mode: before all other content, because
+ * a depth-only surface drawn after an actor cannot take the actor's colour
+ * back. Every other object in the app draws at renderOrder -1 or later.
+ */
+export const OCCLUDER_RENDER_ORDER = -10;
 const WIREFRAME_OPACITY = 0.85;
 
 /** Subtle semantic tints so walls/floor/furniture read at a glance. Keys are
@@ -109,9 +120,27 @@ export interface RoomDimensions {
   heightM: number;
 }
 
+const NO_PLANE_SURFACES: readonly PlaneSurfaceRect[] = [];
+
 export class LocationRenderer {
+  /**
+   * The loaded scan's horizontal detected planes (tables, desks, counters) in
+   * scene space: snap surfaces for placed pieces (BuildController, R10).
+   * Replaced (never mutated) when a scan loads.
+   */
+  planeSurfaces: readonly PlaneSurfaceRect[] = NO_PLANE_SURFACES;
   /** Parent under contentRoot. */
   readonly group = new THREE.Group();
+  /** The scan on show, in scan (group) space; the surface query's grid is built from it. */
+  scanData: LocationScan | null = null;
+  /** The furniture placements last applied. */
+  placements: readonly FurniturePlacement[] | undefined = undefined;
+  /**
+   * Bumped whenever the drawn geometry changes: a new scan (Align bakes into a
+   * new one) or placements that differ from the last. The surface query
+   * rebuilds its grid only when this moves.
+   */
+  geometryVersion = 0;
   mode: LocationMode = 'hidden';
 
   /** Whether a wireframe edge overlay is active on top of solid / ghost rendering. */
@@ -131,6 +160,18 @@ export class LocationRenderer {
   };
   /** Shared wire-overlay material per color. */
   private wireMaterials = new Map<number, THREE.LineBasicMaterial>();
+  /**
+   * Occlude mode's one material: depth only (fixed flags, see MaterialVariant).
+   * The polygon offset pushes it a hair back, so an actor's feet on a
+   * scanned floor at the same height are not clipped by scan noise.
+   */
+  private readonly occluder = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  });
   private cameraPassRestore: LocationMode | null = null;
   /** Every scan mesh, indexed by its position in the scan (the placement key). */
   private meshes: THREE.Mesh[] = [];
@@ -291,9 +332,14 @@ export class LocationRenderer {
 
   // --- Align (P1.6): a pending move previewed on the group, baked on Apply ---
 
+  /** The scan is drawn where the wearer can see it (not Hidden, not depth-only Occlude). */
+  get visibleToWearer(): boolean {
+    return this.mode !== 'hidden' && this.mode !== 'occlude';
+  }
+
   /** Scan meshes a picking ray can hit (Align's scan points), while shown. */
   pickTargets(): THREE.Object3D[] {
-    return this.mode === 'hidden' ? [] : this.meshes.filter((_, i) => !this.meshHidden[i]);
+    return this.visibleToWearer ? this.meshes.filter((_, i) => !this.meshHidden[i]) : [];
   }
 
   /** Back to the rest pose: scan coordinates are scene coordinates (plus the floor offset). */
@@ -368,6 +414,11 @@ export class LocationRenderer {
   setScan(scan: LocationScan | null, opts: { keepPhoto?: boolean } = {}): void {
     this.clear(!!opts.keepPhoto && !!scan);
     this.resetPose();
+    this.scanData = scan;
+    this.placements = undefined;
+    this.geometryVersion++;
+    // Detected horizontal planes, for the snap stack (R10): once per scan.
+    this.planeSurfaces = scan ? horizontalPlaneSurfaces(scan) : NO_PLANE_SURFACES;
     if (!scan) {
       this.applyMode(); // nothing left to show
       return;
@@ -473,7 +524,7 @@ export class LocationRenderer {
 
   toggleBounds(show?: boolean): boolean {
     this.showBounds = show !== undefined ? show : !this.showBounds;
-    this.boundsGroup.visible = this.showBounds && this.mode !== 'hidden' && this.hasScan;
+    this.boundsGroup.visible = this.showBounds && this.visibleToWearer && this.hasScan;
     return this.showBounds;
   }
 
@@ -509,7 +560,7 @@ export class LocationRenderer {
     const wireBox = new THREE.LineSegments(wireGeo, lineMat);
     wireBox.position.copy(center);
     this.boundsGroup.add(wireBox);
-    this.boundsGroup.visible = this.showBounds && this.mode !== 'hidden';
+    this.boundsGroup.visible = this.showBounds && this.visibleToWearer;
   }
 
   // --- movable furniture (Stage 1) -------------------------------------------
@@ -522,6 +573,8 @@ export class LocationRenderer {
    * targets any more.
    */
   applyPlacements(placements: FurniturePlacement[] | undefined): void {
+    if (!samePlacements(this.placements, placements)) this.geometryVersion++;
+    this.placements = placements;
     for (const f of this.furniture) {
       const p = placements?.find((x) => x.meshIndex === f.meshIndex);
       f.mesh.position.set(f.center.x + (p?.dx ?? 0), 0, f.center.z + (p?.dz ?? 0));
@@ -555,7 +608,7 @@ export class LocationRenderer {
 
   /** Raycast targets for grab - only while the scan is actually visible. */
   furnitureTargets(): THREE.Object3D[] {
-    if (this.mode === 'hidden' || this.furniture.length === 0) return [];
+    if (!this.visibleToWearer || this.furniture.length === 0) return [];
     return this.furniture.map((f) => f.mesh);
   }
 
@@ -599,9 +652,10 @@ export class LocationRenderer {
 
   cycleMode(): LocationMode {
     // Photo joins the cycle only once the textured original has loaded.
+    // Occlude comes last: check the alignment in Ghost, then hide behind walls.
     const order: LocationMode[] = this.hasPhoto
-      ? ['hidden', 'ghost', 'solid', 'wireframe', 'photo']
-      : ['hidden', 'ghost', 'solid', 'wireframe'];
+      ? ['hidden', 'ghost', 'solid', 'wireframe', 'photo', 'occlude']
+      : ['hidden', 'ghost', 'solid', 'wireframe', 'occlude'];
     const at = order.indexOf(this.mode);
     this.setMode(order[(at < 0 ? 0 : at + 1) % order.length]);
     return this.mode;
@@ -610,8 +664,9 @@ export class LocationRenderer {
   /**
    * Forces the scan visible for the virtual camera's render pass (the textured
    * original when it is loaded, otherwise solid), so the monitor/captures show
-   * shots composed inside the set even when the wearer has it hidden. Call
-   * endCameraPass in a finally.
+   * shots composed inside the set even when the wearer has it hidden or
+   * depth-only (Occlude would film as empty space). Call endCameraPass in a
+   * finally.
    */
   beginCameraPass(): void {
     if (this.cameraPassRestore !== null || !this.hasScan) return;
@@ -653,22 +708,32 @@ export class LocationRenderer {
    *  pass: material swaps and visibility flags only, no allocation. */
   private applyMode(): void {
     this.group.visible = this.mode !== 'hidden' && this.hasScan;
-    this.boundsGroup.visible = this.showBounds && this.mode !== 'hidden' && this.hasScan;
+    this.boundsGroup.visible = this.showBounds && this.visibleToWearer && this.hasScan;
 
     // Photo shows the textured original instead of the scan meshes; until it
     // has loaded (or when it failed), Photo draws the scan as Solid.
     const photo = this.mode === 'photo' && this.hasPhoto;
     this.photoGroup.visible = photo;
+    // Occlude: the same meshes, depth only and drawn first.
+    const occlude = this.mode === 'occlude';
     const variant = variantFor(this.mode);
     for (let i = 0; i < this.meshes.length; i++) {
-      this.meshes[i].material = this.material(variant, this.meshColors[i]);
-      this.meshes[i].visible = !photo && !this.meshHidden[i];
+      const mesh = this.meshes[i];
+      mesh.material = occlude ? this.occluder : this.material(variant, this.meshColors[i]);
+      mesh.renderOrder = occlude ? OCCLUDER_RENDER_ORDER : 0;
+      mesh.visible = !photo && !this.meshHidden[i];
     }
     this.applyWireVisibility();
   }
 
+  /** The material a scan mesh draws with now (tests and the occlusion smoke). */
+  meshMaterial(i: number): THREE.Material | null {
+    const m = this.meshes[i]?.material;
+    return m && !Array.isArray(m) ? m : null;
+  }
+
   private applyWireVisibility(): void {
-    const show = (this.wireframeOverlay || this.mode === 'wireframe') && this.mode !== 'hidden';
+    const show = (this.wireframeOverlay || this.mode === 'wireframe') && this.visibleToWearer;
     if (show) this.ensureWireframes();
     for (let i = 0; i < this.wireframeLines.length; i++) this.wireframeLines[i].visible = show;
   }
@@ -719,6 +784,19 @@ export class LocationRenderer {
   }
 }
 
+/** Whether two placement lists put every mesh in the same place. */
+function samePlacements(a: readonly FurniturePlacement[] | undefined, b: readonly FurniturePlacement[] | undefined): boolean {
+  const la = a?.length ?? 0;
+  const lb = b?.length ?? 0;
+  if (la !== lb) return false;
+  for (let i = 0; i < la; i++) {
+    const p = a![i];
+    const q = b![i];
+    if (p.meshIndex !== q.meshIndex || p.dx !== q.dx || p.dz !== q.dz || p.rotY !== q.rotY) return false;
+  }
+  return true;
+}
+
 /** Frees the pixel data behind a texture (ImageBitmap) when the browser allows it. */
 function disposeTextureImage(tex: THREE.Texture): void {
   const img = tex.image as { close?: () => void } | null;
@@ -757,6 +835,7 @@ function downscaleTexture(tex: THREE.Texture): THREE.Texture {
 function variantFor(mode: LocationMode): MaterialVariant {
   // Hidden draws nothing; it keeps the solid set so the camera pass, which
   // forces solid, finds the meshes already on it. Photo falls back to solid.
+  // Occlude swaps in its depth-only material in applyMode.
   return mode === 'ghost' ? 'ghost' : mode === 'wireframe' ? 'wireframe' : 'solid';
 }
 

@@ -3,9 +3,10 @@
 // texture is blitted (letterboxed) into the renderer canvas's backbuffer —
 // which sits unused during an XR session (XR frames go to the compositor's
 // own framebuffer) — and pushed into a canvas.captureStream + MediaRecorder.
-// Stopping finalizes the take and downloads it as a video file, the same
-// on-device path as photo capture. Virtual content only: WebXR never exposes
-// passthrough pixels; mixed-reality takes are the Quest's built-in recorder.
+// Stopping finalizes the take and hands it to onTakeCreated, which stores it on
+// the device (controllers/takeKeeper.ts), like photo capture. Virtual content
+// only: WebXR never exposes passthrough pixels; mixed-reality takes are the
+// Quest's built-in recorder.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
@@ -21,6 +22,9 @@ import {
 import { createTakeRecord, type TakeRecord } from './dailies.ts';
 
 export interface TakeMetadata {
+  /** The scene the take was started on (a take can finish after a scene switch). */
+  sceneId?: string;
+  sceneName?: string;
   cameraName?: string;
   focalLengthMm?: number;
   tStop?: number;
@@ -29,10 +33,10 @@ export interface TakeMetadata {
 }
 
 export class MonitorRecorder {
-  /** Fired once per take after it finalizes: saved filename, or null if discarded. */
-  onStopped: (savedFilename: string | null) => void = () => {};
-  /** Fired when a valid take has been finalized and recorded. */
-  onTakeCreated: (take: TakeRecord) => void = () => {};
+  /** Fired once per take after it finalizes: its filename, or null if discarded. Not a claim that it is saved. */
+  onStopped: (filename: string | null) => void = () => {};
+  /** Fired when a valid take has been finalized, with the metadata it started with and its filename. */
+  onTakeCreated: (take: TakeRecord, meta: TakeMetadata, filename: string) => void = () => {};
 
   takeCount = 0;
 
@@ -46,6 +50,13 @@ export class MonitorRecorder {
   private prevCanvasH = 0;
   private startedAtMs = 0;
   private lastFrameMs = -Infinity;
+  /**
+   * The start() in progress, if any. start() awaits the microphone permission
+   * prompt; a stop() or a session end during that wait sets `cancelled`, and
+   * start() then releases what it acquired instead of rolling a take nobody
+   * wants any more.
+   */
+  private pendingStart: { cancelled: boolean } | null = null;
 
   // Fullscreen blit quad (mirrors the DofPass pattern).
   private blitScene = new THREE.Scene();
@@ -68,6 +79,18 @@ export class MonitorRecorder {
     return this.media !== null;
   }
 
+  /** A start() is waiting (microphone prompt) and has not rolled yet or been cancelled. */
+  get starting(): boolean {
+    return this.pendingStart !== null && !this.pendingStart.cancelled;
+  }
+
+  /** A take is rolling with a live microphone track mixed in. */
+  get micActive(): boolean {
+    if (!this.media || !this.micStream) return false;
+    for (const t of this.micStream.getAudioTracks()) if (t.readyState === 'live') return true;
+    return false;
+  }
+
   /** Seconds since the take started (0 when not rolling). */
   elapsedS(nowMs: number): number {
     return this.media ? (nowMs - this.startedAtMs) / 1000 : 0;
@@ -77,7 +100,8 @@ export class MonitorRecorder {
    * Starts a take at exactly `videoW`×`videoH` (the feed RT size — pixel-for-
    * pixel, no rescale). Requests microphone audio if audioEnabled is true and
    * mixes it into the take stream. Returns the filename the take will save as, or
-   * null when video capture isn't available.
+   * null when video capture isn't available, a take is already rolling or
+   * starting, or the start was cancelled (stop() during the mic prompt).
    */
   async start(
     renderer: THREE.WebGLRenderer,
@@ -88,13 +112,40 @@ export class MonitorRecorder {
     audioEnabled = true,
     meta?: TakeMetadata,
   ): Promise<string | null> {
-    if (this.media) return null;
+    // Claimed synchronously, BEFORE the first await: two quick presses used
+    // to both pass `if (this.media)` and race two getUserMedia prompts.
+    // A cancelled start no longer counts: its prompt may never be answered,
+    // and Rec would stay dead until it was.
+    if (this.media || this.starting) return null;
+    const pending = { cancelled: false };
+    this.pendingStart = pending;
+    try {
+      return await this.startClaimed(pending, renderer, videoW, videoH, baseName, nowMs, audioEnabled, meta);
+    } finally {
+      if (this.pendingStart === pending) this.pendingStart = null;
+    }
+  }
+
+  private async startClaimed(
+    pending: { cancelled: boolean },
+    renderer: THREE.WebGLRenderer,
+    videoW: number,
+    videoH: number,
+    baseName: string,
+    nowMs: number,
+    audioEnabled: boolean,
+    meta?: TakeMetadata,
+  ): Promise<string | null> {
     const canvas = renderer.domElement;
     if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
       return null;
     }
     const mime = pickMimeType(RECORD_MIME_CANDIDATES, (t) => MediaRecorder.isTypeSupported(t));
     if (!mime) return null;
+
+    const stopAll = (s: MediaStream | null | undefined) => {
+      if (s) for (const t of s.getTracks()) t.stop();
+    };
 
     let micStream: MediaStream | null = null;
     if (audioEnabled && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
@@ -105,10 +156,15 @@ export class MonitorRecorder {
         micStream = null;
       }
     }
+    if (pending.cancelled) {
+      // stop() / session end while the prompt was up: release the mic we got.
+      stopAll(micStream);
+      return null;
+    }
 
     const prevW = canvas.width;
     const prevH = canvas.height;
-    let stream: MediaStream;
+    let stream: MediaStream | null = null;
     let track: CanvasCaptureMediaStreamTrack | null = null;
     let media: MediaRecorder;
     try {
@@ -127,83 +183,91 @@ export class MonitorRecorder {
         track = t0 as CanvasCaptureMediaStreamTrack;
       } else {
         // No manual control on this platform — sample canvas updates instead.
-        for (const t of stream.getTracks()) t.stop();
-        if (micStream) for (const t of micStream.getTracks()) t.stop();
+        stopAll(stream);
+        const hadMic = micStream !== null;
+        stopAll(micStream);
+        micStream = null;
         stream = canvas.captureStream(RECORD_FPS);
-        if (micStream) {
+        if (hadMic) {
           try {
             micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            for (const aTrack of micStream.getAudioTracks()) {
-              stream.addTrack(aTrack);
-            }
           } catch {
             micStream = null;
           }
+          if (pending.cancelled) throw new Error('take cancelled during start');
+          if (micStream) for (const aTrack of micStream.getAudioTracks()) stream.addTrack(aTrack);
         }
       }
       media = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: RECORD_VIDEO_BPS });
     } catch {
+      // MediaRecorder refused the stream (or the start was cancelled): release
+      // EVERYTHING acquired so far — the canvas capture's video track as well
+      // as the microphone — and give the canvas back its size.
       canvas.width = prevW;
       canvas.height = prevH;
-      if (micStream) {
-        for (const t of micStream.getTracks()) t.stop();
-      }
+      stopAll(stream);
+      stopAll(micStream);
       return null;
     }
+    const takeStream: MediaStream = stream;
 
+    // Per-take state lives in this closure, never in fields: a new take can
+    // start before the previous take's onstop fires (the encoder flushes
+    // asynchronously), and fields would then describe the wrong take.
     const filename = `${baseName}.${fileExtensionFor(mime)}`;
+    const takeStartedAtMs = nowMs;
+    const takeMeta: TakeMetadata = { ...meta };
+    const takeMic = micStream;
     const chunks: Blob[] = [];
     let saveOnStop = true;
     let finalized = false;
-    const finalize = () => {
+    const finalize = (endedAtMs: number) => {
       if (finalized) return;
       finalized = true;
-      for (const t of stream.getTracks()) t.stop();
-      if (micStream) {
-        for (const t of micStream.getTracks()) t.stop();
-      }
+      stopAll(takeStream);
+      stopAll(takeMic);
       // Platform-initiated stop (track died, OS pressure): we didn't go
       // through stop(), so the canvas is still hijacked — detach now.
       if (this.media === media) this.detach();
       if (saveOnStop && chunks.length > 0) {
         const blob = new Blob(chunks, { type: media.mimeType || 'video/webm' });
         const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.click();
-        
         this.takeCount++;
-        const durationS = Math.max(0, (performance.now() - (this.startedAtMs || performance.now())) / 1000);
+        const durationS = Math.max(0, (endedAtMs - takeStartedAtMs) / 1000);
         const record = createTakeRecord({
           takeNumber: this.takeCount,
-          sceneName: baseName.split('_')[0] || 'Scene',
+          sceneName: takeMeta.sceneName ?? (baseName.split('_')[0] || 'Scene'),
           durationS,
           blob,
           url,
-          cameraName: meta?.cameraName ?? 'CAM A',
-          focalLengthMm: meta?.focalLengthMm ?? 35,
-          tStop: meta?.tStop ?? 2.8,
-          aspect: meta?.aspect ?? '16:9',
-          formatShort: meta?.formatShort ?? 'S35',
-          hasAudio: !!micStream,
+          cameraName: takeMeta.cameraName ?? 'CAM A',
+          focalLengthMm: takeMeta.focalLengthMm ?? 35,
+          tStop: takeMeta.tStop ?? 2.8,
+          aspect: takeMeta.aspect ?? '16:9',
+          formatShort: takeMeta.formatShort ?? 'S35',
+          hasAudio: !!takeMic,
         });
-        this.onTakeCreated(record);
+        this.onTakeCreated(record, takeMeta, filename);
         this.onStopped(filename);
       } else {
         this.onStopped(null);
       }
     };
+    // The take ends when stop is REQUESTED, not when the encoder's onstop
+    // arrives (that can lag): remember the request time for the duration.
+    let stopRequestedAtMs: number | null = null;
+    const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
     media.ondataavailable = (e: BlobEvent) => {
       if (e.data && e.data.size > 0) chunks.push(e.data);
     };
-    media.onstop = finalize;
+    media.onstop = () => finalize(stopRequestedAtMs ?? now());
     media.onerror = () => {
       // Fatal encoder error — end the take, keep whatever already flushed.
       if (this.media === media) this.stop(true);
     };
     this.stopRequest = (save: boolean) => {
       saveOnStop = save;
+      stopRequestedAtMs ??= now();
       if (media.state !== 'inactive') {
         try {
           media.stop(); // flushes a final dataavailable, then fires onstop
@@ -212,7 +276,7 @@ export class MonitorRecorder {
           /* raced to inactive — finalize directly */
         }
       }
-      finalize();
+      finalize(stopRequestedAtMs);
     };
 
     this.media = media;
@@ -227,8 +291,8 @@ export class MonitorRecorder {
       media.start(1000); // 1 s chunks so long takes flush incrementally
     } catch {
       this.detach(); // restores the canvas; fields were just set above
-      for (const t of stream.getTracks()) t.stop();
-      if (micStream) for (const t of micStream.getTracks()) t.stop();
+      stopAll(takeStream);
+      stopAll(takeMic);
       return null;
     }
     return filename;
@@ -289,11 +353,14 @@ export class MonitorRecorder {
   }
 
   /**
-   * Ends the take. `save: true` finalizes and downloads the file; false
+   * Ends the take. `save: true` finalizes it and fires onTakeCreated; false
    * discards it. Safe to call when not recording. onStopped fires either way
    * once the encoder flushes.
    */
   stop(save: boolean): void {
+    // A start() still waiting on the mic prompt is abandoned; it releases the
+    // tracks it acquired itself when the prompt resolves.
+    if (this.pendingStart) this.pendingStart.cancelled = true;
     if (!this.media) return;
     const req = this.stopRequest;
     this.detach();

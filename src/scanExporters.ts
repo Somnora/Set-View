@@ -9,8 +9,15 @@
 //   - RFC 7946 GeoJSON (2D architectural floorplan & furniture footprints)
 // ---------------------------------------------------------------------------
 
-import { uid } from './model.ts';
-import { isMovableScanMesh, type LocationScan, type ScanMeshData } from './scan.ts';
+import { uid, type FurniturePlacement } from './model.ts';
+import {
+  applyFurniturePlacements,
+  baseScanLabel,
+  isMovableScanMesh,
+  normalizeSemanticLabel,
+  type LocationScan,
+  type ScanMeshData,
+} from './scan.ts';
 
 export interface SemanticColor {
   r: number; // 0..1
@@ -40,9 +47,16 @@ export const SEMANTIC_PALETTE: Record<string, SemanticColor> = {
   default: { r: 0.541, g: 0.561, b: 0.596, hex: 0x8a8f98 },
 };
 
-/** Returns semantic RGB color for any scan label. */
+/**
+ * Semantic RGB colour for any scan label. Plane-sourced pieces ('plane:wall')
+ * and label spellings ('wall_face', 'Sofa') resolve to their semantic class,
+ * as location.ts tints them; they used to fall through to the default grey.
+ */
 export function getSemanticColor(label: string): SemanticColor {
-  const key = label.trim().toLowerCase();
+  const raw = String(label ?? '');
+  const direct = SEMANTIC_PALETTE[raw.trim().toLowerCase()];
+  if (direct) return direct;
+  const key = normalizeSemanticLabel(baseScanLabel(normalizeSemanticLabel(raw)));
   return SEMANTIC_PALETTE[key] ?? SEMANTIC_PALETTE.default;
 }
 
@@ -151,6 +165,15 @@ function sanitizeIdentifier(name: string): string {
   return name.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'item';
 }
 
+/**
+ * A valid USD prim name: letters, digits and '_' only, not starting with a
+ * digit. ('wall-art' is a fine OBJ group but a USD parse error.)
+ */
+export function usdIdentifier(name: string): string {
+  const id = sanitizeIdentifier(name).replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '') || 'item';
+  return /^[0-9]/.test(id) ? `_${id}` : id;
+}
+
 // ---------------------------------------------------------------------------
 // 1. Wavefront OBJ + MTL Exporter
 // ---------------------------------------------------------------------------
@@ -163,7 +186,13 @@ export interface ObjExportResult {
 /**
  * Exports a LocationScan as Wavefront OBJ with distinct groups and MTL definitions.
  */
-export function exportScanAsObj(scan: LocationScan, mtlFilename = 'location_scan.mtl'): ObjExportResult {
+export function exportScanAsObj(
+  inputScan: LocationScan,
+  mtlFilename = 'location_scan.mtl',
+  furniture?: readonly FurniturePlacement[],
+): ObjExportResult {
+  // Moved furniture is exported where the scene has it, not where it was captured.
+  const scan = applyFurniturePlacements(inputScan, furniture);
   const objLines: string[] = [];
   const mtlLines: string[] = [];
 
@@ -250,7 +279,12 @@ export function exportScanAsObj(scan: LocationScan, mtlFilename = 'location_scan
 /**
  * Exports a LocationScan as Stanford PLY (ASCII string or binary Uint8Array).
  */
-export function exportScanAsPly(scan: LocationScan, binary?: boolean): string | Uint8Array {
+export function exportScanAsPly(
+  inputScan: LocationScan,
+  binary?: boolean,
+  furniture?: readonly FurniturePlacement[],
+): string | Uint8Array {
+  const scan = applyFurniturePlacements(inputScan, furniture);
   let totalVerts = 0;
   let totalFaces = 0;
 
@@ -405,7 +439,8 @@ export function exportScanAsPly(scan: LocationScan, binary?: boolean): string | 
 /**
  * Exports a LocationScan as USDA OpenUSD text representation.
  */
-export function exportScanAsUsd(scan: LocationScan): string {
+export function exportScanAsUsd(inputScan: LocationScan, furniture?: readonly FurniturePlacement[]): string {
+  const scan = applyFurniturePlacements(inputScan, furniture);
   const lines: string[] = [];
 
   lines.push('#usda 1.0');
@@ -426,7 +461,7 @@ export function exportScanAsUsd(scan: LocationScan): string {
   lines.push('    {');
   const usedMats = new Set<string>();
   for (const mesh of scan.meshes) {
-    const tag = sanitizeIdentifier(mesh.label || 'mesh');
+    const tag = usdIdentifier(mesh.label || 'mesh');
     const matName = `Mat_${tag}`;
     if (usedMats.has(matName)) continue;
     usedMats.add(matName);
@@ -457,7 +492,7 @@ export function exportScanAsUsd(scan: LocationScan): string {
     const mesh = scan.meshes[mIdx];
     if (mesh.positions.length < 3 || mesh.indices.length < 3) continue;
 
-    const tag = sanitizeIdentifier(mesh.label || 'mesh');
+    const tag = usdIdentifier(mesh.label || 'mesh');
     const meshName = `Mesh_${tag}_${mIdx + 1}`;
     const matName = `Mat_${tag}`;
     const normals = calculateMeshNormals(mesh.positions, mesh.indices);
@@ -612,7 +647,8 @@ export interface GeoJsonScanCollection {
 /**
  * Exports a LocationScan as RFC 7946 GeoJSON FeatureCollection of 2D architectural boundaries.
  */
-export function exportScanAsGeoJson(scan: LocationScan): string {
+export function exportScanAsGeoJson(inputScan: LocationScan, furniture?: readonly FurniturePlacement[]): string {
+  const scan = applyFurniturePlacements(inputScan, furniture);
   let totalVerts = 0;
   let totalTris = 0;
   const features: GeoJsonScanFeature[] = [];

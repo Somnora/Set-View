@@ -14,7 +14,8 @@
     "skipLibCheck": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "erasableSyntaxOnly": true
   },
-  "include": ["src", "test", "vite.plugins.ts"]
+  "include": ["src", "test", "vite.config.ts", "vite.http.config.ts", "vite.plugins.ts", "vite.bridgeProxy.ts"]
 }

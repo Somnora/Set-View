@@ -1,0 +1,316 @@
+/* ai studio styles: loaded with the modal (imported by its module), never at boot.
+   Every selector carries a class only this modal's markup uses (the rules
+   are in the header of src/style.css). */
+
+/* --- AI Storyboard & Continuity Modal Styles --- */
+
+.ai-modal-dialog {
+  background: #0f131c;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: var(--sv-modal-radius);
+  width: 100%;
+  max-width: 1100px;
+  max-height: var(--sv-modal-max-height);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8), 0 0 30px rgba(59, 130, 246, 0.2);
+  overflow: hidden;
+}
+
+.ai-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 24px;
+  border-bottom: 1px solid rgba(38, 48, 68, 0.8);
+  background: #141a26;
+}
+
+.ai-modal-header h2 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 20px;
+  font-weight: 700;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ai-modal-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 20px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: all 0.15s;
+}
+
+.ai-modal-close:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #ef4444;
+}
+
+.ai-modal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 24px;
+  background: #101522;
+  border-bottom: 1px solid rgba(38, 48, 68, 0.8);
+}
+
+.ai-modal-toolbar input {
+  flex: 1;
+  min-width: 220px;
+  background: #090c13;
+  border: 1px solid #263044;
+  color: #f8fafc;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  outline: none;
+}
+
+.ai-modal-toolbar input:focus {
+  border-color: var(--accent-blue);
+}
+
+.ai-btn-copy, .ai-btn-run, .ai-btn-export {
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid #263044;
+  background: #1a2233;
+  color: #f8fafc;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+
+.ai-btn-run {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+  color: #ffffff;
+}
+
+.ai-btn-run:hover {
+  background: var(--accent-blue-hover);
+}
+
+.ai-btn-copy:hover, .ai-btn-export:hover {
+  background: #253147;
+  border-color: #3b82f6;
+}
+
+.ai-modal-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 12px 24px 0;
+  background: #0f131c;
+  border-bottom: 1px solid rgba(38, 48, 68, 0.8);
+}
+
+.ai-tab-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #94a3b8;
+  padding: 8px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.ai-tab-btn:hover {
+  color: #f8fafc;
+}
+
+.ai-tab-btn.active {
+  color: var(--accent-blue);
+  border-bottom-color: var(--accent-blue);
+}
+
+.ai-modal-body {
+  padding: 24px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.ai-analysis-output, .ai-prompt-preview {
+  background: #090c13;
+  border: 1px solid #1e2638;
+  border-radius: 8px;
+  padding: 16px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  color: #e2e8f0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-prompt-preview {
+  width: 100%;
+  height: 380px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+/* Storyboard Tab Grid in Modal */
+
+.ai-storyboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 20px;
+}
+
+.ai-storyboard-panel {
+  background: #141a26;
+  border: 1px solid #263044;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ai-panel-visual {
+  background: #000;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.ai-panel-visual svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.ai-panel-details {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-panel-badge-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.ai-badge-shot {
+  background: var(--accent-blue);
+  color: #ffffff;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.ai-badge-scale {
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.ai-panel-snippet {
+  font-size: 13px;
+  color: #cbd5e1;
+  font-style: italic;
+  background: #0b0e14;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border-left: 3px solid var(--accent-blue);
+}
+
+.ai-panel-notes {
+  font-size: 11px;
+  color: #64748b;
+}
+
+/* Continuity Tab in Modal */
+
+.ai-continuity-dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ai-score-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #141a26;
+  border: 1px solid #263044;
+  padding: 16px 20px;
+  border-radius: 10px;
+}
+
+.ai-score-banner h3 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  color: #ffffff;
+}
+
+.ai-score-banner p {
+  margin: 0;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.ai-score-badge {
+  font-size: 20px;
+  font-weight: 800;
+  padding: 6px 16px;
+  border-radius: 8px;
+}
+
+.ai-badge-clean { background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid #22c55e; }
+
+.ai-badge-warning { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }
+
+.ai-badge-critical { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
+
+.ai-issue-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ai-issue-card {
+  background: #141a26;
+  border: 1px solid #263044;
+  border-left: 4px solid #64748b;
+  border-radius: 8px;
+  padding: 14px;
+  font-size: 13px;
+}
+
+.ai-issue-card.severity-critical { border-left-color: #ef4444; }
+
+.ai-issue-card.severity-warning { border-left-color: #f59e0b; }
+
+.ai-issue-card.severity-info { border-left-color: #3b82f6; }
+
+.ai-issue-header {
+  font-weight: 700;
+  color: #ffffff;
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-issue-body {
+  color: #cbd5e1;
+  margin-bottom: 6px;
+}
+
+.ai-issue-rec {
+  color: #60a5fa;
+  font-size: 12px;
+}
