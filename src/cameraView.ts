@@ -68,6 +68,15 @@ const FRAME_LINE_DIST = 1.4; // meters from the eye
 const MONITOR_IMG_W = 0.6; // meters
 const RT_BASE_W = 1024;
 
+/** A still from capture(), encoded (blob null when the browser could not). */
+export interface CapturedStill {
+  blob: Blob | null;
+  filename: string;
+  sceneName: string;
+  cameraName: string;
+  focalLengthMm: number;
+}
+
 export interface CamObject {
   data: CameraSetupData;
   root: THREE.Group;
@@ -136,6 +145,8 @@ export class CameraSystem {
   private readonly prevScissor = new THREE.Vector4();
 
   private takeLibrary: TakeLibrary | null = null;
+  /** A captured still is encoded (blob null: the browser could not encode it). */
+  onStill: (still: CapturedStill) => void = () => {};
   private dailiesVideo: HTMLVideoElement | null = null;
   private dailiesTexture: THREE.VideoTexture | null = null;
   private isDailiesReview = false;
@@ -835,7 +846,8 @@ export class CameraSystem {
 
   /**
    * Captures the active camera's frame at 1920 px wide with a burned-in
-   * slate and triggers a PNG download. Returns the filename or null.
+   * slate. Returns its filename, or null without an active camera; the PNG
+   * follows through onStill once it is encoded.
    */
   capture(
     renderer: THREE.WebGLRenderer,
@@ -895,15 +907,9 @@ export class CameraSystem {
     ctx.fillText(slate, 24, h - barH / 2);
 
     const filename = `${slug(sceneName)}-${slug(obj.data.name)}-${obj.data.lensFocalLength}mm-${timestamp(stamp)}.png`;
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    }, 'image/png');
+    const cameraName = obj.data.name;
+    const focalLengthMm = obj.data.lensFocalLength;
+    canvas.toBlob((blob) => this.onStill({ blob, filename, sceneName, cameraName, focalLengthMm }), 'image/png');
     return filename;
   }
 

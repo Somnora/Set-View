@@ -399,6 +399,23 @@ body {
   font-size: 12px;
 }
 
+/* Takes and stills kept on this device (ui/takesPanel.ts). */
+
+.takes-panel .take-player {
+  flex: 1 1 100%;
+  min-width: 0;
+  width: 100%;
+  max-height: 60vh;
+  object-fit: contain;
+  background: #000;
+  border-radius: 8px;
+}
+
+.takes-panel .take-unsaved {
+  color: #fbbf24;
+  font-size: 13px;
+}
+
 .send-to-computer {
   display: none;
 }

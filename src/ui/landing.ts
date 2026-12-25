@@ -13,6 +13,7 @@ import type {
 } from '../model.ts';
 import type { StanceId } from '../pose.ts';
 import { deviceStorage } from './deviceStorage.ts';
+import type { TakesHost } from './takesPanel.ts';
 
 // --- landing page (2D DOM) ----------------------------------------------------
 
@@ -69,6 +70,8 @@ export interface LandingCallbacks {
   onAddPropFile?: (file: File) => Promise<boolean>;
   /** Posts a scene's .setview.json to the LAN drop box (dev server only). */
   onSendSceneToComputer?: (sceneId: string) => Promise<boolean>;
+  /** The takes and stills kept on this device, for the list above the scenes. */
+  takes?: TakesHost;
   /** One-line storage usage for the Scene & Environment card (may be cached). */
   getStorageSummary?: () => Promise<string>;
   /** Turns a scene's ICVFX LED volume on or off without opening ICVFX Studio. */
@@ -168,6 +171,7 @@ export class Landing {
   lastSelectedSceneId = '';
   /** "Files on your computer" (LAN drop box); hidden unless the dev server answers. */
   dropEl!: HTMLElement;
+  takesEl!: HTMLElement;
   dropAvailable = false;
   /** Sniffed kind per drop file, keyed by name, size and mtime. */
   dropKinds = new Map<string, SceneFileKind>();
@@ -251,6 +255,16 @@ export class Landing {
     } finally {
       this.dropRefreshing = false;
     }
+  }
+
+  /** Draws the takes and stills kept on this device (ui/takesPanel.ts, loaded right after boot). */
+  refreshTakes(): void {
+    const host = this.cb.takes;
+    if (!host) return;
+    void import('./takesPanel.ts').then((m) => m.renderTakes(this.takesEl, host)).catch((e: unknown) => {
+      console.error('[setview] could not list the takes and stills', e);
+      this.showBanner('Could not list the takes and stills kept on this device. Reload the page to try again.', 'error', 'takes-list');
+    });
   }
 
   /** drop.html as a phone on the network can reach it, or '' when unknown. */
@@ -495,6 +509,10 @@ export class Landing {
     this.dropEl = el('div', 'drop-panel', wrap);
     this.dropEl.hidden = true;
     void this.refreshDropBox();
+
+    this.takesEl = el('div', 'drop-panel takes-panel', wrap);
+    this.takesEl.hidden = true;
+    this.refreshTakes();
 
     this.listEl = el('div', 'scenes', wrap);
 

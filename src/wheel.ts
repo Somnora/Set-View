@@ -51,6 +51,8 @@ export interface WheelContext {
   viewMode: 'full' | 'mini' | 'camera';
   playing: boolean;
   recording: boolean;
+  /** Rec is waiting for the microphone permission. */
+  micWaiting?: boolean;
   /** A location scan exists in the scene (enables Room cycling). */
   hasScan: boolean;
   locationMode: 'hidden' | 'ghost' | 'solid' | 'wireframe' | 'photo' | 'occlude';
@@ -249,7 +251,7 @@ const SUBMENUS: Record<Exclude<WheelPath, 'root'>, (ctx: WheelContext) => WheelS
   ],
   capture: (ctx) => [
     { id: 'capture', label: 'Photo' },
-    { id: 'record', label: ctx.recording ? 'Stop\nRec ⏺' : 'Rec' },
+    { id: 'record', label: ctx.recording ? 'Stop\nRec ⏺' : ctx.micWaiting ? 'Waiting\nfor mic' : 'Rec' },
     { id: 'exit', label: 'Exit AR' },
   ],
   edit: () => [

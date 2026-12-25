@@ -99,6 +99,16 @@ In Block mode, point at an actor or a camera and pull the trigger (or pinch). It
 
 A Quest cannot show page dialogs in AR, so the buttons that open a studio (Script Breakdown on an actor; 180° Axis Audit, AI Coverage, ICVFX Moiré and Boom Clearance on a camera) appear only in a browser that can. The studios themselves are on the 2D page. A camera is picked by its body or within 3 cm of its view lines, so an actor standing next to those lines can still be picked.
 
+## Takes and photos
+
+**Camera ▸ Photo** takes a still of the active camera's shot with a slate; **Camera ▸ Rec** (also Rec on the wrist, the watch and a camera's pop-up) rolls a video take of it, up to 5 minutes, with the headset's microphone. Both show virtual content only.
+
+- **Saved means stored.** A photo, or a take when you stop it, is written to this device's browser storage, and only then does the wrist say "Take 1 saved on this device". If storage is full or blocked it says NOT saved: the page still holds the file, so exit AR and press Save on it before you close or reload the page. A take is stored when it ends, so one that is still rolling when the browser crashes is lost.
+- **Takes and stills on the 2D page.** Everything stored, newest first, from every scene, until you delete it; deleting a scene leaves its footage. Play or View shows it, Save asks the browser for a download, Send to computer puts it in the drop box (LAN dev server only), Delete asks first. A page is never told whether a download happened, so check Downloads before you delete anything here.
+- **The automatic download is still tried** when a photo or take ends, so where the browser allows it the file is in Downloads as well.
+- **Clearing the browser's site data deletes them**, like the scenes. The first one asks the browser to keep the page's storage when space runs low.
+- **Waiting for the microphone.** The first Rec asks for permission. Until it is answered the Rec sector says "Waiting for mic", the wrist says what to do and the watch shows MIC?; pressing Rec again cancels. Refused, the take rolls without sound.
+
 ## Props in AR: Scale, Nudge and Size
 
 In Dress mode, point at a prop or kit piece and pull the trigger. Besides Floor, Grid, Duplicate and Delete, the radial offers:

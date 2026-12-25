@@ -37,6 +37,8 @@ export interface SmartwatchState {
   villageMode?: VideoVillageLayoutMode;
   recording: boolean;
   recordingClock: string;
+  /** Rec is waiting for the microphone permission. */
+  micWaiting?: boolean;
   audioActive: boolean;
   takeCount: number;
 
@@ -438,9 +440,11 @@ export class DirectorSmartwatch {
       ctx.fillStyle = '#60a5fa';
       ctx.fillText(`👥 ${st.collabPeerCount ?? 0} CREW`, 496, 36);
     } else {
-      ctx.fillStyle = st.recording ? '#f43f5e' : (st.dailiesActive ? '#a855f7' : '#10b981');
+      ctx.fillStyle = st.recording ? '#f43f5e' : st.micWaiting ? '#fbbf24' : st.dailiesActive ? '#a855f7' : '#10b981';
       const statusText = st.recording
         ? `⏺ ${st.recordingClock}`
+        : st.micWaiting
+        ? 'MIC?'
         : st.dailiesActive
           ? `DAILIES #${st.dailiesTakeNumber ?? 1}`
           : 'READY';

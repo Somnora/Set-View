@@ -23,7 +23,7 @@
 //
 // Pages left out of the default set, and why:
 //  - IndexedDB pages (scan-store, storage-late-open, location-import,
-//    audio-cues): on some machines headless Chrome never completes
+//    audio-cues, takes): on some machines headless Chrome never completes
 //    indexedDB.open.
 //  - Pages whose verdict is written inside requestAnimationFrame (preview,
 //    location-mode, drop-box, align, furniture, ghost-opacity): headless Chrome
@@ -62,6 +62,8 @@ const HEADED_SET = [
   'dof',
   'storage-late-open',
   'package',
+  // Takes and stills kept on the device: Chrome's own IndexedDB, the list on the 2D page, a real video in it.
+  'takes',
   // The Audio Cues Studio (P3): IndexedDB for the take; the mic and MediaRecorder are page fakes.
   'audio-cues',
 ];

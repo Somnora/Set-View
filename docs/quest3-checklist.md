@@ -45,7 +45,8 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 **8. Camera View, takes and comfort**
 - [ ] **8.1** Camera View with 4 actors, walls and 2 lights: frame time; a wild wall disappears from Camera View only.
 - [ ] **8.2** A set of 20 or more walls with doors and windows (the 4-Wall Interior Room plus traced walls), 4 actors and Camera View open: the frame time (target 72 fps).
-- [ ] **8.3** Record a 30 s take while walking the set; it saves to Downloads.
+- [ ] **8.3** Camera ▸ Photo, then Rec: record a 30 s take while walking the set, and stop it. The wrist says "Photo saved on this device" and "Take 1 saved on this device". Exit AR, reload the page: both are under Takes and stills, and Play shows the take with its sound. Press Save on each, then open the Quest's Files app: are both in Downloads? If not, use Send to computer (LAN server only) and note it here.
+- [ ] **8.4** The first Rec asks for the microphone. Does the question show inside AR? While it is up the wrist and the Rec sector say it is waiting. If it does not show, press Rec again to cancel, exit AR, allow the microphone for the page in the browser's site settings, and note it here.
 
 **9. Align and coming back**
 - [ ] **9.1** Two-point Align with Moves: Everything; exit, re-enter from another spot, align again; tape marks line up.

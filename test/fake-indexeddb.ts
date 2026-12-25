@@ -44,12 +44,18 @@ class FakeTransaction {
   onerror: Handler = null;
   onabort: Handler = null;
   pending = 0;
+  /** A put was refused: the transaction aborts instead of completing. */
+  refused = false;
   private finished = false;
   private readonly conn: FakeConnection;
 
   constructor(conn: FakeConnection) {
     this.conn = conn;
     this.settle(); // a transaction with no requests still completes
+  }
+
+  get full(): boolean {
+    return this.conn.isFull();
   }
 
   objectStore(name: string): FakeObjectStore {
@@ -75,6 +81,10 @@ class FakeTransaction {
     later(() => {
       if (this.finished || this.pending > 0) return;
       this.finished = true;
+      if (this.refused) {
+        this.onabort?.({});
+        return;
+      }
       this.oncomplete?.({});
     });
   }
@@ -90,6 +100,10 @@ class FakeObjectStore {
   }
 
   put(value: unknown, key?: string): FakeRequest {
+    if (this.tx.full) {
+      this.tx.refused = true; // QuotaExceededError: nothing is written and the transaction aborts
+      return this.tx.run(() => undefined);
+    }
     const k = key ?? (this.data.keyPath ? String((value as Record<string, unknown>)[this.data.keyPath]) : '');
     const copy = structuredClone(value);
     return this.tx.run(() => {
@@ -154,7 +168,10 @@ class FakeConnection {
   readonly data: DbData;
   readonly objectStoreNames: { contains(name: string): boolean };
 
-  constructor(data: DbData) {
+  readonly isFull: () => boolean;
+
+  constructor(data: DbData, isFull: () => boolean) {
+    this.isFull = isFull;
     this.data = data;
     this.objectStoreNames = { contains: (name: string) => data.stores.has(name) };
   }
@@ -177,6 +194,8 @@ class FakeConnection {
 export class FakeIndexedDb {
   /** How many open requests were made. */
   opens = 0;
+  /** Storage is full: every put aborts its transaction until this is false again. */
+  full = false;
   private readonly dbs = new Map<string, DbData>();
   private readonly connections: FakeConnection[] = [];
   private holding = false;
@@ -227,7 +246,7 @@ export class FakeIndexedDb {
         data = { version, stores: new Map() };
         this.dbs.set(name, data);
       }
-      const conn = new FakeConnection(data);
+      const conn = new FakeConnection(data, () => this.full);
       this.connections.push(conn);
       req.result = conn;
       if (upgrade) {

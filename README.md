@@ -100,6 +100,7 @@ The first device in a room hosts it. A device that joins gets the host's scene a
 
 ### 4. Audio-Enabled Video Takes with Mic Passthrough
 - **Mic Audio Takes:** Wrist **Rec** captures virtual camera video (24–30 fps) mixed with the headset's microphone audio via Web Audio API & MediaRecorder (`.mp4` / `.webm`), recording scratch dialogue and ambient director notes live during blocking playback.
+- **Takes and stills are kept on the device:** every photo and take is stored in the browser before the app says saved, and listed on the landing page with Play, Save, Send to computer (LAN) and Delete, whether or not the headset's browser allowed the automatic download.
 
 ### 5. In-App VR Lighting Rig & Plan Export
 - **Virtual Lighting Rig:** Place lights in AR on a stand at the ring (Place: Light), then adjust the selected one from the wheel's **Lights ▸** ring: Kelvin presets (3200, 4300, 5600, 6500), dimmer in half stops, cone in 5 degree steps, type (spot, point, area), duplicate and delete. Each change is one undo step, reaches collaborators, and drives DMX output when the bridge runs. Fixtures show as small stands with a coloured lens; beams come from the atmosphere settings. To re-aim a light, hold the right grip on its fixture and push the right stick: left and right turn the beam, up and down tilt it, and letting go records the new aim as one undo step.
@@ -185,6 +186,7 @@ src/
   architectureRenderer.ts  Built walls, doors and windows (flat Lambert, merged per wall)
   scanStore.ts    IndexedDB blob store for scan geometry
   blobStore.ts    IndexedDB store for imported originals (Photo mode)
+  takeStore.ts    IndexedDB store for recorded takes and stills (never swept)
   locationImport.ts  Parses imported mesh files with three's loaders
   idbOpen.ts      IndexedDB open with a time limit that is not final (late opens are used)
   input.ts        Controllers + hands input routing & edge detection

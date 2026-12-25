@@ -3,9 +3,10 @@
 // texture is blitted (letterboxed) into the renderer canvas's backbuffer —
 // which sits unused during an XR session (XR frames go to the compositor's
 // own framebuffer) — and pushed into a canvas.captureStream + MediaRecorder.
-// Stopping finalizes the take and downloads it as a video file, the same
-// on-device path as photo capture. Virtual content only: WebXR never exposes
-// passthrough pixels; mixed-reality takes are the Quest's built-in recorder.
+// Stopping finalizes the take and hands it to onTakeCreated, which stores it on
+// the device (controllers/takeKeeper.ts), like photo capture. Virtual content
+// only: WebXR never exposes passthrough pixels; mixed-reality takes are the
+// Quest's built-in recorder.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
@@ -23,6 +24,7 @@ import { createTakeRecord, type TakeRecord } from './dailies.ts';
 export interface TakeMetadata {
   /** The scene the take was started on (a take can finish after a scene switch). */
   sceneId?: string;
+  sceneName?: string;
   cameraName?: string;
   focalLengthMm?: number;
   tStop?: number;
@@ -31,10 +33,10 @@ export interface TakeMetadata {
 }
 
 export class MonitorRecorder {
-  /** Fired once per take after it finalizes: saved filename, or null if discarded. */
-  onStopped: (savedFilename: string | null) => void = () => {};
-  /** Fired when a valid take has been finalized and recorded, with the metadata it started with. */
-  onTakeCreated: (take: TakeRecord, meta: TakeMetadata) => void = () => {};
+  /** Fired once per take after it finalizes: its filename, or null if discarded. Not a claim that it is saved. */
+  onStopped: (filename: string | null) => void = () => {};
+  /** Fired when a valid take has been finalized, with the metadata it started with and its filename. */
+  onTakeCreated: (take: TakeRecord, meta: TakeMetadata, filename: string) => void = () => {};
 
   takeCount = 0;
 
@@ -77,9 +79,9 @@ export class MonitorRecorder {
     return this.media !== null;
   }
 
-  /** A start() is waiting (microphone prompt) and has not rolled yet. */
+  /** A start() is waiting (microphone prompt) and has not rolled yet or been cancelled. */
   get starting(): boolean {
-    return this.pendingStart !== null;
+    return this.pendingStart !== null && !this.pendingStart.cancelled;
   }
 
   /** A take is rolling with a live microphone track mixed in. */
@@ -112,7 +114,9 @@ export class MonitorRecorder {
   ): Promise<string | null> {
     // Claimed synchronously, BEFORE the first await: two quick presses used
     // to both pass `if (this.media)` and race two getUserMedia prompts.
-    if (this.media || this.pendingStart) return null;
+    // A cancelled start no longer counts: its prompt may never be answered,
+    // and Rec would stay dead until it was.
+    if (this.media || this.starting) return null;
     const pending = { cancelled: false };
     this.pendingStart = pending;
     try {
@@ -228,16 +232,11 @@ export class MonitorRecorder {
       if (saveOnStop && chunks.length > 0) {
         const blob = new Blob(chunks, { type: media.mimeType || 'video/webm' });
         const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.click();
-
         this.takeCount++;
         const durationS = Math.max(0, (endedAtMs - takeStartedAtMs) / 1000);
         const record = createTakeRecord({
           takeNumber: this.takeCount,
-          sceneName: baseName.split('_')[0] || 'Scene',
+          sceneName: takeMeta.sceneName ?? (baseName.split('_')[0] || 'Scene'),
           durationS,
           blob,
           url,
@@ -248,7 +247,7 @@ export class MonitorRecorder {
           formatShort: takeMeta.formatShort ?? 'S35',
           hasAudio: !!takeMic,
         });
-        this.onTakeCreated(record, takeMeta);
+        this.onTakeCreated(record, takeMeta, filename);
         this.onStopped(filename);
       } else {
         this.onStopped(null);
@@ -354,7 +353,7 @@ export class MonitorRecorder {
   }
 
   /**
-   * Ends the take. `save: true` finalizes and downloads the file; false
+   * Ends the take. `save: true` finalizes it and fires onTakeCreated; false
    * discards it. Safe to call when not recording. onStopped fires either way
    * once the encoder flushes.
    */

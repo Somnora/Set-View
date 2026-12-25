@@ -18,6 +18,7 @@ import { locomotionAmount, locomotionSuppressed, snapTurnAngle } from '../locomo
 import { aspectValue, computeFocusDistance, sensorFormat } from '../model.ts';
 import { classifyShotSize, findCamerasInFrustums, hFovDeg } from '../lens.ts';
 import { recordingClock } from '../recording.ts';
+import { MIC_WAIT_TEXT, micWaiting } from './recording.ts';
 import { quatYaw, roomCaptureMessage } from '../scan.ts';
 import type { Hand } from '../input.ts';
 import { getBuiltinPropDefinition, settlePropY } from '../props.ts';
@@ -1229,6 +1230,7 @@ export function refreshSmartwatchState(app: XrApp, time: number): void {
     villageMode: app.cams.villageMode,
     recording: app.recorder.recording,
     recordingClock: recordingClock(app.recorder.elapsedS(time)),
+    micWaiting: micWaiting(app),
     // The real state: a take is rolling WITH a live mic track. This was
     // shouldIncludeAudioTrack(true, true), i.e. always true.
     audioActive: app.recorder.micActive,
@@ -1338,7 +1340,8 @@ export function capturePhoto(app: XrApp): void {
       app.location.endCameraPass();
     }
   }
-  app.debug.log(name ? `saved ${name}` : 'capture: no active camera');
+  // takeKeeper.ts says when it is saved: encoding and storing it come after this.
+  if (!name) app.noteStatus('No photo: place a camera first.');
 }
 
 export function refreshWristState(app: XrApp): void {
@@ -1352,6 +1355,7 @@ export function refreshWristState(app: XrApp): void {
         viewMode: app.views.mode,
         playing: app.keyframes.playing,
         recording: app.recorder.recording,
+        micWaiting: micWaiting(app),
         hasScan: app.location.hasScan,
         locationMode: app.location.mode,
         alignTool: app.alignment.state?.tool ?? 'none',
@@ -1422,11 +1426,15 @@ export function refreshWristState(app: XrApp): void {
   app.wrist.setToggle('location', app.location.hasScan && loc !== 'hidden');
   app.wrist.setToggle('dof', app.cams.dofEnabled);
   app.wrist.setToggle('record', app.recorder.recording);
-  if (!app.recorder.recording) app.wrist.setLabel('record', '⏺ Rec');
+  if (!app.recorder.recording) app.wrist.setLabel('record', micWaiting(app) ? '⏺ Mic…' : '⏺ Rec');
   const selObj = app.selectedActorId ? app.actors.get(app.selectedActorId) : undefined;
   app.wrist.setLabel('stance', selObj ? `Stance ▸ ${poseFor(selObj.data.stance).short}` : 'Stance ▸');
   const sel = selObj?.data.name ?? '—';
   const cam = app.cams.active;
+  if (micWaiting(app)) {
+    app.wrist.setStatus(MIC_WAIT_TEXT);
+    return;
+  }
   if (app.statusNote && performance.now() < app.statusNote.until) {
     app.wrist.setStatus(app.statusNote.text);
     return;
@@ -1652,7 +1660,7 @@ export function onSessionEnd(app: XrApp): void {
   app.guide.hide();
   app.guideSticky = false;
   app.guideAutoUntil = 0;
-  // End an in-flight take and save it — the download lands on the 2D page.
+  // End an in-flight take and keep it: it joins the list on the 2D page once stored.
   app.stopRecording(true);
   app.keyframes.stop();
   // A light aim hold the session cut short keeps the aim it reached, like a release.
@@ -1672,6 +1680,7 @@ export function onSessionEnd(app: XrApp): void {
   document.getElementById('overlay')!.hidden = true;
   app.landing.show(true);
   app.refreshLanding();
+  app.landing.refreshTakes(); // what this session recorded
   app.debug.log('session ended — scene saved');
 }
 

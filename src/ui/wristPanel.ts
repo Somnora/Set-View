@@ -24,6 +24,22 @@ const PANEL_W_M = 0.17;
 const ROW_H = 56;
 const GAP = 10;
 const PAD = 14;
+/** The SETVIEW title and a gap, which a short status line leaves room for (canvas px). */
+const TITLE_W = 140;
+
+/** `text` broken at spaces into at most two lines of `maxW`; what does not fit ends in an ellipsis. */
+export function wrapTwoLines(text: string, maxW: number, widthOf: (t: string) => number): string[] {
+  const words = text.split(' ');
+  let first = words.shift() ?? '';
+  while (words.length > 0 && widthOf(`${first} ${words[0]}`) <= maxW) first += ` ${words.shift()}`;
+  if (words.length === 0) return [first];
+  let second = words.join(' ');
+  if (widthOf(second) > maxW) {
+    while (words.length > 1 && widthOf(`${words.join(' ')}…`) > maxW) words.pop();
+    second = `${words.join(' ')}…`;
+  }
+  return [first, second];
+}
 /** The tab's hover id (setAside). */
 const TAB_ID = 'panel-tab';
 
@@ -249,15 +265,25 @@ export class UIPanel {
     ctx.roundRect(0, 0, canvas.width, canvas.height, 22);
     ctx.fill();
 
-    ctx.fillStyle = '#8ab4ff';
-    ctx.font = '700 26px system-ui, sans-serif';
-    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('SETVIEW', PAD, PAD + 16);
-    ctx.fillStyle = '#9aa3b2';
     ctx.font = '500 19px system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText(this.status, canvas.width - PAD, PAD + 16);
+    if (ctx.measureText(this.status).width > canvas.width - PAD * 2 - TITLE_W) {
+      // A message, not the selection summary: it gets the whole strip, on two
+      // lines. On one it ran under the title and off the panel's left edge.
+      ctx.fillStyle = '#e8ecf3';
+      ctx.font = '500 17px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      const lines = wrapTwoLines(this.status, canvas.width - PAD * 2, (t) => ctx.measureText(t).width);
+      lines.forEach((l, i) => ctx.fillText(l, PAD, PAD + 16 + (i - (lines.length - 1) / 2) * 21));
+    } else {
+      ctx.fillStyle = '#9aa3b2';
+      ctx.textAlign = 'right';
+      ctx.fillText(this.status, canvas.width - PAD, PAD + 16);
+      ctx.fillStyle = '#8ab4ff';
+      ctx.font = '700 26px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('SETVIEW', PAD, PAD + 16);
+    }
 
     this.regions = [];
     let y = PAD + 40;

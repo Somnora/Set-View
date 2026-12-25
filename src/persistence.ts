@@ -25,6 +25,7 @@ import {
 } from './gaussianSplat.ts';
 import { ScanStore } from './scanStore.ts';
 import { BlobStore } from './blobStore.ts';
+import { TakeStore } from './takeStore.ts';
 import { globalPropStore, type PropStore } from './propStore.ts';
 import type { PackageConflictChoice, PackageExport, PackageImportResult } from './packageIo.ts';
 export type { PackageConflictChoice, PackageExport, PackageImportResult } from './packageIo.ts';
@@ -183,6 +184,8 @@ export interface StorageReport {
   blobBytes?: number;
   /** Uploaded custom prop models (PropStore); omitted or 0 when there are none. */
   propBytes?: number;
+  /** Recorded takes and stills (TakeStore); omitted or 0 when there are none. */
+  takeBytes?: number;
 }
 
 /** "512 B", "3.4 KB", "12.0 MB", "1.95 GB". */
@@ -199,6 +202,7 @@ export function formatStorageLine(r: StorageReport): string {
   let line = `Storage: scenes ${formatBytes(r.sceneBytes)}, scans ${formatBytes(r.scanBytes)}`;
   if (r.blobBytes) line += `, original files ${formatBytes(r.blobBytes)}`;
   if (r.propBytes) line += `, custom props ${formatBytes(r.propBytes)}`;
+  if (r.takeBytes) line += `, takes and stills ${formatBytes(r.takeBytes)}`;
   if (r.usageBytes !== null && r.quotaBytes !== null && r.quotaBytes > 0) {
     line += `; browser total ${formatBytes(r.usageBytes)} of ${formatBytes(r.quotaBytes)}`;
   }
@@ -322,6 +326,8 @@ export class Persistence {
   readonly blobs: BlobStore;
   /** Uploaded prop models, counted in the storage report. The app wires its errors itself. */
   readonly props: PropStore;
+  /** Takes and stills (IndexedDB 'setview_takes'): kept until the user deletes them, never swept. */
+  readonly takes: TakeStore;
 
   private saveTimer: number | null = null;
   /** The scene the pending debounced save is for. A save of another scene writes it
@@ -343,13 +349,14 @@ export class Persistence {
   private splatLoads = new Map<string, Promise<GaussianSplat[] | null>>();
 
   /** Tests pass stores built on a fake IndexedDB; the app uses the defaults. */
-  constructor(opts: { scans?: ScanStore; blobs?: BlobStore; props?: PropStore } = {}) {
+  constructor(opts: { scans?: ScanStore; blobs?: BlobStore; props?: PropStore; takes?: TakeStore } = {}) {
     this.scans = opts.scans ?? new ScanStore();
     this.blobs = opts.blobs ?? new BlobStore();
     this.props = opts.props ?? globalPropStore;
+    this.takes = opts.takes ?? new TakeStore();
     this.scans.onError = (m) => this.onError(m);
     this.blobs.onError = (m) => this.onError(m);
-    this.scans.onNotice = this.blobs.onNotice = (m) => {
+    this.scans.onNotice = this.blobs.onNotice = this.takes.onNotice = (m) => {
       this.storageReportCache = null;
       this.onNotice(m);
     };
@@ -1105,6 +1112,7 @@ export class Persistence {
       const scanBytes = await this.scans.getTotalStorageBytes().catch(() => 0);
       const blobBytes = await this.blobs.getTotalBytes().catch(() => 0);
       const propBytes = await this.props.getTotalBytes().catch(() => 0);
+      const takeBytes = await this.takes.getTotalBytes().catch(() => 0);
       let usageBytes: number | null = null;
       let quotaBytes: number | null = null;
       let persisted: boolean | null = null;
@@ -1119,7 +1127,7 @@ export class Persistence {
       } catch {
         // Estimates are informational; missing ones are simply not shown.
       }
-      return { usageBytes, quotaBytes, persisted, sceneBytes, scanBytes, blobBytes, propBytes };
+      return { usageBytes, quotaBytes, persisted, sceneBytes, scanBytes, blobBytes, propBytes, takeBytes };
     })();
     this.storageReportCache = { at: now, report };
     return report;

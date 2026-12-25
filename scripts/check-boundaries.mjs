@@ -366,6 +366,8 @@ const ON_DEMAND_MODULES = [
   'controllers/landingActions',
   'ui/modals/templatePicker',
   'ui/landingPrep',
+  // The takes and stills list on the 2D page
+  'ui/takesPanel',
   // Collaboration (P2): loaded with the Collaboration dialog, a ?room= link, or the dev hooks.
   'collab',
   'collabProtocol',

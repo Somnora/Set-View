@@ -73,7 +73,7 @@ async function sendPackage(app: App, sceneId: string, live: SceneData | null, sc
 }
 
 /** One upload to the dev server's drop box (vite.plugins.ts): true on 201, else a banner says why. */
-async function postToDropBox(app: App, name: string, body: Blob, label: string): Promise<boolean> {
+export async function postToDropBox(app: App, name: string, body: Blob, label: string): Promise<boolean> {
   const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
   try {
     const r = await fetch(`${base}drop/upload?name=${encodeURIComponent(name)}`, { method: 'POST', body });

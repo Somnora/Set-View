@@ -61,6 +61,7 @@ import { inputPausedFor,
   PROP_LOAD_BANNER_KEY,
 } from './appState.ts';
 import type { ContextActionHost } from './controllers/contextActions.ts';
+import { sendShotToComputer } from './controllers/takeKeeper.ts';
 import { StudioLayers, type ComfortReachTarget, type StudioLayersHost } from './controllers/studioLayers.ts';
 import { globalPropStore } from './propStore.ts';
 import { pageBridgeOrigin } from './bridgeUrl.ts';
@@ -196,6 +197,8 @@ export class App {
    * the prop.
    */
   statusNote: { text: string; until: number } | null = null;
+  /** Rec has waited long enough for the microphone permission to say so (controllers/recording.ts micWaiting). */
+  micWaitShown = false;
   /** Reused every frame for the glide gate (no per-frame allocation). */
   readonly locoState: LocomotionState = {
     viewMode: 'full',
@@ -521,6 +524,12 @@ export class App {
       onImportLocation: (id, file, opts) => void this.importLocationFile(id, file, opts),
       onAddPropFile: async (file) => !!(await globalPropStore.saveAssetFromFile(file)),
       onSendSceneToComputer: (id) => this.sendSceneToComputer(id),
+      takes: {
+        list: () => this.persistence.takes.list(),
+        get: (id) => this.persistence.takes.get(id),
+        remove: (id) => this.persistence.takes.deleteShot(id),
+        sendToComputer: (shot) => sendShotToComputer(this, shot),
+      },
       getStorageSummary: () => this.persistence.storageReport().then(formatStorageLine),
       onSetLedVolumeEnabled: (sceneId, enabled) => this.setLedVolumeEnabled(sceneId, enabled),
       onPreview: (id) => this.openPreview(id),
@@ -643,11 +652,16 @@ export class App {
     // A store whose storage opened late has saved what it held in memory.
     this.persistence.onNotice = (m) => this.reportStorageNotice(m);
     globalPropStore.onNotice = (m) => this.reportStorageNotice(m);
+    // Not while in AR: the list is hidden there, and session end draws it.
+    this.persistence.takes.onChange = () => {
+      if (!this.renderer.xr.isPresenting) this.landing.refreshTakes();
+    };
 
     // Fires whichever way a take ends (wrist toggle, camera deleted, session
-    // end, MAX_RECORD_S cap, encoder error) — the file is already downloading.
-    this.recorder.onStopped = (saved) => {
-      this.debug.log(saved ? `saved ${saved}` : 'recording discarded (nothing captured)');
+    // end, MAX_RECORD_S cap, encoder error). takeKeeper.ts is storing it, and
+    // says when it is saved.
+    this.recorder.onStopped = (name) => {
+      this.debug.log(name ? `take ended: ${name}` : 'recording discarded (nothing captured)');
       this.refreshWristState();
     };
 

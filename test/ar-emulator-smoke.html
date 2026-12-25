@@ -26,6 +26,8 @@
       import { wheelHit } from '../src/wheel.ts';
       import { STANCES } from '../src/pose.ts';
       import { UIPanel, wristRows } from '../src/ui/wristPanel.ts';
+      import { TakeStore } from '../src/takeStore.ts';
+      import { asFactory, FakeIndexedDb } from './fake-indexeddb.ts';
 
       const out = document.getElementById('out');
       const lines = [];
@@ -184,7 +186,7 @@
       const scanPiece = (re) => { const l = []; app.location.group.traverse((o) => { if (o.isMesh && re.test(o.name)) l.push(o); }); return l; };
 
       // Five parts, so each stays well under a minute on a busy machine (scripts/smoke-headless.mjs runs them all); ?only=5,9 runs chosen sections.
-      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], scenes: ['7b', '12b', '4'], hands: ['H'] };
+      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], scenes: ['7b', '8', '12b', '4'], hands: ['H'] };
       const query = new URLSearchParams(location.search);
       const only = query.get('only')?.split(',') ?? Object.entries(PARTS).find(([k]) => query.has(k))?.[1] ?? null;
       const run = async (name, fn, always = false) => {
@@ -242,7 +244,7 @@
           // The wrist panel: only what this session can open, and every label inside its button.
           const overlay = app.session.features.domOverlay, shown = app.wrist.regions.map((r) => r.item.id);
           check(shown.join() === wristRows(overlay).flat().map((i) => i.id).join() && shown.includes('icvfx-studio') === overlay, `the wrist panel has ${shown.length} buttons, ${overlay ? 'with' : 'without'} the ones that open page dialogs`);
-          const longest = { stance: STANCES.map((q) => `Stance ▸ ${q.short}`), location: ['Loc: Wireframe', 'Loc: Occlude'], 'space-setup': ['Setting up…', 'Setup used'], scan: ['Scanning…'], format: ['ANA2×'], tstop: ['T2.8', 'T22.5'], play: ['⏸ Pause'], record: ['⏺ 12:34'], aspect: ['2.39:1'], pace: ['3.0 m/s'] };
+          const longest = { stance: STANCES.map((q) => `Stance ▸ ${q.short}`), location: ['Loc: Wireframe', 'Loc: Occlude'], 'space-setup': ['Setting up…', 'Setup used'], scan: ['Scanning…'], format: ['ANA2×'], tstop: ['T2.8', 'T22.5'], play: ['⏸ Pause'], record: ['⏺ 12:34', '⏺ Mic…'], aspect: ['2.39:1'], pace: ['3.0 m/s'] };
           for (const page of [false, true]) {
             const p = new UIPanel(wristRows(page));
             p.ctx.font = '600 21px system-ui, sans-serif';
@@ -929,6 +931,72 @@
           check(seen.size === 4, `the headset still shows all ${seen.size}`);
           await home(); for (let i = 0; i < 3 && app.views.mode !== 'full'; i++) await press('wheel-view');
           check(app.views.mode === 'full', 'View goes back to Full');
+        });
+
+        await run('8 takes and photos', async () => {
+          // Headless Chrome's IndexedDB never opens on some machines: the app's store runs on the tests' fake one. takes-smoke.html uses the real one.
+          const idb = new FakeIndexedDb(), takes = new TakeStore({ indexedDB: asFactory(idb) }), kept = () => idb.rows('setview_takes', 'shots');
+          takes.onChange = app.persistence.takes.onChange;
+          app.persistence.takes = takes;
+          const click = HTMLAnchorElement.prototype.click, asked = [];
+          HTMLAnchorElement.prototype.click = function () { if (this.download) asked.push(this.download); else click.call(this); }; // a browser that refuses downloads
+          const mic = [], gum = navigator.mediaDevices.getUserMedia;
+          navigator.mediaDevices.getUserMedia = () => new Promise((_ok, no) => mic.push(no));
+          const strip = () => app.wrist.status;
+          const since = (n) => app.debug.lines.slice(n);
+          const rec = async () => { await home(); await press('sub-capture'); await press('record'); };
+          try {
+            if (scene().cameras.length === 0) { await mode('block'); await placeArm('camera'); await pick(at(0, 0, -0.9)); await placeArm('none'); }
+            await home(); await press('sub-capture');
+            idb.full = true;
+            await press('capture');
+            await waitFor(() => /NOT saved/.test(strip()));
+            check(/Photo is NOT saved/.test(strip()) && kept().size === 0, `a photo storage refused says so: "${strip()}"`);
+            idb.full = false;
+            await press('capture');
+            await waitFor(() => /saved on this device/.test(strip()));
+            check(kept().size === 1 && strip() === 'Photo saved on this device', `a stored one says "${strip()}"`);
+
+            await rec();
+            check(await waitFor(() => labelOf('record') === 'Waiting for mic'), `while the microphone question is up the sector says "${labelOf('record')}"`);
+            check(/allow the microphone/.test(strip()) && !app.recorder.recording, `and the wrist "${strip()}"`);
+            await press('record');
+            check(labelOf('record') === 'Rec' && !app.recorder.starting, 'pressed again, Rec is free, though the question is still up');
+            await press('record');
+            check(mic.length === 2, 'and asks again');
+            mic[1](new DOMException('denied', 'NotAllowedError')); // refused: the take rolls without sound
+            check(await waitFor(() => app.recorder.recording), 'refused, the take rolls without sound');
+            check(labelOf('record') === 'Stop Rec ⏺', `the sector says "${labelOf('record')}"`);
+            await sleep(1600);
+            const n = app.debug.lines.length;
+            await press('record');
+            check(await waitFor(() => /Take 1 saved/.test(strip()), 6000) && kept().size === 2, `stopped and stored: "${strip()}" ${since(n - 3).join(' | ')}`);
+            check(asked.length === 3 && asked.every((f) => /\.(png|mp4|webm)$/.test(f)), `the downloads are still asked for (${asked.join(', ')})`);
+
+            // The 2D page after AR: all three, the photo that did not fit marked.
+            app.session.session.end();
+            await waitFor(() => !app.session?.session);
+            const list = () => [...document.querySelectorAll('.takes-panel .take-row')];
+            await waitFor(() => list().length === 3);
+            const said = list().map((r) => r.querySelector('.drop-name').textContent);
+            check(said.length === 3 && /^🎬 Take/.test(said[0]) && said.slice(1).every((t) => /^📷 Still/.test(t)), `the 2D page lists ${said.join(' | ')}`);
+            check(list().map((r) => !!r.querySelector('.take-unsaved')).join() === 'false,false,true', 'and marks only the photo that was refused');
+            const button = (r, t) => [...r.querySelectorAll('button')].find((b) => b.textContent === t);
+            asked.length = 0;
+            button(list()[0], 'Save').click();
+            await waitFor(() => asked.length);
+            check(/\.(mp4|webm)$/.test(asked[0] ?? '') && await waitFor(() => /Download asked for/.test(list()[0].querySelector('.take-status').textContent)), `Save asks for ${asked[0]}`);
+            const ask = window.confirm;
+            window.confirm = () => true;
+            button(list()[1], 'Delete').click(); // makes room: the refused photo is stored now
+            await waitFor(() => list().length === 2 && !document.querySelector('.take-unsaved'));
+            window.confirm = ask;
+            check(list().length === 2 && !document.querySelector('.take-unsaved') && kept().size === 2, 'Delete removes one, and the photo that did not fit is stored in its place');
+            check(await enterAr(), 'and back into AR');
+          } finally {
+            HTMLAnchorElement.prototype.click = click;
+            navigator.mediaDevices.getUserMedia = gum;
+          }
         });
 
         await run('12b templates and coming back', async () => {
