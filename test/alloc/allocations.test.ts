@@ -815,3 +815,29 @@ test('alloc: tickArCollab with the real CollabController (This Device Only, live
     ctl.session.disconnect();
   }
 });
+
+test('alloc: SessionMeter.frame (the session report, every frame) allocates nothing', async () => {
+  const { SessionMeter } = await import('../../src/sessionReport.ts');
+  const m = new SessionMeter(0);
+  const d = heapDelta((i) => {
+    m.began += i % 50 === 0 ? 31.7 : 13.9; // not a variable out here: Node 24 boxes a number written to one
+    m.appMs = 3.2 + (i % 7) * 0.4;
+    m.draws = 40 + (i % 5);
+    m.triangles = 90_000 + i;
+    m.doing = i % 900 < 450 ? 0 : 2;
+    m.frame();
+  });
+  assert.ok(m.rowCount > 100, `${m.rowCount} rows`);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k calls`);
+});
+
+test('alloc: the frame loop does not box the time step again for each of its stages', async () => {
+  const { loop } = await import('../../src/controllers/xrRuntime.ts');
+  let sum = 0;
+  const stages = Array.from({ length: 27 }, (_, n) => ({ name: `s${n}`, run: (_a: XrApp, _f: XRFrame, _t: number, dt: number) => { sum += dt > 0.5 ? 1 : 0; } }));
+  const app = { lastTime: 0 } as XrApp;
+  const frame = {} as XRFrame;
+  const d = heapDelta((i) => loop(app, 10 + i * 14, frame, stages));
+  assert.equal(sum, 0);
+  assert.ok(d < 10_000 * 40, `heap grew ${d / 10_000} bytes a frame; one boxed number is 16`);
+});

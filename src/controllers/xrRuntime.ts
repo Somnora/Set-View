@@ -48,10 +48,12 @@ import { peekBlockoutSession } from './blockout.ts';
 import { endPlanPick, onPlanPress, planPickTrigger, syncPlanMarker } from './arPlan.ts';
 import { GRIP_WHEEL_POS, layoutWrist, PALM_WHEEL_POS, placePanelOnHand } from './wristLayout.ts';
 import { firePing, grabBlocked, lensRingBlocked, noteDragStart, pingArmed, resetArCollab, tickArCollab } from './arCollab.ts';
+import { attempt, beginWatch, endWatch, failed, frameBegins, frameEnds, pressed } from './sessionWatch.ts';
 export { openDimensionCard } from './dimensionCard.ts';
 import { armedPropId, pickCatalogProp } from './propPick.ts';
 export { myModelsPage, onMyModelsPress, refreshMyModels } from './myModels.ts';
 export { installXrTools } from './xrTools.ts';
+export { keepFramesComing } from './sessionWatch.ts';
 
 // --- per-frame loop ----------------------------------------------------------------
 
@@ -85,40 +87,108 @@ function watchGlance(app: XrApp, dt: number): boolean {
   return panelStandsAside(g);
 }
 
-export function loop(app: XrApp, time: number, frame?: XRFrame): void {
+/** What a frame's stages learn for the ones after them. One object, filled again every frame. */
+interface FrameState {
+  pointer: Hand;
+  /** System UI over the session (P2.8): no rays, presses or sticks; the frame still renders. */
+  paused: boolean;
+  /** Where an armed tool's ray lands (pointAndPress). */
+  surface: HitInfo | null;
+}
+const _frame: FrameState = { pointer: 'right', paused: false, surface: null };
+
+/** One part of a frame. `dt` is seconds since the last frame. */
+export interface Stage {
+  name: string;
+  run: (app: XrApp, frame: XRFrame, time: number, dt: number, f: FrameState) => void;
+}
+
+/**
+ * A frame, in order. A stage that throws is reported and the others still run
+ * (sessionWatch.ts): a headset call that fails on every frame then costs that
+ * one part, not the menus and the picture. The wrist and the session report
+ * call it by its name here.
+ */
+const STAGES: readonly Stage[] = [
+  { name: 'session report', run: frameBegins },
+  { name: 'frame timing', run: startTimers },
+  { name: 'controllers and head', run: readInput },
+  { name: 'carrying by hand', run: carryByHand },
+  { name: 'new anchors', run: makeAnchors },
+  { name: 'room scan', run: scanRoom },
+  { name: 'finding the floor', run: findFloor },
+  { name: 'pointing', run: pointAndPress },
+  { name: 'menus', run: placeMenus },
+  { name: 'viewfinder', run: runViewfinder },
+  { name: 'watch', run: runWatch },
+  { name: 'controls guide', run: showGuide },
+  { name: 'moving things', run: moveHeld },
+  { name: 'snap preview', run: previewCarry },
+  { name: 'gliding', run: glide },
+  { name: 'anchors', run: followAnchors },
+  { name: 'playback', run: playMove },
+  { name: 'cameras and actors', run: updateScene },
+  { name: 'live sync', run: syncLive },
+  { name: 'LiveLink', run: streamLiveLink },
+  { name: 'Camera View', run: filmCamera },
+  { name: 'actors at your eyes', run: ghostNearActors },
+  { name: 'wrist readout', run: showReadouts },
+  { name: 'studio layers', run: updateLayers },
+  { name: 'drawing', run: draw },
+  { name: 'frame timing', run: stopTimers },
+  { name: 'session report', run: frameEnds },
+];
+
+export function loop(app: XrApp, time: number, frame: XRFrame, stages: readonly Stage[] = STAGES): void {
+  const f = _frame;
+  const dt = app.lastTime ? Math.min((time - app.lastTime) / 1000, 0.1) : 0.016;
+  app.lastTime = time;
+  f.paused = false;
+  f.surface = null;
+  for (let i = 0; i < stages.length; i++) {
+    const stage = stages[i];
+    try {
+      stage.run(app, frame, time, dt, f);
+    } catch (e) {
+      failed(app, stage.name, e);
+    }
+  }
+}
+
+function startTimers(app: XrApp, _frame: XRFrame, time: number): void {
   app.performanceGovernor.beginFrame(time);
   // No timestamps for the profiler: both ends stamp performance.now(), so its
   // CPU span is the real begin-to-end time of this loop. `time` is the frame
   // start; handing it to endFrame made every CPU span zero.
   app.layers.profiler?.beginFrame();
-  const dt = app.lastTime ? Math.min((time - app.lastTime) / 1000, 0.1) : 0.016;
-  app.lastTime = time;
-  if (!frame) {
-    app.renderer.render(app.scene3, app.camera);
-    // No timestamp: `time` is the frame *start*, so handing it to endFrame too would
-    // report a zero-length CPU span. The governor measures frame time end-to-end.
-    app.performanceGovernor.endFrame(app.renderer, app.layers.splat, app.volumetrics);
-    app.layers.profiler?.endFrame(app.renderer);
-    return;
-  }
+}
 
+function readInput(app: XrApp, frame: XRFrame, _time: number, _dt: number, f: FrameState): void {
   app.input.poll();
   globalSpatialFeedback.setXRInputSources(app.session.session?.inputSources ?? NO_INPUT_SOURCES);
-  const pointer = app.input.pointerHand();
+  f.pointer = app.input.pointerHand();
 
   app.session.viewerPose(frame, app.lastViewerPos, app.lastViewerQuat);
+}
 
-  // Before the anchors, where the grip's events land too: put down any later in the frame, an actor
-  // or camera would be pulled back to its old anchor by updateFromAnchors before it gets a new one.
+// Before the anchors, where the grip's events land too: put down any later in the frame, an actor
+// or camera would be pulled back to its old anchor by updateFromAnchors before it gets a new one.
+function carryByHand(app: XrApp, _frame: XRFrame, time: number): void {
   if (pinchActive()) pinchCarryFrame(app, time);
+}
 
+function makeAnchors(app: XrApp, frame: XRFrame): void {
   // Deferred anchor creation (queued from input events, needs a live frame).
   // Drained in place: splice(0) returned a fresh array every frame, even empty.
   if (app.pendingReanchorActors.length) drainInPlace(app.pendingReanchorActors, (obj) => app.actors.reanchor(obj, frame));
   if (app.pendingReanchorCams.length) drainInPlace(app.pendingReanchorCams, (obj) => app.cams.reanchor(obj, frame));
+}
 
+function scanRoom(app: XrApp, frame: XRFrame, time: number): void {
   app.scanner.update(frame, time);
+}
 
+function findFloor(app: XrApp, frame: XRFrame, time: number, _dt: number, { pointer }: FrameState): void {
   app.session.updateHitTest(frame, pointer);
   app.surfaces.invalidate(); // a surface answer from earlier this frame used the old real hit
 
@@ -135,13 +205,15 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
       app.debug.log(`⚠ floor origin was ${(-fix).toFixed(2)} m too high — scene re-based to the real floor`);
     }
   }
+}
 
+function pointAndPress(app: XrApp, _frame: XRFrame, time: number, _dt: number, f: FrameState): void {
+  const pointer = f.pointer;
   // Pointer ray → wrist panel first, then world targets. Hands drive the
   // wheel by DIRECT fingertip taps (right index tip on the palm disc), with
   // the ray as a fallback hover so a pinch can press the pointed-at sector
   // even when the occluded tip loses tracking; controllers by ray + trigger.
-  // System UI over the session (P2.8): no rays, presses or sticks; the frame still renders.
-  const paused = app.inputPaused();
+  const paused = (f.paused = app.inputPaused());
   const rc = paused ? null : app.input.raycaster(pointer, app.raycaster);
   if (app.contextualRadial.isVisible()) {
     // Keep the ring on its target: the set moves under glide, snap-turn and
@@ -177,7 +249,7 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   // Solid or Photo, else the real hit-test, then the floor). Asked only while
   // a placing or build tool is armed or an actor is dragged, never idle.
   const surfaceArmed = !paused && surfaceToolArmed(app);
-  const surface = surfaceArmed ? app.surfaces.query(app, rc) : null;
+  const surface = (f.surface = surfaceArmed ? app.surfaces.query(app, rc) : null);
   app.updateHover(onPanel ? null : rc);
   app.build.update(
     onPanel || app.interactionMode !== 'dress' || app.views.mode !== 'full' ? null : rc,
@@ -196,7 +268,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
     app.placeMode,
     surfaceArmed ? surface : app.session.lastHit,
   );
+}
 
+function placeMenus(app: XrApp, _frame: XRFrame, _time: number, dt: number): void {
   // The tool wheel is the menu hub, and it is ALWAYS reachable — no gaze, no
   // summon gesture (three QA sessions in a row, gaze-summon left users with
   // NO way into the menu). It rides the LEFT hand: raise your hand and the
@@ -246,11 +320,15 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   if (onHand && app.wheelShown && !app.tipOnWheel) placePanelOnHand(app.wrist, app.lastViewerPos);
   // Seen from the palm side, a worn watch is behind the wrist: passthrough hides nothing, so it goes by itself.
   if (app.smartwatch) app.smartwatch.group.visible = !onHand || _glance.facing > 0;
+}
 
+function runViewfinder(app: XrApp, _frame: XRFrame, _time: number, dt: number): void {
   // Update Two-Hand Viewfinder gesture
   app.viewfinder?.update(app.input, app.camera, dt, app.cams);
   app.wristMount.visible = !app.viewfinder?.isGestureActive; // the left hand is half of the frame: its menus would fill it
+}
 
+function runWatch(app: XrApp, _frame: XRFrame, time: number): void {
   // Director's Smartwatch Slate: touch handling every frame, the face state
   // only at SMARTWATCH_STATE_HZ (see refreshSmartwatchState).
   if (time - app.smartwatchStateLast >= 1000 / SMARTWATCH_STATE_HZ) {
@@ -258,7 +336,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
     app.refreshSmartwatchState(time);
   }
   app.smartwatch?.update(app.input, time);
+}
 
+function showGuide(app: XrApp, _frame: XRFrame, time: number): void {
   // Controls-guide chips ride the controllers' grips (they name buttons, so a
   // tracked hand shows none); expire the auto-show.
   const leftGrip = app.input.gripSpace('left');
@@ -266,7 +346,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   const rightGrip = app.input.gripSpace('right');
   if (rightGrip && app.guide.right.parent !== rightGrip) rightGrip.add(app.guide.right);
   if (app.guide.visible && !app.guideSticky && time > app.guideAutoUntil) app.guide.hide();
+}
 
+function moveHeld(app: XrApp, _frame: XRFrame, _time: number, dt: number, { pointer, paused, surface }: FrameState): void {
   // Active drags.
   const axes = app.input.axes(pointer);
   if (paused) {
@@ -320,7 +402,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
       }
     }
   }
+}
 
+function previewCarry(app: XrApp): void {
   // Carry snap preview (P2.6): where a carried prop or kit piece would land.
   const carried = app.draggedProp;
   if (carried) {
@@ -341,7 +425,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
     carryHalfDepthFor = null;
     app.build.endCarryPreview();
   }
+}
 
+function glide(app: XrApp, _frame: XRFrame, _time: number, dt: number, { paused }: FrameState): void {
   // Smooth locomotion: LEFT stick glides through the set at full scale. Same
   // content-shift mechanism as teleport, so anchored content stays consistent.
   // Suppressed while manipulating so it never fights a drag/grab. The radial
@@ -372,28 +458,39 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
       }
     }
   }
+}
 
+function followAnchors(app: XrApp, frame: XRFrame, time: number): void {
   // Drift resistance: snap anchored content to tracked anchor positions.
   if (!app.keyframes.active) app.actors.updateFromAnchors(frame);
   app.cams.updateFromAnchors(frame, app.draggedCamera?.data.id ?? null);
   // After a reset: survivors have just reported their new pose; re-anchor the rest.
   if (app.anchorRecheck) app.recheckAnchors(frame, time);
+}
 
+function playMove(app: XrApp, _frame: XRFrame, _time: number, dt: number): void {
   app.keyframes.tick(dt);
   // Audio cues are placed in scene space (on actors, cameras or fixed
   // points) and pan relative to the listener: during playback it follows the
   // viewer's head, taken into scene space like the sources.
   if (app.keyframes.playing && (app.sceneData.audioCues?.length ?? 0) > 0) app.updateAudioListener();
+}
+
+function updateScene(app: XrApp, _frame: XRFrame, time: number, dt: number): void {
   app.views.update(time);
   app.cams.update(dt, time, app.lastViewerPos, app.lastViewerQuat);
   app.actors.updateLabels(time);
   app.actors.updateAnimations(time * 0.001);
   app.driftMarker.update(time);
+}
 
+function syncLive(app: XrApp, _frame: XRFrame, time: number): void {
   // Collaboration (P2): the edit lock for what is held, presence in scene space
   // at 15 Hz, an armed ping's timeout. Allocation-free while idle.
   tickArCollab(app, time);
+}
 
+function streamLiveLink(app: XrApp, _frame: XRFrame, _time: number, dt: number): void {
   // Stream LiveLink telemetry to Unreal Engine (once the streamer has loaded)
   const liveLink = app.layers.liveLink;
   if (liveLink && app.sceneData.livelink?.enabled) {
@@ -445,7 +542,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
 
     app.layers.updateHudOptics(focalMm, tStop, focusDist, activeCam?.data.aspect ?? '2.39:1');
   }
+}
 
+function filmCamera(app: XrApp, _frame: XRFrame, time: number): void {
   const recording = app.recorder.recording;
   if (app.views.mode === 'camera' || recording) {
     // The virtual camera always sees the scanned set, even when the wearer
@@ -480,7 +579,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
       }
     }
   }
+}
 
+function ghostNearActors(app: XrApp): void {
   // Ghost any actor the user's head is inside: walking through your own
   // blocking is normal; a torso across the eyes is not (first-QA video:
   // "giant actor on my face"). Scale-aware like the camera-gizmo ghosting;
@@ -503,7 +604,9 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
       obj.root.visible = near > threshold;
     }
   }
+}
 
+function showReadouts(app: XrApp, _frame: XRFrame, time: number): void {
   // FPS + wrist readouts (throttled).
   app.fpsFrames++;
   if (time - app.fpsLast > 1000) {
@@ -528,15 +631,23 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
       app.refreshWristState();
     }
   }
+}
 
+function updateLayers(app: XrApp, _frame: XRFrame, time: number, dt: number): void {
   // The loaded studio layers (splats, ICVFX frustum, acoustics, solar
   // timelapse, screenplay overlay, comfort): controllers/studioLayers.ts.
   app.layers.update(dt, time, app.camera, app.cams.active ?? app.cams.list()[0], app.views.stickTravel);
   app.views.stickTravel.glideM = 0;
   app.volumetrics.tick(dt, app.sceneData.atmosphere, app.sceneData.lights ?? [], app.camera);
+}
+
+function draw(app: XrApp): void {
   app.renderer.render(app.scene3, app.camera);
-  // See the non-XR path above: endFrame stamps its own clock so the begin->end span
-  // is real CPU time rather than a zero delta against the frame-start timestamp.
+}
+
+function stopTimers(app: XrApp): void {
+  // No timestamp: the frame's `time` is its start, and handing that to endFrame
+  // too would report a zero-length CPU span. It stamps its own clock.
   app.performanceGovernor.endFrame(app.renderer, app.layers.splat, app.volumetrics);
   app.layers.profiler?.endFrame(app.renderer);
 }
@@ -1569,7 +1680,7 @@ export function installWristHud(app: XrApp): void {
     }
   };
 
-  smartwatch.onPress = (id) => {
+  const onWatchPress = (id: string): void => {
     if (id === 'cam') {
       if (app.sceneData.cameras.length > 0) {
         const active = app.cams.active;
@@ -1641,6 +1752,7 @@ export function installWristHud(app: XrApp): void {
       void app.studios.openPropsLibrary();
     }
   };
+  smartwatch.onPress = (id) => pressed(app, `watch: ${id}`, () => onWatchPress(id));
 }
 
 // --- session start and end -----------------------------------------------------------
@@ -1651,10 +1763,16 @@ export function installWristHud(app: XrApp): void {
  * the controls guide and HUDs, and starts the frame loop.
  */
 export function beginSession(app: XrApp): void {
-  installWristHud(app); // once: the viewfinder and smartwatch
+  beginWatch(app);
+  // Each part by itself: one that fails is reported, and the rest of AR still starts.
+  const part = (what: string, run: () => void): void => attempt(app, `starting ${what}`, run);
+  part('the wrist', () => {
+    installWristHud(app); // once: the viewfinder and smartwatch
     app.wrist.setRows(wristRows(app.session.features.domOverlay));
     app.contextualRadial.pageDialogs = app.session.features.domOverlay;
-    app.landing.show(false);
+  });
+  app.landing.show(false);
+  part('the scene', () => {
     // Anchors from a previous session are dead objects — drop and re-create
     // them in this session's space on the first frame.
     for (const obj of app.actors.all()) {
@@ -1683,6 +1801,8 @@ export function beginSession(app: XrApp): void {
     // Fresh reference space, fresh floor evidence.
     app.floorEst = newFloorEstimate();
     app.views.setFloorOffset(0);
+  });
+  part('the menus', () => {
     // Wrist labels that depend on this session's features (Space Setup).
     app.refreshWristState();
     // Teach the controls up front: chips tethered to the controllers for the
@@ -1692,44 +1812,61 @@ export function beginSession(app: XrApp): void {
     app.guide.show(app.guideCtx());
     app.layers.mountHud(document.getElementById('overlay') ?? document.body);
     app.performanceHud.mount(document.getElementById('overlay') ?? document.body);
-    app.renderer.setAnimationLoop((t, frame) => app.loop(t, frame));
+  });
+  // three.js runs this from the page's own frame loop too, where that keeps going under AR (desktop
+  // emulators): those calls have no XRFrame, and drew every frame of AR a second time.
+  app.renderer.setAnimationLoop((t, frame) => {
+    if (frame) app.loop(t, frame);
+  });
 }
 
-/** The session ended (any way): back to the 2D page, with the scene saved. */
-export function onSessionEnd(app: XrApp): void {
-  app.renderer.setAnimationLoop(null);
-  app.layers.setPassthroughActive(false);
-  app.layers.unmountHud();
-  app.performanceHud.unmount();
-  app.contextualRadial.hide();
-  app.dimensionCard?.close();
-  endPlanPick(app);
-  app.guide.hide();
-  app.guideSticky = false;
-  app.guideAutoUntil = 0;
+/**
+ * Leaving AR, in order. Each part by itself: whatever fails in one, the scene
+ * is saved and the 2D page comes back.
+ */
+const LEAVING: readonly [string, (app: XrApp) => void][] = [
+  ['the frames', (app) => app.renderer.setAnimationLoop(null)],
+  ['passthrough', (app) => app.layers.setPassthroughActive(false)],
+  ['the studio HUD', (app) => app.layers.unmountHud()],
+  ['the performance HUD', (app) => app.performanceHud.unmount()],
+  ['the pop-up', (app) => app.contextualRadial.hide()],
+  ['the size card', (app) => app.dimensionCard?.close()],
+  ['the floor plan', (app) => endPlanPick(app)],
+  ['the controls guide', (app) => {
+    app.guideSticky = false;
+    app.guideAutoUntil = 0;
+    app.guide.hide();
+  }],
   // End an in-flight take and keep it: it joins the list on the 2D page once stored.
-  app.stopRecording(true);
-  app.keyframes.stop();
+  ['the take', (app) => app.stopRecording(true)],
+  ['playback', (app) => app.keyframes.stop()],
   // A light aim hold the session cut short keeps the aim it reached, like a release.
-  endLightAim(app);
+  ['the light', (app) => endLightAim(app)],
   // A session can end mid-grip (headset removed / OS-ended) with no
   // squeezeend, leaving a dragged camera root parented to the controller.
   // Reparent it now so it isn't orphaned across the next load/session.
-  endPinch();
-  app.cancelActiveManipulation();
+  ['what was held', (app) => {
+    endPinch();
+    app.cancelActiveManipulation();
+  }],
   // Then the edit lock it held goes (P2), after the aim above was committed under it.
-  resetArCollab(app);
-  app.scanner.pending = null;
-  app.build.disarm(); // drops an unbuilt wall run and a Convert room preview (P3.3)
-  cancelAppRoomConversion(app);
-  app.noteEditor.close();
-  app.persistence.saveNow(app.sceneData);
-  app.studios.moveStudiosToPage();
-  document.getElementById('overlay')!.hidden = true;
-  app.landing.show(true);
-  app.refreshLanding();
-  app.landing.refreshTakes(); // what this session recorded
+  ['live sync', (app) => resetArCollab(app)],
+  ['the room scan', (app) => (app.scanner.pending = null)],
+  ['the build tools', (app) => app.build.disarm()], // drops an unbuilt wall run and a Convert room preview (P3.3)
+  ['Convert room', (app) => cancelAppRoomConversion(app)],
+  ['the note', (app) => app.noteEditor.close()],
+  ['saving the scene', (app) => app.persistence.saveNow(app.sceneData)],
+  ['the studios', (app) => app.studios.moveStudiosToPage()],
+  ['the overlay', () => (document.getElementById('overlay')!.hidden = true)],
+  ['the page', (app) => app.landing.show(true)],
+  ['the scene list', (app) => app.refreshLanding()],
+];
+
+/** The session ended (any way): back to the 2D page, with the scene saved. */
+export function onSessionEnd(app: XrApp): void {
+  for (const [what, run] of LEAVING) attempt(app, `leaving AR: ${what}`, () => run(app));
   app.debug.log('session ended — scene saved');
+  void endWatch(app); // then the page lists what this session recorded and its report
 }
 
 /** The pending set blockout for the Build ring (P4.7), or undefined. */

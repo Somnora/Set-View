@@ -1116,13 +1116,6 @@ function allContextActions(
           category: 'profiler',
           actionType: 'profiler_toggle_hud',
         },
-        {
-          id: `${entityId}_run_benchmark`,
-          label: 'Run Test Harness',
-          icon: '🧪',
-          category: 'profiler',
-          actionType: 'profiler_run_benchmark',
-        },
       ];
     }
 

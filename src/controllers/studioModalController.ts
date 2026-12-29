@@ -395,19 +395,6 @@ export class StudioModalController {
           { type: 'profiler_update', config },
         );
       },
-      async (scenarioId) => {
-        const runtime = await this.host.layers.ensure('profiler');
-        const report = await runtime.startBenchmark(scenarioId);
-        // Hand back the frames this report was computed from, so the modal's export
-        // buttons cannot pair it with a stale or synthetic sample trace.
-        return { report, samples: runtime.getReportSamples() };
-      },
-      () => {
-        this.host.debug.log('Exported WebXR profiler telemetry CSV');
-      },
-      () => {
-        this.host.debug.log('Exported WebXR standalone performance audit deck HTML');
-      },
       host,
     );
   }

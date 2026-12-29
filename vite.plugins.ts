@@ -1,5 +1,6 @@
 // Vite plugins shared by vite.config.ts (HTTPS, headset) and vite.http.config.ts
 // (HTTP, desktop smokes).
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   createReadStream,
@@ -32,6 +33,21 @@ import {
   uniqueDropName,
   type DropEntry,
 } from './src/dropBox.ts';
+
+/**
+ * The commit a build is made from, for the session reports: "6b8eeb0 of
+ * 2026-12-29", with a + when files had changed since. __BUILD_ID__ in the code.
+ */
+export function buildId(): { __BUILD_ID__: string } {
+  const git = (...args: string[]): string => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  let id = 'unknown';
+  try {
+    id = `${git('log', '-1', '--format=%h of %cs')}${git('status', '--porcelain') ? ' +' : ''}`;
+  } catch {
+    /* no git here, or not a checkout */
+  }
+  return { __BUILD_ID__: JSON.stringify(id) };
+}
 
 /**
  * three.js decoder files for compressed glTF (Draco geometry, KTX2/Basis

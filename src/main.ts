@@ -1394,7 +1394,7 @@ export class App {
     if (x && xrRuntime) xrRuntime.refreshSmartwatchState(x, time);
   }
 
-  loop(time: number, frame?: XRFrame): void {
+  loop(time: number, frame: XRFrame): void {
     const x = this.xr;
     if (x && xrRuntime) xrRuntime.loop(x, time, frame);
   }

@@ -82,8 +82,8 @@ export function keepStill(app: App, still: CapturedStill): Promise<boolean> {
   return keep(app, { kind: 'still', data: blob, name: filename, sceneId: app.sceneData.id, sceneName, cameraName, focalLengthMm }, 'Photo');
 }
 
-/** Send to computer on a take or still: the LAN drop box (landingActions.ts, loaded on first use). */
-export async function sendShotToComputer(app: App, shot: ShotRecord): Promise<boolean> {
+/** Send to computer on a take, still or session report: the LAN drop box (landingActions.ts, loaded on first use). */
+export async function sendShotToComputer(app: App, shot: Pick<ShotRecord, 'name' | 'data'>): Promise<boolean> {
   const { postToDropBox } = await import('./landingActions.ts');
   return postToDropBox(app, shot.name, shot.data, shot.name);
 }

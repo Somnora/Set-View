@@ -411,9 +411,25 @@ body {
   border-radius: 8px;
 }
 
-.takes-panel .take-unsaved {
+.drop-panel .take-unsaved {
   color: #fbbf24;
   font-size: 13px;
+}
+
+/* Headset session reports (ui/sessionsPanel.ts). */
+
+.sessions-panel .session-text {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-height: 60vh;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  background: #000;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
 }
 
 .send-to-computer {

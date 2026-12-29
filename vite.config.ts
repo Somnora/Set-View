@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import basicSsl from '@vitejs/plugin-basic-ssl';
-import { dropBox, threeDecoders } from './vite.plugins.ts';
+import { buildId, dropBox, threeDecoders } from './vite.plugins.ts';
 import { bridgeProxy } from './vite.bridgeProxy.ts';
 
 // basicSsl() generates a self-signed cert and switches the dev server to
@@ -8,6 +8,7 @@ import { bridgeProxy } from './vite.bridgeProxy.ts';
 // headset can reach it. WebXR requires a secure context (localhost is
 // exempt, but the headset is not localhost).
 export default defineConfig({
+  define: buildId(),
   plugins: [basicSsl(), threeDecoders(), dropBox()],
   server: {
     // DMX and LiveLink reach the bridge (npm run bridge) on the page's origin.

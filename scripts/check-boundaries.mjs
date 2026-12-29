@@ -74,6 +74,8 @@ export const PURE_MODULES = [
   'planeConvert',
   // Set blockout solver and offline grammar (P4.7)
   'layoutSolver',
+  // What a headset session measured and logged
+  'sessionReport',
   // Starter scene templates for the New Scene picker (P3)
   'templates',
   // Video Village layout, split from plan.ts so plan.ts can leave the entry
@@ -298,6 +300,7 @@ function domReferences(sf) {
  */
 const AR_ONLY_MODULES = [
   'controllers/pinchCarry',
+  'controllers/sessionWatch',
   'session',
   'input',
   'wheelView',
@@ -367,8 +370,12 @@ const ON_DEMAND_MODULES = [
   'controllers/landingActions',
   'ui/modals/templatePicker',
   'ui/landingPrep',
-  // The takes and stills list on the 2D page
+  // The takes and stills list and the headset session reports on the 2D page
   'ui/takesPanel',
+  'ui/sessionsPanel',
+  'ui/keptRows',
+  'sessionReport',
+  'sessionStore',
   // Collaboration (P2): loaded with the Collaboration dialog, a ?room= link, or the dev hooks.
   'collab',
   'collabProtocol',

@@ -358,8 +358,9 @@ export class InputManager {
 
   private checkButton(hand: Hand, st: HandState, gp: Gamepad, index: number, name: Button): void {
     const pressed = gp.buttons[index]?.pressed ?? false;
-    if (pressed && !st.buttons[index]) this.events.onButtonDown?.(hand, name);
-    st.buttons[index] = pressed;
+    const was = st.buttons[index];
+    st.buttons[index] = pressed; // before the press runs: one that throws must not run again every frame
+    if (pressed && !was) this.events.onButtonDown?.(hand, name);
   }
 
   axes(hand: Hand): { x: number; y: number } {

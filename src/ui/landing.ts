@@ -116,7 +116,7 @@ export interface LandingCallbacks {
   onOpenSolarStudio?: (sceneId: string) => void;
   /** Opens the Screenplay Beat Breakdown & AI Cinematography Continuity Suite modal. */
   onOpenScreenplayStudio?: (sceneId: string) => void;
-  /** Opens the WebXR 6DoF Emulation Test Harness & Meta Quest 3 Frame Profiler Suite modal. */
+  /** Opens the Quest 3 Profiler: the last AR session's measurements and the budgets. */
   onOpenWebXRProfiler?: (sceneId: string) => void;
   /** Opens the VR Motion Sickness, Ergonomics & Spatial Comfort Studio modal. */
   onOpenVRComfort?: (sceneId: string) => void;
@@ -172,6 +172,7 @@ export class Landing {
   /** "Files on your computer" (LAN drop box); hidden unless the dev server answers. */
   dropEl!: HTMLElement;
   takesEl!: HTMLElement;
+  sessionsEl!: HTMLElement;
   dropAvailable = false;
   /** Sniffed kind per drop file, keyed by name, size and mtime. */
   dropKinds = new Map<string, SceneFileKind>();
@@ -257,14 +258,16 @@ export class Landing {
     }
   }
 
-  /** Draws the takes and stills kept on this device (ui/takesPanel.ts, loaded right after boot). */
+  /** Draws what the headset left on this device: takes and stills, and its session reports (both panels load right after boot). */
   refreshTakes(): void {
     const host = this.cb.takes;
     if (!host) return;
-    void import('./takesPanel.ts').then((m) => m.renderTakes(this.takesEl, host)).catch((e: unknown) => {
-      console.error('[setview] could not list the takes and stills', e);
-      this.showBanner('Could not list the takes and stills kept on this device. Reload the page to try again.', 'error', 'takes-list');
-    });
+    const orSay = (what: string) => (e: unknown): void => {
+      console.error(`[setview] could not list the ${what}`, e);
+      this.showBanner(`Could not list the ${what} kept on this device. Reload the page to try again.`, 'error', `${what}-list`);
+    };
+    void import('./takesPanel.ts').then((m) => m.renderTakes(this.takesEl, host)).catch(orSay('takes and stills'));
+    void import('./sessionsPanel.ts').then((m) => m.renderSessions(this.sessionsEl, (file) => host.sendToComputer(file))).catch(orSay('session reports'));
   }
 
   /** drop.html as a phone on the network can reach it, or '' when unknown. */
@@ -512,6 +515,8 @@ export class Landing {
 
     this.takesEl = el('div', 'drop-panel takes-panel', wrap);
     this.takesEl.hidden = true;
+    this.sessionsEl = el('div', 'drop-panel sessions-panel', wrap);
+    this.sessionsEl.hidden = true;
     this.refreshTakes();
 
     this.listEl = el('div', 'scenes', wrap);

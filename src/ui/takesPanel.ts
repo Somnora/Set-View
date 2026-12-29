@@ -7,13 +7,14 @@
 import type { ShotMeta, ShotRecord } from '../takeStore.ts';
 import { formatBytes } from '../persistence.ts';
 import { recordingClock } from '../recording.ts';
+import { add, rowButton } from './keptRows.ts';
 
 export interface TakesHost {
   list(): Promise<ShotMeta[]>;
   get(id: string): Promise<ShotRecord | null>;
   remove(id: string): Promise<boolean>;
-  /** Posts the file to the LAN drop box; the button shows only while that answers. */
-  sendToComputer(shot: ShotRecord): Promise<boolean>;
+  /** Posts a file to the LAN drop box; the button shows only while that answers. The session reports use it too. */
+  sendToComputer(file: Pick<ShotRecord, 'name' | 'data'>): Promise<boolean>;
 }
 
 /** Rows shown before "Show all". */
@@ -55,20 +56,13 @@ export async function renderTakes(panel: HTMLElement, host: TakesHost): Promise<
   panel.hidden = shots.length === 0;
   if (shots.length === 0) return;
 
-  const add = (tag: string, cls: string, parent: HTMLElement, text = ''): HTMLElement => {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text) e.textContent = text;
-    parent.appendChild(e);
-    return e;
-  };
   const head = add('div', 'drop-head', panel);
   add('b', '', head, `Takes and stills (${shots.length})`);
   add('span', 'drop-meta', head, formatBytes(shots.reduce((n, s) => n + s.size, 0)));
   add('p', 'drop-hint', panel, 'Kept on this device until you delete them. Save puts a copy in Downloads.');
 
   const all = showAll.has(panel) || shots.length <= TAKES_SHOWN;
-  for (const s of all ? shots : shots.slice(0, TAKES_SHOWN)) panel.appendChild(buildRow(panel, host, s, add));
+  for (const s of all ? shots : shots.slice(0, TAKES_SHOWN)) buildRow(panel, host, s);
   if (!all) {
     const more = add('button', 'small', panel, `Show all ${shots.length}`) as HTMLButtonElement;
     more.onclick = () => {
@@ -78,14 +72,8 @@ export async function renderTakes(panel: HTMLElement, host: TakesHost): Promise<
   }
 }
 
-function buildRow(
-  panel: HTMLElement,
-  host: TakesHost,
-  s: ShotMeta,
-  add: (tag: string, cls: string, parent: HTMLElement, text?: string) => HTMLElement,
-): HTMLElement {
-  const row = document.createElement('div');
-  row.className = 'drop-row take-row';
+function buildRow(panel: HTMLElement, host: TakesHost, s: ShotMeta): void {
+  const row = add('div', 'drop-row take-row', panel);
   row.dataset.shotId = s.id;
   const info = add('div', 'drop-info', row);
   add('span', 'drop-name', info, shotTitle(s));
@@ -100,19 +88,7 @@ function buildRow(
     if (!rec) status.textContent = 'Could not read this file from storage. Reload the page and try again.';
     return rec;
   };
-  const btn = (label: string, run: (b: HTMLButtonElement) => Promise<void>, cls = 'small'): void => {
-    const b = add('button', cls, row, label) as HTMLButtonElement;
-    b.onclick = () => {
-      b.disabled = true;
-      void run(b)
-        .catch((e: unknown) => {
-          status.textContent = `That did not work: ${(e as Error)?.message ?? e}`;
-        })
-        .finally(() => {
-          b.disabled = false;
-        });
-    };
-  };
+  const btn = (label: string, run: (b: HTMLButtonElement) => Promise<void>, cls?: string): void => rowButton(row, status, label, run, cls);
 
   const openLabel = s.kind === 'take' ? '▶ Play' : 'View';
   let player: HTMLElement | null = null;
@@ -167,5 +143,4 @@ function buildRow(
     if (!confirm(`Delete this ${s.kind} from this device? A copy you saved to Downloads stays.`)) return;
     if (!(await host.remove(s.id))) status.textContent = 'Could not delete it. Reload the page and try again.';
   });
-  return row;
 }

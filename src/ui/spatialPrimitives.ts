@@ -121,6 +121,8 @@ export function makeLabel(text: string, worldHeight: number, style: LabelStyle =
 export class DebugLog {
   lines: string[] = [];
   fps = 0;
+  /** Every line as it is logged: the session report, while AR runs. */
+  onLine: ((msg: string) => void) | null = null;
   private listeners: (() => void)[] = [];
 
   log(msg: string): void {
@@ -129,6 +131,7 @@ export class DebugLog {
     this.lines.push(`${stamp} ${msg}`);
     if (this.lines.length > 14) this.lines.shift();
     console.log(`[setview] ${msg}`);
+    this.onLine?.(msg);
     for (const l of this.listeners) l();
   }
 

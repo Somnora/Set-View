@@ -601,7 +601,6 @@ test('WebXR Profiler Engine: Spatial Contextual Actions', () => {
   const profActions = generateEntityContextActions('profiler', 'profiler-id');
   assert.ok(profActions.some((a) => a.actionType === 'profiler_open_studio'));
   assert.ok(profActions.some((a) => a.actionType === 'profiler_toggle_hud'));
-  assert.ok(profActions.some((a) => a.actionType === 'profiler_run_benchmark'));
 
   const headsetActions = generateEntityContextActions('headset', 'headset-id');
   assert.ok(headsetActions.some((a) => a.actionType === 'profiler_open_studio'));

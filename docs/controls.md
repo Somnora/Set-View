@@ -113,6 +113,16 @@ A Quest cannot show page dialogs in AR, so the buttons that open a studio (Scrip
 - **Clearing the browser's site data deletes them**, like the scenes. The first one asks the browser to keep the page's storage when space runs low.
 - **Waiting for the microphone.** The first Rec asks for permission. Until it is answered the Rec sector says "Waiting for mic", the wrist says what to do and the watch shows MIC?; pressing Rec again cancels. Refused, the take rolls without sound.
 
+## Headset sessions
+
+Every AR session writes a report on the device that ran it, while it runs. The 2D page lists the newest 20 under **Headset sessions**: View reads one, Save downloads it as text, Send to computer puts it in the drop box (LAN dev server only), Delete asks first.
+
+- **What it holds.** Frames a second, late frames (those that missed at least one refresh of the display), the app's own time per frame, draw calls and triangles, for the whole session, for each thing that was going on (full view, miniature, Camera View, a take rolling, playback, hands) and in rows of up to 5 seconds; the longest frames with what was logged before each; every error with its place; and the log with each press. A web page cannot time the graphics chip, so many late frames with a low app time point to it.
+- **When something fails in AR**, only that part of the frame, or that press, is lost. The wrist says "Error in ..." once, AR goes on, and the page tells you after you leave.
+- **When the browser crashes**, the report up to the last few seconds is there, marked "cut short". The last line of its log marked > is the last thing pressed.
+- **The Quest 3 Profiler** (the scene card's Profiler Studio, or Profiler in the 3D preview) shows the newest session against the budgets set there. Before the first session it says nothing has been measured.
+- **Nothing is sent anywhere** unless you press Send to computer. The report names the scene and the things you pointed at.
+
 ## Props in AR: Scale, Nudge and Size
 
 In Dress mode, point at a prop or kit piece and pull the trigger. Besides Floor, Grid, Duplicate and Delete, the radial offers:

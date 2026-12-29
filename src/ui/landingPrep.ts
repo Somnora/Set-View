@@ -555,13 +555,13 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
   solarCard.appendChild(solarInfo);
   grid.appendChild(solarCard);
 
-  // --- Card 8: WebXR 6DoF Controller & Quest 3 Frame Profiler ---
+  // --- Card 8: Quest 3 Frame Profiler ---
   const profilerCard = document.createElement('div');
   profilerCard.className = 'manager-card';
   const profilerTitle = document.createElement('div');
   profilerTitle.className = 'card-title';
   const profConfig = scene.profiler ?? createVRProfilerConfig(72);
-  profilerTitle.innerHTML = `<span>⚡ WebXR Emulation & Quest 3 Profiler (${profConfig.targetFps} FPS | ${(1000 / profConfig.targetFps).toFixed(2)}ms Budget)</span>`;
+  profilerTitle.innerHTML = `<span>⚡ Quest 3 Profiler (${profConfig.targetFps} FPS | ${(1000 / profConfig.targetFps).toFixed(2)}ms Budget)</span>`;
   const profBtns = document.createElement('div');
   profBtns.style.display = 'flex';
   profBtns.style.gap = '6px';
@@ -582,7 +582,7 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
     <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px; width:100%;">
       <div><strong>VR Hardware Target:</strong> Meta Quest 3 (${profConfig.targetFps} Hz) <span class="badge ${profConfig.enabled ? 'badge-success' : 'badge-danger'}" style="margin-left:6px; font-size:10px;">${profConfig.enabled ? 'PROFILER ACTIVE' : 'DISABLED'}</span></div>
       <div><strong>Standalone Budgets:</strong> Max ${profConfig.thresholds.maxDrawCallsPerFrame} Draw Calls | Max ${(profConfig.thresholds.maxTrianglesPerFrame / 1000).toFixed(0)}k Triangles | P95 &lt; ${profConfig.thresholds.maxP95FrameTimeMs}ms</div>
-      <div><strong>6DoF Test Harness:</strong> Scenario: <em>${escapeHtml(profConfig.activeScenarioId || 'walkthrough_soundstage')}</em> | Zero-Allocation Auditor: <span style="color:#10b981; font-weight:bold;">Active</span></div>
+      <div><strong>Measured:</strong> every AR session keeps its own report on the device that ran it, under Headset sessions on this page and in Profiler Studio.</div>
     </div>
   `;
   profilerCard.appendChild(profInfo);

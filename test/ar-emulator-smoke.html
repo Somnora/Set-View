@@ -185,8 +185,8 @@
       const squeeze = async (on) => { xr.controllers.right.updateButtonValue('squeeze', on ? 1 : 0); await settle(); };
       const scanPiece = (re) => { const l = []; app.location.group.traverse((o) => { if (o.isMesh && re.test(o.name)) l.push(o); }); return l; };
 
-      // Five parts, so each stays well under a minute on a busy machine (scripts/smoke-headless.mjs runs them all); ?only=5,9 runs chosen sections.
-      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], scenes: ['7b', '8', '12b', '4'], hands: ['H'] };
+      // Six parts, so each stays well under a minute on a busy machine (scripts/smoke-headless.mjs runs them all); ?only=5,9 runs chosen sections.
+      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], scenes: ['7b', '8', '12b', '4'], hands: ['H'], errors: ['E'] };
       const query = new URLSearchParams(location.search);
       const only = query.get('only')?.split(',') ?? Object.entries(PARTS).find(([k]) => query.has(k))?.[1] ?? null;
       const run = async (name, fn, always = false) => {
@@ -1037,9 +1037,9 @@
             const ask = window.confirm;
             window.confirm = () => true;
             button(list()[1], 'Delete').click(); // makes room: the refused photo is stored now
-            await waitFor(() => list().length === 2 && !document.querySelector('.take-unsaved'));
+            await waitFor(() => list().length === 2 && !document.querySelector('.takes-panel .take-unsaved'));
             window.confirm = ask;
-            check(list().length === 2 && !document.querySelector('.take-unsaved') && kept().size === 2, 'Delete removes one, and the photo that did not fit is stored in its place');
+            check(list().length === 2 && !document.querySelector('.takes-panel .take-unsaved') && kept().size === 2, 'Delete removes one, and the photo that did not fit is stored in its place');
             check(await enterAr(), 'and back into AR');
           } finally {
             HTMLAnchorElement.prototype.click = click;
@@ -1109,6 +1109,101 @@
           check(doors >= 1 && windows >= 1, `with ${doors} door(s) and ${windows} window(s) from the room`);
           await undo();
           check(walls().length === had, 'one Undo removes them');
+        });
+
+        // Something fails in the session: it costs its own part, the wrist says so, and the report the session leaves has it.
+        await run('E when something fails', async () => {
+          const { sessionStore, SessionStore } = await import('../src/sessionStore.ts');
+          const { sessionText, summarize } = await import('../src/sessionReport.ts');
+          const { openWebXRProfilerModal } = await import('../src/ui/modals/webxrProfiler.ts');
+          const before = errors.length, n = { ar: 0, page: 0, drawn: 0 };
+          let frame = null;
+          /** Makes o[key] throw, the first time or until put back. */
+          const breaks = (o, key, message, always = false) => {
+            const own = Object.hasOwn(o, key), real = o[key], b = { calls: 0, mend: () => { if (own) o[key] = real; else delete o[key]; } };
+            o[key] = () => { b.calls++; if (!always) b.mend(); throw new Error(`injected: ${message}`); };
+            return b;
+          };
+          const step = app.loop, draw = app.renderer.render;
+          app.loop = (t, f) => { if (f) { n.ar++; frame = f; } else n.page++; return step.call(app, t, f); };
+          app.renderer.render = function (s, c) { if (c === app.camera) n.drawn++; return draw.call(this, s, c); };
+          const framesIn = async (ms) => { n.ar = n.page = n.drawn = 0; await sleep(ms); return n.ar; };
+
+          await framesIn(700);
+          check(n.ar > 5 && n.drawn === n.ar && n.page === 0, `each frame of AR is drawn once (${n.ar} frames, ${n.drawn} drawn, ${n.page} from the page)`);
+
+          breaks(app.volumetrics, 'tick', 'one bad frame');
+          await settle(100);
+          const words = app.wrist.status;
+          check(/^Error in studio layers\. AR goes on/.test(words), `the wrist says so: "${words}"`);
+          const { ctx, canvas } = app.wrist;
+          ctx.font = '500 17px system-ui, sans-serif';
+          check(ctx.measureText(words).width < 2 * (canvas.width - 40), 'in two lines');
+          check((await framesIn(500)) > 5, `frames go on after one bad frame (${n.ar} in half a second)`);
+
+          breaks(Object.getPrototypeOf(frame), 'getViewerPose', "in three.js's own part"); // it asks for the pose before the app gets the frame
+          await sleep(100);
+          check((await framesIn(500)) > 5, `and after one inside three.js (${n.ar})`);
+
+          await home();
+          const hit = breaks(app.session, 'updateHitTest', 'no hit test', true);
+          await sleep(300);
+          await press('sub-edit');
+          check(hit.calls > 5 && app.wheelPath === 'edit', `with an error in every frame the menus still answer (${hit.calls} errors)`);
+          n.ar = n.drawn = 0;
+          await sleep(300);
+          check(n.drawn > 3 && n.drawn === n.ar, `and every frame is drawn (${n.drawn} of ${n.ar})`);
+          hit.mend();
+          await press('hub');
+
+          const x = breaks(app, 'setPlaceMode', 'a button', true);
+          xr.controllers.left.updateButtonValue('x-button', 1);
+          await settle(300);
+          xr.controllers.left.updateButtonValue('x-button', 0);
+          await settle();
+          check(x.calls === 1, `a held button whose action fails is tried once, not in every frame (${x.calls})`);
+          x.mend();
+
+          breaks(app.keyframes, 'stop', 'on the way out');
+          const actors = scene().actors.length;
+          scene().name = 'After the errors';
+          await home(); await press('sub-capture'); await press('exit');
+          await waitFor(() => !app.session.session, 4000);
+          app.loop = step; app.renderer.render = draw;
+          const enter = document.querySelector('button.enter'), box = enter.getBoundingClientRect();
+          check(document.getElementById('overlay').hidden && box.width > 0, 'an error on the way out: the page is back, with Enter AR on it');
+          check(JSON.parse(localStorage.getItem('setview.scene.' + scene().id)).name === 'After the errors' && scene().actors.length === actors, 'and the scene is saved');
+          check([...document.querySelectorAll('.banner-text, .banner')].some((b) => /went wrong in AR/.test(b.textContent)), 'the page says something went wrong');
+
+          await waitFor(() => document.querySelector('.session-row'), 6000);
+          const [{ session }] = await sessionStore.list(), text = sessionText(session), s = summarize(session);
+          const got = session.errors.map((e) => `${e.where}: ${e.message} (${e.count})`);
+          for (const [where, what] of [['studio layers', 'one bad frame'], ['the headset frame', "in three.js's own part"], ['finding the floor', 'no hit test'], ['X button', 'a button'], ['leaving AR: playback', 'on the way out']]) {
+            check(session.errors.some((e) => e.where === where && e.message === `Error: injected: ${what}`), `the report has "${where}"`);
+          }
+          check(session.errors.length === 5 && session.ended, `and nothing else (${got.join('; ')})`);
+          for (const line of ['> right trigger', '> wheel: sub-edit', '> X button', '> wheel: exit', 'left AR']) check(session.lines.some((l) => l.endsWith(' ' + line)), `its log has "${line}"`);
+          check(s && s.frames > 50 && s.fps > 5 && s.draws > 10 && s.triangles > 100 && s.appMs > 0, `it was timed: ${s?.frames} frames, ${s?.fps.toFixed(1)} a second, app ${s?.appMs.toFixed(1)} ms, ${s?.draws} draw calls, ${s?.triangles} triangles`);
+          check(/hit-test/.test(text) && /Kitchen|After the errors/.test(session.scene) && !/undefined|NaN/.test(text), `${session.device.slice(0, 40)}… ${session.graphics.slice(0, 60)}… ${session.scene}`);
+
+          const row = document.querySelector('.session-row');
+          [...row.querySelectorAll('button')].find((b) => b.textContent === 'View').click();
+          await waitFor(() => row.querySelector('.session-text'));
+          check(row.querySelector('.session-text')?.textContent === text, 'View on the page shows the whole report');
+
+          app.studios.openWebXRProfiler();
+          const dialog = await waitFor(() => { const d = document.querySelector('.profiler-modal-dialog'); return /Measured in AR/.test(d?.textContent) ? d : null; }, 5000);
+          const cards = [...(dialog?.querySelectorAll('.profiler-stat-val') ?? [])].map((c) => c.textContent);
+          check(cards[0] === s.fps.toFixed(1) && cards.includes(String(s.draws)), `the profiler shows that session: ${cards.join(' | ')}`);
+          dialog?.querySelector('#btn-close-profiler').click();
+          openWebXRProfilerModal(scene(), undefined, document.body, new SessionStore({ indexedDB: null }));
+          const none = await waitFor(() => { const d = document.querySelector('.profiler-modal-dialog'); return /Nothing has been measured yet/.test(d?.textContent) ? d : null; }, 3000);
+          check(none && !none.querySelector('.profiler-stat-val, .badge'), 'and with no session it says so, without a number');
+          none?.querySelector('#btn-close-profiler').click();
+
+          const own = errors.splice(before).filter((e) => !/injected: /.test(e));
+          errors.push(...own);
+          check(await enterAr(), 'and back into AR');
         });
 
         const gl = app.renderer.getContext();

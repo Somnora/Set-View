@@ -80,6 +80,11 @@ export class IdbConnection {
     return this.stateValue;
   }
 
+  /** The database if it is open right now. Does not open it. */
+  get current(): IDBDatabase | null {
+    return this.db;
+  }
+
   /**
    * The database, or null when it is not open. Waits for an open in progress
    * until the time limit; past it, answers null at once while the open keeps

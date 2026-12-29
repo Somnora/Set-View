@@ -10,7 +10,7 @@
 import type { App } from '../main.ts';
 import type { XrApp } from '../xrRuntimeLoader.ts';
 import { SessionManager } from '../session.ts';
-import { InputManager } from '../input.ts';
+import { InputManager, type Button, type Hand } from '../input.ts';
 import { WheelPanel } from '../wheelView.ts';
 import { UIPanel, wristRows } from '../ui/wristPanel.ts';
 import { ContextualRadialView } from '../contextualRadialView.ts';
@@ -33,6 +33,7 @@ import { appRoomConversion } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
 import { LET_GO_FIRST, lightAimActive } from './arLights.ts';
 import { armPing, cancelPing, captureTargetId, deleteTargetId, editBlocked } from './arCollab.ts';
+import { onWhat, pressed } from './sessionWatch.ts';
 
 /**
  * Builds the AR tools on the App, once (later sessions reuse them), and wires
@@ -75,7 +76,7 @@ export function installXrTools(app: App): XrApp {
   app.contentRoot.add(xr.build.group);
   app.contentRoot.add(xr.build.carryGroup);
   app.scene3.add(xr.contextualRadial.group);
-  xr.contextualRadial.setOnAction((action, entityId) => handleContextQuickAction(xr, action, entityId));
+  xr.contextualRadial.setOnAction((action, entityId) => pressed(xr, `pop-up: ${action.label}`, () => handleContextQuickAction(xr, action, entityId)));
 
   app.wristMount.add(xr.wrist.group);
   xr.wrist.group.position.copy(WRIST_POS);
@@ -87,7 +88,7 @@ export function installXrTools(app: App): XrApp {
   // it directly, so it must sit where the fingers naturally reach. It
   // billboards toward the eyes each frame while shown.
   xr.wheel.group.position.copy(GRIP_WHEEL_POS); // a tracked hand has its own places (wristLayout.ts)
-  xr.wheel.onPress = (id) => app.onWheelPress(id);
+  xr.wheel.onPress = (id) => pressed(xr, `wheel: ${id}`, () => app.onWheelPress(id));
   wireXrInput(xr);
   // The desktop preview hides AR-only objects (its list is live).
   app.hideInPreview.push(session.reticle, xr.guide.left, xr.guide.right);
@@ -97,50 +98,55 @@ export function installXrTools(app: App): XrApp {
 
 /**
  * Controller buttons and the wrist panel (was boot wiring in hudSetup.ts).
+ * Every press goes into the session report by name, and one that fails ends
+ * there (sessionWatch.ts pressed).
  * Exported for test/unit/controls.test.ts, which drives the B chain.
  */
 export function wireXrInput(app: XrApp): void {
   app.input.events = {
-    onTriggerDown: (hand) => app.onTriggerDown(hand),
+    onTriggerDown: (hand) => pressed(app, `${hand} trigger`, () => app.onTriggerDown(hand), onWhat(app)),
     // No new grabs under system UI (P2.8); a release still lands.
     onSqueezeDown: (hand) => {
-      if (!app.inputPaused()) app.onSqueezeDown(hand);
+      if (!app.inputPaused()) pressed(app, `${hand} grip`, () => app.onSqueezeDown(hand), onWhat(app));
     },
-    onSqueezeUp: (hand) => app.onSqueezeUp(hand),
+    onSqueezeUp: (hand) => pressed(app, `${hand} grip let go`, () => app.onSqueezeUp(hand)),
     onButtonDown: (hand, button) => {
       if (app.noteEditor.isOpen || app.inputPaused()) return;
-      // Y (left) is the hard MENU button: pops the tool wheel to a spot in
-      // front of your face so the menu is one press away even if you never
-      // raise your hand. The wheel ALSO always rides the left hand.
-      if (button === 'y') app.toggleMenuInFront();
-      else if (button === 'x') app.setPlaceMode(nextPlaceMode(app.placeMode));
-      else if (button === 'b' && app.dimensionCard?.isOpen) app.dimensionCard.back();
-      else if (button === 'b' && app.planPick) endPlanPick(app, 'Plan scale cancelled.');
-      else if (button === 'b' && app.propNudgeId) app.endPropNudge();
-      else if (button === 'b' && app.alignment.state) app.alignment.back();
-      // An armed ping (P2) is cancelled before the Dress finish and the Block Mark.
-      else if (button === 'b' && cancelPing(app)) { /* ping disarmed */ }
-      else if (button === 'b' && app.interactionMode === 'dress' && app.build.active) {
-        app.build.finish();
-        app.refreshWristState();
-      }
-      // A light aim hold (P3, D24) owns the controller: no Mark mid-hold.
-      else if (button === 'b' && lightAimActive()) app.noteStatus(LET_GO_FIRST);
-      // The Mark goes on the selected actor or the active camera: not while someone else in the room holds it (P2).
-      else if (button === 'b' && app.interactionMode === 'block') {
-        if (!editBlocked(app, captureTargetId(app))) app.captureKeyframe();
-      }
-      else if (button === 'a') app.onButtonA();
-      else if (button === 'thumbclick' && hand === app.input.pointerHand()) app.tryTeleport();
-      // The off-hand stick click toggles snapping (docs/controls.md: R6).
-      else if (button === 'thumbclick') {
-        app.build.toggleSnap();
-        app.refreshWristState();
-      }
+      pressed(app, button === 'thumbclick' ? `${hand} stick click` : `${button.toUpperCase()} button`, () => onButton(hand, button));
     },
   };
+  const onButton = (hand: Hand, button: Button): void => {
+    // Y (left) is the hard MENU button: pops the tool wheel to a spot in
+    // front of your face so the menu is one press away even if you never
+    // raise your hand. The wheel ALSO always rides the left hand.
+    if (button === 'y') app.toggleMenuInFront();
+    else if (button === 'x') app.setPlaceMode(nextPlaceMode(app.placeMode));
+    else if (button === 'b' && app.dimensionCard?.isOpen) app.dimensionCard.back();
+    else if (button === 'b' && app.planPick) endPlanPick(app, 'Plan scale cancelled.');
+    else if (button === 'b' && app.propNudgeId) app.endPropNudge();
+    else if (button === 'b' && app.alignment.state) app.alignment.back();
+    // An armed ping (P2) is cancelled before the Dress finish and the Block Mark.
+    else if (button === 'b' && cancelPing(app)) { /* ping disarmed */ }
+    else if (button === 'b' && app.interactionMode === 'dress' && app.build.active) {
+      app.build.finish();
+      app.refreshWristState();
+    }
+    // A light aim hold (P3, D24) owns the controller: no Mark mid-hold.
+    else if (button === 'b' && lightAimActive()) app.noteStatus(LET_GO_FIRST);
+    // The Mark goes on the selected actor or the active camera: not while someone else in the room holds it (P2).
+    else if (button === 'b' && app.interactionMode === 'block') {
+      if (!editBlocked(app, captureTargetId(app))) app.captureKeyframe();
+    }
+    else if (button === 'a') app.onButtonA();
+    else if (button === 'thumbclick' && hand === app.input.pointerHand()) app.tryTeleport();
+    // The off-hand stick click toggles snapping (docs/controls.md: R6).
+    else if (button === 'thumbclick') {
+      app.build.toggleSnap();
+      app.refreshWristState();
+    }
+  };
 
-  app.wrist.onPress = (id) => app.onWristPress(id);
+  app.wrist.onPress = (id) => pressed(app, `wrist panel: ${id}`, () => app.onWristPress(id));
   app.wrist.onSlider = (id, v) => {
     if (id === 'scrub') app.keyframes.scrubTo(v);
   };

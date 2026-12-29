@@ -132,6 +132,28 @@
   color: #ffffff;
 }
 
+.profiler-note {
+  margin: 0;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.profiler-table {
+  border-collapse: collapse;
+  font-size: 13px;
+  color: #cbd5e1;
+}
+
+.profiler-table th,
+.profiler-table td {
+  padding: 6px 12px 6px 0;
+  text-align: left;
+}
+
+.profiler-table th {
+  color: #94a3b8;
+}
+
 .profiler-stat-sub {
   font-size: 11px;
   color: #64748b;

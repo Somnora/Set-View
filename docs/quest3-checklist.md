@@ -2,9 +2,9 @@
 
 Everything below is built and checked on the desktop (unit and allocation tests, browser smoke pages, headless Unreal imports) and none of it has run on a Quest. Work top to bottom. When a step fails, write down its number and what you saw, then go on unless the next steps depend on it. Fuller per-feature checks are in [TESTING.md](../TESTING.md); controls are in [controls.md](controls.md).
 
-**Rehearsed on an emulated Quest 3** (2026-12-23, `npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?scenes' 'ar-emulator?hands'`), with controller rays, triggers, grips and sticks in a captured room: 1.1, 1.4 to 1.7 (with emulated hands), 2.1, 3.1, 3.2, 4.1, 5.1 to 5.6 (labels by their size only), 6.1, 6.2, 7.1 (the blockout made by a test hook), 9.1 (two-point Align only), 12.1 to 12.6 with controllers, and from 3.3 and 8.1 only what is drawn, not how fast. Still do them here: the emulator cannot judge frame rate, tracking, passthrough, readability, reach or comfort, and it is not Meta's browser.
+**Rehearsed on an emulated Quest 3** (2026-12-29, `npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?scenes' 'ar-emulator?hands' 'ar-emulator?errors'`), with controller rays, triggers, grips and sticks in a captured room: 1.1, 1.4 to 1.7 (with emulated hands), 2.1, 3.1, 3.2, 4.1, 5.1 to 5.6 (labels by their size only), 6.1, 6.2, 7.1 (the blockout made by a test hook), 8.6 (without the sending), 9.1 (two-point Align only), 12.1 to 12.6 with controllers, and from 3.3 and 8.1 only what is drawn, not how fast. Still do them here: the emulator cannot judge frame rate, tracking, passthrough, readability, reach or comfort, and it is not Meta's browser.
 
-**Before:** on the Quest run Space Setup (walls, doors, windows, a table). On the Mac run `npm run dev:lan` (the dev server plus the bridge that section 13 needs) and allow `node` through the firewall. In Quest Browser open the Network URL, accept the certificate, Enter AR. Keep the performance HUD on (wrist) and note the frame time in each section.
+**Before:** on the Quest run Space Setup (walls, doors, windows, a table). On the Mac run `npm run dev:lan` (the dev server plus the bridge that section 13 needs) and allow `node` through the firewall. In Quest Browser open the Network URL, accept the certificate, Enter AR. You need not write down frame rates or errors: every AR session keeps its own report (step 8.6). If the wrist says "Error in ...", AR goes on; note the step you were on and go on too.
 
 **1. Boot and menu (2 min)**
 - [ ] **1.1** Passthrough, the wheel on the left hand, Y parks it in front of you, the trigger presses sectors.
@@ -22,7 +22,7 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 **3. Placing on the scan and Occlude (P3.5)**
 - [ ] **3.1** Room: Solid. Place: Actor on the scanned table: the actor stands on it. Point at a wall: it lands about 15 cm in front.
 - [ ] **3.2** Note the "surface grid: ... ms" line in the log (grid build time on Quest).
-- [ ] **3.3** Room: Occlude. An actor walked behind a real wall disappears; one in front stays. Camera View still films the room. Frame time with 4 actors.
+- [ ] **3.3** Room: Occlude. An actor walked behind a real wall disappears; one in front stays. Camera View still films the room. Stand still for 20 seconds with 4 actors in view: the report has the frame rate.
 
 **4. Convert room to walls (P3.3)**
 - [ ] **4.1** Dress > Build > Convert room: ghost walls on the real walls, the door and window where Space Setup put them. Apply; one Undo removes them.
@@ -44,11 +44,12 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **7.1** On the 2D page: Set Dressing Studio > Set Blockout > Generate. In AR: Build > Blockout: Show A, B, C, Accept; one Undo removes it.
 
 **8. Camera View, takes and comfort**
-- [ ] **8.1** Camera View with 4 actors, walls and 2 lights: frame time; a wild wall disappears from Camera View only.
-- [ ] **8.2** A set of 20 or more walls with doors and windows (the 4-Wall Interior Room plus traced walls), 4 actors and Camera View open: the frame time (target 72 fps).
+- [ ] **8.1** Camera View with 4 actors, walls and 2 lights, open for 20 seconds (the report has its frame rate); a wild wall disappears from Camera View only.
+- [ ] **8.2** A set of 20 or more walls with doors and windows (the 4-Wall Interior Room plus traced walls), 4 actors and Camera View open for 20 seconds (target 72 fps, in the report).
 - [ ] **8.3** Camera ▸ Photo, then Rec: record a 30 s take while walking the set, and stop it. The wrist says "Photo saved on this device" and "Take 1 saved on this device". Exit AR, reload the page: both are under Takes and stills, and Play shows the take with its sound. Press Save on each, then open the Quest's Files app: are both in Downloads? If not, use Send to computer (LAN server only) and note it here.
 - [ ] **8.4** The first Rec asks for the microphone. Does the question show inside AR? While it is up the wrist and the Rec sector say it is waiting. If it does not show, press Rec again to cancel, exit AR, allow the microphone for the page in the browser's site settings, and note it here.
-- [ ] **8.5** Start a take, wait 20 s, then close the browser from the Quest's menu while it rolls. Open the page again: the take is under Takes and stills, marked "cut short", and plays for about 18 s or more. Also compare the frame time while a take rolls with the frame time before it.
+- [ ] **8.5** Start a take, wait 20 s, then close the browser from the Quest's menu while it rolls. Open the page again: the take is under Takes and stills, marked "cut short", and plays for about 18 s or more. The session is under Headset sessions, marked "cut short"; its report gives the frame rate with a take rolling and without.
+- [ ] **8.6** Exit AR and look under Headset sessions on the 2D page: this session's length, frame rate and errors. View reads well in the headset's browser. Press Send to computer: the report lands in the Mac's `drop/` folder (without the LAN server, press Save).
 
 **9. Align and coming back**
 - [ ] **9.1** Two-point Align with Moves: Everything; exit, re-enter from another spot, align again; tape marks line up.
@@ -81,6 +82,6 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **13.5** Take the headset off until it sleeps (60 s), then put it back on: "reconnecting", then back in the room with the laptop's latest edits. Wi-Fi off and on on the Quest: the same.
 - [ ] **13.6** Align with Moves: Everything in the room: the Align line says everyone in the room sees the set move (when Align starts and when it applies), and the set moves in the laptop preview too (floor plan, LED walls, boom mics and dressing included; camera grip rigs and actor IK targets do not travel). Undo moves it back on both.
 
-**After:** export the profiler report and file each failure with a screenshot or a video. To show a scene that misbehaves, send it with Send to computer (step 10.4). On the Mac, `npm run verify:unreal` checks that the importer still places the sample scene and two packages of it where SetView puts them; to take a scene from the session into Unreal, follow [UNREAL-HANDOFF.md](../UNREAL-HANDOFF.md).
+**After:** on the Quest's 2D page, under Headset sessions, press Send to computer on every session of the day: each report has the frame rates, late frames, errors and presses with their times. File each failure with a screenshot or a video. To show a scene that misbehaves, send it with Send to computer (step 10.4). On the Mac, `npm run verify:unreal` checks that the importer still places the sample scene and two packages of it where SetView puts them; to take a scene from the session into Unreal, follow [UNREAL-HANDOFF.md](../UNREAL-HANDOFF.md).
 
-**Report back:** one line per step that did not pass, by its number, for example `5.3 fail: Add Window put the window at the wall's end, not where I pointed`. Add the frame times you noted (`8.2: 61 fps`). Everything not listed counts as a pass.
+**Report back:** one line per step that did not pass, by its number, for example `5.3 fail: Add Window put the window at the wall's end, not where I pointed`. The frame rates are in the reports. Everything not listed counts as a pass.

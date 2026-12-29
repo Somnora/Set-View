@@ -34,12 +34,14 @@ export async function startAR(app: App): Promise<void> {
       throw new Error(`the headset runtime did not load (${(e as Error)?.message ?? e}); check the connection and try again`);
     }
     const xr = runtime.installXrTools(app); // once: later sessions reuse the tools
+    runtime.keepFramesComing(xr, request.session); // before three.js asks for the first frame
     // Fails (and ends the session) if it ended while the runtime loaded.
     await xr.session.adopt(request, () => app.onSessionEnd());
     runtime.beginSession(xr);
   } catch (e) {
-    // A granted session that was never adopted is still running: end it.
-    if (request && !request.ended && app.session?.session !== request.session) {
+    // A granted session that did not get going is still running: end it. (An adopted one brings
+    // the page back through onSessionEnd; left running, it would be a frozen view.)
+    if (request && !request.ended) {
       try {
         void request.session.end().catch(() => {});
       } catch {

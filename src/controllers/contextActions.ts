@@ -130,7 +130,6 @@ export const CONTEXT_ACTIONS: Readonly<Record<string, ContextAction>> = {
   cam_audit_180_line: (h) => h.studios.openScreenplayStudio(),
 
   profiler_open_studio: (h) => h.studios.openWebXRProfiler(),
-  profiler_run_benchmark: (h) => h.studios.openWebXRProfiler(),
   profiler_toggle_hud: (h) => {
     const conf = h.sceneData.profiler ?? createVRProfilerConfig();
     conf.showDiagnosticHud = !conf.showDiagnosticHud;
