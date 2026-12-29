@@ -297,6 +297,7 @@ function domReferences(sf) {
  * a boot module would pull it, and what it imports, back into the entry.
  */
 const AR_ONLY_MODULES = [
+  'controllers/pinchCarry',
   'session',
   'input',
   'wheelView',

@@ -22,15 +22,18 @@ The right hand is the pointer by default (`InputManager.pointerHand()`). "Left" 
 
 ## Tracked hands (no controllers)
 
-Put the controllers down and the menus move to the left hand. A hand has no sticks and no grip, so gliding, snap turns, teleport, carrying and the light aim hold need a controller.
+Put the controllers down and the menus move to the left hand. A hand has no sticks and no grip, so gliding, snap turns, teleport, turning an actor while you carry it, moving the miniature, Align's Grab & Turn and the light aim hold need a controller.
 
 | Hand | What it does |
 |---|---|
 | Left palm to your face | The tool wheel floats off the palm, with the wrist panel under it, both facing you |
 | Back of the left wrist to your face | The watch, worn like a real one, with the **Wrist panel** tab under it |
 | Right hand | Points: a thin line shows where. Pinch to press, select or place |
+| Right hand, kept pinched while it moves | Carries what you pinched: an actor, camera or prop, scanned furniture in Dress, the monitor in Camera View. Open your fingers to put it down |
 | Right index fingertip | Taps a wheel sector or a button on the watch |
 | Both hands in an L (index and thumb out, the other fingers curled), flat to your eyes | The two-hand viewfinder: hold the frame still for 0.8 s and it adds one camera, at your eyes, panned and tilted through the middle of the frame and always level. The lens fits the width of your hands on the scene's sensor format; the brackets show its aspect. Lower your hands before framing another |
+
+A pinch carries only once it has been held for about a third of a second and the hand has moved. A short pinch, or a long one with the hand still, only selects. If the hand is lost from view on the way, what it held is put down there.
 
 If the left hand drops out of sight for less than half a second, the menus stay where they were.
 
@@ -103,7 +106,8 @@ A Quest cannot show page dialogs in AR, so the buttons that open a studio (Scrip
 
 **Camera ▸ Photo** takes a still of the active camera's shot with a slate; **Camera ▸ Rec** (also Rec on the wrist, the watch and a camera's pop-up) rolls a video take of it, up to 5 minutes, with the headset's microphone. Both show virtual content only.
 
-- **Saved means stored.** A photo, or a take when you stop it, is written to this device's browser storage, and only then does the wrist say "Take 1 saved on this device". If storage is full or blocked it says NOT saved: the page still holds the file, so exit AR and press Save on it before you close or reload the page. A take is stored when it ends, so one that is still rolling when the browser crashes is lost.
+- **Saved means stored.** A photo, or a take when you stop it, is written to this device's browser storage, and only then does the wrist say "Take 1 saved on this device". If storage is full or blocked it says NOT saved: the page still holds the file, so exit AR and press Save on it before you close or reload the page.
+- **A take is stored while it rolls**, about a second at a time. If the browser crashes or the page closes, the next launch lists what arrived as a take marked "cut short", missing about the last second or two.
 - **Takes and stills on the 2D page.** Everything stored, newest first, from every scene, until you delete it; deleting a scene leaves its footage. Play or View shows it, Save asks the browser for a download, Send to computer puts it in the drop box (LAN dev server only), Delete asks first. A page is never told whether a download happened, so check Downloads before you delete anything here.
 - **The automatic download is still tried** when a photo or take ends, so where the browser allows it the file is in Downloads as well.
 - **Clearing the browser's site data deletes them**, like the scenes. The first one asks the browser to keep the page's storage when space runs low.

@@ -17,9 +17,10 @@ import {
   pickMimeType,
   RECORD_FPS,
   RECORD_MIME_CANDIDATES,
-  RECORD_VIDEO_BPS,
+  takeRecorderOptions,
 } from './recording.ts';
 import { createTakeRecord, type TakeRecord } from './dailies.ts';
+import type { TakeRoll } from './takeStore.ts';
 
 export interface TakeMetadata {
   /** The scene the take was started on (a take can finish after a scene switch). */
@@ -35,8 +36,10 @@ export interface TakeMetadata {
 export class MonitorRecorder {
   /** Fired once per take after it finalizes: its filename, or null if discarded. Not a claim that it is saved. */
   onStopped: (filename: string | null) => void = () => {};
-  /** Fired when a valid take has been finalized, with the metadata it started with and its filename. */
-  onTakeCreated: (take: TakeRecord, meta: TakeMetadata, filename: string) => void = () => {};
+  /** Asked when a take starts rolling: what stores each part of it as the encoder hands it over, or null. */
+  openRoll: (meta: TakeMetadata, filename: string, hasAudio: boolean) => TakeRoll | null = () => null;
+  /** Fired when a valid take has been finalized, with the metadata it started with, its filename and its roll. */
+  onTakeCreated: (take: TakeRecord, meta: TakeMetadata, filename: string, roll: TakeRoll | null) => void = () => {};
 
   takeCount = 0;
 
@@ -198,7 +201,7 @@ export class MonitorRecorder {
           if (micStream) for (const aTrack of micStream.getAudioTracks()) stream.addTrack(aTrack);
         }
       }
-      media = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: RECORD_VIDEO_BPS });
+      media = new MediaRecorder(stream, takeRecorderOptions(mime));
     } catch {
       // MediaRecorder refused the stream (or the start was cancelled): release
       // EVERYTHING acquired so far — the canvas capture's video track as well
@@ -219,6 +222,7 @@ export class MonitorRecorder {
     const takeMeta: TakeMetadata = { ...meta };
     const takeMic = micStream;
     const chunks: Blob[] = [];
+    let roll: TakeRoll | null = null;
     let saveOnStop = true;
     let finalized = false;
     const finalize = (endedAtMs: number) => {
@@ -247,9 +251,10 @@ export class MonitorRecorder {
           formatShort: takeMeta.formatShort ?? 'S35',
           hasAudio: !!takeMic,
         });
-        this.onTakeCreated(record, takeMeta, filename);
+        this.onTakeCreated(record, takeMeta, filename, roll);
         this.onStopped(filename);
       } else {
+        roll?.drop();
         this.onStopped(null);
       }
     };
@@ -258,7 +263,9 @@ export class MonitorRecorder {
     let stopRequestedAtMs: number | null = null;
     const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
     media.ondataavailable = (e: BlobEvent) => {
-      if (e.data && e.data.size > 0) chunks.push(e.data);
+      if (!e.data || e.data.size === 0) return;
+      chunks.push(e.data);
+      roll?.add(e.data); // on disk within about a second, so a crash mid-take loses only the end
     };
     media.onstop = () => finalize(stopRequestedAtMs ?? now());
     media.onerror = () => {
@@ -289,6 +296,7 @@ export class MonitorRecorder {
     this.lastFrameMs = -Infinity;
     try {
       media.start(1000); // 1 s chunks so long takes flush incrementally
+      roll = this.openRoll(takeMeta, filename, !!takeMic);
     } catch {
       this.detach(); // restores the canvas; fields were just set above
       stopAll(takeStream);

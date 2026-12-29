@@ -19,6 +19,7 @@ import { aspectValue, computeFocusDistance, sensorFormat } from '../model.ts';
 import { classifyShotSize, findCamerasInFrustums, hFovDeg } from '../lens.ts';
 import { recordingClock } from '../recording.ts';
 import { MIC_WAIT_TEXT, micWaiting } from './recording.ts';
+import { armPinch, endPinch, pinchActive, pinchCarrying, pinchHand, pinchTarget, stepPinch } from './pinchCarry.ts';
 import { quatYaw, roomCaptureMessage } from '../scan.ts';
 import type { Hand } from '../input.ts';
 import { getBuiltinPropDefinition, settlePropY } from '../props.ts';
@@ -107,6 +108,10 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
 
   app.session.viewerPose(frame, app.lastViewerPos, app.lastViewerQuat);
 
+  // Before the anchors, where the grip's events land too: put down any later in the frame, an actor
+  // or camera would be pulled back to its old anchor by updateFromAnchors before it gets a new one.
+  if (pinchActive()) pinchCarryFrame(app, time);
+
   // Deferred anchor creation (queued from input events, needs a live frame).
   // Drained in place: splice(0) returned a fresh array every frame, even empty.
   if (app.pendingReanchorActors.length) drainInPlace(app.pendingReanchorActors, (obj) => app.actors.reanchor(obj, frame));
@@ -147,7 +152,8 @@ export function loop(app: XrApp, time: number, frame?: XRFrame): void {
   app.contextualRadial.update(app.camera);
   if (rc) app.contextualRadial.handlePointer(rc, false);
 
-  const tip = paused ? null : app.input.fingertip('right', _tip);
+  // Not while a pinch carries something: the fingertip is busy, and the wheel is on the other palm.
+  const tip = paused || pinchCarrying() ? null : app.input.fingertip('right', _tip);
   app.tipOnWheel = tip !== null && app.wheel.touchAt(tip);
   const onWheel = app.tipOnWheel || app.wheel.update(rc);
   // A pinch/trigger is a MENU press only when the pointer is actually on the
@@ -752,6 +758,7 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
     app.refreshWristState();
     return;
   }
+  if (rc && app.input.isHand(hand)) notePinch(app, hand, rc);
   if (app.hover?.kind === 'wall') {
     app.selectWall(app.hover.id);
     return;
@@ -862,22 +869,32 @@ export function onSqueezeDown(app: XrApp, hand: Hand): void {
     }
     return;
   }
+  grab(app, hand, app.hover);
+}
+
+/** Something is held by the grip or a pinch, the light aim hold and the miniature aside. */
+function isCarrying(app: XrApp): boolean {
+  return !!(app.draggedActor || app.draggedProp || app.draggedCamera || app.draggedFurniture || app.draggedMonitor);
+}
+
+/** Picks up `target`, or the Camera View monitor when that is what the ray is on. True when something is held now. */
+function grab(app: XrApp, hand: Hand, target: Hover): boolean {
   // P2: a grab of what someone else in the room is moving is refused (told,
   // with an error haptic); arCollab's per-frame reconcile locks what is held.
-  if (app.hover?.kind === 'actor') {
-    const obj = app.actors.get(app.hover.id);
+  if (target?.kind === 'actor') {
+    const obj = app.actors.get(target.id);
     if (obj) {
-      if (grabBlocked(app, obj.data.id, obj.data.name)) return;
+      if (grabBlocked(app, obj.data.id, obj.data.name)) return false;
       app.draggedActor = obj;
       obj.overridden = true;
       app.selectActor(obj.data.id);
       noteDragStart(app);
     }
-  } else if (app.hover?.kind === 'prop') {
-    const obj = app.props.get(app.hover.id);
+  } else if (target?.kind === 'prop') {
+    const obj = app.props.get(target.id);
     const ray = app.input.raySpace(hand);
     if (obj && ray) {
-      if (grabBlocked(app, obj.data.id, obj.data.name)) return;
+      if (grabBlocked(app, obj.data.id, obj.data.name)) return false;
       app.draggedProp = obj;
       // Same as the actor path: what you carry is the selection (and no
       // stale actor stays selected behind it).
@@ -885,26 +902,26 @@ export function onSqueezeDown(app: XrApp, hand: Hand): void {
       ray.attach(obj.root);
       app.debug.log(`moving ${obj.data.name}`);
     }
-  } else if (app.hover?.kind === 'camera') {
-    const obj = app.cams.get(app.hover.id);
+  } else if (target?.kind === 'camera') {
+    const obj = app.cams.get(target.id);
     const ray = app.input.raySpace(hand);
     if (obj && ray) {
-      if (grabBlocked(app, obj.data.id, obj.data.name)) return;
+      if (grabBlocked(app, obj.data.id, obj.data.name)) return false;
       app.draggedCamera = obj;
       ray.attach(obj.root); // free 6-DOF carry; re-parented on release
     }
-  } else if (app.hover?.kind === 'light') {
+  } else if (target?.kind === 'light') {
     // The right controller's grip on a fixture holds it: the right stick aims
     // it until the grip opens (D24). Any other grip on a light only selects it,
     // so one stick never both aims and glides. Only the hold is lock-checked:
     // selecting is not an edit.
     if (hand === 'right' && !app.input.isHand('right')) {
-      if (!grabBlocked(app, app.hover.id)) beginLightAim(app, app.hover.id);
-    } else selectLight(app, app.hover.id);
-  } else if (app.hover?.kind === 'furniture' && app.views.mode === 'full') {
+      if (!grabBlocked(app, target.id)) beginLightAim(app, target.id);
+    } else selectLight(app, target.id);
+  } else if (target?.kind === 'furniture' && app.views.mode === 'full') {
     // Carry a scanned furniture piece; release settles it on the floor.
     // Device-local: never synced, never locked.
-    const idx = Number(app.hover.id);
+    const idx = Number(target.id);
     const mesh = app.location.furnitureTargets().find((m) => m.userData.scanMeshIndex === idx);
     const ray = app.input.raySpace(hand);
     if (mesh && ray) {
@@ -922,10 +939,40 @@ export function onSqueezeDown(app: XrApp, hand: Hand): void {
       ray.attach(app.cams.monitor);
     }
   }
+  return isCarrying(app);
+}
+
+/** A tracked hand pinched: kept closed while it moves, the pinch carries what the grip would (pinchCarry.ts). */
+function notePinch(app: XrApp, hand: Hand, rc: THREE.Raycaster): void {
+  const on = app.hover;
+  const canCarry = on
+    ? app.views.mode !== 'mini' && (on.kind !== 'furniture' || app.views.mode === 'full') && on.kind !== 'wall' && on.kind !== 'light'
+    : app.views.mode === 'camera' && app.cams.monitor.visible;
+  if (!canCarry) return;
+  armPinch(hand, on, rc.ray);
+  if (on) app.noteStatus('Keep pinching and move your hand to carry it.');
+}
+
+/** Each frame while a pinch is held: picks up once it is meant as a carry, puts down when the fingers open. */
+export function pinchCarryFrame(app: XrApp, time: number): void {
+  const hand = pinchHand();
+  const rc = app.inputPaused() ? null : app.input.raycaster(hand, app.raycaster);
+  // A hand that is lost or swapped for a controller has let go: the grip's release would never come.
+  const step = stepPinch(app.input.isHand(hand) && app.input.triggerHeld(hand), rc?.ray ?? null, time);
+  if (step === 'release') releaseHeld(app);
+  else if (step === 'grab') {
+    const free = !app.noteEditor.isOpen && !app.alignment.state && !isCarrying(app) && hand === app.input.pointerHand();
+    if (!free || !grab(app, hand, pinchTarget())) endPinch();
+  }
 }
 
 export function onSqueezeUp(app: XrApp, hand: Hand): void {
   if (hand !== app.input.pointerHand()) return;
+  releaseHeld(app);
+}
+
+/** Puts down what the grip or a pinch holds, and settles it. */
+function releaseHeld(app: XrApp): void {
   if (app.alignment.state?.grabbing) {
     app.alignment.state.grabbing = false;
     app.contentRoot.attach(app.location.group); // world pose kept
@@ -1668,6 +1715,7 @@ export function onSessionEnd(app: XrApp): void {
   // A session can end mid-grip (headset removed / OS-ended) with no
   // squeezeend, leaving a dragged camera root parented to the controller.
   // Reparent it now so it isn't orphaned across the next load/session.
+  endPinch();
   app.cancelActiveManipulation();
   // Then the edit lock it held goes (P2), after the aim above was committed under it.
   resetArCollab(app);

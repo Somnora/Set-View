@@ -8,6 +8,8 @@ import * as THREE from 'three';
 import { SCENE_TEMPLATES, createSceneFromTemplate, type SceneTemplateId } from '../../src/templates.ts';
 import { createScene, isSceneData, normalizeScene, type CameraSetupData, type SceneData, type Vec3 } from '../../src/model.ts';
 import { auditSceneContinuity } from '../../src/continuityReports.ts';
+import { aspectValue, sensorFormat } from '../../src/model.ts';
+import { poseFor } from '../../src/pose.ts';
 
 const RAD_TO_DEG = 180 / Math.PI;
 
@@ -219,4 +221,23 @@ test('templates: the walled sets are clean under the continuity audit and everyt
     for (const c of scene.cameras) assert.ok(inside(c.position.x, c.position.z), `${id}: ${c.name} inside the walls`);
     for (const l of scene.lights ?? []) assert.ok(inside(l.position[0], l.position[2]), `${id}: ${l.name} inside the walls`);
   }
+});
+
+test('templates: every camera has the whole head of the actor it is focused on in its frame', () => {
+  let seen = 0;
+  for (const t of SCENE_TEMPLATES) {
+    const scene = build(t.id);
+    for (const cam of scene.cameras) {
+      const who = scene.actors.find((a) => a.id === cam.focusTargetActorId);
+      assert.ok(who, `${t.id} ${cam.name}: focused on an actor`);
+      // actors.ts: the head is a 0.115 m ball 1.56 m up a standing body, and a stance lifts or drops the body.
+      const head = who.position.y + 1.56 + poseFor(who.stance).bodyLift;
+      const distance = Math.hypot(who.position.x - cam.position.x, who.position.z - cam.position.z);
+      const height = ((sensorFormat(cam.formatId).gateWidthMm / aspectValue(cam.aspect)) * distance) / cam.lensFocalLength;
+      const [low, high] = [cam.position.y - height / 2, cam.position.y + height / 2];
+      assert.ok(low < head - 0.115 && high > head + 0.115, `${t.id} ${cam.name}: sees ${low.toFixed(2)} to ${high.toFixed(2)} m, the head is around ${head.toFixed(2)} m`);
+      seen++;
+    }
+  }
+  assert.equal(seen, 5);
 });

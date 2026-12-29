@@ -118,7 +118,7 @@ class FakeObjectStore {
 
   delete(key: string): FakeRequest {
     return this.tx.run(() => {
-      this.data.rows.delete(key);
+      if (!this.tx.refused) this.data.rows.delete(key);
       return undefined;
     });
   }
@@ -139,7 +139,7 @@ class FakeObjectStore {
   }
 
   openCursor(): FakeRequest {
-    const rows = [...this.data.rows.entries()];
+    const rows = [...this.data.rows.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)); // key order
     const req = newRequest();
     const tx = this.tx;
     let i = 0;

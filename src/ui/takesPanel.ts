@@ -27,7 +27,7 @@ export function shotTitle(s: ShotMeta): string {
 /** "Kitchen, 0:30 with sound, 18.2 MB, 24/12/2026, 14:03" */
 export function shotDetail(s: ShotMeta, when: (ms: number) => string = (ms) => new Date(ms).toLocaleString()): string {
   const parts = [s.sceneName];
-  if (s.kind === 'take') parts.push(`${recordingClock(s.durationS ?? 0)} ${s.hasAudio ? 'with sound' : 'without sound'}`);
+  if (s.kind === 'take') parts.push(`${recordingClock(s.durationS ?? 0)} ${s.hasAudio ? 'with sound' : 'without sound'}${s.cut ? ' (cut short: the page closed while it rolled)' : ''}`);
   parts.push(formatBytes(s.size), when(s.createdAt));
   return parts.join(', ');
 }

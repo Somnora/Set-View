@@ -6,14 +6,15 @@
 import type { App } from '../main.ts';
 import type { TakeRecord } from '../dailies.ts';
 import type { TakeMetadata } from '../recorder.ts';
-import { keepStill, keepTake } from './takeKeeper.ts';
+import { keepStill, keepTake, rollTake } from './takeKeeper.ts';
 
 export function setupViewfinderAndSmartwatch(app: App): void {
 
   app.cams.setTakeLibrary(app.takeLibrary);
   app.cams.onStill = (still) => void keepStill(app, still);
-  app.recorder.onTakeCreated = (take: TakeRecord, meta: TakeMetadata, filename: string) => {
-    void keepTake(app, take, meta, filename);
+  app.recorder.openRoll = (meta, filename, hasAudio) => rollTake(app, meta, filename, hasAudio);
+  app.recorder.onTakeCreated = (take: TakeRecord, meta: TakeMetadata, filename: string, roll) => {
+    void keepTake(app, take, meta, filename, roll);
     if (meta.sceneId && meta.sceneId !== app.sceneData.id) {
       // Finished after a scene switch: it is kept on the device, but it is not
       // this scene's take. Release its blob once the download has had time to read it.

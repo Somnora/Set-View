@@ -142,7 +142,8 @@ function threeWallInterview(scene: SceneData): void {
   addActor(scene, 'Interviewer', interviewerAt, subjectAt, 'seated-chair');
   const subject = addActor(scene, 'Subject', subjectAt, interviewerAt, 'seated-chair');
   addCamera(scene, { x: -0.45, y: 1.2, z: -1.6 }, subjectAt, 50, subject);
-  addCamera(scene, { x: 1.9, y: 1.35, z: -2.2 }, subjectAt, 85, subject);
+  // A level 85 mm sees about 0.36 m of height here; a seated head is 1.03 to 1.26 m up.
+  addCamera(scene, { x: 1.9, y: 1.12, z: -2.2 }, subjectAt, 85, subject);
   const head = { x: 0.5, y: 1.3, z: -3.8 };
   addLight(scene, 'Key', 'spot', [-1.6, 2.3, -3.6], head, 5600, 2.0, 40);
   addLight(scene, 'Fill', 'area', [1.2, 1.8, -2.4], head, 5600, 0.6, 90);

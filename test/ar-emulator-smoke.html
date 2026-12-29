@@ -803,6 +803,53 @@
           await aimHand(at(0.6, 0, -0.4)); await pinch();
           check(scene().actors.length === 1, `Place: Actor, then two pinches: one actor (${scene().actors.length})`);
           app.contextualRadial.hide();
+          // Carrying by hand (pinchCarry.ts): a hand has no grip, so the pinch that selects also carries, once the hand moves.
+          const actor = scene().actors[0], chest = () => at(actor.position.x, 1.15, actor.position.z), stood = { ...actor.position };
+          const hold = async (from, to) => { await aimHand(from); hands.right.updatePinchValue(1); await settle(450); for (let k = 1; k <= 4; k++) await aimHand(from.clone().lerp(to, k / 4)); await settle(60); };
+          const open = async () => { hands.right.updatePinchValue(0); await settle(120); };
+          const away = () => Math.hypot(actor.position.x - stood.x, actor.position.z - stood.z);
+          app.contextualRadial.hide();
+          await aimHand(chest()); await pinch();
+          check(app.selectedActorId === actor.id && away() === 0, 'a pinch on the actor selects it and leaves it there');
+          check(/Keep pinching/.test(app.wrist.status), `the wrist says how to carry it: "${app.wrist.status}"`);
+          app.contextualRadial.hide();
+          await aimHand(chest()); hands.right.updatePinchValue(1); await settle(900);
+          check(!app.draggedActor && away() === 0, 'a long pinch with a still hand does not carry it');
+          await open(); app.contextualRadial.hide();
+          await hold(chest(), at(0.7, 0, -0.9));
+          check(app.draggedActor?.data.id === actor.id, 'kept pinched while the hand moves, the actor is carried');
+          await open();
+          const now = Math.hypot(actor.position.x - 0.7, actor.position.z + 0.9);
+          check(!app.draggedActor && now < 0.12 && away() > 0.4, `and stands where the hand pointed when the fingers opened (${f2(now)} m off, ${f2(away())} m from where it was)`);
+          await undoNow();
+          check(Math.hypot(scene().actors[0].position.x - stood.x, scene().actors[0].position.z - stood.z) < 0.01, 'one Undo puts it back');
+          app.contextualRadial.hide();
+
+          // A prop, then a prop whose hand is lost on the way.
+          app.placeArmedProp('apple_box_full', { x: 0.95, y: 0, z: -1.2 }, 0, false); await settle(200); // clear of the actor, who would catch the ray
+          const box = () => scene().props.at(-1), boxAt = () => centerOf(app.props.get(box().id).root), boxWas = { ...box().position };
+          app.contextualRadial.hide();
+          await hold(boxAt(), at(0.45, 0.3, -1.2));
+          check(app.draggedProp?.data.id === box().id, 'an apple box is picked up the same way');
+          await open();
+          check(!app.draggedProp && box().position.x < boxWas.x - 0.3 && Math.abs(box().position.y) < 0.02, `and set down on the floor (${f2(boxWas.x)} to ${f2(box().position.x)} m across, ${f2(box().position.y)} m up)`);
+          app.contextualRadial.hide();
+          await hold(boxAt(), at(0.8, 0.3, -1.1));
+          check(!!app.draggedProp, 'picked up again');
+          hands.right.connected = false; await settle(300);
+          check(!app.draggedProp && app.props.get(box().id).root.parent === app.props.group, 'the hand lost mid-carry: the box is put down, not left on the hand');
+          hands.right.connected = true; await open(); await aimHand(at(0.6, 0, -0.4), 200);
+          check(!app.draggedProp && app.input.isHand('right'), 'the hand comes back with nothing in it');
+
+          // A camera: anchored like the actor, and carried freely.
+          const shot = app.cams.placeAtPose(at(-0.45, 1.2, -1.3), new THREE.Quaternion()); app.contentVersion++; app.pendingReanchorCams.push(shot); app.markDirty(); await settle(300);
+          app.contextualRadial.hide();
+          await hold(shot.root.getWorldPosition(at(0, 0, 0)), at(-0.1, 1.2, -1.3)); // its body: the middle of its box is in the view cone
+          check(app.draggedCamera === shot, 'a camera too');
+          await open(); await settle(200);
+          check(!app.draggedCamera && shot.data.position.x > -0.35, `and it stays where it was let go (${f2(shot.data.position.x)} m across, from -0.45)`);
+          app.cams.remove(shot.data.id); app.contentVersion++; app.markDirty(); app.contextualRadial.hide(); await settle(100);
+
           // A fingertip on the palm: the hub, tapped.
           const tapAt = async (point, normal) => {
             hands.right.poseId = 'point';
@@ -935,7 +982,7 @@
 
         await run('8 takes and photos', async () => {
           // Headless Chrome's IndexedDB never opens on some machines: the app's store runs on the tests' fake one. takes-smoke.html uses the real one.
-          const idb = new FakeIndexedDb(), takes = new TakeStore({ indexedDB: asFactory(idb) }), kept = () => idb.rows('setview_takes', 'shots');
+          const idb = new FakeIndexedDb(), takes = new TakeStore({ indexedDB: asFactory(idb) }), kept = () => ({ size: [...idb.rows('setview_takes', 'shots').keys()].filter((k) => !k.startsWith('~')).length }), parts = () => idb.rows('setview_takes', 'shots').size - kept().size; // a take's footage is in parts
           takes.onChange = app.persistence.takes.onChange;
           app.persistence.takes = takes;
           const click = HTMLAnchorElement.prototype.click, asked = [];
@@ -968,6 +1015,7 @@
             check(await waitFor(() => app.recorder.recording), 'refused, the take rolls without sound');
             check(labelOf('record') === 'Stop Rec ⏺', `the sector says "${labelOf('record')}"`);
             await sleep(1600);
+            check(await waitFor(() => parts() > 0, 4000) && app.recorder.recording, `its footage is stored while it still rolls (${parts()} parts)`);
             const n = app.debug.lines.length;
             await press('record');
             check(await waitFor(() => /Take 1 saved/.test(strip()), 6000) && kept().size === 2, `stopped and stored: "${strip()}" ${since(n - 3).join(' | ')}`);

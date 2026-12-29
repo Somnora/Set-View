@@ -16,6 +16,15 @@ export const RECORD_FPS = 30;
 /** Target encoder bitrate (bps) — generous for a 1024-wide monitor feed. */
 export const RECORD_VIDEO_BPS = 5_000_000;
 
+/**
+ * MediaRecorder options for a take. Chrome hands over MP4 footage only at a keyframe, by default about every 100
+ * frames: 3 s at 30 fps, far longer when frames are slow, and a crash loses all of it. One a second keeps what is
+ * stored close behind what is recorded. A browser that does not know the option ignores it. (lib.dom lacks it.)
+ */
+export function takeRecorderOptions(mimeType: string): MediaRecorderOptions & { videoKeyFrameIntervalDuration: number } {
+  return { mimeType, videoBitsPerSecond: RECORD_VIDEO_BPS, videoKeyFrameIntervalDuration: 1000 };
+}
+
 /** Hard cap per take, seconds — bounds in-memory chunk growth (~190 MB). */
 export const MAX_RECORD_S = 300;
 

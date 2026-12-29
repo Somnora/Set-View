@@ -97,6 +97,179 @@ test('slow storage: held in memory, then written when it opens; a delete made me
   assert.ok(changes > n, 'the 2D page is told to draw the list again');
 });
 
+/** Web Locks for one origin, shared by the "pages" of a test. */
+function fakeLocks() {
+  const held = new Set<string>();
+  const locks = {
+    request: async (name: string, run: () => unknown) => {
+      held.add(name);
+      await run();
+      held.delete(name);
+    },
+    query: async () => ({ held: [...held].map((name) => ({ name })), pending: [] }),
+  };
+  return { locks: locks as unknown as LockManager, held };
+}
+const rolling = { name: 'kitchen.mp4', sceneName: 'Kitchen', cameraName: 'CAM B', focalLengthMm: 50, hasAudio: true };
+const part = (text: string) => new Blob([text], { type: 'video/mp4' });
+const ended = (...parts: string[]): NewShot => ({ ...rolling, kind: 'take', data: new Blob(parts, { type: 'video/mp4' }), durationS: parts.length });
+
+test('a rolling take is on disk part by part; its end writes only its row, and it reads back whole', async () => {
+  const idb = new FakeIndexedDb();
+  const { locks, held } = fakeLocks();
+  const store = new TakeStore({ indexedDB: asFactory(idb), locks });
+  const roll = store.roll(rolling);
+  for (const t of ['one-', 'two-', 'three']) roll.add(part(t));
+  await wait(60);
+  assert.equal(rows(idb).size, 4, 'three parts and the rolling row, before the take ends');
+  assert.deepEqual(await store.list(), [], 'a take still rolling is not listed');
+  assert.equal(held.size, 1);
+  const { id, saved } = await store.put(ended('one-', 'two-', 'three'), roll);
+  assert.ok(saved && id === roll.id);
+  assert.equal(rows(idb).size, 4, 'no second copy of the footage');
+  assert.equal(held.size, 0);
+
+  const later = new TakeStore({ indexedDB: asFactory(idb), locks });
+  await later.put(still('b.png'));
+  const [, t] = await later.list();
+  assert.deepEqual([t.name, t.size, t.durationS, t.cut, t.stored], ['kitchen.mp4', 13, 3, undefined, true]);
+  assert.ok(!('parts' in t));
+  const got = (await later.get(id))!.data;
+  assert.deepEqual([await got.text(), got.type], ['one-two-three', 'video/mp4']);
+  await later.deleteShot(id);
+  assert.equal(rows(idb).size, 1, 'a delete takes its parts too');
+});
+
+test('a page that dies mid-take leaves a take of what was stored; one rolling in another tab is left alone', async () => {
+  const idb = new FakeIndexedDb();
+  const { locks, held } = fakeLocks();
+  const tab = new TakeStore({ indexedDB: asFactory(idb), locks });
+  await tab.list(); // open before the crash: it has already looked for cut takes
+  const dead = new TakeStore({ indexedDB: asFactory(idb), locks: null }); // its lock died with it
+  const lost = dead.roll(rolling);
+  lost.add(part('one-'));
+  await wait(20);
+  lost.add(part('two'));
+  dead.roll({ ...rolling, name: 'nothing-yet.mp4' });
+  dead.roll({ ...rolling, name: 'nothing-yet-header.mp4' }).add(part('header'));
+  const live = tab.roll({ ...rolling, name: 'live.mp4' });
+  live.add(part('live'));
+  await wait(60);
+  assert.equal(held.size, 1);
+
+  const next = new TakeStore({ indexedDB: asFactory(idb), locks });
+  const notices: string[] = [];
+  let changes = 0;
+  next.onNotice = (m) => notices.push(m);
+  next.onChange = () => changes++;
+  await next.list();
+  await wait(80);
+  const list = await next.list();
+  assert.deepEqual(list.map((s) => [s.name, s.cut, s.stored, s.size]), [['kitchen.mp4', true, true, 7]]);
+  assert.ok(list[0].durationS! >= 0.01 && list[0].durationS! < 1);
+  assert.match(shotDetail(list[0], () => 'today'), /cut short: the page closed/);
+  assert.equal(await (await next.get(lost.id))!.data.text(), 'one-two');
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /^A take cut short .* was recovered/);
+  assert.equal(changes, 1, 'the 2D page draws the list again');
+  assert.ok(![...rows(idb).values()].some((r) => /nothing-yet/.test((r as NewShot).name)), 'a take with no footage is not a take');
+  assert.equal([...rows(idb).keys()].filter((k) => k.startsWith('~')).length, 3, 'nor is the header of one kept');
+  assert.ok((await tab.put({ ...ended('live'), name: 'live.mp4' }, live)).saved, 'the live one ends as usual');
+  assert.equal((await next.list()).length, 2);
+});
+
+test('storage fills up mid-take: not called saved, and only the rest is written once there is room', async () => {
+  const idb = new FakeIndexedDb();
+  const store = new TakeStore({ indexedDB: asFactory(idb), locks: null });
+  const old = await store.put(still('old.png'));
+  const roll = store.roll(rolling);
+  roll.add(part('one-'));
+  await wait(40);
+  idb.full = true;
+  roll.add(part('two-'));
+  await wait(20);
+  idb.full = false;
+  roll.add(part('three')); // would leave a gap
+  await wait(20);
+  assert.equal(rows(idb).size, 3, 'nothing is stored past the part that failed');
+  idb.full = true;
+  assert.equal((await store.put(ended('one-', 'two-', 'three'), roll)).saved, false);
+  assert.equal(await (await store.get(roll.id))!.data.text(), 'one-two-three', 'the page still holds all of it');
+  idb.full = false;
+  await store.deleteShot(old.id);
+  assert.equal(rows(idb).size, 3, 'the first part, the rest as one more, and the row');
+  const later = new TakeStore({ indexedDB: asFactory(idb), locks: null });
+  assert.equal(await (await later.get(roll.id))!.data.text(), 'one-two-three');
+});
+
+test('a discarded take leaves nothing; a take whose storage was cleared mid-way is written again whole', async () => {
+  const idb = new FakeIndexedDb();
+  const { locks, held } = fakeLocks();
+  const store = new TakeStore({ indexedDB: asFactory(idb), locks });
+  const gone = store.roll(rolling);
+  gone.add(part('x'));
+  gone.drop();
+  await wait(60);
+  assert.equal(rows(idb).size, 0);
+  assert.equal(held.size, 0);
+  const roll = store.roll(rolling);
+  roll.add(part('one-'));
+  await wait(40);
+  rows(idb).clear();
+  roll.add(part('two'));
+  assert.equal((await store.put(ended('one-', 'two'), roll)).saved, true);
+  assert.deepEqual([...rows(idb).keys()], [roll.id]);
+  assert.equal(await (await new TakeStore({ indexedDB: asFactory(idb), locks: null }).get(roll.id))!.data.text(), 'one-two');
+});
+
+test('the recorder hands over every part as it arrives, then the take, or drops a discarded one', async () => {
+  const g = globalThis as Record<string, unknown>;
+  const savedMR = g.MediaRecorder;
+  let media: { ondataavailable: (e: { data: Blob }) => void } | null = null;
+  let asked: Record<string, unknown> = {};
+  g.MediaRecorder = class {
+    static isTypeSupported = () => true;
+    state = 'inactive';
+    mimeType = 'video/mp4';
+    ondataavailable = (_e: { data: Blob }) => {};
+    onstop = () => {};
+    constructor(_stream: unknown, options: Record<string, unknown>) {
+      media = this;
+      asked = options;
+    }
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable({ data: part('end') });
+      this.onstop();
+    }
+  };
+  try {
+    const log: string[] = [];
+    const track = { stop: () => {}, requestFrame: () => {} };
+    const renderer = { domElement: { width: 1, height: 1, captureStream: () => ({ getVideoTracks: () => [track], getTracks: () => [track], addTrack: () => {} }) } };
+    const rec = new MonitorRecorder();
+    rec.openRoll = (meta, filename, hasAudio) => {
+      log.push(`open ${meta.sceneName} ${filename} ${hasAudio}`);
+      return { id: 'r', add: (b) => log.push(`part ${b.size}`), drop: () => log.push('drop') };
+    };
+    rec.onTakeCreated = (t, _m, _f, roll) => log.push(`take ${t.blob!.size} ${roll?.id}`);
+    for (const save of [true, false]) {
+      assert.ok(await rec.start(renderer as never, 64, 32, 'k', 0, false, { sceneName: 'Kitchen' }));
+      media!.ondataavailable({ data: part('one') });
+      media!.ondataavailable({ data: part('') });
+      rec.stop(save);
+    }
+    const start = ['open Kitchen k.mp4 false', 'part 3', 'part 3'];
+    assert.deepEqual(log, [...start, 'take 6 r', ...start, 'drop']);
+    assert.equal(asked.videoKeyFrameIntervalDuration, 1000, 'an MP4 hands over footage only at a keyframe: one a second');
+  } finally {
+    g.MediaRecorder = savedMR;
+  }
+});
+
 test('no IndexedDB at all: nothing is called saved', async () => {
   const store = new TakeStore({ indexedDB: null });
   assert.equal((await store.put(still('x.png'))).saved, false);

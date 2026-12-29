@@ -8,7 +8,7 @@ import type { App } from '../main.ts';
 import type { CapturedStill } from '../cameraView.ts';
 import type { TakeRecord } from '../dailies.ts';
 import type { TakeMetadata } from '../recorder.ts';
-import type { NewShot, ShotRecord } from '../takeStore.ts';
+import type { NewShot, ShotRecord, TakeRoll } from '../takeStore.ts';
 
 function askForDownload(url: string, filename: string): void {
   const a = document.createElement('a');
@@ -18,8 +18,8 @@ function askForDownload(url: string, filename: string): void {
 }
 
 /** Stores a shot and says, in AR and on the 2D page, whether it is saved. */
-async function keep(app: App, shot: NewShot, label: string): Promise<boolean> {
-  const { saved } = await app.persistence.takes.put(shot);
+async function keep(app: App, shot: NewShot, label: string, roll?: TakeRoll | null): Promise<boolean> {
+  const { saved } = await app.persistence.takes.put(shot, roll);
   if (saved) {
     app.debug.log(`saved ${shot.name}`);
     app.noteStatus(`${label} saved on this device`);
@@ -35,7 +35,19 @@ async function keep(app: App, shot: NewShot, label: string): Promise<boolean> {
   return false;
 }
 
-export function keepTake(app: App, take: TakeRecord, meta: TakeMetadata, filename: string): Promise<boolean> {
+/** A take starts rolling: its footage goes to storage as it is recorded (takeStore.ts roll). */
+export function rollTake(app: App, meta: TakeMetadata, filename: string, hasAudio: boolean): TakeRoll {
+  return app.persistence.takes.roll({
+    name: filename,
+    ...(meta.sceneId ? { sceneId: meta.sceneId } : {}),
+    sceneName: meta.sceneName ?? 'Scene',
+    cameraName: meta.cameraName ?? 'CAM A',
+    focalLengthMm: meta.focalLengthMm ?? 35,
+    hasAudio,
+  });
+}
+
+export function keepTake(app: App, take: TakeRecord, meta: TakeMetadata, filename: string, roll?: TakeRoll | null): Promise<boolean> {
   if (!take.blob) return Promise.resolve(false);
   askForDownload(take.url, filename);
   return keep(
@@ -52,6 +64,7 @@ export function keepTake(app: App, take: TakeRecord, meta: TakeMetadata, filenam
       hasAudio: take.hasAudio,
     },
     `Take ${take.takeNumber}`,
+    roll,
   );
 }
 

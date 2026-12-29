@@ -3,7 +3,8 @@
      throwaway database; the app's own data is not touched). A short real video
      and a PNG are stored; a second store (the page reloaded) lists them; the
      2D page's panel plays the video, shows the photo, asks for a download with
-     the same bytes, and deletes.
+     the same bytes, and deletes. Then a page (an iframe: this file with ?die)
+     is torn down while a take rolls, and what it had stored comes back.
      Serve: npm run smoke:headless -- takes --headed (starts vite.http.config.ts),
      or npx vite --config vite.http.config.ts and open
      http://localhost:5174/test/takes-smoke.html -->
@@ -21,6 +22,17 @@
       const waitFor = async (fn, ms = 8000) => { for (const end = Date.now() + ms; ; ) { const v = fn(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 30)); } };
       const DB = 'setview_takes-smoke';
       const factory = { open: (_name, version) => indexedDB.open(DB, version) };
+      if (new URLSearchParams(location.search).has('die')) {
+        // The page that dies: it records into the store until its parent removes it.
+        const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 134 }), ctx = canvas.getContext('2d');
+        const media = new MediaRecorder(canvas.captureStream(24)), store = new TakeStore({ indexedDB: factory });
+        const roll = store.roll({ name: 'cut.webm', sceneName: 'Kitchen', cameraName: 'CAM A', focalLengthMm: 35, hasAudio: false });
+        media.ondataavailable = (e) => roll.add(e.data);
+        media.start(500);
+        let i = 0;
+        setInterval(() => { ctx.fillStyle = `hsl(${i++ * 9} 80% 50%)`; ctx.fillRect(0, 0, 320, 134); }, 40);
+        await new Promise(() => {});
+      }
       const drop = () => new Promise((r) => { const q = indexedDB.deleteDatabase(DB); q.onsuccess = q.onerror = q.onblocked = () => r(); });
       try {
         await drop();
@@ -76,6 +88,24 @@
         check(rows().length === 1 && (await new TakeStore({ indexedDB: factory }).list()).length === 1, 'and then it is gone from storage too');
         btn(rows()[0], 'Delete').click();
         check(await waitFor(() => panel.hidden), 'an empty list hides itself');
+
+        const frame = document.body.appendChild(Object.assign(document.createElement('iframe'), { src: '?die' }));
+        await new Promise((r) => setTimeout(r, 1500));
+        const other = new TakeStore({ indexedDB: factory });
+        await other.list();
+        await new Promise((r) => setTimeout(r, 2000));
+        check((await other.list()).length === 0, 'a take rolling in another page is left alone');
+        frame.remove();
+        await new Promise((r) => setTimeout(r, 300));
+        const next = new TakeStore({ indexedDB: factory }), notices = [];
+        next.onNotice = (m) => notices.push(m);
+        await next.list();
+        await waitFor(() => notices.length);
+        const [cut] = await next.list();
+        check(cut?.cut && cut.durationS > 1.5 && /recovered/.test(notices[0]), `that page gone mid-take, its take is recovered (${cut?.durationS?.toFixed(1)} s, ${cut?.size} bytes)`);
+        const film = Object.assign(document.createElement('video'), { muted: true, src: URL.createObjectURL((await next.get(cut.id)).data) });
+        film.play().catch(() => {});
+        check(await waitFor(() => film.currentTime > 0.5), `and it plays (${film.videoWidth} px, ${film.currentTime.toFixed(1)} s in)`);
       } catch (e) {
         check(false, e?.stack ?? String(e));
       }
