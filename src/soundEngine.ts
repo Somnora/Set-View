@@ -7,11 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import type { Vec3 } from './model.ts';
-import {
-  type AudioCueData,
-  type AudioCueType,
-  evaluateCueSpatialPosition,
-} from './audioCues.ts';
+import { type AudioCueData, evaluateCueSpatialPosition } from './audioCues.ts';
 
 interface ActiveVoice {
   cueId: string;
@@ -221,20 +217,18 @@ export class SpatialSoundEngine {
       gain = ctx.createGain();
       gain.gain.setValueAtTime(Math.max(0, Math.min(1, cue.volume)), ctx.currentTime);
       gain.connect(panner ?? master);
-      const created = this.createAudioSource(cue, offsetS, playbackRate);
-      if (created) {
-        created.output.connect(gain);
-        return {
-          cueId: cue.id,
-          sourceNode: created.output,
-          scheduledSource: created.source,
-          pannerNode: panner,
-          gainNode: gain,
-          startedAtContextTime: ctx.currentTime,
-          durationS: cue.durationS,
-          offsetS,
-        };
-      }
+      const created = this.voice(ctx, cue, ctx.currentTime, offsetS, playbackRate);
+      created.output.connect(gain);
+      return {
+        cueId: cue.id,
+        sourceNode: created.output,
+        scheduledSource: created.source,
+        pannerNode: panner,
+        gainNode: gain,
+        startedAtContextTime: ctx.currentTime,
+        durationS: cue.durationS,
+        offsetS,
+      };
     } catch {
       // Audio node construction failed.
     }
@@ -248,102 +242,91 @@ export class SpatialSoundEngine {
     return null;
   }
 
-  /** Creates the audio oscillator / synth / buffer source for the cue. */
-  private createAudioSource(
+  /**
+   * What a cue sounds like: its recorded take, once decoded, or else a tone for its kind. Starts at `at` on the
+   * context's clock, `offsetS` into the cue. The animatic's sound track is made of these too, on a context of its own.
+   */
+  public voice(
+    ctx: BaseAudioContext,
     cue: AudioCueData,
-    offsetS: number,
-    playbackRate: number,
-  ): { output: AudioNode; source: AudioScheduledSourceNode } | null {
-    const ctx = this.ctx;
-    if (!ctx) return null;
-
+    at: number,
+    offsetS = 0,
+    playbackRate = 1,
+  ): { output: AudioNode; source: AudioScheduledSourceNode } {
     const remainingS = Math.max(0.05, (cue.durationS - offsetS) / Math.max(0.1, playbackRate));
 
     // A recorded take (cueTakes.ts decodes it under its blob id), else a decoded audioUrl.
-    const key = cue.audioBlobId ?? cue.audioUrl;
-    if (key && this.audioBufferCache.has(key)) {
-      const buffer = this.audioBufferCache.get(key)!;
+    const buffer = this.audioBufferCache.get(cue.audioBlobId ?? cue.audioUrl ?? '');
+    if (buffer) {
       const src = ctx.createBufferSource();
       src.buffer = buffer;
-      src.playbackRate.setValueAtTime((cue.pitch ?? 1.0) * playbackRate, ctx.currentTime);
+      src.playbackRate.setValueAtTime((cue.pitch ?? 1.0) * playbackRate, at);
       src.loop = cue.loop;
-      src.start(ctx.currentTime, offsetS);
-      src.stop(ctx.currentTime + remainingS);
+      src.start(at, offsetS);
+      src.stop(at + remainingS);
       return { output: src, source: src };
     }
 
-    // Procedural synthesizer generator based on cue type and synth tone
-    return this.createProceduralSynth(cue.type, cue, offsetS, remainingS, playbackRate);
-  }
-
-  private createProceduralSynth(
-    type: AudioCueType,
-    cue: AudioCueData,
-    _offsetS: number,
-    remainingS: number,
-    playbackRate: number,
-  ): { output: AudioNode; source: AudioScheduledSourceNode } {
-    const ctx = this.ctx!;
     const osc = ctx.createOscillator();
     const env = ctx.createGain();
 
     const baseFreq = cue.synthTone?.frequencyHz ?? 300;
     const finalFreq = baseFreq * (cue.pitch ?? 1.0) * playbackRate;
 
-    switch (type) {
+    switch (cue.type) {
       case 'dialogue': {
         // Formant-like warble imitating speech envelope
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(finalFreq, ctx.currentTime);
+        osc.frequency.setValueAtTime(finalFreq, at);
         // Subtle vocal vibrato
-        osc.frequency.setTargetAtTime(finalFreq * 1.05, ctx.currentTime + 0.1, 0.2);
-        env.gain.setValueAtTime(0.01, ctx.currentTime);
-        env.gain.exponentialRampToValueAtTime(0.8, ctx.currentTime + 0.05);
-        env.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + remainingS);
+        osc.frequency.setTargetAtTime(finalFreq * 1.05, at + 0.1, 0.2);
+        env.gain.setValueAtTime(0.01, at);
+        env.gain.exponentialRampToValueAtTime(0.8, at + 0.05);
+        env.gain.exponentialRampToValueAtTime(0.01, at + remainingS);
         break;
       }
       case 'foley': {
         // Quick percussive tap/thud
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(finalFreq * 2.5, ctx.currentTime);
-        osc.frequency.exponentialRampToValueAtTime(finalFreq * 0.4, ctx.currentTime + 0.08);
-        env.gain.setValueAtTime(0.9, ctx.currentTime);
-        env.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + Math.min(0.2, remainingS));
+        osc.frequency.setValueAtTime(finalFreq * 2.5, at);
+        osc.frequency.exponentialRampToValueAtTime(finalFreq * 0.4, at + 0.08);
+        env.gain.setValueAtTime(0.9, at);
+        env.gain.exponentialRampToValueAtTime(0.001, at + Math.min(0.2, remainingS));
         break;
       }
       case 'sfx': {
         // Sharp punch / gunshot crack
         osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(finalFreq * 4, ctx.currentTime);
-        osc.frequency.exponentialRampToValueAtTime(finalFreq * 0.5, ctx.currentTime + 0.3);
-        env.gain.setValueAtTime(1.0, ctx.currentTime);
-        env.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + Math.min(0.5, remainingS));
+        osc.frequency.setValueAtTime(finalFreq * 4, at);
+        osc.frequency.exponentialRampToValueAtTime(finalFreq * 0.5, at + 0.3);
+        env.gain.setValueAtTime(1.0, at);
+        env.gain.exponentialRampToValueAtTime(0.001, at + Math.min(0.5, remainingS));
         break;
       }
       case 'ambience': {
         // Soft low rumble / room tone
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(Math.min(120, finalFreq), ctx.currentTime);
-        env.gain.setValueAtTime(0.01, ctx.currentTime);
-        env.gain.linearRampToValueAtTime(0.4, ctx.currentTime + 0.5);
-        env.gain.linearRampToValueAtTime(0.01, ctx.currentTime + remainingS);
+        osc.frequency.setValueAtTime(Math.min(120, finalFreq), at);
+        env.gain.setValueAtTime(0.01, at);
+        env.gain.linearRampToValueAtTime(0.4, at + 0.5);
+        env.gain.linearRampToValueAtTime(0.01, at + remainingS);
         break;
       }
       case 'director_note':
       default: {
         // Clear pleasant UI chime/bleep
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(finalFreq, ctx.currentTime);
-        env.gain.setValueAtTime(0.01, ctx.currentTime);
-        env.gain.exponentialRampToValueAtTime(0.7, ctx.currentTime + 0.02);
-        env.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + Math.min(0.4, remainingS));
+        osc.frequency.setValueAtTime(finalFreq, at);
+        env.gain.setValueAtTime(0.01, at);
+        env.gain.exponentialRampToValueAtTime(0.7, at + 0.02);
+        env.gain.exponentialRampToValueAtTime(0.001, at + Math.min(0.4, remainingS));
         break;
       }
     }
 
     osc.connect(env);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + remainingS);
+    osc.start(at);
+    osc.stop(at + remainingS);
 
     return { output: env, source: osc };
   }

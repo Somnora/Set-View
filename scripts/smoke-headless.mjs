@@ -43,6 +43,8 @@ const VERDICT = /\b([A-Z][A-Z-]*(?:SMOKE|CHECK)) (PASS|FAIL|ERROR)\b/;
 const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'storage-banner', 'studio-modal', 'xr-probe', 'keypad', 'plan-light', 'occlude', 'ar-tools', 'shot-book', 'new-scene', 'collab-lan',
   // The site's real people in WebGL: everybody, every stance and every action.
   'people',
+  // The real app makes animatics, and the browser plays them back and compares every frame.
+  'animatic',
   // The real app in an AR session on an emulated Quest 3 (IWER): rays, triggers, grips and sticks, tracked hands, and errors in the session, in six parts.
   'ar-emulator?place', 'ar-emulator?build', 'ar-emulator?lights', 'ar-emulator?moves', 'ar-emulator?scenes', 'ar-emulator?hands', 'ar-emulator?errors'];
 /** Pages that need the LAN bridge behind the dev server's proxy (started here, on a free port). */

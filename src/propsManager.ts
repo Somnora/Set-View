@@ -161,6 +161,11 @@ export class PropsManager {
     return obj;
   }
 
+  /** Resolves once the models being loaded are there, or have failed to load. */
+  whenReady(): Promise<unknown> {
+    return Promise.allSettled(this.pending.values());
+  }
+
   /** Builds the object of a prop already in the scene (a peer's prop_add): resolves the existing or in-flight build
    *  when there is one, so a prop is never built twice. */
   adopt(data: PropData): Promise<PropObject | null> {

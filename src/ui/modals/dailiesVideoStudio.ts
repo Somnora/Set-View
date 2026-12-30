@@ -8,26 +8,23 @@ import {
   type BurnedInTimecodeConfig,
   type DailiesLayoutMode,
 } from '../../dailiesEngine.ts';
-import {
-  AnimaticVideoRenderer,
-  type DailiesRenderProgressCallback,
-  type DailiesRenderResult,
-} from '../../animaticVideoRenderer.ts';
-import { framesToTimecode } from '../../timecode.ts';
+import type { AnimaticProgress, DailiesRenderResult } from '../../animaticVideoRenderer.ts';
+import { framesToTimecode, timecodeToFrames } from '../../timecode.ts';
 import { createModalShell } from '../modalShell.ts';
 import './styles/dailies.css';
 
-/**
- * Opens the Automated Dailies & Multi-Camera Animatic Video Studio modal dialog.
- */
+/** The live picture of a render is refreshed this often, ms: showing each frame would take longer than making it. */
+const PICTURE_MS = 200;
+
+/** The Dailies Studio: an animatic of the open scene, its settings, and the video once `render` has made it. */
 export function openDailiesVideoStudioModal(
   scene: SceneData,
-  onRenderVideo?: (
+  render: (
     options: AnimaticRenderOptions,
-    onProgress: DailiesRenderProgressCallback,
+    onProgress: AnimaticProgress,
     /** Aborted by Cancel Render or closing the studio: stop at the next frame. */
     signal: AbortSignal,
-  ) => Promise<DailiesRenderResult | Blob | void>,
+  ) => Promise<DailiesRenderResult>,
   overlayRoot: HTMLElement = document.body,
 ): void {
   // The wheel and wrist menus are 3D and stay live while a DOM overlay is up, so
@@ -56,25 +53,35 @@ export function openDailiesVideoStudioModal(
     },
   });
 
-  let activeRenderer: AnimaticVideoRenderer | null = null;
-  /** Cancels the render in progress, whichever branch is rendering. */
+  /** Cancels the render in progress. */
   let renderAbort: AbortController | null = null;
   let isRendering = false;
-  let renderResult: DailiesRenderResult | null = null;
-  let renderBlobUrl: string | null = null;
+  let result: DailiesRenderResult | null = null;
+  /** Why the last render made no video. */
+  let failure = '';
 
+  /** Lets go of the last video: it is held in memory whole. */
+  const drop = () => {
+    if (result) URL.revokeObjectURL(result.url);
+    result = null;
+  };
   const close = () => {
-    if (isRendering) {
-      renderAbort?.abort();
-      activeRenderer?.abort();
-    }
-    if (renderBlobUrl) {
-      URL.revokeObjectURL(renderBlobUrl);
-      renderBlobUrl = null;
-    }
+    renderAbort?.abort();
+    drop();
     shell.close();
   };
   shell.onRequestClose(close);
+
+  const download = () => {
+    if (!result) return;
+    const a = document.createElement('a');
+    a.href = result.url;
+    a.download = result.filename;
+    a.click();
+  };
+
+  /** The video is the last thing in the dialog, below the settings. */
+  const showVideo = () => dialog.querySelector('#dailies-preview-container')?.scrollIntoView({ block: 'nearest' });
 
   const renderContent = () => {
     const plan = calculateAnimaticSequencePlan(scene, currentOptions);
@@ -82,6 +89,9 @@ export function openDailiesVideoStudioModal(
     const actorCount = scene.actors?.length ?? 0;
     const audioCueCount = scene.audioCues?.length ?? 0;
 
+    const isPreset = DAILIES_RESOLUTION_PRESETS.some(
+      (p) => currentOptions.resolution.width === p.width && currentOptions.resolution.height === p.height && Math.abs(currentOptions.fps - p.fps) < 0.1,
+    );
     const presetOptions = DAILIES_RESOLUTION_PRESETS.map(
       (p) =>
         `<option value="${escapeHtml(p.id)}" ${
@@ -93,6 +103,8 @@ export function openDailiesVideoStudioModal(
         }>${escapeHtml(p.name)}</option>`,
     ).join('');
 
+    const { startingTimecode, dropFrame } = currentOptions.bitc;
+    const startFrames = timecodeToFrames(startingTimecode, plan.fps, dropFrame);
     const cutsTableRows = plan.cuts
       .map(
         (c) => `
@@ -101,7 +113,7 @@ export function openDailiesVideoStudioModal(
           <td><b>${escapeHtml(c.cameraName)}</b></td>
           <td>${c.timestampS.toFixed(2)}s</td>
           <td><code style="color: #38bdf8; font-family: monospace;">${escapeHtml(
-            framesToTimecode(c.frameIndex, plan.fps, currentOptions.bitc.dropFrame),
+            framesToTimecode(startFrames + c.frameIndex, plan.fps, dropFrame),
           )}</code></td>
           <td>${c.focalLengthMm}mm</td>
           <td>T${c.tStop.toFixed(1)}</td>
@@ -113,7 +125,7 @@ export function openDailiesVideoStudioModal(
     dialog.innerHTML = `
       <div class="dailies-modal-header">
         <h2>
-          <span>🎬 Automated Dailies & Multi-Camera Animatic Video Studio</span>
+          <span>🎬 Dailies Studio: one video through every camera</span>
           <span class="dailies-badge">${plan.totalFrames} FRAMES · ${plan.totalDurationS.toFixed(1)}S</span>
         </h2>
         <button class="dailies-modal-close" id="dailies-close-btn" title="Close">✕</button>
@@ -129,10 +141,10 @@ export function openDailiesVideoStudioModal(
             <div class="dailies-field-group">
               <label>Layout Mode</label>
               <select class="dailies-select" id="dailies-layout-select" ${isRendering ? 'disabled' : ''}>
-                <option value="single_cut" ${currentOptions.layout === 'single_cut' ? 'selected' : ''}>🎬 Single Multi-Cam Cut (Sequential Timeline)</option>
-                <option value="quad_split" ${currentOptions.layout === 'quad_split' ? 'selected' : ''}>🎛️ Quad Split 4-Up (Dir / Cam A / Cam B / Top-Down)</option>
-                <option value="picture_in_picture" ${currentOptions.layout === 'picture_in_picture' ? 'selected' : ''}>🖼️ Picture-in-Picture (Main Cut + Inset Floorplan)</option>
-                <option value="director_slate" ${currentOptions.layout === 'director_slate' ? 'selected' : ''}>📋 Director Slate Header & Letterbox</option>
+                <option value="single_cut" ${currentOptions.layout === 'single_cut' ? 'selected' : ''}>🎬 Cut: one camera after the other</option>
+                <option value="quad_split" ${currentOptions.layout === 'quad_split' ? 'selected' : ''}>🎛️ Quad: the cut, two cameras and the floor plan</option>
+                <option value="picture_in_picture" ${currentOptions.layout === 'picture_in_picture' ? 'selected' : ''}>🖼️ Cut with the floor plan in a corner</option>
+                <option value="director_slate" ${currentOptions.layout === 'director_slate' ? 'selected' : ''}>📋 Cut with the slate above and below the picture</option>
               </select>
             </div>
 
@@ -140,11 +152,11 @@ export function openDailiesVideoStudioModal(
               <label>Resolution & Framerate Preset</label>
               <select class="dailies-select" id="dailies-preset-select" ${isRendering ? 'disabled' : ''}>
                 ${presetOptions}
-                <option value="custom">⚙️ Custom Resolution / FPS</option>
+                <option value="custom" ${isPreset ? '' : 'selected'}>⚙️ Custom Resolution / FPS</option>
               </select>
             </div>
 
-            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;">
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;">
               <div class="dailies-field-group">
                 <label>Width</label>
                 <input type="number" class="dailies-input" id="dailies-width" value="${currentOptions.resolution.width}" ${isRendering ? 'disabled' : ''} />
@@ -159,12 +171,12 @@ export function openDailiesVideoStudioModal(
               </div>
             </div>
 
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+            <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
               <div class="dailies-field-group">
                 <label>Container Format</label>
                 <select class="dailies-select" id="dailies-format-select" ${isRendering ? 'disabled' : ''}>
                   <option value="mp4" ${currentOptions.format === 'mp4' ? 'selected' : ''}>MP4 (H.264 / AAC)</option>
-                  <option value="webm" ${currentOptions.format === 'webm' ? 'selected' : ''}>WebM (VP9 / Opus)</option>
+                  <option value="webm" ${currentOptions.format === 'webm' ? 'selected' : ''}>WebM (VP9 / Opus), recorded live</option>
                 </select>
               </div>
               <div class="dailies-field-group">
@@ -179,8 +191,8 @@ export function openDailiesVideoStudioModal(
             </div>
 
             <div class="dailies-field-group">
-              <label>Duration Override (Seconds, optional)</label>
-              <input type="number" step="0.5" class="dailies-input" id="dailies-duration-override" placeholder="Auto (from keyframes & shots)" value="${currentOptions.durationOverrideS ?? ''}" ${isRendering ? 'disabled' : ''} />
+              <label>Length in seconds (optional)</label>
+              <input type="number" step="0.5" class="dailies-input" id="dailies-duration-override" placeholder="Auto (moves, walks and lines)" value="${currentOptions.durationOverrideS ?? ''}" ${isRendering ? 'disabled' : ''} />
             </div>
           </div>
 
@@ -191,11 +203,11 @@ export function openDailiesVideoStudioModal(
             <div class="dailies-checkbox-group">
               <label class="dailies-checkbox-label">
                 <input type="checkbox" id="dailies-bitc-enabled" ${currentOptions.bitc.enabled ? 'checked' : ''} ${isRendering ? 'disabled' : ''} />
-                <span><b>Enable Burned-In Timecode (BITC) Overlay</b></span>
+                <span><b>Burn in the slate and timecode</b></span>
               </label>
             </div>
 
-            <div style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 8px;">
+            <div style="display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px;">
               <div class="dailies-field-group">
                 <label>Starting Timecode</label>
                 <input type="text" class="dailies-input" id="dailies-start-tc" value="${escapeHtml(currentOptions.bitc.startingTimecode)}" ${isRendering ? 'disabled' : ''} />
@@ -238,7 +250,7 @@ export function openDailiesVideoStudioModal(
             <div class="dailies-checkbox-group">
               <label class="dailies-checkbox-label">
                 <input type="checkbox" id="dailies-audio-enabled" ${currentOptions.audioEnabled ? 'checked' : ''} ${isRendering ? 'disabled' : ''} />
-                <span>🔊 Synthesize Audio Track (Frame 0 Clapper Pip + Cues)</span>
+                <span>🔊 Sound: a clap on the first frame, recorded lines and cues</span>
               </label>
             </div>
           </div>
@@ -269,12 +281,12 @@ export function openDailiesVideoStudioModal(
 
         <!-- Render Progress & Live Preview Container -->
         <div class="dailies-section">
-          <h3>🎬 Headless Video Rendering & Preview</h3>
+          <h3>🎬 Video</h3>
 
           <div id="dailies-progress-section" style="${isRendering ? 'display: flex;' : 'display: none;'} flex-direction: column; gap: 10px;">
             <div style="display: flex; justify-content: space-between; font-size: 13px;">
-              <span id="dailies-progress-text" style="font-weight: 600; color: #38bdf8;">Rendering Frame 0 of ${plan.totalFrames} (0%)</span>
-              <span id="dailies-eta-text" style="color: #94a3b8;">ETA: Calculating...</span>
+              <span id="dailies-progress-text" style="font-weight: 600; color: #38bdf8;">Getting the set ready...</span>
+              <span id="dailies-eta-text" style="color: #94a3b8;"></span>
             </div>
             <div class="dailies-progress-bar">
               <div class="dailies-progress-fill" id="dailies-progress-fill" style="width: 0%;"></div>
@@ -283,9 +295,17 @@ export function openDailiesVideoStudioModal(
 
           <div class="dailies-preview-container" id="dailies-preview-container">
             ${
-              renderBlobUrl
-                ? `<video src="${escapeHtml(renderBlobUrl)}" controls autoplay loop style="max-width: 100%; max-height: 300px; border-radius: 6px;"></video>`
-                : `<div style="font-size: 13px; color: #64748b; text-align: center;">Click "Render Dailies Video" to generate high-speed video animatic reel with SMPTE burned-in timecode overlays.</div>`
+              isRendering
+                ? '<canvas style="height: 300px; max-width: 100%; object-fit: contain; border-radius: 6px;"></canvas>'
+                : result
+                  ? `<video src="${escapeHtml(result.url)}" controls autoplay loop playsinline style="height: 300px; max-width: 100%; object-fit: contain; border-radius: 6px;"></video>`
+                  : `<div role="status" style="font-size: 13px; color: ${failure ? '#fca5a5' : '#94a3b8'}; text-align: center;">${
+                      failure
+                        ? escapeHtml(`No video: ${failure}`)
+                        : cameraCount
+                          ? 'Render Dailies Video cuts through the cameras in the order above. The file downloads when it is done.'
+                          : 'This scene has no camera yet, so the video gets one in front of the set. Place cameras to cut between them.'
+                    }</div>`
             }
           </div>
         </div>
@@ -301,8 +321,8 @@ export function openDailiesVideoStudioModal(
               : ''
           }
           ${
-            renderBlobUrl && renderResult
-              ? `<button class="dailies-btn-secondary" id="dailies-download-btn" style="color: #38bdf8; border-color: #38bdf8;">⬇ Download Video (${escapeHtml(renderResult.filename)})</button>`
+            result
+              ? `<button class="dailies-btn-secondary" id="dailies-download-btn" style="color: #38bdf8; border-color: #38bdf8;">⬇ Download Video (${escapeHtml(result.filename)})</button>`
               : ''
           }
           <button class="dailies-btn-primary" id="dailies-start-render-btn" ${isRendering ? 'disabled' : ''}>
@@ -422,24 +442,12 @@ export function openDailiesVideoStudioModal(
 
     // Download button handler
     const downloadBtn = dialog.querySelector<HTMLButtonElement>('#dailies-download-btn');
-    if (downloadBtn && renderBlobUrl && renderResult) {
-      downloadBtn.onclick = () => {
-        const a = document.createElement('a');
-        a.href = renderBlobUrl!;
-        a.download = renderResult!.filename;
-        a.click();
-      };
-    }
+    if (downloadBtn) downloadBtn.onclick = download;
 
     // Cancel Render handler
     const cancelBtn = dialog.querySelector<HTMLButtonElement>('#dailies-cancel-render-btn');
     if (cancelBtn) {
-      cancelBtn.onclick = () => {
-        // Both branches listen to the signal: the App's renderer (onRenderVideo)
-        // and the studio's own.
-        renderAbort?.abort();
-        activeRenderer?.abort();
-      };
+      cancelBtn.onclick = () => renderAbort?.abort();
     }
 
     // Start Render handler
@@ -448,82 +456,47 @@ export function openDailiesVideoStudioModal(
       if (isRendering) return;
       isRendering = true;
       renderAbort = new AbortController();
-      const signal = renderAbort.signal;
+      const { signal } = renderAbort;
+      failure = '';
+      drop();
       renderContent();
+      showVideo();
 
       const progressFill = dialog.querySelector<HTMLDivElement>('#dailies-progress-fill')!;
       const progressText = dialog.querySelector<HTMLSpanElement>('#dailies-progress-text')!;
       const etaText = dialog.querySelector<HTMLSpanElement>('#dailies-eta-text')!;
-      const previewContainer = dialog.querySelector<HTMLDivElement>('#dailies-preview-container')!;
-
-      const handleProgress: DailiesRenderProgressCallback = (
-        progress,
-        currentFrame,
-        totalFrames,
-        etaSeconds,
-        previewCanvas,
-      ) => {
-        const pct = Math.round(progress * 100);
-        if (progressFill) progressFill.style.width = `${pct}%`;
-        if (progressText) {
-          progressText.textContent = `Rendering Frame ${currentFrame} of ${totalFrames} (${pct}%)`;
-        }
-        if (etaText) {
-          etaText.textContent = `ETA: ~${etaSeconds}s`;
-        }
-        if (previewCanvas && previewContainer) {
-          previewContainer.innerHTML = '';
-          const previewImg = document.createElement('img');
-          previewImg.src = previewCanvas.toDataURL('image/jpeg', 0.6);
-          previewImg.style.maxWidth = '100%';
-          previewImg.style.maxHeight = '300px';
-          previewImg.style.borderRadius = '6px';
-          previewContainer.appendChild(previewImg);
-        }
+      const screen = dialog.querySelector<HTMLCanvasElement>('#dailies-preview-container canvas')!;
+      let shownAt = -Infinity;
+      const onProgress: AnimaticProgress = (done, total, etaS, picture) => {
+        if (done < total && performance.now() - shownAt < PICTURE_MS) return;
+        shownAt = performance.now();
+        const pct = Math.round((done / total) * 100);
+        progressFill.style.width = `${pct}%`;
+        progressText.textContent = `Frame ${done} of ${total} (${pct}%)`;
+        etaText.textContent = `${etaS} s to go`;
+        screen.height = 300;
+        screen.width = Math.round((300 * picture.width) / picture.height);
+        screen.getContext('2d')?.drawImage(picture, 0, 0, screen.width, screen.height);
       };
 
       try {
-        if (onRenderVideo) {
-          const res = await onRenderVideo(currentOptions, handleProgress, signal);
-          if (res && (res as DailiesRenderResult).blob) {
-            renderResult = res as DailiesRenderResult;
-            renderBlobUrl = (res as DailiesRenderResult).url;
-          }
-        } else {
-          activeRenderer = new AnimaticVideoRenderer();
-          renderResult = await activeRenderer.renderAnimaticVideo(
-            scene,
-            undefined,
-            currentOptions,
-            handleProgress,
-            undefined,
-            undefined,
-            signal,
-          );
-          renderBlobUrl = renderResult.url;
-        }
-
-        // Trigger automatic download
-        if (renderBlobUrl && renderResult) {
-          const a = document.createElement('a');
-          a.href = renderBlobUrl;
-          a.download = renderResult.filename;
-          a.click();
+        const made = await render(currentOptions, onProgress, signal);
+        if (signal.aborted) URL.revokeObjectURL(made.url);
+        else {
+          result = made;
+          download();
         }
       } catch (err) {
-        // A cancel is not a failure: no error alert, and nothing to download.
-        const cancelled = signal.aborted || (err instanceof DOMException && err.name === 'AbortError');
-        if (cancelled) {
-          console.info('Dailies render cancelled');
-        } else {
+        // A cancel is not a failure.
+        if (!signal.aborted) {
           console.error('Dailies video rendering error:', err);
-          alert(`Dailies video rendering failed: ${err instanceof Error ? err.message : String(err)}`);
+          failure = err instanceof Error ? err.message : String(err);
         }
       } finally {
         isRendering = false;
-        activeRenderer = null;
         renderAbort = null;
         renderContent();
+        showVideo();
       }
     };
   };

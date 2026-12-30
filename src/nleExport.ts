@@ -11,13 +11,12 @@
 // Architecture rule: ZERO Three.js or DOM imports. 100% pure Node.js compatible.
 // ---------------------------------------------------------------------------
 
-import { effectiveDropFrame, framesToTimecode, timecodeToFrames } from './timecode.ts';
+import { effectiveDropFrame, frameDuration, framesToTimecode, timecodeToFrames } from './timecode.ts';
 import type { ActorData, CameraSetupData, SceneData } from './model.ts';
 import { cameraFormat, depthOfFieldFor, type ShotSize } from './lens.ts';
 import { cameraYaw } from './plan.ts';
 import { cameraSubject, shotFraming, subjectDistance } from './cameraSubject.ts';
-import { cameraTimeline, classifyCameraMove, type CameraMoveClassification } from './cameraMove.ts';
-import { moveStats } from './timeline.ts';
+import { classifyCameraMove, shotCameras, shotLengths, type CameraMoveClassification } from './cameraMove.ts';
 import { escapeCsvField, escapeXml } from './escape.ts';
 
 export type NleExportFormat =
@@ -110,16 +109,6 @@ export function sanitizeNleField(text: unknown): string {
     .trim();
 }
 
-/** FCPXML frameDuration as num/den seconds: exact NTSC rationals (1001/24000s at 23.976). */
-export function fcpxmlRate(fps: number): { num: number; den: number } {
-  const whole = Math.round(fps);
-  if (Math.abs(fps - whole) > 0.001) {
-    const base = Math.round(fps * 1.001);
-    if (Math.abs(fps - (base * 1000) / 1001) < 0.01) return { num: 1001, den: base * 1000 };
-  }
-  return { num: 1, den: Math.max(1, whole) };
-}
-
 /**
  * FCPXML rational time for a frame count. Every FCPXML time must be a whole
  * number of frame durations; `100/2398s` (the old 23.976 output) was neither
@@ -128,7 +117,7 @@ export function fcpxmlRate(fps: number): { num: number; den: number } {
 export function fcpxmlTime(frames: number, fps: number): string {
   const f = Math.max(0, Math.round(frames));
   if (f === 0) return '0s';
-  const r = fcpxmlRate(fps);
+  const r = frameDuration(fps);
   return `${f * r.num}/${r.den}s`;
 }
 
@@ -144,38 +133,10 @@ export function calculateSceneShotSegments(
 ): NleShotSegment[] {
   const fps = options?.fps ?? 24;
   const dropFrame = effectiveDropFrame(fps, options?.dropFrame);
-  const defaultDurationS = Math.max(1.0, options?.defaultShotDurationS ?? 4.0);
+  const cameras = shotCameras(scene);
+  const lengths = shotLengths(scene, Math.max(1.0, options?.defaultShotDurationS ?? 4.0));
   const startRecFrames = timecodeToFrames(options?.startRecordTimecode ?? '01:00:00:00', fps, dropFrame);
   const startSrcFrames = timecodeToFrames(options?.startSourceTimecode ?? '00:00:00:00', fps, dropFrame);
-
-  // Compute actor movement maximum duration as baseline
-  let maxActorDurationS = 0;
-  if (scene.actors && scene.actors.length > 0) {
-    for (const actor of scene.actors) {
-      if (actor.keyframes && actor.keyframes.length >= 2) {
-        const stats = moveStats(actor.keyframes, scene.walkSpeed);
-        if (stats.durationS > maxActorDurationS) {
-          maxActorDurationS = stats.durationS;
-        }
-      }
-    }
-  }
-
-  const cameras: CameraSetupData[] =
-    scene.cameras && scene.cameras.length > 0
-      ? scene.cameras
-      : [
-          {
-            id: 'cam-master-fallback',
-            name: 'CAM A',
-            position: { x: 0, y: 1.6, z: 3 },
-            rotation: { x: 0, y: 0, z: 0, w: 1 },
-            lensFocalLength: 35,
-            aspect: '2.39:1',
-            tStop: 2.8,
-            formatId: 'super35',
-          },
-        ];
 
   const segments: NleShotSegment[] = [];
   let currentRecFrame = startRecFrames;
@@ -185,15 +146,7 @@ export function calculateSceneShotSegments(
     const cam = cameras[i];
     const shotNumber = i + 1;
 
-    // Determine shot duration
-    let shotDurationS = defaultDurationS;
-    const camTl = cameraTimeline(cam);
-    if (camTl) {
-      shotDurationS = Math.max(1.0, camTl.duration);
-    } else if (maxActorDurationS > 0 && cameras.length === 1) {
-      shotDurationS = maxActorDurationS;
-    }
-
+    const shotDurationS = lengths[i];
     const durationFrames = Math.max(1, Math.round(shotDurationS * fps));
     const startFrame = currentRecFrame;
     const endFrame = startFrame + durationFrames;
@@ -543,7 +496,7 @@ export function generateFcpxml(scene: SceneData, options?: NleExportOptions): st
   const totalDurationFrames = segments.reduce((acc, s) => acc + s.durationFrames, 0);
 
   const dropFrame = effectiveDropFrame(fps, options?.dropFrame);
-  const rate = fcpxmlRate(fps);
+  const rate = frameDuration(fps);
   const frameDurStr = `${rate.num}/${rate.den}s`;
   const t = (frames: number) => fcpxmlTime(frames, fps);
   // Apple's predefined format names describe 1920x1080 only (FFVideoFormat1080p2398

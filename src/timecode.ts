@@ -45,6 +45,16 @@ export function effectiveDropFrame(fps: number, dropFrame: boolean | undefined):
   return !!dropFrame && isDropFrameRate(fps);
 }
 
+/** How long one frame lasts, seconds, as a fraction: 1/24, and exactly 1001/30000 at 29.97. */
+export function frameDuration(fps: number): { num: number; den: number } {
+  const rate = safeFps(fps);
+  const whole = Math.round(rate);
+  if (whole > 0 && Math.abs(rate - whole) <= 0.001) return { num: 1, den: whole };
+  const base = Math.round(rate * 1.001);
+  if (Math.abs(rate - (base * 1000) / 1001) < 0.01) return { num: 1001, den: base * 1000 };
+  return { num: 1000, den: Math.max(1, Math.round(rate * 1000)) };
+}
+
 /** Frame labels skipped at the start of each non-tenth minute: 2 at 29.97, 4 at 59.94, else 0. */
 export function dropFramesPerMinute(fps: number): number {
   if (!isDropFrameRate(fps)) return 0;

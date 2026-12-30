@@ -439,6 +439,25 @@ Every length prints in feet and inches and in metres; the Units setting on this 
 - **Keys.** While the studio is open, keys stay in it: Enter and N do not reach the 2D page's shortcuts (Enter AR, New Scene).
 - **Memory.** Decoded takes stay in memory for the open scene only; opening another scene drops them, and they are decoded again from storage when the scene comes back. The studio on another scene decodes that scene's takes to preview them and drops them when it closes.
 
+## Dailies Studio: an animatic of the scene
+
+**Dailies Video Reel**, on a scene's Shots & exports bar and in the 3D preview, makes one video that cuts through the scene's cameras while the actors play their marks and speak their recorded lines. It films the open scene as it is when you press **Render Dailies Video** (a scene that is not open is opened first), and the file downloads when it is done.
+
+| Control | What it does |
+|---|---|
+| Layout Mode | **Cut**: one camera after the other. **Quad**: the cut, the scene's first two cameras and the floor plan, where the camera on air is red. **Cut with the floor plan in a corner.** **Cut with the slate above and below the picture**, so that nothing covers it |
+| Resolution, FPS | Five presets from 720p to 4K, or your own numbers. Each camera keeps its own shape: a 2.39:1 camera has black above and below it in a 16:9 video |
+| Format | **MP4** (H.264, AAC) plays everywhere and edits well. **WebM** is recorded while it plays |
+| Length | Empty: as long as the scene needs. A number shares that many seconds out over the shots |
+| Slate and timecode | Scene, shot and take, the camera and its lens as it is in that frame, your own line of text, and a timecode from any start, drop-frame at 29.97 |
+| Sound | A clap on the first frame, then every audio cue at its time and volume: recorded takes as you recorded them, the others as the studio plays them |
+
+- **How long a shot lasts.** As long as its camera's move. A camera without one holds for 4 seconds, and an only one for as long as the actors take. The last shot stays until everybody has arrived and the last line is over (ambience does not count).
+- **The same cuts as the edit lists.** The EDL, FCPXML and CSV files of NLE & EDL Export have these shots, at these timecodes.
+- **What is in the picture** is what Camera View shows: the set, the scan as it is displayed, haze and beams, moves, zooms and followed actors, without paths, camera bodies and other planning aids. A camera waits at its first mark until its shot begins.
+- **How long it takes.** An MP4 is worked out frame by frame, usually faster than it plays, and has every frame exactly once. A browser that cannot do that (no H.264 or AAC encoder) records the video while it plays, as WebM always is: it then takes as long as it lasts, so keep the tab in front.
+- **Not in it:** depth of field; and an LED wall shows the picture as it was last set, not for each camera.
+
 ## New Scene templates and Send to computer (P3)
 
 **+ New Scene** (or the N key) on the 2D page opens a picker with four starting points. The new scene is named Scene N, saved and opened like any new scene; it is not an undo step and is not sent to collaborators. The 2D page's keys (N, and Enter for Enter AR) do nothing while a studio or another dialog is open.

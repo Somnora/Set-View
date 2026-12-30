@@ -6,10 +6,10 @@
  * (studioOpeners.loadPreview), never by the 2D entry, so none of this costs
  * the landing page.
  */
-import type * as THREE from 'three';
 import type { App } from '../main.ts';
 import type { PreviewHooks } from '../preview.ts';
-import { appRoomConversion, appRoomGhost } from './roomConvert.ts';
+import { crewOnly } from './filmSet.ts';
+import { appRoomConversion } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
 import { PreviewEditor } from '../previewEditor.ts';
 import { previewEditHost } from './previewEditHost.ts';
@@ -36,16 +36,7 @@ export function previewHooks(app: App): PreviewHooks {
       update: (dt, camera) => app.layers.updateHaze(dt, camera),
       showBeams: (on) => app.layers.haze?.setBeamsShown(on),
     },
-    // What Camera View leaves out of the frame (xrRuntime.hiddenForVirtualCamera),
-    // as far as it exists on the 2D page: paths and marks, camera gizmos, rigs and
-    // frame overlays, and the planning aids of the studio layers.
-    cameraHidden: () => {
-      const out: THREE.Object3D[] = [app.keyframes.vizGroup, app.cams.gizmoGroup, app.cams.gripRoot, ...app.layers.overlayObjects()];
-      out.push(...app.actors.overlayObjects(), ...app.cams.overlayObjects(), ...app.props.overlayObjects());
-      const ghost = appRoomGhost(app); // the Convert room preview is not set
-      if (ghost) out.push(ghost);
-      return out;
-    },
+    cameraHidden: () => crewOnly(app),
     layers: () => app.layers.loadedKinds(),
     roomConvert: {
       start: async () => {

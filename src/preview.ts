@@ -114,6 +114,7 @@ export class DesktopPreview {
   active = false;
   onClose: () => void = () => {};
   onOpenCollab?: () => void;
+  onOpenDailies?: () => void;
   onOpenProps?: () => void;
   onOpenLiveLink?: () => void;
   onOpenDmxBridge?: () => void;
@@ -681,25 +682,7 @@ export class DesktopPreview {
 
     if (this.sceneData) {
       btn('🎬 Storyboards & Continuity', () => void studioModals.openAiAnalysisModal(this.sceneData!));
-      btn('🎬 Dailies Video Reel', () => {
-        void studioModals.openDailiesVideoStudioModal(
-          this.sceneData!,
-          async (options, onProgress, signal) => {
-            const { AnimaticVideoRenderer } = await import('./animaticVideoRenderer.ts');
-            const renderer = new AnimaticVideoRenderer();
-            return await renderer.renderAnimaticVideo(
-              this.sceneData!,
-              undefined,
-              options,
-              onProgress,
-              this.scene3,
-              this.contentRoot,
-              signal,
-            );
-          },
-          document.body,
-        );
-      });
+      btn('🎬 Dailies Video Reel', () => this.onOpenDailies?.());
     }
 
     if (this.onOpenCollab) {

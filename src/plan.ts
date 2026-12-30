@@ -29,7 +29,7 @@ export interface PlanBounds {
   maxZ: number;
 }
 
-/** X/Z extent over all actors (+ their keyframes) and cameras, in meters. */
+/** X/Z extent of everything on the plan (actors and cameras with their marks, lights, props, walls), in meters. */
 export function planBounds(scene: SceneData): PlanBounds {
   let minX = Infinity;
   let maxX = -Infinity;
@@ -45,7 +45,10 @@ export function planBounds(scene: SceneData): PlanBounds {
     add(a.position.x, a.position.z);
     for (const k of a.keyframes) add(k.position.x, k.position.z);
   }
-  for (const c of scene.cameras) add(c.position.x, c.position.z);
+  for (const c of scene.cameras) {
+    add(c.position.x, c.position.z);
+    for (const k of c.keyframes ?? []) add(k.position.x, k.position.z);
+  }
   for (const l of scene.lights ?? []) add(l.position[0], l.position[2]);
   for (const p of scene.props ?? []) for (const c of planPropFootprint(p).corners) add(c.x, c.z);
   for (const w of scene.architecture?.walls ?? []) {

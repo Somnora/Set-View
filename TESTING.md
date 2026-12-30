@@ -310,6 +310,25 @@ The 3D preview edits the scene with the mouse and keyboard (controls: [docs/cont
 - [ ] Type into Lens mm while a collaborator edits the scene: the field keeps its focus and your digits. A wall made wild with no camera, then a camera added: Wild for every camera, and one press clears it.
 - [ ] Edit locks with a collaborator in LAN Live Sync: drag an actor in one browser while the other holds it (see "LAN collaboration (P2)" below).
 
+## Dailies Studio
+
+Controls: [docs/controls.md](docs/controls.md), "Dailies Studio: an animatic of the scene".
+
+### Verified headset-free
+
+- `npm test`: `dailies` (shot lengths and cuts, the same as the edit lists'; every layout inside the picture; burned-in lines never in one place; drop-frame from the starting timecode; what is filmed and what is not; the cast, moves and follows; cancel, and an encoder that fails halfway) and `mp4` (the file read back: every sample where the index says, 29.97 as 30000/1001, the encoder's delay left out).
+- Headless smoke `animatic` (`npm run smoke:headless -- animatic`): the real app makes an MP4; the browser shows, at six frames' times, the frame that was drawn for each; the clap is on the first frame and a cue at 1.5 s within 0.02 s; a WebM recorded while it plays; then the studio by its buttons: render, download, cancel, and a failure that says why.
+- By hand on 2026-12-30: 1080p files of 8.00 s at 24 and 8.008 s at 29.97, read with ffprobe (192 and 240 frames, constant rate) and Apple's `avmediainfo` (no error).
+
+### At a laptop
+
+- [ ] The video opens in QuickTime Player, and in the editing program you use, at the right length and with sound; beside the scene's FCPXML the cuts fall on the same frames.
+- [ ] **WebM**, or a browser without H.264: with the tab in front it lasts as long as it should.
+
+### On a headset
+
+- [ ] On the 2D page in the headset's browser: **Dailies Video Reel** makes an MP4 (it says how long it takes), and it plays.
+
 ## Shot Book and Audio Cues Studio (P3)
 
 Controls: [docs/controls.md](docs/controls.md), "Shot Book (P3)" and "Audio Cues Studio (P3)".

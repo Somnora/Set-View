@@ -552,31 +552,7 @@ export class App {
         const sc = sceneId === this.sceneData.id ? this.sceneData : (this.persistence.loadScene(sceneId) ?? this.sceneData);
         this.studios.openSplatStudio(sc);
       },
-      onOpenDailiesStudio: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        const host = this.studios.studioHost('Dailies Studio');
-        if (!host) return;
-        void studioModals.openDailiesVideoStudioModal(
-          sc,
-          async (options, onProgress, signal) => {
-            const { AnimaticVideoRenderer } = await import('./animaticVideoRenderer.ts');
-            const renderer = new AnimaticVideoRenderer();
-            return await renderer.renderAnimaticVideo(
-              sc,
-              undefined,
-              options,
-              onProgress,
-              sc.id === this.sceneData.id ? this.scene3 : undefined,
-              sc.id === this.sceneData.id ? this.contentRoot : undefined,
-              signal,
-            );
-          },
-          host,
-        );
-      },
+      onOpenDailiesStudio: (sceneId) => studioOpenersCtl.openDailiesStudio(this, sceneId),
       onOpenDmxBridge: (sceneId) => {
         const sc =
           sceneId === this.sceneData.id

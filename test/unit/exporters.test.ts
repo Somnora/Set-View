@@ -56,10 +56,10 @@ import {
   generateCsvShotList,
   generateFcpxml,
   generateFinalCutProXml,
-  fcpxmlRate,
   fcpxmlTime,
   sanitizeNleField,
 } from '../../src/nleExport.ts';
+import { frameDuration } from '../../src/timecode.ts';
 import {
   escapeUsdString,
   exportUe5BridgePackage,
@@ -852,7 +852,9 @@ test('USD and the manifest carry a planned move as it plays: path, zoom, focus a
 
   // The pan stays and turns after Ann, 2 s; the still one has nothing to do.
   assert.equal(typeof attr('Pan', 'xformOp:translate'), 'string');
-  assert.ok((attr('Pan', 'xformOp:orient') as unknown[]).length > 40);
+  const turn = (attr('Pan', 'xformOp:orient') as (readonly [number, string])[]).map(([, q]) => q.slice(1, -1).split(', ').map(Number));
+  assert.ok(turn.length > 40);
+  assert.ok(turn.every((q, i) => i === 0 || q.reduce((n, v, k) => n + v * turn[i - 1][k], 0) > 0.99), 'without a jump to the other sign as she passes');
   assert.ok((attr('Pan', 'focusDistance') as unknown[]).length > 40, 'and her eyes stay sharp');
   for (const what of ['focalLength', 'focusDistance', 'xformOp:translate', 'xformOp:orient']) assert.equal(typeof attr('Still', what), 'string', what);
   const steps = attr('Ann', 'xformOp:translate') as (readonly [number, string])[];
@@ -1543,10 +1545,10 @@ test('nleExport: drop-frame timecode parses and formats as SMPTE (29.97 and 59.9
 });
 
 test('nleExport: FCPXML uses exact NTSC frame durations and puts markers before metadata', () => {
-  assert.deepEqual(fcpxmlRate(23.976), { num: 1001, den: 24000 });
-  assert.deepEqual(fcpxmlRate(29.97), { num: 1001, den: 30000 });
-  assert.deepEqual(fcpxmlRate(59.94), { num: 1001, den: 60000 });
-  assert.deepEqual(fcpxmlRate(25), { num: 1, den: 25 });
+  assert.deepEqual(frameDuration(23.976), { num: 1001, den: 24000 });
+  assert.deepEqual(frameDuration(29.97), { num: 1001, den: 30000 });
+  assert.deepEqual(frameDuration(59.94), { num: 1001, den: 60000 });
+  assert.deepEqual(frameDuration(25), { num: 1, den: 25 });
   assert.equal(fcpxmlTime(96, 23.976), '96096/24000s');
   assert.equal(fcpxmlTime(0, 23.976), '0s');
 

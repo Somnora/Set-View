@@ -1,37 +1,66 @@
 // ---------------------------------------------------------------------------
-// SetView Automated Dailies & Multi-Camera Animatic Video Renderer
+// Draws an animatic (Dailies Studio): one video that cuts through a scene's
+// cameras. dailiesEngine.ts plans it, videoFile.ts makes the file.
 //
-// Headless offscreen video rendering pipeline with deterministic frame-by-frame
-// stepping, multi-camera switching, 4-up quad split scissor passes, burned-in
-// SMPTE timecode (BITC) overlays, and synchronized Web Audio clapper slate synthesis.
-//
-// Zero-allocation memory budgeting inside the per-frame render loop.
+// What is filmed is the open set (controllers/filmSet.ts), frame by frame: the
+// video's own cast walks and acts on its clock in the place of the actors
+// there, the cameras make their moves, and paths, camera bodies and other
+// planning aids stay out, as in Camera View. Each frame is drawn in one go and
+// the set put back at once, so whatever else shows it never notices.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
 import { ActorManager, ACTORS_GROUP } from './actors.ts';
-import type { CameraSetupData, SceneData } from './model.ts';
-import { cameraFormat, vFovDeg } from './lens.ts';
+import type { AudioCueData } from './audioCues.ts';
+import { cameraAt, cameraPlace, planCamera, shotCameras, type CameraPlace } from './cameraMove.ts';
 import {
+  animaticViews,
+  burnIns,
   calculateAnimaticSequencePlan,
-  calculateQuadSplitViewports,
+  fitAspect,
   generateDailiesSlateData,
   normalizeDailiesConfig,
+  slateLens,
   type AnimaticRenderOptions,
   type AnimaticSequencePlan,
-  type DailiesSlateData,
-  type QuadSplitRect,
+  type AnimaticView,
+  type PictureRect,
 } from './dailiesEngine.ts';
-import { cameraAt, cameraPlace, planCamera, type CameraPlace } from './cameraMove.ts';
+import { cameraFormat, vFovDeg } from './lens.ts';
+import { aspectValue, type CameraSetupData, type SceneData } from './model.ts';
+import { cameraHalfFovRad, cameraYaw, planBounds } from './plan.ts';
+import { globalSpatialSoundEngine } from './soundEngine.ts';
+import { frameDuration } from './timecode.ts';
 import { actorOnPath, actorPlace, buildTimeline, type Timeline } from './timeline.ts';
+import { openVideoFile } from './videoFile.ts';
 
-export type DailiesRenderProgressCallback = (
-  progress: number,
-  currentFrame: number,
-  totalFrames: number,
-  etaSeconds: number,
-  previewCanvas?: HTMLCanvasElement,
-) => void;
+/** The open set, as the app's cameras film it. */
+export interface AnimaticSet {
+  scene3: THREE.Scene;
+  /** Holds the set. Actors, cameras and marks are in its space. */
+  root: THREE.Object3D;
+  /** What no camera films: paths and labels, camera bodies, planning aids, the headset's own things. */
+  crewOnly(): THREE.Object3D[];
+  /** The paths and marks: the floor plan shows them. */
+  paths: THREE.Object3D;
+  /** Before and after a camera's picture: the walls wild for it go, and the scan is filmed. */
+  beginCameraPass(cameraId: string | null): void;
+  endCameraPass(): void;
+  /** Resolves once models, layers and recorded lines are there, or have failed to load. */
+  ready(): Promise<unknown>;
+}
+
+export interface AnimaticJob {
+  scene: SceneData;
+  set: AnimaticSet;
+  options?: Partial<AnimaticRenderOptions>;
+  onProgress?: AnimaticProgress;
+  /** Cancels at the next frame: renderAnimatic rejects with an AbortError. */
+  signal?: AbortSignal;
+}
+
+/** Frames done, frames in all, seconds to go, and the last picture. */
+export type AnimaticProgress = (done: number, total: number, etaS: number, picture: HTMLCanvasElement) => void;
 
 export interface DailiesRenderResult {
   blob: Blob;
@@ -40,873 +69,407 @@ export interface DailiesRenderResult {
   plan: AnimaticSequencePlan;
   width: number;
   height: number;
-  fps: number;
-  durationS: number;
 }
 
-/** The cameras of the video that move or follow somebody, and where they are. */
-type Moves = Map<string, CameraPlace>;
+// The floor and the background of Camera View (cameraView.ts).
+const BACKDROP = new THREE.Color(0x101318);
+const BLACK = new THREE.Color(0x000000);
+const GRID: [number, number, number, number] = [24, 24, 0x46536b, 0x272e3d];
+const SOUND_RATE = 48_000;
+/** Air around the floor plan, meters. */
+const PLAN_MARGIN_M = 0.8;
+const FONT = 'system-ui, -apple-system, sans-serif';
 
-/** Films a scene without cameras. */
-const FALLBACK_CAMERA: CameraSetupData = {
-  id: 'fallback',
-  name: 'CAM A',
-  position: { x: 0, y: 1.6, z: 4 },
-  rotation: { x: 0, y: 0, z: 0, w: 1 },
-  lensFocalLength: 35,
-  aspect: '2.39:1',
-  tStop: 2.8,
-  formatId: 'super35',
-};
-
-function hideLabels(cast: ActorManager): void {
-  for (const obj of cast.all()) obj.label.sprite.visible = false;
+function newRenderer(width: number, height: number): THREE.WebGLRenderer {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(1);
+  renderer.setSize(width, height, false);
+  return renderer;
 }
 
-export class AnimaticVideoRenderer {
-  private aborted = false;
+/** Renders the animatic of the open scene to a video file. */
+export async function renderAnimatic(job: AnimaticJob, makeRenderer = newRenderer, openFile = openVideoFile): Promise<DailiesRenderResult> {
+  const { scene, set, onProgress, signal } = job;
+  const options = normalizeDailiesConfig(job.options);
+  const plan = calculateAnimaticSequencePlan(scene, options);
+  const { width, height } = options.resolution;
+  const stopIfCancelled = (): void => {
+    if (signal?.aborted) throw new DOMException('The animatic was cancelled', 'AbortError');
+  };
+  stopIfCancelled();
 
-  // Pre-allocated reusable structures for zero-allocation render loop
-  private readonly _walker = actorPlace();
-  private readonly _clearColor = new THREE.Color(0x10131a);
-  private readonly _prevClearColor = new THREE.Color();
-  private readonly _topDownTarget = new THREE.Vector3();
-  private readonly _boundsMin = new THREE.Vector3();
-  private readonly _boundsMax = new THREE.Vector3();
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const film = new Film(scene, set, options, plan, canvas);
+  // A renderer of its own: the app's may be showing a headset, or the preview behind this page. Browsers allow about
+  // 16 at a time, so it has to go again whatever happens.
+  const renderer = makeRenderer(width, height);
+  try {
+    await set.ready();
+    await film.castReady();
+    const sound = options.audioEnabled ? await animaticSound(plan) : null;
+    const spec = { fps: options.fps, frames: plan.totalFrames, bitsPerSecond: options.qualityMbps * 1e6, format: options.format, sound };
 
-  // Cameras
-  private readonly _renderCam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 200);
-  private readonly _orthoCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 100);
-
-  /**
-   * Cancels any active rendering loop: the render rejects with an AbortError
-   * at the next frame. Same as aborting the signal passed to renderAnimaticVideo.
-   */
-  abort(): void {
-    this.aborted = true;
-  }
-
-  /** Throws the AbortError a cancelled render rejects with. */
-  private throwIfCancelled(signal?: AbortSignal): void {
-    if (this.aborted || signal?.aborted) {
-      throw new DOMException('Dailies rendering was cancelled', 'AbortError');
-    }
-  }
-
-  /**
-   * Main entry point: renders a complete multi-camera dailies animatic video file.
-   *
-   * What is recorded is a 2D composite canvas: each frame, the WebGL canvas the
-   * frame was drawn into, then the burned-in timecode overlay. So an
-   * `existingRenderer` (whose own canvas is drawn into) records what it drew,
-   * not an untouched canvas, and the BITC overlay is in the video. A renderer
-   * that is presenting to a headset draws into the XR layer, not its canvas, so
-   * it is not used: the render gets its own context instead. A borrowed
-   * renderer's size, pixel ratio, tone mapping, clear colour and render target
-   * are restored afterwards. `signal` (or abort()) cancels at the next frame.
-   */
-  async renderAnimaticVideo(
-    scene: SceneData,
-    existingRenderer?: THREE.WebGLRenderer,
-    rawOptions?: Partial<AnimaticRenderOptions>,
-    onProgress?: DailiesRenderProgressCallback,
-    liveScene3?: THREE.Scene,
-    liveContentRoot?: THREE.Group,
-    signal?: AbortSignal,
-  ): Promise<DailiesRenderResult> {
-    this.aborted = false;
-    this.throwIfCancelled(signal);
-    const options = normalizeDailiesConfig(rawOptions);
-    const plan = calculateAnimaticSequencePlan(scene, options);
-
-    const width = options.resolution.width;
-    const height = options.resolution.height;
-    const fps = options.fps;
-    const totalFrames = plan.totalFrames;
-
-    // Build timeline lookups for actors and cameras
-    const actorTimelines = new Map<string, Timeline>();
-    if (scene.actors) {
-      for (const actor of scene.actors) {
-        if (actor.keyframes && actor.keyframes.length >= 2) {
-          actorTimelines.set(actor.id, buildTimeline(actor.keyframes, scene.walkSpeed));
-        }
-      }
-    }
-
-    const moves: Moves = new Map();
-    for (const cam of scene.cameras ?? []) {
-      const move = planCamera(cam, scene.actors ?? [], scene.walkSpeed);
-      if (move) moves.set(cam.id, cameraPlace(move));
-    }
-
-    // The WebGL canvas for a renderer this call creates, the 2D overlay
-    // (timecode, slates), and the composite of both that is recorded.
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-
-    const compositeCanvas = document.createElement('canvas');
-    compositeCanvas.width = width;
-    compositeCanvas.height = height;
-    const compositeCtx = compositeCanvas.getContext('2d', { alpha: false });
-    if (!compositeCtx) {
-      throw new Error('Failed to create the 2D composite canvas for dailies rendering');
-    }
-
-    const overlayCanvas = document.createElement('canvas');
-    overlayCanvas.width = width;
-    overlayCanvas.height = height;
-    const overlayCtx = overlayCanvas.getContext('2d', { alpha: true });
-    if (!overlayCtx) {
-      throw new Error('Failed to create 2D overlay canvas context for dailies rendering');
-    }
-
-    // Set up WebGL renderer. Every resource acquired from here on is released
-    // in the finally below, on success, abort (this.abort()) and error alike:
-    // a renderer this call creates is a whole WebGL context, and browsers cap
-    // live contexts (about 16), so leaking one per render eventually kills the
-    // main renderer's context too.
-    const borrowed = existingRenderer && !existingRenderer.xr?.isPresenting ? existingRenderer : undefined;
-    const ownsRenderer = !borrowed;
-    const renderer =
-      borrowed ??
-      new THREE.WebGLRenderer({
-        canvas,
-        antialias: true,
-        preserveDrawingBuffer: true,
-        alpha: false,
-        powerPreference: 'high-performance',
-      });
-
-    let scene3: THREE.Scene | null = null;
-    let isStandaloneScene = false;
-    let cast: ActorManager | null = null;
-    let liveActors: THREE.Object3D | undefined;
-    let audioContext: AudioContext | null = null;
-    let audioDest: MediaStreamAudioDestinationNode | null = null;
-    let videoStream: MediaStream | null = null;
-    let outputStream: MediaStream | null = null;
-    let recorder: MediaRecorder | null = null;
-
-    // A borrowed renderer's state, restored in the finally below.
-    const restore = borrowed
-      ? {
-          size: borrowed.getSize(new THREE.Vector2()),
-          pixelRatio: borrowed.getPixelRatio(),
-          toneMapping: borrowed.toneMapping,
-          toneMappingExposure: borrowed.toneMappingExposure,
-          clearColor: borrowed.getClearColor(new THREE.Color()),
-          clearAlpha: borrowed.getClearAlpha(),
-          target: borrowed.getRenderTarget(),
-        }
-      : null;
-    const sourceCanvas = renderer.domElement;
-
-    try {
-      if (borrowed) borrowed.setRenderTarget(null);
-      renderer.setSize(width, height, false);
-      renderer.setPixelRatio(1);
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.0;
-
-      // Set up 3D Scene
-      let contentRoot: THREE.Group;
-      if (liveScene3 && liveContentRoot) {
-        scene3 = liveScene3;
-        contentRoot = liveContentRoot;
-      } else {
-        isStandaloneScene = true;
-        const created = this.buildStandaloneScene(scene);
-        scene3 = created.scene3;
-        contentRoot = created.contentRoot;
-      }
-
-      liveActors = contentRoot.getObjectByName(ACTORS_GROUP);
-      cast = this.castActors(scene);
-      await cast.whenPeopleReady();
-      // Once through without drawing asks for every movement the video needs; then from the top.
-      for (let t = 0; t <= totalFrames / fps; t += 0.1) this.poseCast(cast, actorTimelines, t);
-      await cast.whenPeopleReady();
-      cast.setScene(scene);
-      hideLabels(cast);
-      await cast.whenPeopleReady();
-
-      // Pre-calculate scene bounding center for top-down orthographic view
-      this.calculateSceneBounds(scene, this._boundsMin, this._boundsMax, this._topDownTarget);
-      const spanX = Math.max(8, (this._boundsMax.x - this._boundsMin.x) * 1.3);
-      const spanZ = Math.max(8, (this._boundsMax.z - this._boundsMin.z) * 1.3);
-      const orthoSize = Math.max(spanX, spanZ) / 2;
-      this._orthoCam.left = -orthoSize;
-      this._orthoCam.right = orthoSize;
-      this._orthoCam.top = orthoSize;
-      this._orthoCam.bottom = -orthoSize;
-      this._orthoCam.position.set(this._topDownTarget.x, 20, this._topDownTarget.z);
-      this._orthoCam.lookAt(this._topDownTarget.x, 0, this._topDownTarget.z);
-      this._orthoCam.updateProjectionMatrix();
-
-      // Set up Audio Synthesis & MediaStream
-      audioContext = options.audioEnabled ? this.createAudioContext() : null;
-      audioDest = audioContext ? audioContext.createMediaStreamDestination() : null;
-
-      if (audioContext && audioDest) {
-        this.synthesizeAudioTrack(audioContext, audioDest, plan);
-      }
-
-      // Capture the composite (3D frame plus overlay), not the WebGL canvas.
-      videoStream = compositeCanvas.captureStream
-        ? compositeCanvas.captureStream(fps)
-        : (compositeCanvas as HTMLCanvasElement & { mozCaptureStream(fps?: number): MediaStream }).mozCaptureStream(fps);
-      const combinedTracks: MediaStreamTrack[] = [];
-      if (videoStream) {
-        const vTrack = videoStream.getVideoTracks()[0];
-        if (vTrack) combinedTracks.push(vTrack);
-      }
-      if (audioDest && audioDest.stream) {
-        const aTrack = audioDest.stream.getAudioTracks()[0];
-        if (aTrack) combinedTracks.push(aTrack);
-      }
-
-      outputStream = new MediaStream(combinedTracks);
-      const mimeType = this.pickOptimalMimeType(options.format);
-      const videoBps = options.qualityMbps * 1_000_000;
-
-      const recordedChunks: Blob[] = [];
+    let live = false;
+    const shoot = async (): Promise<Blob> => {
+      stopIfCancelled();
+      const start = performance.now();
+      film.draw(0, renderer);
+      const file = await openFile(canvas, spec, live);
+      live = file.live;
       try {
-        recorder = new MediaRecorder(outputStream, {
-          mimeType,
-          videoBitsPerSecond: videoBps,
-        });
-      } catch {
-        recorder = new MediaRecorder(outputStream);
-      }
-      const rec = recorder;
-
-      rec.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) {
-          recordedChunks.push(e.data);
+        for (let n = 0; n < plan.totalFrames; ) {
+          stopIfCancelled();
+          film.draw(n, renderer);
+          const frameS = file.live ? 1 / options.fps : (performance.now() - start) / 1000 / (n + 1);
+          onProgress?.(n + 1, plan.totalFrames, Math.ceil((plan.totalFrames - n - 1) * frameS), canvas);
+          n = await file.add(n);
         }
-      };
-
-      rec.start(100);
-
-      const quadViewports = calculateQuadSplitViewports(width, height);
-      const startTimeMs = performance.now();
-      const scene3Live: THREE.Scene = scene3;
-
-      // Deterministic render loop across all frames
-      for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-        this.throwIfCancelled(signal);
-
-        const t = frameIdx / fps;
-
-        // 1. The actors at time t, in place of the open scene's own while this frame is drawn
-        this.poseCast(cast, actorTimelines, t);
-        if (liveActors) liveActors.visible = false;
-        contentRoot.add(cast.group);
-
-        // 2. Clear canvas
-        renderer.setViewport(0, 0, width, height);
-        renderer.setScissor(0, 0, width, height);
-        renderer.setScissorTest(false);
-        renderer.getClearColor(this._prevClearColor);
-        renderer.setClearColor(this._clearColor, 1);
-        renderer.clear(true, true, true);
-
-        // 3. Render 3D scene based on layout mode
-        let cut = plan.cuts[0];
-        for (const c of plan.cuts) if (frameIdx >= c.frameIndex) cut = c;
-        const cams = scene.cameras?.length ? scene.cameras : [FALLBACK_CAMERA];
-        const shot = this.cameraOn(moves, cams.find((c) => c.id === cut.cameraId) ?? cams[0], t - cut.timestampS, t);
-        const slateData = generateDailiesSlateData(frameIdx, plan, scene, options.bitc);
-        slateData.focalLengthMm = Math.round(shot.lensFocalLength * 10) / 10;
-        if (options.layout === 'quad_split') {
-          renderer.setScissorTest(true);
-          this.renderView(scene3Live, renderer, quadViewports.director, height, shot);
-          this.renderView(scene3Live, renderer, quadViewports.camA, height, this.cameraOn(moves, cams[0], t, t));
-          this.renderView(scene3Live, renderer, quadViewports.camB, height, this.cameraOn(moves, cams[1] ?? cams[0], t, t));
-          this.renderView(scene3Live, renderer, quadViewports.topDown, height, null);
-          renderer.setScissorTest(false);
-        } else {
-          // 'single_cut', 'director_slate', or the main view with the floor plan inset ('picture_in_picture')
-          this.renderView(scene3Live, renderer, { x: 0, y: 0, width, height }, height, shot);
-          if (options.layout === 'picture_in_picture') {
-            const w = Math.round(width * 0.28);
-            const h = Math.round(height * 0.28);
-            const inset = { x: width - w - Math.round(width * 0.03), y: Math.round(height * 0.05), width: w, height: h };
-            renderer.setScissorTest(true);
-            this.renderView(scene3Live, renderer, inset, height, null);
-            renderer.setScissorTest(false);
-          }
-        }
-
-        cast.group.removeFromParent();
-        if (liveActors) liveActors.visible = true;
-
-        // 4. Render 2D Burned-In Timecode (BITC) and Slate Overlays
-        this.renderBitcOverlay(
-          overlayCtx,
-          slateData,
-          options,
-          width,
-          height,
-          quadViewports,
-        );
-
-        // 5. Composite: the 3D frame (read in this same task, so a canvas
-        // without preserveDrawingBuffer still holds it), then the overlay.
-        compositeCtx.drawImage(sourceCanvas, 0, 0, width, height);
-        compositeCtx.drawImage(overlayCanvas, 0, 0, width, height);
-
-        // 6. Fire progress callback
-        const nowMs = performance.now();
-        const elapsedMs = nowMs - startTimeMs;
-        const progress = Math.min(1.0, (frameIdx + 1) / totalFrames);
-        const framesDone = frameIdx + 1;
-        const msPerFrame = elapsedMs / framesDone;
-        const remainingFrames = totalFrames - framesDone;
-        const etaSeconds = Math.max(0, Math.round((remainingFrames * msPerFrame) / 1000));
-
-        if (onProgress) {
-          onProgress(progress, frameIdx + 1, totalFrames, etaSeconds, compositeCanvas);
-        }
-
-        // Yield execution to allow UI update and prevent thread blocking
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        stopIfCancelled();
+        return await file.end();
+      } finally {
+        file.close();
       }
+    };
+    const blob = await shoot().catch((e: unknown) => {
+      if (live || signal?.aborted) throw e;
+      console.warn('[setview] the video encoder gave up; recording the animatic while it plays instead', e);
+      live = true;
+      return shoot();
+    });
+    const name = (scene.name || 'scene').replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
+    const filename = `setview_dailies_${name}_${width}x${height}_${options.fps}fps.${blob.type.includes('mp4') ? 'mp4' : 'webm'}`;
+    return { blob, url: URL.createObjectURL(blob), filename, plan, width, height };
+  } finally {
+    film.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+  }
+}
 
-      this.throwIfCancelled(signal);
-      // Finalize recording
-      const stopped = new Promise<void>((resolve) => {
-        rec.onstop = () => resolve();
-      });
-      rec.stop();
-      await stopped;
+/**
+ * The sound track: a clap on the first frame, and every cue at its time, as it was recorded or as playback plays it.
+ * Not from where it stands on the set: an animatic is watched from a chair.
+ */
+function animaticSound(plan: AnimaticSequencePlan): Promise<AudioBuffer> {
+  const { num, den } = frameDuration(plan.fps);
+  const seconds = (plan.totalFrames * num) / den;
+  const ctx = new OfflineAudioContext(2, Math.ceil(seconds * SOUND_RATE), SOUND_RATE);
+  const tone = (from: number, to: number, volume: number, lasts: number): void => {
+    const osc = ctx.createOscillator();
+    osc.frequency.setValueAtTime(from, 0);
+    osc.frequency.exponentialRampToValueAtTime(to, lasts);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(volume, 0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, lasts);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(0);
+    osc.stop(lasts);
+  };
+  tone(1000, 1000, 0.4, 0.04);
+  tone(120, 40, 0.4, 0.06);
+  const play = (cue: AudioCueData): void => {
+    const gain = ctx.createGain();
+    gain.gain.value = Math.max(0, Math.min(1, cue.volume));
+    globalSpatialSoundEngine.voice(ctx, cue, cue.timestampS).output.connect(gain).connect(ctx.destination);
+  };
+  for (const cue of plan.audioCues) if (cue.timestampS < seconds) play(cue);
+  return ctx.startRendering();
+}
 
-      const videoBlob = new Blob(recordedChunks, { type: mimeType });
-      const videoUrl = URL.createObjectURL(videoBlob);
-      const safeSceneName = (scene.name || 'scene').replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
-      const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
-      const filename = `setview_dailies_${safeSceneName}_${width}x${height}_${fps}fps.${ext}`;
+/** Draws any frame of an animatic onto its canvas. */
+class Film {
+  private readonly scene: SceneData;
+  private readonly set: AnimaticSet;
+  private readonly options: AnimaticRenderOptions;
+  private readonly plan: AnimaticSequencePlan;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly views: AnimaticView[];
+  private readonly cams: readonly CameraSetupData[];
+  private readonly ctx: CanvasRenderingContext2D;
+  /** The cameras that move or follow somebody. */
+  private readonly moves = new Map<string, CameraPlace>();
+  /** Where every camera is in the frame being drawn. */
+  private readonly now = new Map<string, CameraSetupData>();
+  private readonly walks = new Map<string, Timeline>();
+  private readonly walker = actorPlace();
+  /** The video's own actors, on its clock: the open scene's go on undisturbed. */
+  private readonly cast: ActorManager;
+  private readonly lens = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 200);
+  private readonly above = new THREE.OrthographicCamera();
+  private readonly plan2d: { x: number; z: number; w: number; h: number };
+  private readonly grid = new THREE.GridHelper(...GRID);
 
-      return {
-        blob: videoBlob,
-        url: videoUrl,
-        filename,
-        plan,
-        width,
-        height,
-        fps,
-        durationS: plan.totalDurationS,
-      };
-    } finally {
-      // Abort or error mid-render: the recorder is still running. Stop it so
-      // it releases its hold on the streams (its partial data is discarded).
-      if (recorder && recorder.state !== 'inactive') {
-        try {
-          recorder.stop();
-        } catch {
-          /* already stopping */
-        }
-      }
-      for (const stream of [outputStream, videoStream, audioDest?.stream ?? null]) {
-        if (!stream) continue;
-        for (const t of stream.getTracks()) t.stop();
-      }
-      if (audioContext && audioContext.state !== 'closed') {
-        try {
-          await audioContext.close();
-        } catch {
-          // Ignore
-        }
-      }
-      if (liveActors) liveActors.visible = true; // stopped in the middle of a frame
-      cast?.group.removeFromParent();
-      cast?.setScene({ ...scene, actors: [] });
-      if (isStandaloneScene && scene3) {
-        this.disposeStandaloneScene(scene3);
-      }
-      if (ownsRenderer) {
-        renderer.dispose();
-        renderer.forceContextLoss();
-      } else if (restore && borrowed) {
-        borrowed.setPixelRatio(restore.pixelRatio);
-        borrowed.setSize(restore.size.x, restore.size.y, false);
-        borrowed.toneMapping = restore.toneMapping;
-        borrowed.toneMappingExposure = restore.toneMappingExposure;
-        borrowed.setClearColor(restore.clearColor, restore.clearAlpha);
-        borrowed.setRenderTarget(restore.target);
-      }
+  constructor(scene: SceneData, set: AnimaticSet, options: AnimaticRenderOptions, plan: AnimaticSequencePlan, canvas: HTMLCanvasElement) {
+    this.scene = scene;
+    this.set = set;
+    this.options = options;
+    this.plan = plan;
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('This browser cannot draw the video (no 2D canvas)');
+    this.ctx = ctx;
+    this.views = animaticViews(options.layout, canvas.width, canvas.height);
+    this.cams = shotCameras(scene);
+    for (const cam of this.cams) {
+      const move = planCamera(cam, scene.actors, scene.walkSpeed);
+      if (move) this.moves.set(cam.id, cameraPlace(move));
     }
-  }
-
-  /** A camera `shotS` into its move, with the actors `castS` into theirs. */
-  private cameraOn(moves: Moves, cam: CameraSetupData, shotS: number, castS: number): CameraSetupData {
-    const move = moves.get(cam.id);
-    if (!move) return cam;
-    move.t = shotS;
-    move.castT = castS;
-    cameraAt(move);
-    return move.view;
-  }
-
-  /** Draws what a camera sees, or the floor plan from above without one, into a part of the picture (screen coordinates). */
-  private renderView(
-    scene3: THREE.Scene,
-    renderer: THREE.WebGLRenderer,
-    rect: Pick<QuadSplitRect, 'x' | 'y' | 'width' | 'height'>,
-    canvasHeight: number,
-    from: CameraSetupData | null,
-  ): void {
-    const glY = canvasHeight - rect.y - rect.height;
-    renderer.setViewport(rect.x, glY, rect.width, rect.height);
-    renderer.setScissor(rect.x, glY, rect.width, rect.height);
-    if (!from) {
-      renderer.render(scene3, this._orthoCam);
-      return;
-    }
-    const cam = this._renderCam;
-    cam.position.copy(from.position);
-    cam.quaternion.copy(from.rotation);
-    cam.fov = vFovDeg(from.lensFocalLength || 35, from.aspect || '16:9', cameraFormat(from));
-    cam.aspect = rect.width / rect.height;
-    cam.updateProjectionMatrix();
-    renderer.render(scene3, cam);
-  }
-
-  /** The actors of the video: its own, on the video's clock, so that an open scene goes on undisturbed. */
-  private castActors(scene: SceneData): ActorManager {
-    const cast = new ActorManager({} as ConstructorParameters<typeof ActorManager>[0], scene);
-    cast.cameraPlace = (id, out) => {
-      const p = scene.cameras.find((c) => c.id === id)?.position;
+    for (const a of scene.actors) if (a.keyframes.length > 1) this.walks.set(a.id, buildTimeline(a.keyframes, scene.walkSpeed));
+    this.grid.position.y = 0.002;
+    const b = planBounds(scene);
+    this.plan2d = {
+      x: (b.minX + b.maxX) / 2,
+      z: (b.minZ + b.maxZ) / 2,
+      w: b.maxX - b.minX + 2 * PLAN_MARGIN_M,
+      h: b.maxZ - b.minZ + 2 * PLAN_MARGIN_M,
+    };
+    this.above.up.set(0, 0, -1);
+    this.above.position.set(this.plan2d.x, 40, this.plan2d.z);
+    this.above.lookAt(this.plan2d.x, 0, this.plan2d.z);
+    this.cast = new ActorManager({} as ConstructorParameters<typeof ActorManager>[0], scene);
+    this.cast.cameraPlace = (id, out) => {
+      const p = this.now.get(id)?.position;
       if (p) out.set(p.x, p.y, p.z);
       return p !== undefined;
     };
-    cast.setScene(scene);
-    return cast;
+    this.cast.setScene(scene);
   }
 
-  /** Walks the actors along their marks to time t, as playback does. */
-  private poseCast(cast: ActorManager, timelines: Map<string, Timeline>, t: number): void {
-    const at = this._walker;
+  /** Resolves once the actors, and every movement the video needs, have loaded. */
+  async castReady(): Promise<void> {
+    await this.cast.whenPeopleReady();
+    // Once through without drawing asks for each movement; then from the top.
+    const seconds = this.plan.totalFrames / this.options.fps;
+    for (let t = 0; t <= seconds; t += 0.1) this.pose(t);
+    await this.cast.whenPeopleReady();
+    this.cast.setScene(this.scene);
+    await this.cast.whenPeopleReady();
+  }
+
+  dispose(): void {
+    this.cast.group.removeFromParent();
+    this.cast.setScene({ ...this.scene, actors: [] });
+    this.grid.removeFromParent();
+    this.grid.dispose();
+  }
+
+  /** Cameras and actors, `t` seconds into the video. A camera waits at its first mark until its shot begins. */
+  private pose(t: number): void {
+    for (const cam of this.cams) {
+      const place = this.moves.get(cam.id);
+      if (place) {
+        place.t = Math.max(0, t - (this.plan.cuts.find((c) => c.cameraId === cam.id)?.timestampS ?? 0));
+        place.castT = t;
+        cameraAt(place);
+      }
+      this.now.set(cam.id, place?.view ?? cam);
+    }
+    const at = this.walker;
     at.t = t;
-    for (const obj of cast.all()) {
-      const tl = timelines.get(obj.data.id);
-      if (!tl || !actorOnPath(obj.data.keyframes, tl, at)) continue;
+    for (const obj of this.cast.all()) {
+      const walk = this.walks.get(obj.data.id);
+      if (!walk || !actorOnPath(obj.data.keyframes, walk, at)) continue;
       obj.root.position.copy(at.position);
       obj.root.rotation.y = at.rotationY;
-      cast.setWalk(obj, at);
+      this.cast.setWalk(obj, at);
     }
-    cast.updateAnimations(t * 1000);
+    this.cast.updateAnimations(t * 1000);
   }
 
-  /**
-   * Draws Burned-In Timecode (BITC) and slate overlay text onto 2D canvas context.
-   */
-  private renderBitcOverlay(
-    ctx: CanvasRenderingContext2D,
-    slate: DailiesSlateData,
-    options: AnimaticRenderOptions,
-    width: number,
-    height: number,
-    quads: Record<'director' | 'camA' | 'camB' | 'topDown', QuadSplitRect>,
-  ): void {
-    ctx.clearRect(0, 0, width, height);
+  draw(n: number, renderer: THREE.WebGLRenderer): void {
+    const t = n / this.options.fps;
+    this.pose(t);
+    const slate = generateDailiesSlateData(n, this.plan, this.scene, this.options.bitc);
+    const cut = this.plan.cuts[slate.shotNumber - 1];
+    const onAir = this.now.get(cut.cameraId) ?? this.cams[0];
+    slate.focalLengthMm = onAir.lensFocalLength;
+    const filmedBy = (v: AnimaticView): CameraSetupData =>
+      v.shows === 'cut' ? onAir : this.now.get((this.cams[v.shows === 'camB' ? 1 : 0] ?? this.cams[0]).id)!;
 
-    const config = options.bitc;
-    if (!config.enabled) return;
-
-    const baseFontSize = Math.max(14, Math.round(height * 0.024));
-    ctx.textBaseline = 'middle';
-
-    // 1. Draw Quad Split divider grid and quadrant labels if quad_split mode
-    if (options.layout === 'quad_split') {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(quads.camA.x, 0);
-      ctx.lineTo(quads.camA.x, height);
-      ctx.moveTo(0, quads.camB.y);
-      ctx.lineTo(width, quads.camB.y);
-      ctx.stroke();
-
-      // Quadrant labels
-      ctx.font = `600 ${Math.round(baseFontSize * 0.8)}px "SF Pro", -apple-system, sans-serif`;
-      for (const q of Object.values(quads)) {
-        this.drawPillBadge(
-          ctx,
-          q.label,
-          q.x + 16,
-          q.y + 16,
-          Math.round(baseFontSize * 0.75),
-          'rgba(0, 0, 0, 0.75)',
-          '#38bdf8',
-        );
-      }
-    }
-
-    // 2. Letterbox Bars (Aspect Masking)
-    if (options.layout === 'single_cut' || options.layout === 'director_slate') {
-      const barHeight = Math.round(height * 0.08);
-      ctx.fillStyle = 'rgba(10, 13, 18, 0.85)';
-      ctx.fillRect(0, 0, width, barHeight);
-      ctx.fillRect(0, height - barHeight, width, barHeight);
-    }
-
-    // 3. Top Slate Header Bar (Scene name, Watermark, Layout mode)
-    const headerY = Math.round(height * 0.04);
-    if (config.showWatermark && slate.watermark) {
-      ctx.font = `700 ${Math.round(baseFontSize * 0.9)}px "SF Pro", -apple-system, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-      ctx.fillText(slate.watermark, width / 2, headerY);
-    }
-
-    // Scene / Take badge (Top-Left)
-    if (config.showSceneShotTake) {
-      ctx.font = `700 ${baseFontSize}px "SF Pro", -apple-system, sans-serif`;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#ffffff';
-      const sceneLabel = `SCENE: ${slate.sceneName.toUpperCase()} · SHOT ${slate.shotNumber} · TK ${slate.takeNumber}`;
-      this.drawPillBadge(
-        ctx,
-        sceneLabel,
-        24,
-        headerY - 14,
-        baseFontSize,
-        'rgba(0, 0, 0, 0.65)',
-        '#f59e0b',
-      );
-    }
-
-    // 4. Bottom BITC Bar (SMPTE Timecode + Camera Lens Data)
-    const footerY = height - Math.round(height * 0.04);
-
-    // Camera Lens Data (Bottom-Left)
-    if (config.showCameraLensData) {
-      ctx.font = `600 ${Math.round(baseFontSize * 0.85)}px "SF Pro", -apple-system, sans-serif`;
-      ctx.textAlign = 'left';
-      const lensText = `${slate.cameraName} · ${slate.focalLengthMm}mm · T${slate.tStop.toFixed(1)} · S35`;
-      this.drawPillBadge(
-        ctx,
-        lensText,
-        24,
-        footerY - 14,
-        Math.round(baseFontSize * 0.85),
-        'rgba(0, 0, 0, 0.75)',
-        '#60a5fa',
-      );
-    }
-
-    // SMPTE Timecode Badge (Configurable Position, default Bottom-Center)
-    const tcFontSize = Math.round(baseFontSize * 1.25);
-    ctx.font = `700 ${tcFontSize}px "Courier New", Courier, monospace`;
-
-    let tcX = width / 2;
-    let tcY = footerY - 16;
-    if (config.position === 'bottom_left') {
-      tcX = 24;
-    } else if (config.position === 'top_right') {
-      tcX = width - 200;
-      tcY = 24;
-    } else if (config.position === 'top_center') {
-      tcX = width / 2;
-      tcY = 24;
-    }
-
-    this.drawTimecodeBox(
-      ctx,
-      slate.smpteTimecode,
-      tcX,
-      tcY,
-      tcFontSize,
-      config.dropFrame,
-    );
-  }
-
-  /**
-   * Draws a high-contrast pill badge with background box and colored text.
-   */
-  private drawPillBadge(
-    ctx: CanvasRenderingContext2D,
-    text: string,
-    x: number,
-    y: number,
-    fontSize: number,
-    bgColor: string,
-    textColor: string,
-  ): void {
-    ctx.font = `700 ${fontSize}px "SF Pro", -apple-system, sans-serif`;
-    const metrics = ctx.measureText(text);
-    const padX = Math.round(fontSize * 0.6);
-    const padY = Math.round(fontSize * 0.35);
-    const boxW = metrics.width + padX * 2;
-    const boxH = fontSize + padY * 2;
-
-    ctx.fillStyle = bgColor;
-    ctx.beginPath();
-    ctx.roundRect(x, y, boxW, boxH, 4);
-    ctx.fill();
-
-    ctx.fillStyle = textColor;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(text, x + padX, y + padY);
-  }
-
-  /**
-   * Draws a broadcast-grade SMPTE timecode readout box.
-   */
-  private drawTimecodeBox(
-    ctx: CanvasRenderingContext2D,
-    tc: string,
-    centerX: number,
-    topY: number,
-    fontSize: number,
-    isDropFrame: boolean,
-  ): void {
-    ctx.font = `700 ${fontSize}px "Courier New", Courier, monospace`;
-    const metrics = ctx.measureText(tc);
-    const padX = 16;
-    const padY = 8;
-    const boxW = metrics.width + padX * 2;
-    const boxH = fontSize + padY * 2;
-    const boxX = centerX - boxW / 2;
-
-    // Background
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.strokeStyle = isDropFrame ? '#f59e0b' : '#38bdf8';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.roundRect(boxX, topY, boxW, boxH, 6);
-    ctx.fill();
-    ctx.stroke();
-
-    // Text
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText(tc, centerX, topY + padY);
-  }
-
-  /**
-   * Synthesizes audio cues and Frame 0 acoustic clapper thump into Web Audio destination.
-   */
-  private synthesizeAudioTrack(
-    audioCtx: AudioContext,
-    dest: MediaStreamAudioDestinationNode,
-    plan: AnimaticSequencePlan,
-  ): void {
-    // 1. Frame 0 Clapper Slate Pip & Transient Thump
-    const t0 = audioCtx.currentTime;
-
-    // 1kHz Sine pip
-    const osc = audioCtx.createOscillator();
-    const oscGain = audioCtx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1000, t0);
-    oscGain.gain.setValueAtTime(0.7, t0);
-    oscGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.04);
-    osc.connect(oscGain);
-    oscGain.connect(dest);
-    osc.start(t0);
-    osc.stop(t0 + 0.045);
-
-    // 120Hz Sub Thump
-    const thump = audioCtx.createOscillator();
-    const thumpGain = audioCtx.createGain();
-    thump.type = 'sine';
-    thump.frequency.setValueAtTime(120, t0);
-    thump.frequency.exponentialRampToValueAtTime(40, t0 + 0.06);
-    thumpGain.gain.setValueAtTime(0.8, t0);
-    thumpGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.06);
-    thump.connect(thumpGain);
-    thumpGain.connect(dest);
-    thump.start(t0);
-    thump.stop(t0 + 0.065);
-
-    // 2. Synthesize tone markers for audio cues
-    if (plan.audioCues && plan.audioCues.length > 0) {
-      for (const cue of plan.audioCues) {
-        const cueT = t0 + cue.timestampS;
-        const cueOsc = audioCtx.createOscillator();
-        const cueGain = audioCtx.createGain();
-
-        // Frequency based on cue type
-        const freq =
-          cue.type === 'dialogue'
-            ? 440
-            : cue.type === 'sfx'
-            ? 880
-            : cue.type === 'foley'
-            ? 330
-            : 550;
-
-        cueOsc.type = 'triangle';
-        cueOsc.frequency.setValueAtTime(freq, cueT);
-        cueGain.gain.setValueAtTime(0.3 * (cue.volume ?? 1.0), cueT);
-        cueGain.gain.exponentialRampToValueAtTime(0.0001, cueT + Math.min(0.2, cue.durationS));
-
-        cueOsc.connect(cueGain);
-        cueGain.connect(dest);
-        cueOsc.start(cueT);
-        cueOsc.stop(cueT + Math.min(0.25, cue.durationS));
-      }
-    }
-  }
-
-  /**
-   * Helper to instantiate an AudioContext safely.
-   */
-  private createAudioContext(): AudioContext | null {
-    try {
-      const AudioCtxClass =
-        window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtxClass) {
-        return new AudioCtxClass();
-      }
-    } catch {
-      // Ignore
-    }
-    return null;
-  }
-
-  /**
-   * Selects the highest quality supported MediaRecorder MIME type.
-   */
-  private pickOptimalMimeType(preferredFormat: 'mp4' | 'webm'): string {
-    if (typeof MediaRecorder === 'undefined') return 'video/webm';
-
-    const candidates =
-      preferredFormat === 'mp4'
-        ? [
-            'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-            'video/mp4;codecs=avc1.4d002a',
-            'video/mp4',
-            'video/webm;codecs=vp9,opus',
-            'video/webm;codecs=vp8,opus',
-            'video/webm',
-          ]
-        : [
-            'video/webm;codecs=vp9,opus',
-            'video/webm;codecs=vp8,opus',
-            'video/webm',
-            'video/mp4;codecs=avc1',
-            'video/mp4',
-          ];
-
-    for (const c of candidates) {
-      if (MediaRecorder.isTypeSupported(c)) {
-        return c;
-      }
-    }
-    return 'video/webm';
-  }
-
-  /**
-   * Calculates overall scene bounding box to frame the top-down floorplan view.
-   */
-  private calculateSceneBounds(
-    scene: SceneData,
-    outMin: THREE.Vector3,
-    outMax: THREE.Vector3,
-    outCenter: THREE.Vector3,
-  ): void {
-    outMin.set(-4, 0, -4);
-    outMax.set(4, 2, 4);
-
-    if (scene.actors) {
-      for (const a of scene.actors) {
-        outMin.x = Math.min(outMin.x, a.position.x - 1);
-        outMax.x = Math.max(outMax.x, a.position.x + 1);
-        outMin.z = Math.min(outMin.z, a.position.z - 1);
-        outMax.z = Math.max(outMax.z, a.position.z + 1);
-      }
-    }
-
-    if (scene.cameras) {
-      for (const c of scene.cameras) {
-        outMin.x = Math.min(outMin.x, c.position.x - 1);
-        outMax.x = Math.max(outMax.x, c.position.x + 1);
-        outMin.z = Math.min(outMin.z, c.position.z - 1);
-        outMax.z = Math.max(outMax.z, c.position.z + 1);
-      }
-    }
-
-    outCenter.set(
-      (outMin.x + outMax.x) / 2,
-      (outMin.y + outMax.y) / 2,
-      (outMin.z + outMax.z) / 2,
-    );
-  }
-
-  /**
-   * Builds a self-contained standalone 3D scene when running outside live preview.
-   */
-  private buildStandaloneScene(scene: SceneData): {
-    scene3: THREE.Scene;
-    contentRoot: THREE.Group;
-  } {
-    const scene3 = new THREE.Scene();
-    scene3.background = this._clearColor;
-
-    const contentRoot = new THREE.Group();
-    scene3.add(contentRoot);
-
-    // Floor Grid
-    const grid = new THREE.GridHelper(24, 24, 0x334155, 0x1e293b);
-    grid.position.y = 0;
-    scene3.add(grid);
-
-    // Lighting
-    const hemi = new THREE.HemisphereLight(0xffffff, 0x1e293b, 0.7);
-    hemi.position.set(0, 10, 0);
-    scene3.add(hemi);
-
-    const dirLight = new THREE.DirectionalLight(0xfff5ea, 1.2);
-    dirLight.position.set(5, 8, 4);
-    scene3.add(dirLight);
-
-    // Populate cameras
-    if (scene.cameras) {
-      for (const cam of scene.cameras) {
-        const camGroup = new THREE.Group();
-        camGroup.name = `camera-${cam.id}`;
-        camGroup.position.set(cam.position.x, cam.position.y, cam.position.z);
-        camGroup.quaternion.set(
-          cam.rotation.x,
-          cam.rotation.y,
-          cam.rotation.z,
-          cam.rotation.w,
-        );
-
-        const camBox = new THREE.Mesh(
-          new THREE.BoxGeometry(0.25, 0.2, 0.35),
-          new THREE.MeshStandardMaterial({ color: 0xef4444 }),
-        );
-        camGroup.add(camBox);
-        contentRoot.add(camGroup);
-      }
-    }
-
-    return { scene3, contentRoot };
-  }
-
-  /**
-   * Cleanly disposes standalone scene objects.
-   */
-  private disposeStandaloneScene(scene3: THREE.Scene): void {
-    scene3.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-        if (Array.isArray(mesh.material)) {
-          for (const m of mesh.material) m.dispose();
-        } else if (mesh.material) {
-          mesh.material.dispose();
-        }
+    renderer.setScissorTest(false);
+    renderer.setClearColor(BLACK, 1);
+    renderer.clear();
+    renderer.setScissorTest(true);
+    this.onSet(() => {
+      for (const v of this.views) {
+        if (v.shows === 'plan') this.shootPlan(renderer, v);
+        else this.shoot(renderer, v, filmedBy(v));
       }
     });
-    scene3.clear();
+    // In the same go as the drawing: afterwards the browser may clear the WebGL canvas.
+    this.ctx.drawImage(renderer.domElement, 0, 0);
+
+    const { ctx } = this;
+    const { height, width } = this.canvas;
+    const font = Math.max(13, Math.round(height * 0.024));
+    const edge = Math.round(height * 0.022);
+    for (const v of this.views) if (v.shows === 'plan') this.annotatePlan(v, onAir.id);
+    if (this.options.layout === 'quad_split') {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(this.views[1].x - 1, 0, 2, height);
+      ctx.fillRect(0, this.views[2].y - 1, width, 2);
+      const label = (v: AnimaticView): string => {
+        const cam = filmedBy(v);
+        const lens = slateLens({ focalLengthMm: cam.lensFocalLength, tStop: cam.tStop, format: cameraFormat(cam).short });
+        return v.shows === 'plan' ? 'FLOOR PLAN' : `${v.shows === 'cut' ? 'ON AIR: ' : ''}${cam.name} · ${lens}`;
+      };
+      if (this.options.bitc.enabled) for (const v of this.views) this.pill(label(v), v.x + edge, v.y + edge, font * 0.8, '#7dd3fc');
+    }
+    for (const line of burnIns(slate, this.options.bitc, this.options.layout)) {
+      const size = line.what === 'timecode' ? font * 1.2 : line.what === 'watermark' ? font * 0.85 : font;
+      const x = line.align === 'left' ? edge : line.align === 'right' ? width - edge : width / 2;
+      const y = line.top ? edge : height - edge - size * 1.7;
+      const color = { scene: '#fbbf24', lens: '#7dd3fc', timecode: '#ffffff', watermark: '#cbd5e1' }[line.what];
+      this.pill(line.text, x, y, size, color, line.align, line.what === 'timecode');
+    }
+  }
+
+  /** Runs `shoot` on the dressed set: this video's cast is in it, the crew's things are not, and the floor is there. */
+  private onSet(shoot: () => void): void {
+    const { scene3, root } = this.set;
+    const live = root.getObjectByName(ACTORS_GROUP);
+    const away = this.set.crewOnly();
+    if (live) away.push(live);
+    // The headset may have left the set moved, turned or shrunk.
+    const { position, quaternion, scale } = root;
+    const place = [position.clone(), quaternion.clone(), scale.clone()] as const;
+    const shown = away.map((o) => o.visible);
+    const { background } = scene3;
+    position.set(0, 0, 0);
+    quaternion.identity();
+    scale.setScalar(1);
+    for (const o of away) o.visible = false;
+    scene3.background = BACKDROP;
+    root.add(this.cast.group, this.grid);
+    for (const o of this.cast.overlayObjects()) o.visible = false;
+    try {
+      shoot();
+    } finally {
+      root.remove(this.cast.group, this.grid);
+      scene3.background = background;
+      away.forEach((o, i) => (o.visible = shown[i]));
+      position.copy(place[0]);
+      quaternion.copy(place[1]);
+      scale.copy(place[2]);
+    }
+  }
+
+  /** Points the renderer at a part of the picture. WebGL counts from the bottom. */
+  private area(renderer: THREE.WebGLRenderer, r: PictureRect): void {
+    const y = this.canvas.height - r.y - r.height;
+    renderer.setViewport(r.x, y, r.width, r.height);
+    renderer.setScissor(r.x, y, r.width, r.height);
+  }
+
+  /** What a camera sees, whole, with black beside it where the view has another shape. */
+  private shoot(renderer: THREE.WebGLRenderer, view: PictureRect, cam: CameraSetupData): void {
+    const { lens } = this;
+    lens.position.copy(cam.position);
+    lens.quaternion.copy(cam.rotation);
+    lens.fov = vFovDeg(cam.lensFocalLength, cam.aspect, cameraFormat(cam));
+    lens.aspect = aspectValue(cam.aspect);
+    lens.updateProjectionMatrix();
+    this.area(renderer, fitAspect(view, lens.aspect));
+    this.set.beginCameraPass(cam.id);
+    try {
+      renderer.render(this.set.scene3, lens);
+    } finally {
+      this.set.endCameraPass();
+    }
+  }
+
+  /** Pixels a meter in a floor plan. */
+  private planScale(v: PictureRect): number {
+    return Math.min(v.width / this.plan2d.w, v.height / this.plan2d.h);
+  }
+
+  /** The set from above, with its paths and marks, and without haze. */
+  private shootPlan(renderer: THREE.WebGLRenderer, view: PictureRect): void {
+    const { above, set } = this;
+    const scale = this.planScale(view);
+    above.right = view.width / 2 / scale;
+    above.left = -above.right;
+    above.top = view.height / 2 / scale;
+    above.bottom = -above.top;
+    above.updateProjectionMatrix();
+    const { fog } = set.scene3;
+    const { visible } = set.paths;
+    set.scene3.fog = null;
+    set.paths.visible = true;
+    this.area(renderer, view);
+    try {
+      renderer.render(set.scene3, above);
+    } finally {
+      set.scene3.fog = fog;
+      set.paths.visible = visible;
+    }
+  }
+
+  /** Names on the floor plan, and the cameras: where each is, what it takes in, and in red the one on air. */
+  private annotatePlan(view: AnimaticView, onAirId: string): void {
+    const { ctx } = this;
+    const scale = this.planScale(view);
+    const unit = Math.max(9, view.height * 0.028);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(view.x, view.y, view.width, view.height);
+    ctx.clip();
+    const toPage = (x: number, z: number): [number, number] => [
+      view.x + view.width / 2 + (x - this.plan2d.x) * scale,
+      view.y + view.height / 2 + (z - this.plan2d.z) * scale,
+    ];
+    ctx.font = `600 ${Math.round(unit)}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#94a3b8';
+    for (const { data, root } of this.cast.all()) {
+      const [x, y] = toPage(root.position.x, root.position.z);
+      ctx.fillText(data.name, x, y + 0.45 * scale + unit);
+    }
+    for (const cam of this.now.values()) {
+      const color = cam.id === onAirId ? '#f87171' : '#e2e8f0';
+      ctx.save();
+      ctx.translate(...toPage(cam.position.x, cam.position.z));
+      ctx.fillStyle = color;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, unit / 8);
+      // Heading 0 looks along +Z: down the page.
+      const yaw = cameraYaw(cam.rotation);
+      ctx.fillText(cam.name, -Math.sin(yaw) * unit * 1.5, -Math.cos(yaw) * unit * 1.5);
+      ctx.rotate(-yaw);
+      const half = cameraHalfFovRad(cam);
+      ctx.beginPath();
+      for (const side of [-1, 1]) {
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.sin(half) * side * unit * 4, Math.cos(half) * unit * 4);
+      }
+      ctx.stroke();
+      ctx.fillRect(-unit * 0.35, -unit * 0.7, unit * 0.7, unit * 0.9);
+      ctx.restore();
+    }
+    ctx.restore();
+    if (this.options.layout === 'picture_in_picture') {
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(view.x, view.y, view.width, view.height);
+    }
+  }
+
+  /** A line of text on a dark plate; (x, y) is the plate's top left, top middle or top right corner. */
+  private pill(text: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'left', digits = false): void {
+    const { ctx } = this;
+    ctx.font = digits ? `700 ${Math.round(size)}px "Courier New", monospace` : `600 ${Math.round(size)}px ${FONT}`;
+    const w = ctx.measureText(text).width + size * 1.2;
+    const left = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.beginPath();
+    ctx.roundRect(left, y, w, size * 1.7, size * 0.25);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, left + size * 0.6, y + size * 0.88);
   }
 }

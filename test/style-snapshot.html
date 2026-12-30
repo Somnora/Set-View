@@ -131,7 +131,7 @@
           ['grip', '.grip-studio-overlay', () => m.openCameraGripModal(sc.cameras[0], sc, () => {})],
           ['splat', '.splat-modal-overlay', () => m.openGaussianSplatStudioModal(blank, () => {})],
           ['perf', '.perf-modal-overlay', () => m.openPerformanceSettingsModal(new XRPerformanceGovernor())],
-          ['dailies', '.dailies-modal-overlay', () => m.openDailiesVideoStudioModal(sc)],
+          ['dailies', '.dailies-modal-overlay', () => m.openDailiesVideoStudioModal(sc, () => Promise.reject(new Error('not on this page')))],
           ['dmx', '.dmx-modal-overlay', () => m.openDmxBridgeStudioModal(sc)],
           ['icvfx', '.icvfx-modal-overlay', () => m.openIcvfxStudioModal(sc)],
           ['acoustics', '.acoustics-modal-overlay', () => m.openAcousticsStudioModal(sc)],

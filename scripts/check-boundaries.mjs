@@ -136,6 +136,7 @@ export const PURE_MODULES = [
   'gaussianSplat',
   'gaussianSplatTools',
   'dailiesEngine',
+  'mp4',
   'performanceGovernor',
   'nleExport',
   // The Shot Book print packet (P3), built in the exporters chunk
@@ -382,6 +383,11 @@ const ON_DEMAND_MODULES = [
   'movement',
   'personRenderer',
   'mocap',
+  // Animatics: loaded with the Dailies Studio's first render, or the preview
+  'animaticVideoRenderer',
+  'videoFile',
+  'mp4',
+  'controllers/filmSet',
   // The takes and stills list and the headset session reports on the 2D page
   'ui/takesPanel',
   'ui/sessionsPanel',

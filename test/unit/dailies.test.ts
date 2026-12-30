@@ -6,13 +6,21 @@ import * as THREE from 'three';
 import { ActorManager } from '../../src/actors.ts';
 import { cameraFormat, vFovDeg } from '../../src/lens.ts';
 import { addCameraKeyframe, addKeyframe, createActor, createCameraSetup, createScene } from '../../src/model.ts';
+import { createAudioCue } from '../../src/audioCues.ts';
+import { renderAnimatic, type AnimaticSet } from '../../src/animaticVideoRenderer.ts';
+import { cameraTimeline } from '../../src/cameraMove.ts';
+import { calculateSceneShotSegments } from '../../src/nleExport.ts';
 import { framesToTimecode, timecodeToFrames } from '../../src/timecode.ts';
+import { moveStats } from '../../src/timeline.ts';
+import type { VideoFile, VideoSpec } from '../../src/videoFile.ts';
 import { usePeople } from '../helpers/people.ts';
 import { approx } from '../helpers/shared.ts';
 import {
+  animaticViews,
+  burnIns,
   calculateAnimaticSequencePlan,
-  calculateQuadSplitViewports,
   createDailiesConfig,
+  fitAspect,
   generateDailiesSlateData,
   isDailiesConfig,
   normalizeDailiesConfig,
@@ -234,49 +242,76 @@ test('dailiesEngine: calculateAnimaticSequencePlan with camera keyframe animatio
   assert.equal(plan.cuts[0].focalLengthMm, 35);
 });
 
-test('dailiesEngine: calculateQuadSplitViewports math and pixel partitioning', () => {
-  // 1080p
-  const v1080 = calculateQuadSplitViewports(1920, 1080);
-  assert.deepEqual(v1080.director, {
-    x: 0,
-    y: 0,
-    width: 960,
-    height: 540,
-    label: 'PROGRAM / DIRECTOR CUT',
-  });
-  assert.deepEqual(v1080.camA, {
-    x: 960,
-    y: 0,
-    width: 960,
-    height: 540,
-    label: 'CAMERA A',
-  });
-  assert.deepEqual(v1080.camB, {
-    x: 0,
-    y: 540,
-    width: 960,
-    height: 540,
-    label: 'CAMERA B',
-  });
-  assert.deepEqual(v1080.topDown, {
-    x: 960,
-    y: 540,
-    width: 960,
-    height: 540,
-    label: 'TOP-DOWN FLOORPLAN',
-  });
+test('dailiesEngine: every layout keeps inside the picture, and a camera keeps its own shape in it', () => {
+  const area = (r: { width: number; height: number }) => r.width * r.height;
+  for (const layout of ['single_cut', 'quad_split', 'picture_in_picture', 'director_slate'] as const) {
+    for (const [w, h] of [[1920, 1080], [3840, 2160], [1080, 1920], [1922, 1082]]) {
+      const views = animaticViews(layout, w, h);
+      assert.equal(views[0].shows, 'cut');
+      for (const v of views) {
+        assert.ok(v.x >= 0 && v.y >= 0 && v.x + v.width <= w && v.y + v.height <= h, `${layout} ${w}x${h} ${v.shows}`);
+        for (const aspect of [2.39, 16 / 9, 4 / 3]) {
+          const r = fitAspect(v, aspect);
+          approx(r.width / r.height, aspect, 0.02);
+          assert.ok(r.x >= v.x && r.y >= v.y && r.x + r.width <= v.x + v.width && r.y + r.height <= v.y + v.height);
+          assert.ok(r.width === v.width || r.height === v.height, 'as large as it fits');
+        }
+      }
+    }
+  }
+  const quad = animaticViews('quad_split', 1922, 1082);
+  assert.deepEqual(quad.map((v) => v.shows), ['cut', 'camA', 'camB', 'plan']);
+  assert.equal(quad.reduce((n, v) => n + area(v), 0), 1922 * 1082, 'four quarters, no gap');
+  // The slate has strips of its own; elsewhere the picture is all there is.
+  assert.deepEqual(animaticViews('director_slate', 1920, 1080), [{ shows: 'cut', x: 0, y: 86, width: 1920, height: 908 }]);
+});
 
-  // 4K UHD
-  const v4k = calculateQuadSplitViewports(3840, 2160);
-  assert.equal(v4k.director.width, 1920);
-  assert.equal(v4k.director.height, 1080);
-  assert.equal(v4k.camA.x, 1920);
-  assert.equal(v4k.topDown.y, 1080);
+test('dailiesEngine: burned-in lines never share a place, wherever the timecode is', () => {
+  const scene = createScene('Scene 12');
+  const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 50, '2.39:1');
+  cam.formatId = 'fullframe';
+  const plan = calculateAnimaticSequencePlan(scene, { fps: 24 });
+  for (const layout of ['single_cut', 'quad_split', 'picture_in_picture', 'director_slate'] as const) {
+    for (const position of ['bottom_center', 'bottom_left', 'top_right', 'top_center'] as const) {
+      const { bitc } = createDailiesConfig({ bitc: { ...createDailiesConfig().bitc, position } });
+      const lines = burnIns(generateDailiesSlateData(30, plan, scene, bitc), bitc, layout);
+      const places = lines.map((l) => `${l.top} ${l.align}`);
+      assert.equal(new Set(places).size, lines.length, `${layout}, timecode ${position}: ${places.join(', ')}`);
+      const tc = lines.find((l) => l.what === 'timecode')!;
+      assert.deepEqual([tc.text, `${tc.top ? 'top' : 'bottom'}_${tc.align}`], ['01:00:01:06', position]);
+      assert.equal(lines.find((l) => l.what === 'scene')!.text, 'SCENE 12 · SHOT 1 · TAKE 1', 'not "SCENE: SCENE 12"');
+      assert.equal(lines.find((l) => l.what === 'lens')?.text, layout === 'quad_split' ? undefined : `${cam.name} · 50mm · T2.8 · FF`);
+      if (layout === 'quad_split') assert.ok(!lines.some((l) => l.top && l.align === 'left'), 'its cameras are named there');
+    }
+  }
+  const off = createDailiesConfig({ bitc: { ...createDailiesConfig().bitc, enabled: false } }).bitc;
+  assert.deepEqual(burnIns(generateDailiesSlateData(0, plan, scene, off), off, 'single_cut'), []);
+});
 
-  // Odd dimensions
-  const vOdd = calculateQuadSplitViewports(1921, 1081);
-  assert.equal(vOdd.director.width + vOdd.camA.width, 1921);
-  assert.equal(vOdd.director.height + vOdd.camB.height, 1081);
+test('dailiesEngine: the last shot stays until everybody has arrived and the last line is over, in the edit list too', () => {
+  const scene = createScene('Long walk');
+  for (const z of [3, 4, 5]) createCameraSetup(scene, { x: 0, y: 1.6, z }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+  const lengths = () => {
+    const plan = calculateAnimaticSequencePlan(scene, { fps: 24 });
+    const segments = calculateSceneShotSegments(scene, { fps: 24 });
+    assert.deepEqual(segments.map((s) => s.startFrame - segments[0].startFrame), plan.cuts.map((c) => c.frameIndex), 'the same cuts');
+    assert.equal(segments.reduce((n, s) => n + s.durationFrames, 0), plan.totalFrames, 'the same length');
+    return segments.map((s) => s.durationS);
+  };
+  assert.deepEqual(lengths(), [4, 4, 4]);
+  const walker = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
+  addKeyframe(walker, { x: 0, y: 0, z: 0 }, 0);
+  addKeyframe(walker, { x: 28, y: 0, z: 0 }, 0);
+  const walk = moveStats(walker.keyframes, scene.walkSpeed).durationS;
+  assert.ok(walk > 15);
+  const [a, b, c] = lengths();
+  assert.deepEqual([a, b], [4, 4]);
+  approx(c, walk - 8, 1e-9);
+  scene.audioCues = [
+    createAudioCue({ name: 'line', type: 'dialogue', timestampS: 24, durationS: 3 }),
+    createAudioCue({ name: 'room tone', type: 'ambience', timestampS: 0, durationS: 600 }),
+  ];
+  approx(lengths()[2], 27 - 8, 1e-9);
 });
 
 test('dailiesEngine: generateDailiesSlateData produces accurate metadata', () => {
@@ -310,6 +345,12 @@ test('dailiesEngine: generateDailiesSlateData produces accurate metadata', () =>
   assert.equal(slate0.cameraName, 'CAM A');
   assert.equal(slate0.focalLengthMm, 35);
   assert.equal(slate0.tStop, 2.0);
+  assert.equal(slate0.format, 'S35');
+
+  // Drop-frame: from the starting timecode, as in the edit list.
+  const long = calculateAnimaticSequencePlan(scene, { fps: 29.97, durationOverrideS: 70 });
+  const { bitc } = createDailiesConfig({ fps: 29.97, bitc: { ...createDailiesConfig().bitc, dropFrame: true } });
+  assert.deepEqual([0, 1799, 1800].map((n) => generateDailiesSlateData(n, long, scene, bitc).smpteTimecode), ['01:00:00;00', '01:00:59;29', '01:01:00;02']);
   assert.equal(slate0.smpteTimecode, '01:00:00:00');
   assert.equal(slate0.elapsedS, 0);
   assert.equal(slate0.frameIndex, 0);
@@ -325,143 +366,201 @@ test('dailiesEngine: generateDailiesSlateData produces accurate metadata', () =>
   assert.equal(slate100.frameIndex, 100);
 });
 
-// --- Dailies render: what is recorded, and cancel ----------------------------
+// --- drawing it ------------------------------------------------------------------
 
-/** Fake browser media and canvas APIs for driving AnimaticVideoRenderer in Node. */
-function dailiesFakes() {
+/** A page with canvases that note what is written on them. */
+function fakePage() {
   const g = globalThis as unknown as Record<string, unknown>;
-  const saved = { document: g.document, MediaStream: g.MediaStream, MediaRecorder: g.MediaRecorder };
-  const noop: unknown = new Proxy(function () {}, {
-    get: (_t, k) => (k === 'measureText' ? () => ({ width: 10 }) : noop),
-    apply: () => noop,
-    set: () => true,
-  });
-  type FakeCanvas = { width: number; height: number; id: number; draws: unknown[]; captured: number; getContext: (k: string) => unknown; captureStream?: () => unknown; style: object };
-  const canvases: FakeCanvas[] = [];
-  const tracks: { stopped: boolean; stop(): void }[] = [];
-  const track = () => {
-    const t = { stopped: false, stop() { this.stopped = true; } };
-    tracks.push(t);
-    return t;
+  const saved = g.document;
+  const texts: string[] = [];
+  const pasted: unknown[] = [];
+  const ctx: unknown = new Proxy(
+    { fillText: (t: string) => texts.push(t), drawImage: (from: unknown) => pasted.push(from), measureText: () => ({ width: 10 }) },
+    { get: (t, k) => (k in t ? (t as Record<string | symbol, unknown>)[k] : () => {}), set: () => true },
+  );
+  g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) };
+  return {
+    texts,
+    pasted,
+    restore: () => {
+      if (saved === undefined) delete g.document;
+      else g.document = saved;
+    },
   };
-  const makeCanvas = (): FakeCanvas => {
-    const c: FakeCanvas = {
-      width: 0,
-      height: 0,
-      id: canvases.length,
-      draws: [],
-      captured: 0,
-      style: {},
-      getContext: () =>
-        new Proxy(
-          { drawImage: (src: unknown) => c.draws.push(src), measureText: () => ({ width: 10 }) },
-          { get: (t, k) => (k in t ? (t as Record<string | symbol, unknown>)[k] : noop), set: () => true },
-        ),
-      captureStream: () => {
-        c.captured++;
-        const v = track();
-        return { getVideoTracks: () => [v], getAudioTracks: () => [], getTracks: () => [v] };
-      },
-    };
-    canvases.push(c);
-    return c;
-  };
-  g.document = { createElement: () => makeCanvas() };
-  g.MediaStream = class {
-    t: unknown[];
-    constructor(t: unknown[]) { this.t = t; }
-    getTracks() { return this.t; }
-  };
-  const recorders: { state: string }[] = [];
-  g.MediaRecorder = class {
-    static isTypeSupported() { return true; }
-    state = 'inactive';
-    ondataavailable: ((e: { data: Blob }) => void) | null = null;
-    onstop: (() => void) | null = null;
-    constructor() { recorders.push(this); }
-    start() { this.state = 'recording'; }
-    stop() {
-      this.state = 'inactive';
-      this.ondataavailable?.({ data: new Blob(['frame']) });
-      setTimeout(() => this.onstop?.(), 0);
-    }
-  };
-  const restore = () => {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete g[k];
-      else g[k] = v;
-    }
-  };
-  return { canvases, tracks, recorders, restore };
 }
 
-/** A borrowed WebGLRenderer stand-in: records renders and its size. */
-function fakeRenderer(domElement: unknown, presenting = false, seen: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => void = () => {}) {
-  const state = { w: 1280, h: 720, ratio: 2, renders: 0, setSizes: [] as number[][] };
+/** Stands in for WebGL: `seen` gets every picture, with the part of the canvas it goes to. */
+function fakeRenderer(seen: (scene: THREE.Scene, camera: THREE.Camera, area: number[]) => void = () => {}) {
+  const state = { alive: true, domElement: { id: 'webgl' } };
+  let area: number[] = [];
   const r = {
-    domElement,
-    xr: { isPresenting: presenting },
-    toneMapping: 0,
-    toneMappingExposure: 1,
-    getSize: (v: { set(x: number, y: number): unknown }) => v.set(state.w, state.h),
-    getPixelRatio: () => state.ratio,
-    setPixelRatio: (p: number) => (state.ratio = p),
-    setSize: (w: number, h: number) => {
-      state.w = w;
-      state.h = h;
-      state.setSizes.push([w, h]);
-    },
-    getClearColor: (c: unknown) => c,
-    getClearAlpha: () => 1,
-    setClearColor: () => {},
-    getRenderTarget: () => null,
-    setRenderTarget: () => {},
-    setViewport: () => {},
-    setScissor: () => {},
+    domElement: state.domElement,
     setScissorTest: () => {},
+    setClearColor: () => {},
     clear: () => {},
-    render: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => {
-      state.renders++;
-      seen(scene, camera);
+    setViewport: () => {},
+    setScissor: (...a: number[]) => (area = a),
+    render: (scene: THREE.Scene, camera: THREE.Camera) => {
+      assert.ok(state.alive);
+      seen(scene, camera, area);
     },
+    dispose: () => {},
+    forceContextLoss: () => (state.alive = false),
   };
-  return { renderer: r as unknown as import('three').WebGLRenderer, state };
+  const make = () => {
+    state.alive = true;
+    return r as unknown as THREE.WebGLRenderer;
+  };
+  return { state, make };
 }
 
-test('Dailies render: a borrowed renderer records what it drew (composite of its canvas and the BITC overlay), then is restored', async () => {
-  const fakes = dailiesFakes();
+/** Stands in for the file: notes each frame it gets. */
+function fakeFile(onFrame: (n: number) => void = () => {}) {
+  const log: string[] = [];
+  const open = (_canvas: unknown, spec: VideoSpec, live = false): Promise<VideoFile> => {
+    log.push(live ? 'open live' : 'open');
+    return Promise.resolve({
+      live,
+      add: (n) => {
+        onFrame(n);
+        return Promise.resolve(n + 1);
+      },
+      end: () => {
+        log.push(`end of ${spec.frames}`);
+        return Promise.resolve(new Blob(['video'], { type: 'video/mp4' }));
+      },
+      close: () => log.push('close'),
+    });
+  };
+  return { log, open };
+}
+
+/** An open set with nothing on it but what a test adds. */
+function openSet(): AnimaticSet & { log: string[]; crew: THREE.Object3D[] } {
+  const scene3 = new THREE.Scene();
+  const root = new THREE.Group();
+  const paths = new THREE.Group();
+  const crew: THREE.Object3D[] = [paths];
+  scene3.add(root.add(paths));
+  const log: string[] = [];
+  return {
+    scene3,
+    root,
+    paths,
+    crew,
+    log,
+    crewOnly: () => [...crew],
+    beginCameraPass: (id) => log.push(`film ${id}`),
+    endCameraPass: () => log.push('done'),
+    ready: () => Promise.resolve(log.push('ready')),
+  };
+}
+const LEVEL = { x: 0, y: 0, z: 0, w: 1 };
+const silent = { audioEnabled: false, fps: 24 };
+
+test('Animatic: every frame once, in order, then the file; the renderer and the file are let go', async () => {
+  const page = fakePage();
   try {
-    const { AnimaticVideoRenderer } = await import('../../src/animaticVideoRenderer.ts');
     const scene = createScene('dailies');
-    createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
-    const appCanvas = { id: 'app-canvas' };
-    const { renderer, state } = fakeRenderer(appCanvas);
-    let frames = 0;
-    const res = await new AnimaticVideoRenderer().renderAnimaticVideo(scene, renderer, { audioEnabled: false }, () => frames++);
-    assert.ok(frames > 0 && state.renders >= frames, `${frames} frames, ${state.renders} renders`);
-    // The recorded canvas is the composite; every frame drew the borrowed
-    // renderer's own canvas into it, then the overlay.
-    const recorded = fakes.canvases.filter((c) => c.captured > 0);
-    assert.equal(recorded.length, 1, 'one canvas is recorded');
-    const composite = recorded[0];
-    assert.equal(composite.draws.filter((d) => d === appCanvas).length, frames, 'the 3D frame, every frame');
-    assert.equal(composite.draws.length, frames * 2, 'and the BITC overlay on top');
-    assert.ok(res.blob.size > 0);
-    // Borrowed state restored: size and pixel ratio are the app's again.
-    assert.deepEqual([state.w, state.h, state.ratio], [1280, 720, 2]);
-    assert.ok(fakes.tracks.every((t) => t.stopped), 'capture tracks released');
+    createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, LEVEL, 35, '16:9');
+    const { state, make } = fakeRenderer();
+    const got: number[] = [];
+    const file = fakeFile((n) => got.push(n));
+    const told: number[][] = [];
+    const set = openSet();
+    const res = await renderAnimatic({ scene, set, options: silent, onProgress: (n, of) => told.push([n, of]) }, make, file.open);
+    assert.deepEqual(got, Array.from({ length: 96 }, (_, i) => i), 'four seconds at 24');
+    assert.deepEqual([told[0], told.at(-1)], [[1, 96], [96, 96]]);
+    assert.ok(page.pasted.length >= 96 && page.pasted.every((p) => p === state.domElement), 'each is what was drawn');
+    assert.deepEqual(file.log, ['open', 'end of 96', 'close']);
+    assert.equal(state.alive, false, 'its WebGL context is gone');
+    assert.equal(set.log[0], 'ready', 'nothing is filmed before the set has loaded');
+    assert.equal(res.filename, 'setview_dailies_dailies_1920x1080_24fps.mp4');
+    assert.ok(page.texts.includes('01:00:03:23'), 'the last frame says so');
   } finally {
-    fakes.restore();
+    page.restore();
   }
 });
 
-test('Dailies render: in the open set the video has a cast of its own that walks and acts; the actors there stay as they are', async () => {
-  const fakes = dailiesFakes();
+test('Animatic: an encoder that gives up is not the end: the video is recorded while it plays', async () => {
+  const page = fakePage();
+  const { warn } = console;
+  console.warn = () => {};
+  try {
+    const scene = createScene('dailies');
+    createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, LEVEL, 35, '16:9');
+    const got: number[] = [];
+    let failed = false;
+    const file = fakeFile((n) => {
+      if (n === 10 && !failed) {
+        failed = true;
+        throw new Error('no encoder left');
+      }
+      got.push(n);
+    });
+    await renderAnimatic({ scene, set: openSet(), options: silent }, fakeRenderer().make, file.open);
+    assert.deepEqual(file.log, ['open', 'close', 'open live', 'end of 96', 'close']);
+    assert.deepEqual(got.slice(10), Array.from({ length: 96 }, (_, i) => i), 'from the top');
+  } finally {
+    console.warn = warn;
+    page.restore();
+  }
+});
+
+test('Animatic: it films the set, not the crew, whole and in its own shape; then everything is as it was', async () => {
+  const page = fakePage();
+  try {
+    const scene = createScene('dailies');
+    const wide = createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, LEVEL, 35, '2.39:1');
+    const set = openSet();
+    const [compass, hiddenLabel] = [new THREE.Group(), new THREE.Group()];
+    hiddenLabel.visible = false;
+    set.crew.push(compass, hiddenLabel);
+    set.root.add(compass, hiddenLabel);
+    // As a headset session may leave it: a small set on a table, haze in the air.
+    set.root.position.set(1, 2, 3);
+    set.root.scale.setScalar(0.1);
+    const fog = (set.scene3.fog = new THREE.FogExp2(0xffffff, 0.1));
+    const background = (set.scene3.background = new THREE.Color('red'));
+    const { make } = fakeRenderer((s, camera, [x, y, w, h]) => {
+      assert.equal(s, set.scene3);
+      assert.deepEqual([set.root.position.length(), set.root.scale.x], [0, 1], 'life-size, where it belongs');
+      assert.ok(!compass.visible && !hiddenLabel.visible);
+      if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+        assert.equal(set.log.at(-1), `film ${wide.id}`, 'its own walls out, the scan in');
+        assert.ok(!set.paths.visible && s.fog === fog);
+        approx(w / h, 2.39, 0.01);
+        approx((camera as THREE.PerspectiveCamera).aspect, 2.39, 1e-9);
+        assert.deepEqual([x, w], [0, 1280], 'its full width');
+        approx(y, (720 - h) / 2, 1);
+      } else {
+        const above = camera as THREE.OrthographicCamera;
+        assert.ok(set.paths.visible && s.fog === null, 'the plan has the paths and no haze');
+        approx((above.right - above.left) / (above.top - above.bottom), w / h, 1e-6);
+        assert.deepEqual([...new THREE.Vector3(1, 0, 0).applyQuaternion(above.quaternion)].map(Math.round), [1, 0, 0], 'right is right');
+      }
+    });
+    const options = { ...silent, durationOverrideS: 0.2, layout: 'picture_in_picture' as const, resolution: { width: 1280, height: 720 } };
+    const file = fakeFile(() => {
+      assert.deepEqual([set.root.position.x, set.root.scale.x], [1, 0.1], 'between two frames the set is as it was');
+      assert.ok(compass.visible && !hiddenLabel.visible && set.paths.visible);
+      assert.ok(set.scene3.fog === fog && set.scene3.background === background);
+      assert.equal(set.root.children.length, 3);
+    });
+    await renderAnimatic({ scene, set, options }, make, file.open);
+    assert.equal(set.log.filter((l) => l === 'done').length, set.log.filter((l) => l.startsWith('film')).length);
+    assert.ok(page.texts.includes(wide.name), 'the plan names the camera');
+  } finally {
+    page.restore();
+  }
+});
+
+test('Animatic: the video has a cast of its own that walks and acts; the actors on the set stay as they are', async () => {
+  const page = fakePage();
   usePeople();
   try {
-    const { AnimaticVideoRenderer } = await import('../../src/animaticVideoRenderer.ts');
     const scene = createScene('dailies');
-    createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+    createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, LEVEL, 35, '16:9');
     const walker = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
     addKeyframe(walker, { x: 0, y: 0, z: 0 }, Math.PI / 2, 'standing');
     addKeyframe(walker, { x: 3, y: 0, z: 0 }, Math.PI / 2, 'seated-chair');
@@ -475,9 +574,8 @@ test('Dailies render: in the open set the video has a cast of its own that walks
     const live = new ActorManager({} as never, scene);
     live.setScene(scene);
     await live.whenPeopleReady();
-    const scene3 = new THREE.Scene();
-    const root = new THREE.Group();
-    scene3.add(root.add(live.group));
+    const set = openSet();
+    set.root.add(live.group);
     live.get(talker.id)!.root.position.x = 7;
     const place = (g: THREE.Object3D, id: string, bone: string) => {
       const who = g.children.find((c) => c.userData.actorId === id)!;
@@ -485,9 +583,8 @@ test('Dailies render: in the open set the video has a cast of its own that walks
       return new THREE.Vector3().setFromMatrixPosition(who.getObjectByName(bone)!.matrixWorld);
     };
     const at: { x: number; hips: number; foot: number; hand: THREE.Vector3 }[] = [];
-    const { renderer } = fakeRenderer({ id: 'app-canvas' }, false, (s) => {
-      assert.equal(s, scene3);
-      const groups = root.children.filter((c) => c.name === live.group.name);
+    const { make } = fakeRenderer(() => {
+      const groups = set.root.children.filter((c) => c.name === live.group.name);
       assert.equal(groups.length, 2);
       const video = groups.find((c) => c !== live.group)!;
       assert.equal(live.group.visible, false, 'everybody once');
@@ -495,8 +592,8 @@ test('Dailies render: in the open set the video has a cast of its own that walks
       const hips = place(video, walker.id, 'Hips');
       at.push({ x: hips.x, hips: hips.y, foot: place(video, walker.id, 'LeftFoot').x - hips.x, hand: place(video, talker.id, 'RightHand') });
     });
-    const render = (signal?: AbortSignal, each?: () => void) =>
-      new AnimaticVideoRenderer().renderAnimaticVideo(scene, renderer, { audioEnabled: false, fps: 24 }, each, scene3, root, signal);
+    const render = (signal?: AbortSignal, onProgress?: () => void) =>
+      renderAnimatic({ scene, set, options: silent, onProgress, signal }, make, fakeFile().open);
     await render();
     assert.ok(at.length > 48);
     assert.ok(at[0].x < 0.1 && Math.max(...at.map((a) => a.x)) > 2.8, 'the walker goes from mark to mark');
@@ -506,7 +603,7 @@ test('Dailies render: in the open set the video has a cast of its own that walks
     assert.ok(Math.max(...at.map((a) => a.hand.distanceTo(at[0].hand))) > 0.08, 'the talker talks');
     assert.ok(at.every((a) => Math.abs(a.hand.x - 1) < 0.8), 'where the scene has them');
     const same = () => {
-      assert.deepEqual(root.children, [live.group], 'the open set is as it was');
+      assert.deepEqual(set.root.children, [set.paths, live.group], 'the open set is as it was');
       assert.equal(live.group.visible, true);
       assert.equal(live.get(talker.id)!.root.position.x, 7);
       assert.ok(live.all().every((o) => o.person && o.label.sprite.visible));
@@ -515,82 +612,93 @@ test('Dailies render: in the open set the video has a cast of its own that walks
     // Cancelled in the middle: the same.
     const stop = new AbortController();
     let n = 0;
-    await assert.rejects(render(stop.signal, () => void (++n === 5 && stop.abort())), /cancelled/);
+    await assert.rejects(render(stop.signal, () => void (++n === 5 && stop.abort())), { name: 'AbortError' });
     same();
   } finally {
-    fakes.restore();
+    page.restore();
   }
 });
 
-test('Dailies render: a camera pushes in, zooms and follows whoever it follows, each from the start of its own shot', async () => {
-  const fakes = dailiesFakes();
+test('Animatic: a camera waits at its first mark, then pushes in, zooms and follows from the start of its own shot', async () => {
+  const page = fakePage();
   usePeople();
   try {
-    const { AnimaticVideoRenderer } = await import('../../src/animaticVideoRenderer.ts');
-    const LEVEL = { x: 0, y: 0, z: 0, w: 1 };
     const scene = createScene('dailies');
+    const still = createCameraSetup(scene, { x: 0, y: 1.5, z: 8 }, LEVEL, 35, '16:9');
     const push = createCameraSetup(scene, { x: 0, y: 1.6, z: 6 }, LEVEL, 35, '16:9');
     addCameraKeyframe(push, { x: 0, y: 1.6, z: 6 }, LEVEL, 35);
     addCameraKeyframe(push, { x: 0, y: 1.6, z: 2 }, LEVEL, 70);
-    const still = createCameraSetup(scene, { x: 0, y: 1.5, z: 8 }, LEVEL, 35, '16:9');
     const walker = createActor(scene, { x: -3, y: 0, z: 0 }, Math.PI / 2);
     addKeyframe(walker, { x: -3, y: 0, z: 0 }, Math.PI / 2);
-    addKeyframe(walker, { x: 9, y: 0, z: 0 }, Math.PI / 2);
+    addKeyframe(walker, { x: 15, y: 0, z: 0 }, Math.PI / 2);
     still.lookAtTargetActorId = walker.id;
-    const films: { z: number; fov: number; yaw: number }[] = [];
-    const { renderer } = fakeRenderer({ id: 'app-canvas' }, false, (_s, c) => films.push({ z: c.position.z, fov: c.fov, yaw: c.quaternion.y }));
-    const { plan } = await new AnimaticVideoRenderer().renderAnimaticVideo(scene, renderer, { audioEnabled: false, fps: 24 });
-    assert.deepEqual(plan.cuts.map((c) => c.cameraId), [push.id, still.id]);
+    let films: { z: number; fov: number; right: number }[] = [];
+    const shots: (typeof films)[] = [];
+    const { make } = fakeRenderer((_s, c) => {
+      const lens = c as THREE.PerspectiveCamera;
+      if (lens.isPerspectiveCamera) films.push({ z: lens.position.z, fov: lens.fov, right: lens.getWorldDirection(new THREE.Vector3()).x });
+    });
+    const file = fakeFile((n) => {
+      shots[n] = films.slice(-3);
+      films = [];
+    });
+    const { plan } = await renderAnimatic({ scene, set: openSet(), options: { ...silent, layout: 'quad_split' } }, make, file.open);
+    assert.deepEqual(plan.cuts.map((c) => c.cameraId), [still.id, push.id]);
     const cut = plan.cuts[1].frameIndex;
-    const [first, second] = [films.slice(0, cut), films.slice(cut)];
+    // The cut, then the first and the second camera.
+    assert.ok(shots.every(([onAir, a, b], n) => onAir.z === (n < cut ? a : b).z), 'the cut shows the camera on air');
+    const [first, second] = [shots.slice(0, cut).map((s) => s[0]), shots.slice(cut).map((s) => s[0])];
+    assert.ok(first.every((f) => f.z === 8 && f.fov === first[0].fov), 'one stays on its tripod');
+    assert.ok(first[0].right < -0.3 && first[cut - 1].right > 0.2, 'and turns with the walker, from the left to the right');
     const fmt = cameraFormat(push);
-    approx(first[0].z, 6);
-    approx(first[0].fov, vFovDeg(35, '16:9', fmt));
-    assert.ok(first.every((f, i) => i === 0 || (f.z <= first[i - 1].z && f.fov <= first[i - 1].fov)), 'in all the way, and tighter');
-    approx(first[cut - 1].z, 2, 0.01);
-    approx(first[cut - 1].fov, vFovDeg(70, '16:9', fmt), 0.05);
-    assert.ok(second.every((f) => f.z === 8 && f.fov === second[0].fov), 'the other one stays on its tripod');
-    assert.ok(second[second.length - 1].yaw - second[0].yaw < -0.02, 'and turns right after the walker, already under way');
+    assert.ok(shots.slice(0, cut).every((s) => s[2].z === 6), 'the other one waits for its turn');
+    const move = Math.round(cameraTimeline(push)!.duration * 24);
+    approx(second[0].z, 6);
+    approx(second[0].fov, vFovDeg(35, '16:9', fmt));
+    assert.ok(second.every((f, i) => i === 0 || (f.z <= second[i - 1].z && f.fov <= second[i - 1].fov)), 'in all the way, and tighter');
+    approx(second[move].z, 2, 0.01);
+    approx(second[move].fov, vFovDeg(70, '16:9', fmt), 0.05);
+    assert.equal(second.at(-1)!.z, 2, 'and holds until the walker has arrived');
   } finally {
-    fakes.restore();
+    page.restore();
   }
 });
 
-test('Dailies render: aborting the signal stops at the next frame, rejects as AbortError, and cleans up', async () => {
-  const fakes = dailiesFakes();
+test('Animatic: a scene without a camera gets one, and one camera fills the quad', async () => {
+  const page = fakePage();
   try {
-    const { AnimaticVideoRenderer } = await import('../../src/animaticVideoRenderer.ts');
-    const scene = createScene('dailies');
-    createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
-    const { renderer, state } = fakeRenderer({ id: 'app-canvas' });
-    const controller = new AbortController();
-    let frames = 0;
-    await assert.rejects(
-      new AnimaticVideoRenderer().renderAnimaticVideo(
-        scene,
-        renderer,
-        { audioEnabled: false },
-        () => {
-          if (++frames === 3) controller.abort();
-        },
-        undefined,
-        undefined,
-        controller.signal,
-      ),
-      (e: unknown) => e instanceof DOMException && e.name === 'AbortError',
-    );
-    assert.equal(frames, 3, 'no frame after the abort');
-    assert.ok(fakes.recorders.every((r) => r.state === 'inactive'), 'the recorder was stopped');
-    assert.ok(fakes.tracks.every((t) => t.stopped), 'capture tracks released');
-    assert.deepEqual([state.w, state.h, state.ratio], [1280, 720, 2], 'borrowed renderer restored after a cancel too');
-    // A signal already aborted never starts.
-    const done = new AbortController();
-    done.abort();
-    await assert.rejects(
-      new AnimaticVideoRenderer().renderAnimaticVideo(scene, renderer, { audioEnabled: false }, undefined, undefined, undefined, done.signal),
-      (e: unknown) => e instanceof DOMException && e.name === 'AbortError',
-    );
+    let pictures = 0;
+    const { make } = fakeRenderer(() => pictures++);
+    const options = { ...silent, durationOverrideS: 0.25, layout: 'quad_split' as const };
+    const { plan } = await renderAnimatic({ scene: createScene('empty'), set: openSet(), options }, make, fakeFile().open);
+    assert.deepEqual([plan.cuts.length, plan.cuts[0].cameraName, plan.totalFrames], [1, 'CAM A', 6]);
+    assert.equal(pictures, 4 * (6 + 1), 'four views a frame, and the first frame once more before the file is opened');
   } finally {
-    fakes.restore();
+    page.restore();
+  }
+});
+
+test('Animatic: cancelling stops at the next frame and lets everything go', async () => {
+  const page = fakePage();
+  try {
+    const scene = createScene('dailies');
+    createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, LEVEL, 35, '16:9');
+    const { state, make } = fakeRenderer();
+    const file = fakeFile();
+    const stop = new AbortController();
+    let frames = 0;
+    const onProgress = () => {
+      if (++frames === 3) stop.abort();
+    };
+    const run = () => renderAnimatic({ scene, set: openSet(), options: silent, onProgress, signal: stop.signal }, make, file.open);
+    await assert.rejects(run(), { name: 'AbortError' });
+    assert.equal(frames, 3, 'no frame after it');
+    assert.deepEqual(file.log, ['open', 'close'], 'no second try, no file');
+    assert.equal(state.alive, false);
+    // Cancelled before it began: nothing is even opened.
+    await assert.rejects(run(), { name: 'AbortError' });
+    assert.equal(frames, 3);
+  } finally {
+    page.restore();
   }
 });

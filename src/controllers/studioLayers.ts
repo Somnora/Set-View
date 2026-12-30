@@ -229,6 +229,11 @@ export class StudioLayers {
     return [icvfx, acoustics, solar, screenplay, setDressing, comfort, lightRig, floorPlan].flatMap((l) => l?.overlayObjects() ?? []);
   }
 
+  /** Resolves once the layers being loaded are there, or have failed to load. */
+  whenReady(): Promise<unknown> {
+    return Promise.allSettled(Object.values(this.loading));
+  }
+
   /** Loaded (or loading) layers, for tests and the dev hooks. */
   loadedKinds(): LayerKind[] {
     return LAYER_KINDS.filter((k) => this.inst[k] !== undefined);

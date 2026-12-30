@@ -54,25 +54,20 @@ export function openCameraGripStudio(app: App): void {
   }
 }
 
-/** Dailies Studio, rendering animatics from the live scene. */
-export function openDailiesStudio(app: App): void {
+/** Dailies Studio: animatics of a scene, which is opened first, as for the 3D preview: what they film is the open set. */
+export function openDailiesStudio(app: App, sceneId = app.sceneData.id): void {
   const host = app.studios.studioHost('Dailies Studio');
   if (!host) return;
+  if (sceneId !== app.sceneData.id) {
+    const data = app.persistence.loadScene(sceneId);
+    if (!data) return;
+    app.loadScene(data);
+  }
   void studioModals.openDailiesVideoStudioModal(
     app.sceneData,
     async (options, onProgress, signal) => {
-      const { AnimaticVideoRenderer } = await import('../animaticVideoRenderer.ts');
-      const renderer = new AnimaticVideoRenderer();
-      // The studio's Cancel button and its close both abort `signal`.
-      return await renderer.renderAnimaticVideo(
-        app.sceneData,
-        undefined,
-        options,
-        onProgress,
-        app.scene3,
-        app.contentRoot,
-        signal,
-      );
+      const [{ renderAnimatic }, { animaticSet }] = await Promise.all([import('../animaticVideoRenderer.ts'), import('./filmSet.ts')]);
+      return renderAnimatic({ scene: app.sceneData, set: animaticSet(app), options, onProgress, signal });
     },
     host,
   );
@@ -103,6 +98,7 @@ export function loadPreview(app: App): Promise<DesktopPreview> {
       app.refreshLanding();
     };
     preview.onOpenCollab = () => app.collab.openDialog();
+    preview.onOpenDailies = () => openDailiesStudio(app);
     preview.onOpenProps = () => void app.studios.openPropsLibrary();
     preview.onOpenLiveLink = () => app.studios.openLiveLink();
     preview.onOpenDmxBridge = () => app.studios.openDmxBridge();

@@ -9,7 +9,7 @@
 //   - Universal packaging dispatcher and coordinate conversion utilities
 // ---------------------------------------------------------------------------
 
-import { aspectValue, type SceneData, type Vec3 } from './model.ts';
+import { aspectValue, type Quat, type SceneData, type Vec3 } from './model.ts';
 import { cameraFormat } from './lens.ts';
 import { computeFocusDistance } from './cameraSubject.ts';
 import { actorHeightM } from './people.ts';
@@ -148,6 +148,16 @@ export function usdOrientLiteral(rot: UeRotator): string {
 /** `xformOp:orient` literal (USD writes the real part first) of a USD-frame quaternion. */
 function usdQuatLiteral(q: UeQuat): string {
   return `(${q.w.toFixed(6)}, ${q.x.toFixed(6)}, ${q.y.toFixed(6)}, ${q.z.toFixed(6)})`;
+}
+
+/** The literals of a turn, frame by frame: each on the side of the one before, so that no reader goes the long way round. */
+function usdTurn(rotations: readonly Quat[]): string[] {
+  let last = rotations[0];
+  return rotations.map((r) => {
+    const side = r.x * last.x + r.y * last.y + r.z * last.z + r.w * last.w < 0 ? -1 : 1;
+    last = { x: r.x * side, y: r.y * side, z: r.z * side, w: r.w * side };
+    return usdQuatLiteral(svQuatToUsdQuat(last));
+  });
 }
 
 function usdPoint(v: Vec3): string {
@@ -355,7 +365,7 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
     lines.push(...usdAnimated('float focusDistance', film.map((f) => (f.focusM * options.scaleFactor).toFixed(2))));
     lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]');
     lines.push(...usdAnimated('double3 xformOp:translate', film.map((f) => usdPoint(svToUsdLocation(f.position, options.scaleFactor)))));
-    lines.push(...usdAnimated('quatf xformOp:orient', film.map((f) => usdQuatLiteral(svQuatToUsdQuat(f.rotation)))));
+    lines.push(...usdAnimated('quatf xformOp:orient', usdTurn(film.map((f) => f.rotation))));
 
     lines.push('        }');
   }
@@ -454,7 +464,7 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
     lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]');
     const feet = (f: ActorFrame) => ({ x: f.position.x, y: f.position.y + (poseFor(f.stance).bodyLift ?? 0), z: f.position.z });
     lines.push(...usdAnimated('double3 xformOp:translate', walk.map((f) => usdPoint(svToUsdLocation(feet(f), options.scaleFactor)))));
-    lines.push(...usdAnimated('quatf xformOp:orient', walk.map((f) => usdQuatLiteral(svQuatToUsdQuat(svBodyQuat(f.rotationY, poseFor(f.stance).bodyRot))))));
+    lines.push(...usdAnimated('quatf xformOp:orient', usdTurn(walk.map((f) => svBodyQuat(f.rotationY, poseFor(f.stance).bodyRot)))));
     lines.push(`            float3 xformOp:scale = (${scale.toFixed(3)}, ${scale.toFixed(3)}, ${scale.toFixed(3)})`);
 
     // Body proxy in the actor's SetView local axes (Y up, Z forward), at

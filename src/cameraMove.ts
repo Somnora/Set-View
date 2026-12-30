@@ -30,11 +30,12 @@ import {
   type CameraMoveType,
   type CameraSetupData,
   type Quat,
+  type SceneData,
   type Vec3,
 } from './model.ts';
 import { actorHeightM } from './people.ts';
 import { eyesPlace, focusInto, spotInFrame, type FrameSpot, type Sitter } from './cameraSubject.ts';
-import { actorOnPath, actorPlace, buildTimeline, type ActorPlace, type Timeline } from './timeline.ts';
+import { actorOnPath, actorPlace, buildTimeline, moveStats, type ActorPlace, type Timeline } from './timeline.ts';
 
 /** Seconds a camera takes to get up to speed, and to come to rest. */
 export const CAMERA_EASE_S = 0.8;
@@ -481,4 +482,38 @@ function turnedBack(q: Quat, v: Vec3): Vec3 {
     y: v.y + q.w * ty + (q.x * tz - q.z * tx),
     z: v.z + q.w * tz + (q.y * tx - q.x * ty),
   };
+}
+
+/** Films a scene that has no camera yet: an edit list and an animatic need one. */
+const FIRST_CAMERA: CameraSetupData = {
+  id: 'cam-master-fallback',
+  name: 'CAM A',
+  position: { x: 0, y: 1.6, z: 3 },
+  rotation: { x: 0, y: 0, z: 0, w: 1 },
+  lensFocalLength: 35,
+  aspect: '2.39:1',
+  tStop: 2.8,
+  formatId: 'super35',
+};
+
+/** The cameras of the animatic and the edit lists, a shot each, in this order. */
+export function shotCameras(scene: Pick<SceneData, 'cameras'>): readonly CameraSetupData[] {
+  return scene.cameras.length ? scene.cameras : [FIRST_CAMERA];
+}
+
+/**
+ * How long the shot of each of shotCameras lasts, seconds: as long as its move, or `heldS` where the camera stands
+ * still (a single one: as long as the actors take). The last shot stays until everybody has arrived and the last cue
+ * has been heard, so that the video, and the edit list with the same cuts, never stop in the middle of a line.
+ */
+export function shotLengths(scene: Pick<SceneData, 'cameras' | 'actors' | 'walkSpeed' | 'audioCues'>, heldS = 4): number[] {
+  const walkS = scene.actors.reduce((s, a) => (a.keyframes.length > 1 ? Math.max(s, moveStats(a.keyframes, scene.walkSpeed).durationS) : s), 0);
+  const cams = shotCameras(scene);
+  const out = cams.map((cam) => {
+    const move = cameraTimeline(cam);
+    return move ? Math.max(1, move.duration) : cams.length === 1 && walkS > 0 ? walkS : heldS;
+  });
+  const overS = (scene.audioCues ?? []).reduce((s, c) => (c.loop || c.type === 'ambience' ? s : Math.max(s, c.timestampS + c.durationS)), walkS);
+  out[out.length - 1] += Math.max(0, overS - out.reduce((a, b) => a + b, 0));
+  return out;
 }
