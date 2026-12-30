@@ -241,7 +241,8 @@ export interface SensorFormat {
   squeeze: number;
   /**
    * Width of the finished (desqueezed) frame in mm at the sensor: the gate
-   * width times the squeeze. A 2x anamorphic 50mm frames like a 25mm spherical.
+   * width times the squeeze here; cameraFormat (lens.ts) makes it narrower for
+   * an aspect that would need more than the gate's height.
    */
   frameWidthMm: number;
 }

@@ -1198,7 +1198,7 @@ export class CameraSystem {
   private rebuildFrameLines(): void {
     disposeTree(this.frameRect); // focal steps rebuild this — free GPU buffers
     this.frameRect.clear();
-    const fmt = sensorFormat(this.currentFormat);
+    const fmt = cameraFormat({ formatId: this.currentFormat, aspect: this.currentAspect });
     const { width, height } = frameSizeAtDistance(this.eyesFocal, this.currentAspect, FRAME_LINE_DIST, fmt);
     const hw = width / 2;
     const hh = height / 2;

@@ -10,8 +10,8 @@ import { createFramingHand, createViewfinderState, evaluateViewfinderGesture, is
 import { GRIP_WHEEL_POS, layoutWrist, PALM_WHEEL_POS, placePanelOnHand } from '../../src/controllers/wristLayout.ts';
 import { DirectorSmartwatch } from '../../src/smartwatch.ts';
 import { WRIST_POS, WRIST_ROT_X } from '../../src/appShared.ts';
-import { SENSOR_FORMATS } from '../../src/model.ts';
-import { hFovDeg } from '../../src/lens.ts';
+import { ASPECT_NAMES, SENSOR_FORMATS } from '../../src/model.ts';
+import { cameraFormat, hFovDeg } from '../../src/lens.ts';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 
@@ -178,25 +178,28 @@ function handAt(at: THREE.Vector3, index: THREE.Vector3, thumb: THREE.Vector3, c
 const frame = (dx = 0) => [handAt(V(-0.12 + dx, 1.55, -0.45), V(0, 1, 0), V(1, 0, 0)), handAt(V(0.12 + dx, 1.55, -0.45), V(0, 1, 0), V(-1, 0, 0))] as const;
 
 test('viewfinder: two Ls held up to the eyes frame a shot', () => {
-  const st = evaluateViewfinderGesture(...frame(), EYES, AHEAD, createViewfinderState(), 'super35');
+  const st = evaluateViewfinderGesture(...frame(), EYES, AHEAD, createViewfinderState(), 'super35', '2.39:1');
   assert.ok(st?.active);
   assert.ok(st.widthM > 0.15 && st.widthM < 0.25, `${st.widthM}`);
   assert.ok(st.focalLengthMm >= 18 && st.direction.angleTo(AHEAD) < 0.2);
   // One hand turned over (the diagonal frame directors make) counts too.
   const over = [frame()[0], handAt(V(0.12, 1.65, -0.45), V(0, -1, 0), V(-1, 0, 0))] as const;
-  assert.ok(evaluateViewfinderGesture(...over, EYES, AHEAD, createViewfinderState(), 'super35'));
+  assert.ok(evaluateViewfinderGesture(...over, EYES, AHEAD, createViewfinderState(), 'super35', '2.39:1'));
   // The lens is for the camera's own sensor: what it sees is as wide as the frame on every one.
-  for (const f of SENSOR_FORMATS) {
-    const got = evaluateViewfinderGesture(...frame(), EYES, AHEAD, createViewfinderState(), f.id)!;
-    const framed = (2 * Math.atan(got.widthM / 2 / got.center.distanceTo(EYES)) * 180) / Math.PI;
-    assert.ok(Math.abs(hFovDeg(got.focalLengthMm, f) - framed) < framed * 0.1, `${f.short}: ${got.focalLengthMm} mm sees ${hFovDeg(got.focalLengthMm, f)} of ${framed} degrees`);
+  for (const { id, short } of SENSOR_FORMATS) {
+    for (const aspect of ASPECT_NAMES) {
+      const got = evaluateViewfinderGesture(...frame(), EYES, AHEAD, createViewfinderState(), id, aspect)!;
+      const framed = (2 * Math.atan(got.widthM / 2 / got.center.distanceTo(EYES)) * 180) / Math.PI;
+      const sees = hFovDeg(got.focalLengthMm, cameraFormat({ formatId: id, aspect }));
+      assert.ok(Math.abs(sees - framed) < framed * 0.1, `${short} ${aspect}: ${got.focalLengthMm} mm sees ${sees} of ${framed} degrees`);
+    }
   }
 });
 
 test('viewfinder: hands doing anything else never frame', () => {
   const [l, r] = frame();
   const none = (a: FramingHand | null, b: FramingHand | null, why: string, gaze = AHEAD) =>
-    assert.equal(evaluateViewfinderGesture(a, b, EYES, gaze, createViewfinderState(), 'super35'), null, why);
+    assert.equal(evaluateViewfinderGesture(a, b, EYES, gaze, createViewfinderState(), 'super35', '2.39:1'), null, why);
   none(null, r, 'a hand out of sight');
   none(l, handAt(V(0.12, 1.55, -0.45), V(0, 1, 0), V(-1, 0, 0), false), 'an open hand');
   none(handAt(V(-0.12, 1.55, -0.45), V(0, 1, 0), V(1, 0, 0), false), r, 'an open palm under a tapping finger');

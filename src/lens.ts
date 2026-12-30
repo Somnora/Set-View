@@ -7,12 +7,12 @@
 // aspect ratio. Depth-of-field uses the format's circle of confusion.
 //
 // Anamorphic note: horizontal AoV uses frameWidthMm, the gate width times the
-// squeeze (a 2x anamorphic 50mm frames like a 25mm spherical). We still derive
-// the vertical extent from the target (desqueezed) aspect, which is what the
-// delivered frame looks like.
+// squeeze, or less when the frame would be taller than the sensor. We still
+// derive the vertical extent from the target (desqueezed) aspect, which is what
+// the delivered frame looks like.
 //
-// A camera's own lens can add a squeeze (Camera Grip & Lens page), so a
-// camera's frame starts from cameraFormat(cam), never from its formatId alone.
+// The aspect and the camera's own lens (Camera Grip & Lens page) both count, so
+// a camera's frame starts from cameraFormat(cam), never from its formatId alone.
 // ---------------------------------------------------------------------------
 
 import type { LensOpticalProfile } from './cameraGripConfig.ts';
@@ -40,7 +40,9 @@ export type FramingCamera = Pick<CameraSetupData, 'formatId' | 'aspect'> & {
   lensProfile?: Pick<LensOpticalProfile, 'anamorphicSqueeze'>;
 };
 
-/** Each lens's format, kept until the lens, the camera's format or its aspect changes (cameraFormat runs per frame). */
+// cameraFormat runs per frame, so its answers are kept: per format and aspect, and per lens until the lens, the
+// camera's format or its aspect changes.
+const plainFormats = new Map<SensorFormat, Partial<Record<AspectName, SensorFormat>>>();
 const lensFormats = new WeakMap<object, { base: SensorFormat; aspect: AspectName; format: SensorFormat }>();
 
 /**
@@ -48,14 +50,18 @@ const lensFormats = new WeakMap<object, { base: SensorFormat; aspect: AspectName
  * lens when that lens is anamorphic. The lens's squeeze takes the place of the
  * format's own (a 2x lens on S35 Anamorphic 2x is still 2x, not 4x).
  *
- * A squeeze widens the frame only until the sensor's height is used up; past
- * that the sides are cropped. On Super 35 (24.89 x 18.66 mm) a 2x lens frames
+ * A frame is as wide as the sensor allows and never taller than it; past that
+ * the sides are cropped. On Super 35 (24.89 x 18.66 mm) a 2x squeeze frames
  * 2.39:1 at 44.6 mm, not 49.8, and 4:3 no wider than a spherical lens does.
  */
 export function cameraFormat(cam: FramingCamera): SensorFormat {
   const base = sensorFormat(cam.formatId);
   const lens = cam.lensProfile;
-  if (!lens || !(lens.anamorphicSqueeze > 1)) return base;
+  if (!lens || !(lens.anamorphicSqueeze > 1)) {
+    let kept = plainFormats.get(base);
+    if (!kept) plainFormats.set(base, (kept = {}));
+    return (kept[cam.aspect] ??= fitHeight(base, cam.aspect));
+  }
   const kept = lensFormats.get(lens);
   if (kept && kept.base === base && kept.aspect === cam.aspect && kept.format.squeeze === lens.anamorphicSqueeze) return kept.format;
   const format = squeezedFormat(base, cam.aspect, lens.anamorphicSqueeze);
@@ -67,14 +73,14 @@ function squeezedFormat(base: SensorFormat, aspect: AspectName, squeeze: number)
   // S35 Anamorphic 2x is a Super 35 sensor with a squeeze built in: here the lens brings the squeeze.
   const gate = base.squeeze > 1 ? (SENSOR_FORMATS.find((f) => f.squeeze === 1 && f.gateWidthMm === base.gateWidthMm) ?? base) : base;
   const times = `${+squeeze.toFixed(2)}×`;
-  return {
-    ...gate,
-    id: base.id,
-    name: `${gate.name} ${times} anamorphic`,
-    short: `${gate.short} ${times}`,
-    squeeze,
-    frameWidthMm: Math.min(gate.gateWidthMm * squeeze, gate.gateHeightMm * aspectValue(aspect)),
-  };
+  const full = { ...gate, id: base.id, name: `${gate.name} ${times} anamorphic`, short: `${gate.short} ${times}`, squeeze };
+  return fitHeight({ ...full, frameWidthMm: gate.gateWidthMm * squeeze }, aspect);
+}
+
+/** `f` itself when its frame fits the sensor's height; the thousandth keeps 4:3 on Super 35, which is the whole sensor. */
+function fitHeight(f: SensorFormat, aspect: AspectName): SensorFormat {
+  const widest = f.gateHeightMm * aspectValue(aspect);
+  return f.frameWidthMm > widest * 1.001 ? { ...f, frameWidthMm: widest } : f;
 }
 
 /** Horizontal field of view in radians for a focal length on a format. */

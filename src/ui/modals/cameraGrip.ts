@@ -52,13 +52,14 @@ export function framingLines(
   const f = cameraFormat({ ...cam, lensProfile: lens });
   const own = sensorFormat(cam.formatId);
   const lines = [`${m(focusM)} away, where it is focused, the frame is ${frame(f)}.`];
-  if (f !== without) lines.push(`Without this lens: ${frame(without)}.`);
+  const changes = f.frameWidthMm !== without.frameWidthMm;
+  if (changes) lines.push(`Without this lens: ${frame(without)}.`);
   if (f.frameWidthMm < f.gateWidthMm * f.squeeze * 0.999) {
     const used = `${(f.frameWidthMm / f.squeeze).toFixed(1)} of its ${f.gateWidthMm.toFixed(1)} mm`;
     lines.push(`The sensor is not tall enough for the full width at ${cam.aspect}: the picture takes ${used}.`);
   }
   if (own.squeeze > 1) {
-    lines.push(`This camera's format, ${own.name}, has a ${own.squeeze}× squeeze already${f === without ? '' : ': the lens takes its place'}.`);
+    lines.push(`This camera's format, ${own.name}, has a ${own.squeeze}× squeeze already${changes ? ': the lens takes its place' : ''}.`);
   }
   return lines;
 }

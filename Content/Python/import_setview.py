@@ -469,17 +469,20 @@ def camera_filmback(cam: Dict[str, Any]) -> Dict[str, float]:
     one: width = gate * squeeze and height = width / aspect, which gives Unreal
     the same angle of view and frame on any engine version (no reliance on a
     lens squeeze setting). The squeeze of the camera's own lens takes the place
-    of the format's, and widens the frame only until the sensor's height is used.
+    of the format's. A frame is never taller than the sensor (the thousandth
+    keeps 4:3 on Super 35, which is the whole sensor).
     """
     fmt = SENSOR_FORMATS.get(cam.get('formatId') or 'super35', SENSOR_FORMATS['super35'])
     aspect = ASPECT_RATIOS.get(cam.get('aspect') or '16:9', 16.0 / 9.0)
     squeeze = fmt['squeeze']
-    width = fmt['gateWidthMm'] * squeeze
     lens = cam.get('lensProfile')
     own = lens.get('anamorphicSqueeze') if isinstance(lens, dict) else None
     if isinstance(own, (int, float)) and math.isfinite(own) and own > 1:
         squeeze = float(own)
-        width = min(fmt['gateWidthMm'] * squeeze, fmt['gateHeightMm'] * aspect)
+    width = fmt['gateWidthMm'] * squeeze
+    widest = fmt['gateHeightMm'] * aspect
+    if width > widest * 1.001:
+        width = widest
     return {'sensorWidthMm': width, 'sensorHeightMm': width / aspect, 'squeeze': squeeze, 'gateWidthMm': fmt['gateWidthMm']}
 
 
