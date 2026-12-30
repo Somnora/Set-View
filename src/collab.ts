@@ -42,6 +42,7 @@ import {
   type SceneData,
   type Vec3,
 } from './model.ts';
+import { lookAtQuat } from './lens.ts';
 import {
   type ArchitecturalSet,
   createArchitecturalSet,
@@ -2126,6 +2127,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
           typeof s === 'object' &&
           typeof s.name === 'string' &&
           isFiniteVec3(s.cameraPosition) &&
+          (s.cameraLookAt === undefined || isFiniteVec3(s.cameraLookAt)) &&
           optString(s.shotId) &&
           optString(s.suggestedSensorFormat) &&
           (s.primaryActorId === undefined || typeof s.primaryActorId === 'string') &&
@@ -2134,20 +2136,23 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       };
       if (!patch.coverage.every(shotOk)) return false;
       if (!Array.isArray(scene.cameras)) scene.cameras = [];
+      const actorIds = new Set(scene.actors.map((a) => a.id));
       for (const shot of patch.coverage) {
         const existingIdx = scene.cameras.findIndex((c) => c.name === shot.name || c.id === shot.shotId);
-        const camData: CameraSetupData = {
-          id: shot.shotId || `cam-cov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: shot.name,
-          position: { ...shot.cameraPosition },
-          rotation: { x: 0, y: 0, z: 0, w: 1 },
-          lensFocalLength: (shot.suggestedFocalLengthMm as FocalLength) || 35,
-          aspect: '16:9',
-          tStop: 2.8,
-          formatId: shot.suggestedSensorFormat || 'full_frame_35',
-          lookAtTargetActorId: shot.primaryActorId,
-          focusTargetActorId: shot.primaryActorId,
-        };
+        const camData = normalizeCameraData(
+          {
+            id: shot.shotId || `cam-cov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: shot.name,
+            position: { ...shot.cameraPosition },
+            rotation: shot.cameraLookAt ? lookAtQuat(shot.cameraPosition, shot.cameraLookAt) : { x: 0, y: 0, z: 0, w: 1 },
+            lensFocalLength: shot.suggestedFocalLengthMm || 35,
+            aspect: '16:9',
+            tStop: 2.8,
+            formatId: shot.suggestedSensorFormat,
+            ...(shot.primaryActorId ? { focusTargetActorId: shot.primaryActorId } : {}),
+          },
+          actorIds,
+        );
         if (existingIdx >= 0) {
           scene.cameras[existingIdx] = camData;
         } else {

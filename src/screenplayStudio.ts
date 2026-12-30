@@ -7,8 +7,10 @@
 // (loaded on demand) pulls this in.
 // ---------------------------------------------------------------------------
 
-import { lineOfActionSignedDistance, screenRightFromForward } from './continuityCore.ts';
+import { LINE_OF_ACTION_MIN_LENGTH_M, LINE_OF_ACTION_ON_LINE_M, lineOfActionSignedDistance, screenRightFromForward } from './continuityCore.ts';
 import { escapeCsvField, escapeHtml } from './escape.ts';
+import { cameraFormat } from './lens.ts';
+import type { SensorFormat } from './model.ts';
 import { actorAPos, check180LineOfActionPair } from './screenplayEngine.ts';
 import {
   ACTION_WORDS_PER_SEC,
@@ -24,8 +26,11 @@ import type {
   MinimalActorEntity,
   MinimalCameraEntity,
   ShotCoverageRecommendation,
+  ShotType,
 } from './screenplayEngine.ts';
 import type { ParsedScene, ParsedScreenplay } from './screenplayConfig.ts';
+import type { WallData } from './architecture.ts';
+import type { Vec3 } from './types/primitives.ts';
 
 /** Calculates word count and speech duration based on words per minute. */
 export function calculateWordCountAndDuration(
@@ -207,164 +212,205 @@ export function parseFdxScript(xmlText: string): ParsedScreenplay {
 // AI Cinematography Shot Coverage Solver
 // ---------------------------------------------------------------------------
 
+/** One side of a conversation: who, and where their eyes are. */
+export interface CoverageActor {
+  readonly id?: string;
+  readonly name: string;
+  readonly eyes: Vec3;
+}
+
+/** How far it is over the floor from one point toward another until a wall stands in the way (a doorway counts as wall). */
+function wallAhead(walls: readonly WallData[], from: Vec3, to: Vec3): number {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  const far = Math.hypot(dx, dz);
+  let nearest = Infinity;
+  for (const w of walls) {
+    if (w.wild) continue; // out of every shot
+    const wx = w.end.x - w.start.x;
+    const wz = w.end.z - w.start.z;
+    const cross = dx * wz - dz * wx;
+    if (Math.abs(cross) < 1e-6) continue; // alongside
+    const sx = w.start.x - from.x;
+    const sz = w.start.z - from.z;
+    const t = (sx * wz - sz * wx) / cross;
+    const u = (sx * dz - sz * dx) / cross;
+    if (t > 0 && u >= 0 && u <= 1 && from.y + (to.y - from.y) * t < w.start.y + w.heightM) nearest = Math.min(nearest, t * far);
+  }
+  return nearest;
+}
+
+/**
+ * Which side of the line between two people the coverage goes on: where the
+ * scene's cameras already are, else where the two turn their faces, else where
+ * the set has more room. 1 is to the right of somebody at `a` who faces `b`,
+ * as in the continuity core.
+ */
+export function coverageSide(
+  a: Vec3,
+  b: Vec3,
+  cameras: readonly { readonly position: Vec3 }[],
+  headings: readonly number[],
+  walls: readonly WallData[] = [],
+): 1 | -1 {
+  let votes = 0;
+  for (const cam of cameras) {
+    const off = lineOfActionSignedDistance(cam.position, a, b);
+    if (Math.abs(off) > LINE_OF_ACTION_ON_LINE_M) votes += Math.sign(off);
+  }
+  if (votes === 0) for (const h of headings) votes += lineOfActionSignedDistance({ x: a.x + Math.sin(h), z: a.z + Math.cos(h) }, a, b);
+  if (Math.abs(votes) > 0.01) return votes < 0 ? -1 : 1;
+  const middle = { x: (a.x + b.x) / 2, y: Math.min(a.y, b.y), z: (a.z + b.z) / 2 };
+  const off = (side: number) => ({ x: middle.x - (b.z - a.z) * side, y: middle.y, z: middle.z + (b.x - a.x) * side });
+  return wallAhead(walls, middle, off(-1)) > wallAhead(walls, middle, off(1)) ? -1 : 1;
+}
+
+/** The format of a coverage camera: they go into the scene at 16:9. */
+export function coverageFormat(formatId: string): SensorFormat {
+  return cameraFormat({ formatId, aspect: '16:9' });
+}
+
+/** An over-the-shoulder camera is this far behind the shoulder, meters. */
+const OTS_BEHIND_M = 0.9;
+/** Beside each of the two in a two-shot: a shoulder and some air, meters. */
+const TWO_SHOT_AIR_M = 0.45;
+/** Close-ups look in at this angle to the line, or more: 30 degrees and a bit from the over-the-shoulders. */
+const CLOSE_UP_ANGLE = Math.PI / 4;
+const CUTS_ANGLE = (32 * Math.PI) / 180;
+const CLOSE_UP_M = 2.4;
+/** No lower than a camera on a low hat. */
+const LOWEST_M = 0.3;
+/** From the middle of a wall to a camera with its back against it. */
+const OFF_WALL_M = 0.4;
+/** The widest lens a shot gets when the room is too small for its own. */
+const WIDEST_MM = 14;
+
+/**
+ * The six cameras a conversation is usually covered with, all on one side of
+ * the line: a master, a two-shot, and for each of the two an over-the-shoulder
+ * and a close-up. Heights go by the eyes, so people on chairs are covered from
+ * sitting height. Where a wall of the set is in the way, the camera stays
+ * inside, on a wider lens that frames the same.
+ */
 export function generateAutoShotCoverage(
-  actorAPos: { x: number; y: number; z: number },
-  actorBPos: { x: number; y: number; z: number },
-  actorAName: string = 'Actor A',
-  actorBName: string = 'Actor B',
-  primaryActorId?: string,
-  secondaryActorId?: string,
+  a: CoverageActor,
+  b: CoverageActor,
+  side: 1 | -1 = 1,
+  walls: readonly WallData[] = [],
 ): ShotCoverageRecommendation[] {
-  const recommendations: ShotCoverageRecommendation[] = [];
+  const dx = b.eyes.x - a.eyes.x;
+  const dz = b.eyes.z - a.eyes.z;
+  const apart = Math.hypot(dx, dz);
+  const known = apart > LINE_OF_ACTION_MIN_LENGTH_M;
+  // Along the line from A to B, and off it to the side the cameras are on.
+  const ux = known ? dx / apart : 1;
+  const uz = known ? dz / apart : 0;
+  const nx = -uz * side;
+  const nz = ux * side;
+  const middle = { x: (a.eyes.x + b.eyes.x) / 2, y: (a.eyes.y + b.eyes.y) / 2, z: (a.eyes.z + b.eyes.z) / 2 };
+  const round = (v: number) => Math.round(v * 100) / 100 + 0;
 
-  const midX = (actorAPos.x + actorBPos.x) * 0.5;
-  const midY = (actorAPos.y + actorBPos.y) * 0.5;
-  const midZ = (actorAPos.z + actorBPos.z) * 0.5;
+  const shot = (
+    shotId: string,
+    name: string,
+    shotType: ShotType,
+    focalMm: number,
+    formatId: string,
+    /** The point looked at: meters along the line, off it and above it. */
+    at: Vec3,
+    /** The camera, from there. */
+    from: readonly [along: number, off: number, up: number],
+    description: string,
+    primary?: string,
+    secondary?: string,
+  ): ShotCoverageRecommendation => {
+    const [along, off, up] = from;
+    const wanted = { x: at.x + ux * along + nx * off, y: at.y + up, z: at.z + uz * along + nz * off };
+    const back = Math.hypot(along, off);
+    const kept = Math.min(1, Math.max(0.5, wallAhead(walls, at, wanted) - OFF_WALL_M) / back);
+    const cameraPosition = {
+      x: round(at.x + (wanted.x - at.x) * kept),
+      y: round(Math.max(LOWEST_M, wanted.y)),
+      z: round(at.z + (wanted.z - at.z) * kept),
+    };
+    return {
+      shotId,
+      name,
+      shotType,
+      primaryActorId: primary,
+      ...(secondary ? { secondaryActorId: secondary } : {}),
+      suggestedFocalLengthMm: Math.max(WIDEST_MM, Math.round(focalMm * kept)),
+      suggestedSensorFormat: formatId,
+      cameraPosition,
+      cameraLookAt: { x: round(at.x), y: round(at.y), z: round(at.z) },
+      lensHeightM: cameraPosition.y,
+      description,
+    };
+  };
+  const below = (eyes: Vec3, m: number): Vec3 => ({ x: eyes.x, y: eyes.y - m, z: eyes.z });
 
-  const dx = actorBPos.x - actorAPos.x;
-  const dz = actorBPos.z - actorAPos.z;
-  const dist = Math.hypot(dx, dz) || 2.0;
+  const twoShotMm = 35;
+  const otsMm = 50;
+  const s35 = coverageFormat('super35').frameWidthMm;
+  // Just far enough to the side that the near one's head stands on the frame's edge.
+  const otsAside = s35 / (2 * otsMm) / (1 / OTS_BEHIND_M - 1 / (Math.max(apart, 0.5) + OTS_BEHIND_M));
+  const closeAngle = Math.max(CLOSE_UP_ANGLE, Math.atan2(otsAside, apart + OTS_BEHIND_M) + CUTS_ANGLE);
+  const over = (id: string, of: CoverageActor, other: CoverageActor, dir: 1 | -1) =>
+    shot(
+      `shot-ots-${id}`,
+      `OTS ${of.name}`,
+      id === 'a' ? 'ots_a' : 'ots_b',
+      otsMm,
+      'super35',
+      below(of.eyes, 0.06),
+      [dir * (apart + OTS_BEHIND_M), otsAside, 0.06 + (other.eyes.y - of.eyes.y)],
+      `Over-the-shoulder framing looking past ${other.name} to capture ${of.name}'s reactions.`,
+      of.id,
+      other.id,
+    );
+  const close = (id: string, of: CoverageActor, dir: 1 | -1) =>
+    shot(
+      `shot-cu-${id}`,
+      `Close-Up ${of.name}`,
+      id === 'a' ? 'single_close_up_a' : 'single_close_up_b',
+      85,
+      'fullframe',
+      below(of.eyes, 0.08),
+      [dir * CLOSE_UP_M * Math.cos(closeAngle), CLOSE_UP_M * Math.sin(closeAngle), 0.08],
+      `Hero Single Close-Up isolating ${of.name} with matched focal length and depth of field.`,
+      of.id,
+    );
 
-  const normX = -dz / dist;
-  const normZ = dx / dist;
-
-  const masterDist = Math.max(3.5, dist * 2.2);
-  recommendations.push({
-    shotId: 'shot-master-wide',
-    name: 'Master Wide',
-    shotType: 'master_wide',
-    primaryActorId,
-    secondaryActorId,
-    suggestedFocalLengthMm: 24,
-    suggestedSensorFormat: 'full_frame_35',
-    cameraPosition: {
-      x: parseFloat((midX + normX * masterDist).toFixed(2)),
-      y: parseFloat((midY + 1.5).toFixed(2)),
-      z: parseFloat((midZ + normZ * masterDist).toFixed(2)),
-    },
-    cameraLookAt: {
-      x: parseFloat(midX.toFixed(2)),
-      y: parseFloat((midY + 1.4).toFixed(2)),
-      z: parseFloat(midZ.toFixed(2)),
-    },
-    lensHeightM: 1.5,
-    description: `Master Establishing Wide covering both ${actorAName} and ${actorBName} with environment context.`,
-  });
-
-  const twoShotDist = Math.max(2.4, dist * 1.5);
-  recommendations.push({
-    shotId: 'shot-two-shot',
-    name: 'Two-Shot 50/50',
-    shotType: 'two_shot',
-    primaryActorId,
-    secondaryActorId,
-    suggestedFocalLengthMm: 35,
-    suggestedSensorFormat: 'super35',
-    cameraPosition: {
-      x: parseFloat((midX + normX * twoShotDist).toFixed(2)),
-      y: parseFloat((midY + 1.45).toFixed(2)),
-      z: parseFloat((midZ + normZ * twoShotDist).toFixed(2)),
-    },
-    cameraLookAt: {
-      x: parseFloat(midX.toFixed(2)),
-      y: parseFloat((midY + 1.4).toFixed(2)),
-      z: parseFloat(midZ.toFixed(2)),
-    },
-    lensHeightM: 1.45,
-    description: `Balanced 50/50 Two-Shot maintaining spatial relationship between ${actorAName} and ${actorBName}.`,
-  });
-
-  const otsOffsetB = 0.45;
-  recommendations.push({
-    shotId: 'shot-ots-a',
-    name: `OTS ${actorAName}`,
-    shotType: 'ots_a',
-    primaryActorId,
-    secondaryActorId,
-    suggestedFocalLengthMm: 50,
-    suggestedSensorFormat: 'super35',
-    cameraPosition: {
-      x: parseFloat((actorBPos.x + normX * otsOffsetB + (actorBPos.x - actorAPos.x) * 0.25).toFixed(2)),
-      y: parseFloat((actorBPos.y + 1.48).toFixed(2)),
-      z: parseFloat((actorBPos.z + normZ * otsOffsetB + (actorBPos.z - actorAPos.z) * 0.25).toFixed(2)),
-    },
-    cameraLookAt: {
-      x: parseFloat(actorAPos.x.toFixed(2)),
-      y: parseFloat((actorAPos.y + 1.45).toFixed(2)),
-      z: parseFloat(actorAPos.z.toFixed(2)),
-    },
-    lensHeightM: 1.48,
-    description: `Over-the-shoulder framing looking past ${actorBName} to capture ${actorAName}'s reactions.`,
-  });
-
-  const otsOffsetA = 0.45;
-  recommendations.push({
-    shotId: 'shot-ots-b',
-    name: `OTS ${actorBName}`,
-    shotType: 'ots_b',
-    primaryActorId: secondaryActorId,
-    secondaryActorId: primaryActorId,
-    suggestedFocalLengthMm: 50,
-    suggestedSensorFormat: 'super35',
-    cameraPosition: {
-      x: parseFloat((actorAPos.x + normX * otsOffsetA + (actorAPos.x - actorBPos.x) * 0.25).toFixed(2)),
-      y: parseFloat((actorAPos.y + 1.48).toFixed(2)),
-      z: parseFloat((actorAPos.z + normZ * otsOffsetA + (actorAPos.z - actorBPos.z) * 0.25).toFixed(2)),
-    },
-    cameraLookAt: {
-      x: parseFloat(actorBPos.x.toFixed(2)),
-      y: parseFloat((actorBPos.y + 1.45).toFixed(2)),
-      z: parseFloat(actorBPos.z.toFixed(2)),
-    },
-    lensHeightM: 1.48,
-    description: `Over-the-shoulder framing looking past ${actorAName} to capture ${actorBName}'s reactions.`,
-  });
-
-  const cuDistA = 2.4;
-  recommendations.push({
-    shotId: 'shot-cu-a',
-    name: `Close-Up ${actorAName}`,
-    shotType: 'single_close_up_a',
-    primaryActorId,
-    suggestedFocalLengthMm: 85,
-    suggestedSensorFormat: 'full_frame_35',
-    cameraPosition: {
-      x: parseFloat((actorAPos.x + normX * cuDistA).toFixed(2)),
-      y: parseFloat((actorAPos.y + 1.5).toFixed(2)),
-      z: parseFloat((actorAPos.z + normZ * cuDistA).toFixed(2)),
-    },
-    cameraLookAt: {
-      x: parseFloat(actorAPos.x.toFixed(2)),
-      y: parseFloat((actorAPos.y + 1.48).toFixed(2)),
-      z: parseFloat(actorAPos.z.toFixed(2)),
-    },
-    lensHeightM: 1.5,
-    description: `Hero Single Close-Up isolating ${actorAName} with matched focal length and depth of field.`,
-  });
-
-  const cuDistB = 2.4;
-  recommendations.push({
-    shotId: 'shot-cu-b',
-    name: `Close-Up ${actorBName}`,
-    shotType: 'single_close_up_b',
-    primaryActorId: secondaryActorId,
-    suggestedFocalLengthMm: 85,
-    suggestedSensorFormat: 'full_frame_35',
-    cameraPosition: {
-      x: parseFloat((actorBPos.x + normX * cuDistB).toFixed(2)),
-      y: parseFloat((actorBPos.y + 1.5).toFixed(2)),
-      z: parseFloat((actorBPos.z + normZ * cuDistB).toFixed(2)),
-    },
-    cameraLookAt: {
-      x: parseFloat(actorBPos.x.toFixed(2)),
-      y: parseFloat((actorBPos.y + 1.48).toFixed(2)),
-      z: parseFloat(actorBPos.z.toFixed(2)),
-    },
-    lensHeightM: 1.5,
-    description: `Hero Single Close-Up isolating ${actorBName} with matched focal length and depth of field.`,
-  });
-
-  return recommendations;
+  return [
+    shot(
+      'shot-master-wide',
+      'Master Wide',
+      'master_wide',
+      24,
+      'fullframe',
+      below(middle, 0.24),
+      [0, Math.max(3.5, apart * 2.2), 0.1],
+      `Master Establishing Wide covering both ${a.name} and ${b.name} with environment context.`,
+      a.id,
+      b.id,
+    ),
+    shot(
+      'shot-two-shot',
+      'Two-Shot 50/50',
+      'two_shot',
+      twoShotMm,
+      'super35',
+      below(middle, 0.2),
+      [0, Math.max(2.4, ((apart + 2 * TWO_SHOT_AIR_M) * twoShotMm) / s35), 0.05],
+      `Balanced 50/50 Two-Shot maintaining spatial relationship between ${a.name} and ${b.name}.`,
+      a.id,
+      b.id,
+    ),
+    over('a', a, b, 1),
+    over('b', b, a, -1),
+    close('a', a, 1),
+    close('b', b, -1),
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -563,7 +609,7 @@ export function generateScreenplayShotListCsv(
       escapeCsv(shot.name),
       escapeCsv(shot.shotType),
       escapeCsv(shot.suggestedFocalLengthMm),
-      escapeCsv(shot.suggestedSensorFormat),
+      escapeCsv(coverageFormat(shot.suggestedSensorFormat).name),
       escapeCsv(shot.lensHeightM),
       escapeCsv(shot.cameraPosition.x.toFixed(2)),
       escapeCsv(shot.cameraPosition.y.toFixed(2)),

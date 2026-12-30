@@ -296,6 +296,20 @@ export function quatRotateVector(q: Quat, v: Vec3): Vec3 {
   };
 }
 
+/** How a camera at `from` is turned to look straight at `to`, its horizon level. */
+export function lookAtQuat(from: Vec3, to: Vec3): Quat {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  const yaw = Math.atan2(-dx, -dz) / 2;
+  const pitch = Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) / 2;
+  const sy = Math.sin(yaw);
+  const cy = Math.cos(yaw);
+  const sx = Math.sin(pitch);
+  const cx = Math.cos(pitch);
+  return { x: cy * sx, y: sy * cx, z: -sy * sx, w: cy * cx };
+}
+
 /**
  * Rotates a 3D vector by the inverse (conjugate) of a quaternion.
  */

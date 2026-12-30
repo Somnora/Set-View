@@ -2,7 +2,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createScene, isSceneData, normalizeScene } from '../../src/model.ts';
+import { SENSOR_FORMATS, createActor, createScene, isSceneData, normalizeScene, type CameraSetupData, type Vec3 } from '../../src/model.ts';
+import { createRoomFromCorners, createWallData } from '../../src/architecture.ts';
+import { framingOf, sittersOf, spotInFrame } from '../../src/cameraSubject.ts';
 import { applyScenePatch } from '../../src/collab.ts';
 import { generateEntityContextActions } from '../../src/spatialInteraction.ts';
 import { check180LineOfActionPair } from '../../src/screenplayEngine.ts';
@@ -16,6 +18,7 @@ import {
 import {
   auditSceneContinuity as auditSceneContinuityEngine,
   checkEyelineMatch as checkEyelineMatchEngine,
+  coverageSide,
   generateAutoShotCoverage,
   generateDirectorDeckHtml,
   generateScreenplayShotListCsv,
@@ -42,9 +45,6 @@ import {
   isVRProfilerConfig,
   normalizeVRProfilerConfig,
 } from '../../src/profilerConfig.ts';
-
-
-
 
 test('Screenplay Engine: Fountain Script Parsing and Breakdown', () => {
   const fountainScript = `
@@ -210,28 +210,111 @@ test('Screenplay Engine: Eyeline Match Continuity Checker', () => {
   assert.notEqual(check.actorA.screenSide, check.actorB.screenSide);
 });
 
+const MARCUS = { id: 'id-a', name: 'Marcus', eyes: { x: -1.2, y: 1.63, z: 0 } };
+const ELENA = { id: 'id-b', name: 'Elena', eyes: { x: 1.2, y: 1.63, z: 0 } };
+
 test('Screenplay Engine: Automated AI Cinematography Shot Coverage Generation', () => {
-  const posA = { x: -1.2, y: 0, z: 0 };
-  const posB = { x: 1.2, y: 0, z: 0 };
+  const coverage = generateAutoShotCoverage(MARCUS, ELENA);
+  assert.deepEqual(
+    coverage.map((c) => [c.shotType, c.suggestedFocalLengthMm, c.suggestedSensorFormat, c.primaryActorId, c.secondaryActorId]),
+    [
+      ['master_wide', 24, 'fullframe', 'id-a', 'id-b'],
+      ['two_shot', 35, 'super35', 'id-a', 'id-b'],
+      ['ots_a', 50, 'super35', 'id-a', 'id-b'],
+      ['ots_b', 50, 'super35', 'id-b', 'id-a'],
+      ['single_close_up_a', 85, 'fullframe', 'id-a', undefined],
+      ['single_close_up_b', 85, 'fullframe', 'id-b', undefined],
+    ],
+  );
+  assert.ok(coverage.every((c) => c.cameraPosition.z > 0), 'all on one side of the line');
+  assert.ok(generateAutoShotCoverage(MARCUS, ELENA, -1).every((c) => c.cameraPosition.z < 0), 'or all on the other');
+});
 
-  const coverage = generateAutoShotCoverage(posA, posB, 'Marcus', 'Elena', 'id-a', 'id-b');
-  assert.equal(coverage.length, 6);
+test('coverage cameras hold in frame what their shot is about, standing or on chairs', () => {
+  const two = (apart: number, seated: boolean, turned: number) => {
+    const scene = createScene('Two people');
+    const place = (at: number, heading: number) => {
+      const a = createActor(scene, { x: Math.cos(turned) * at, y: 0, z: -Math.sin(turned) * at }, turned + heading);
+      if (seated) a.stance = 'seated-chair';
+      return a;
+    };
+    return { scene, actors: [place(-apart / 2, Math.PI / 2), place(apart / 2, -Math.PI / 2)] as const };
+  };
+  for (const apart of [0.7, 1.4, 2.4, 5]) {
+    for (const seated of [false, true]) {
+      for (const turned of [0, 2.1]) {
+        const { scene, actors } = two(apart, seated, turned);
+        const [a, b] = sittersOf(actors);
+        const coverage = generateAutoShotCoverage({ id: a.id, name: 'A', eyes: a.eyes }, { id: b.id, name: 'B', eyes: b.eyes });
+        assert.equal(applyScenePatch(scene, { type: 'screenplay_apply_coverage', coverage }), true);
+        const [master, both, otsA, otsB, cuA, cuB] = scene.cameras;
+        const what = `${apart} m apart, ${seated ? 'seated' : 'standing'}`;
+        const sees = (cam: CameraSetupData, who: Vec3) => {
+          const spot = { ahead: 0, across: 0, up: 0 };
+          return { inFrame: spotInFrame(spot, cam, who), ...spot };
+        };
+        for (const cam of [master, both]) for (const who of [a, b]) assert.ok(sees(cam, who.eyes).inFrame, `${cam.name} holds both, ${what}`);
+        // A shoulder's width past the eyes, across the frame.
+        const wide = sees(both, { x: b.eyes.x + Math.cos(turned) * 0.25, y: b.eyes.y, z: b.eyes.z - Math.sin(turned) * 0.25 });
+        assert.ok(Math.abs(wide.across) < 1, `the two-shot does not cut a shoulder off, ${what}: ${wide.across.toFixed(2)}`);
+        for (const [cam, of, other] of [[otsA, a, b], [otsB, b, a]] as const) {
+          const subject = sees(cam, of.eyes);
+          assert.ok(Math.abs(subject.across) < 0.05 && subject.up > 0 && subject.up < 0.5, `${cam.name} looks at the eyes, ${what}: ${subject.across.toFixed(2)}, ${subject.up.toFixed(2)}`);
+          const near = sees(cam, other.eyes);
+          assert.ok(near.ahead < subject.ahead && Math.abs(near.across) > 0.7 && Math.abs(near.across) < 1.35, `${cam.name}: the other's head stands on the frame's edge, ${what}: ${near.across.toFixed(2)}`);
+        }
+        for (const [cam, of] of [[cuA, a], [cuB, b]] as const) {
+          const subject = sees(cam, of.eyes);
+          assert.ok(Math.abs(subject.across) < 0.05 && subject.up > 0.1 && subject.up < 0.5, `${cam.name} looks at the eyes, ${what}`);
+          assert.match(framingOf(cam, [a, b]).shotSize, /^(CU|MCU)$/, what);
+        }
+        assert.ok(scene.cameras.every((c) => c.position.y >= 0.3 && SENSOR_FORMATS.some((f) => f.id === c.formatId)));
+        assert.deepEqual(scene.cameras.map((c) => c.focusTargetActorId), [a.id, a.id, a.id, b.id, a.id, b.id]);
+        assert.ok(scene.cameras.every((c) => c.lookAtTargetActorId === undefined), 'locked off: a camera with somebody to look at follows them');
+        const audit = auditSceneContinuityEngine(
+          coverage.map((c) => ({ id: c.shotId, name: c.name, position: c.cameraPosition, focalLength: c.suggestedFocalLengthMm, lookAt: c.cameraLookAt, targetActorId: c.primaryActorId })),
+          scene.actors,
+        );
+        assert.equal(audit.healthScore, 100, `${what}: ${audit.lineOfActionAlerts.map((x) => x.message).join(' ')}`);
+      }
+    }
+  }
+});
 
-  const shotTypes = coverage.map((c) => c.shotType);
-  assert.ok(shotTypes.includes('master_wide'));
-  assert.ok(shotTypes.includes('two_shot'));
-  assert.ok(shotTypes.includes('ots_a'));
-  assert.ok(shotTypes.includes('ots_b'));
-  assert.ok(shotTypes.includes('single_close_up_a'));
-  assert.ok(shotTypes.includes('single_close_up_b'));
+test('in a small room the coverage cameras stay inside, on wider lenses that frame the same', () => {
+  const room = createRoomFromCorners({ x: -2.4, z: -2.4 }, { x: 2.4, z: 2.4 }, { heightM: 2.7 });
+  assert.equal(room.length, 4);
+  const [a, b] = [{ ...MARCUS, eyes: { x: -0.8, y: 1.63, z: 0 } }, { ...ELENA, eyes: { x: 0.8, y: 1.63, z: 0 } }];
+  const open = generateAutoShotCoverage(a, b);
+  const inside = generateAutoShotCoverage(a, b, 1, room);
+  for (const [i, shot] of inside.entries()) {
+    const { x, z } = shot.cameraPosition;
+    assert.ok(Math.abs(x) <= 2.05 && Math.abs(z) <= 2.05, `${shot.name} stands in the room: ${x}, ${z}`);
+    const back = (s: (typeof open)[number]) => Math.hypot(s.cameraPosition.x - s.cameraLookAt.x, s.cameraPosition.z - s.cameraLookAt.z);
+    const frame = (s: (typeof open)[number]) => back(s) / s.suggestedFocalLengthMm;
+    if (shot.suggestedFocalLengthMm > 14) assert.ok(Math.abs(frame(shot) / frame(open[i]) - 1) < 0.03, `${shot.name} frames as wide as in the open`);
+    assert.ok(shot.suggestedFocalLengthMm >= 14 && shot.suggestedFocalLengthMm <= open[i].suggestedFocalLengthMm);
+  }
+  assert.ok(inside[0].suggestedFocalLengthMm < 24, 'the master had to come in');
+  assert.deepEqual(generateAutoShotCoverage(a, b, 1, room.map((w) => ({ ...w, wild: true }))), open, 'wild walls are out of the way');
+});
 
-  const master = coverage.find((c) => c.shotType === 'master_wide')!;
-  assert.equal(master.suggestedFocalLengthMm, 24);
-  assert.ok(master.cameraPosition.z > 0);
-
-  const cuA = coverage.find((c) => c.shotType === 'single_close_up_a')!;
-  assert.equal(cuA.suggestedFocalLengthMm, 85);
-  assert.equal(cuA.primaryActorId, 'id-a');
+test('coverage stays on the side of the line where the cameras are, else where the faces are', () => {
+  const a = { x: 0, y: 1.6, z: 0 };
+  const b = { x: 2, y: 1.6, z: 0 };
+  const at = (z: number) => ({ position: { x: 1, y: 1.5, z } });
+  assert.equal(coverageSide(a, b, [at(3)], []), 1);
+  assert.equal(coverageSide(a, b, [at(-3), at(-1), at(2)], []), -1);
+  assert.equal(coverageSide(a, b, [], [Math.PI, Math.PI / 2]), -1, 'one turned to -Z, one along the line');
+  assert.equal(coverageSide(a, b, [], [Math.PI / 2, -Math.PI / 2]), 1, 'face to face, no cameras: the usual side');
+  assert.equal(coverageSide(a, b, [at(0)], [0, 0]), 1, 'a camera on the line takes no side');
+  const wall = (z: number, x0 = -3, x1 = 5) => createWallData({ start: { x: x0, y: 0, z }, end: { x: x1, y: 0, z } });
+  assert.equal(coverageSide(a, b, [], [Math.PI / 2, -Math.PI / 2], [wall(1.5)]), -1, 'a wall on the usual side: the other one');
+  assert.equal(coverageSide(a, b, [], [], [wall(1.5), wall(-1)]), 1, 'walls on both sides: the roomier one');
+  assert.equal(coverageSide(a, b, [], [], [{ ...wall(1.5), heightM: 1 }]), 1, 'a wall below the eyes is not in the way');
+  assert.equal(coverageSide(a, b, [], [], [wall(1.5, 3, 5)]), 1, 'nor is one beside them');
+  const alone = generateAutoShotCoverage({ name: 'A', eyes: a }, { name: 'B', eyes: a });
+  assert.ok(alone.every((c) => Object.values({ ...c.cameraPosition, ...c.cameraLookAt }).every(Number.isFinite)), 'the same place twice');
 });
 
 test('Screenplay Engine: Comprehensive Scene Continuity Health Score and Audit', () => {
@@ -265,12 +348,7 @@ test('Screenplay Engine: Comprehensive Scene Continuity Health Score and Audit',
 
 test('Screenplay Engine: RFC 4180 Shot List CSV and Standalone Director Pitch Deck HTML Exporters', () => {
   const parsedScript = parseFountainScript(DEFAULT_SAMPLE_FOUNTAIN_SCRIPT);
-  const coverage = generateAutoShotCoverage(
-    { x: -1.2, y: 0, z: 0 },
-    { x: 1.2, y: 0, z: 0 },
-    'Marcus',
-    'Elena',
-  );
+  const coverage = generateAutoShotCoverage(MARCUS, ELENA);
   const audit = auditSceneContinuityEngine(
     coverage.map((c) => ({
       id: c.shotId,
@@ -288,8 +366,7 @@ test('Screenplay Engine: RFC 4180 Shot List CSV and Standalone Director Pitch De
   // 1. RFC 4180 CSV Shot List
   const csv = generateScreenplayShotListCsv(parsedScript.scenes[0], coverage);
   assert.ok(csv.includes('Shot ID,Shot Name,Shot Type,Focal Length (mm),Sensor Format,Lens Height (m),Cam Pos X,Cam Pos Y,Cam Pos Z,LookAt X,LookAt Y,LookAt Z,Description'));
-  assert.ok(csv.includes('Master Wide'));
-  assert.ok(csv.includes('24'));
+  assert.ok(csv.includes('"Master Wide","master_wide","24","Full Frame / VV"'));
 
   // 2. Standalone Director Pitch Deck HTML
   const deckHtml = generateDirectorDeckHtml(parsedScript.scenes[0], coverage, audit, 'Test Production Deck');
@@ -335,14 +412,7 @@ test('Screenplay Engine: Data Model, Normalization, and Multi-User Collab Networ
   assert.equal(scene.screenplay?.dialoguePartnerAId, 'actor-1');
   assert.equal(scene.screenplay?.dialoguePartnerBId, 'actor-2');
 
-  const coverageCams = generateAutoShotCoverage(
-    { x: -1, y: 0, z: 0 },
-    { x: 1, y: 0, z: 0 },
-    'Actor 1',
-    'Actor 2',
-    'actor-1',
-    'actor-2',
-  );
+  const coverageCams = generateAutoShotCoverage(MARCUS, ELENA);
 
   applyScenePatch(scene, {
     type: 'screenplay_apply_coverage',

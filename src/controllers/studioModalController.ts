@@ -23,6 +23,7 @@ import type { StudioLayers } from './studioLayers.ts';
 import type { XRPerformanceGovernor } from '../xrPerformance.ts';
 import type { PropsManager } from '../propsManager.ts';
 import type { CameraSystem } from '../cameraView.ts';
+import type { KeyframeSystem } from '../keyframes.ts';
 import { CustomAssetCatalog } from './customAssetCatalog.ts';
 
 /** What the studio controller reads and drives in the App. */
@@ -39,6 +40,7 @@ export interface StudioHost {
   readonly performanceGovernor: XRPerformanceGovernor | null;
   readonly props: PropsManager;
   readonly cams: CameraSystem;
+  readonly keyframes: Pick<KeyframeSystem, 'setScene'>;
   /** What the user is carrying, if anything (a rebuild must end the carry first). */
   readonly draggedCamera: unknown;
   readonly draggedProp: unknown;
@@ -482,6 +484,7 @@ export class StudioModalController {
   refreshAfterCoverage(): void {
     if (this.host.draggedCamera) this.host.cancelActiveManipulation();
     this.host.cams.setScene(this.host.sceneData);
+    this.host.keyframes.setScene(this.host.sceneData);
     this.host.layers.refresh('screenplay');
     this.host.bumpContentVersion();
   }

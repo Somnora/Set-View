@@ -65,6 +65,7 @@ export function studioControllerHost(app: App): StudioHost {
     get performanceGovernor() { return app.performanceGovernor; },
     get props() { return app.props; },
     get cams() { return app.cams; },
+    get keyframes() { return app.keyframes; },
     get draggedCamera() { return app.draggedCamera; },
     get draggedProp() { return app.draggedProp; },
     modalHost: () => app.modalHost(),

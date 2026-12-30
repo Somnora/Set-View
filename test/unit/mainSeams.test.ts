@@ -261,6 +261,7 @@ test("P0 integration main-seams", async (suite) => {
       bumpContentVersion: () => order.push('bump'),
       props: { setScene: () => order.push('props.setScene') },
       cams: { setScene: () => order.push('cams.setScene') },
+      keyframes: { setScene: () => order.push('keyframes.setScene') },
       layers: { refresh: (kind: string) => order.push(`${kind}.refresh`) },
     } as unknown as StudioHost;
     const studios = new StudioModalController(studioHost);
@@ -268,7 +269,7 @@ test("P0 integration main-seams", async (suite) => {
     assert.deepEqual(order, ['setDressing.refresh', 'cancel', 'dropSelection', 'props.setScene', 'bump']);
     order.length = 0;
     studios.refreshAfterCoverage();
-    assert.deepEqual(order, ['cancel', 'cams.setScene', 'screenplay.refresh', 'bump']);
+    assert.deepEqual(order, ['cancel', 'cams.setScene', 'keyframes.setScene', 'screenplay.refresh', 'bump']);
     // Nothing carried: nothing cancelled.
     order.length = 0;
     const idle = new StudioModalController({ ...studioHost, draggedProp: null, draggedCamera: null } as StudioHost);

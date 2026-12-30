@@ -1,5 +1,7 @@
 import { escapeHtml } from '../../escape.ts';
-import type { CameraSetupData, SceneData } from '../../model.ts';
+import { cameraSubject, sittersOf } from '../../cameraSubject.ts';
+import { quatRotateVector } from '../../lens.ts';
+import type { ActorData, SceneData } from '../../model.ts';
 import type { CoverageAuditReport, ShotCoverageRecommendation } from '../../screenplayEngine.ts';
 import {
   type ParsedScene,
@@ -13,6 +15,8 @@ import {
 } from '../../screenplayConfig.ts';
 import {
   auditSceneContinuity as auditSceneContinuityEngine,
+  coverageFormat,
+  coverageSide,
   generateAutoShotCoverage,
   generateDirectorDeckHtml,
   generateScreenplayShotListCsv,
@@ -71,39 +75,51 @@ export function openScreenplayBreakdownModal(
     };
   };
 
+  /** The two who talk: as chosen, else the first two actors there are, never the same one twice. */
+  const dialoguePair = (): [ActorData | undefined, ActorData | undefined] => {
+    const chosen = (id: string | null | undefined) => scene.actors.find((a) => a.id === id);
+    const a = chosen(currentConfig.dialoguePartnerAId) ?? scene.actors.find((x) => x.id !== currentConfig.dialoguePartnerBId) ?? scene.actors[0];
+    const b = chosen(currentConfig.dialoguePartnerBId);
+    return [a, b && b !== a ? b : scene.actors.find((x) => x !== a)];
+  };
+
   const getCoverage = (): ShotCoverageRecommendation[] => {
-    let actorA = scene.actors.find((a) => a.id === currentConfig.dialoguePartnerAId) || scene.actors[0];
-    let actorB = scene.actors.find((a) => a.id === currentConfig.dialoguePartnerBId) || scene.actors[1];
-
-    const posA = actorA?.position || { x: -1.2, y: 0, z: 0 };
-    const posB = actorB?.position || { x: 1.2, y: 0, z: 0 };
-    const nameA = actorA?.name || 'Actor A';
-    const nameB = actorB?.name || 'Actor B';
-
-    return generateAutoShotCoverage(posA, posB, nameA, nameB, actorA?.id, actorB?.id);
+    const pair = dialoguePair();
+    const [a, b] = sittersOf(pair.filter((x) => x !== undefined));
+    // Without a second actor, somebody a step and a half in front of the first.
+    const eyesA = a?.eyes ?? { x: -1.2, y: 1.63, z: 0 };
+    const eyesB = b?.eyes ?? (a ? { x: eyesA.x + Math.sin(a.rotationY) * 1.5, y: eyesA.y, z: eyesA.z + Math.cos(a.rotationY) * 1.5 } : { x: 1.2, y: 1.63, z: 0 });
+    const walls = scene.architecture?.walls ?? [];
+    return generateAutoShotCoverage(
+      { id: a?.id, name: a?.actor.name ?? 'Actor A', eyes: eyesA },
+      { id: b?.id, name: b?.actor.name ?? 'Actor B', eyes: eyesB },
+      coverageSide(eyesA, eyesB, scene.cameras, a && b ? [a.rotationY, b.rotationY] : [], walls),
+      walls,
+    );
   };
 
   const getAudit = (coverage: ShotCoverageRecommendation[]): CoverageAuditReport => {
-    const minimalCams = (scene.cameras.length > 0 ? scene.cameras : coverage).map((c) => {
-      if ('shotId' in c) {
-        const shot = c as ShotCoverageRecommendation;
-        return {
-          id: shot.shotId,
-          name: shot.name,
-          position: shot.cameraPosition,
-          focalLength: shot.suggestedFocalLengthMm,
-          targetActorId: shot.primaryActorId,
-        };
-      }
-      const cam = c as CameraSetupData;
-      return {
-        id: cam.id,
-        name: cam.name,
-        position: cam.position,
-        focalLength: cam.lensFocalLength,
-        targetActorId: cam.lookAtTargetActorId,
-      };
-    });
+    const minimalCams =
+      scene.cameras.length > 0
+        ? scene.cameras.map((cam) => {
+            const ahead = quatRotateVector(cam.rotation, { x: 0, y: 0, z: -1 });
+            return {
+              id: cam.id,
+              name: cam.name,
+              position: cam.position,
+              focalLength: cam.lensFocalLength,
+              lookAt: { x: cam.position.x + ahead.x, y: cam.position.y + ahead.y, z: cam.position.z + ahead.z },
+              targetActorId: cameraSubject(cam, scene.actors)?.id,
+            };
+          })
+        : coverage.map((shot) => ({
+            id: shot.shotId,
+            name: shot.name,
+            position: shot.cameraPosition,
+            focalLength: shot.suggestedFocalLengthMm,
+            lookAt: shot.cameraLookAt,
+            targetActorId: shot.primaryActorId,
+          }));
 
     const minimalActors = scene.actors.map((a) => ({
       id: a.id,
@@ -112,12 +128,8 @@ export function openScreenplayBreakdownModal(
       rotationY: a.rotationY,
     }));
 
-    return auditSceneContinuityEngine(
-      minimalCams,
-      minimalActors,
-      currentConfig.dialoguePartnerAId,
-      currentConfig.dialoguePartnerBId,
-    );
+    const [a, b] = dialoguePair();
+    return auditSceneContinuityEngine(minimalCams, minimalActors, a?.id, b?.id);
   };
 
   const renderModal = () => {
@@ -339,7 +351,7 @@ export function openScreenplayBreakdownModal(
               <label style="font-size:12px; font-weight:600; color:#38bdf8;">Dialogue Actor A:</label>
               <select id="cov-actor-a" class="studio-select" style="padding:4px 8px; font-size:12px;">
                 ${scene.actors.length > 0
-                  ? scene.actors.map((a) => `<option value="${escapeHtml(a.id)}" ${a.id === currentConfig.dialoguePartnerAId ? 'selected' : ''}>👤 ${escapeHtml(a.name)}</option>`).join('')
+                  ? scene.actors.map((a) => `<option value="${escapeHtml(a.id)}" ${a === dialoguePair()[0] ? 'selected' : ''}>👤 ${escapeHtml(a.name)}</option>`).join('')
                   : '<option value="">No actors in scene</option>'}
               </select>
             </div>
@@ -347,7 +359,7 @@ export function openScreenplayBreakdownModal(
               <label style="font-size:12px; font-weight:600; color:#fbbf24;">Dialogue Actor B:</label>
               <select id="cov-actor-b" class="studio-select" style="padding:4px 8px; font-size:12px;">
                 ${scene.actors.length > 0
-                  ? scene.actors.map((a) => `<option value="${escapeHtml(a.id)}" ${a.id === currentConfig.dialoguePartnerBId ? 'selected' : ''}>👤 ${escapeHtml(a.name)}</option>`).join('')
+                  ? scene.actors.map((a) => `<option value="${escapeHtml(a.id)}" ${a === dialoguePair()[1] ? 'selected' : ''}>👤 ${escapeHtml(a.name)}</option>`).join('')
                   : '<option value="">No actors in scene</option>'}
               </select>
             </div>
@@ -368,7 +380,7 @@ export function openScreenplayBreakdownModal(
                 <span>H: ${shot.lensHeightM.toFixed(2)}m</span>
               </div>
               <div style="font-size:11px; color:#64748b;">
-                <strong>Type:</strong> ${escapeHtml(shot.shotType)} | <strong>Sensor:</strong> Full Frame 35
+                <strong>Type:</strong> ${escapeHtml(shot.shotType)} | <strong>Sensor:</strong> ${escapeHtml(coverageFormat(shot.suggestedSensorFormat).name)}
               </div>
             </div>
           `).join('')}

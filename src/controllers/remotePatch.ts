@@ -41,14 +41,14 @@ function rebuildActors(app: App): void {
   app.contentVersion++;
 }
 
-/** Every camera rebuilt, keeping the local active camera (setScene would make the last one active). */
-function rebuildCameras(app: App, keyframesToo: boolean): void {
+/** Every camera and what its marks draw rebuilt, keeping the local active camera (setScene would make the last one active). */
+function rebuildCameras(app: App): void {
   const prev = app.cams.active?.data.id ?? null;
   if (app.draggedCamera) app.cancelActiveManipulation();
   app.cams.setScene(app.sceneData);
   // setActive does not call onChange (no markDirty, no undo step); cams.remove / adopt would.
   if (prev && app.cams.get(prev)) app.cams.setActive(prev);
-  if (keyframesToo) app.keyframes.setScene(app.sceneData);
+  app.keyframes.setScene(app.sceneData);
   app.contentVersion++;
 }
 
@@ -134,7 +134,7 @@ export function refreshForRemotePatch(app: App, patch: CollabScenePatch): void {
         app.keyframes.refreshCamera(obj.data);
         return;
       }
-      rebuildCameras(app, true);
+      rebuildCameras(app);
       return;
     }
     case 'prop_move':
@@ -233,14 +233,14 @@ export function refreshForRemotePatch(app: App, patch: CollabScenePatch): void {
     rebuildActors(app);
   } else if (patch.type.startsWith('camera_')) {
     // camera_add, camera_remove, camera_keyframe_add, or camera_keyframes_set without its object.
-    rebuildCameras(app, true);
+    rebuildCameras(app);
   } else if (patch.type.startsWith('prop_')) {
     if (app.draggedProp) app.cancelActiveManipulation();
     app.props.setScene(app.sceneData);
     app.contentVersion++;
   } else if (patch.type.startsWith('screenplay_')) {
     app.layers.refresh('screenplay');
-    if (patch.type === 'screenplay_apply_coverage') rebuildCameras(app, false);
+    if (patch.type === 'screenplay_apply_coverage') rebuildCameras(app);
   } else if (patch.type.startsWith('comfort_')) {
     app.layers.refresh('comfort');
   } else if (patch.type === 'timeline_transport') {
