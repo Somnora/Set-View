@@ -13,8 +13,7 @@ import { generateNDisplayConfigXml } from '../../src/icvfxExports.ts';
 import { createAcousticsConfig, createBoomMicEntity } from '../../src/acousticsConfig.ts';
 import { calculateBenchmarkSummary, generatePerformanceReportHtml } from '../../src/webxrProfilerEngine.ts';
 import { createDefaultVRThresholds } from '../../src/profilerConfig.ts';
-import { createVRComfortConfig } from '../../src/comfortEngine.ts';
-import { auditSceneComfort, generateComfortReportHtml } from '../../src/comfortAudit.ts';
+import { comfortHtml } from '../../src/comfortAudit.ts';
 import { createDefaultAiConfig } from '../../src/setDressingConfig.ts';
 import { applyAiMutationsToScene } from '../../src/setDressingEngine.ts';
 import { type GeminiAiSceneMutation, createSetDressingConfig, normalizeSetDressingConfig } from '../../src/setDressingConfig.ts';
@@ -108,20 +107,9 @@ test("Security: escaping, drop box, Gemini (Prompt 3)", async (suite) => {
       assert.ok(!doc.includes('<evil'), 'an id cannot open an element');
     }
 
-    const comfort = auditSceneComfort([], createVRComfortConfig(), []);
-    (comfort.reachEvaluations as unknown[]).push({
-      targetId: 'x',
-      targetName: evil,
-      distanceM: 1,
-      elevationDeltaM: 0,
-      classification: 'optimal',
-      isWithinArmSpan: true,
-      vergenceDiscomfortRisk: false,
-    });
-    comfort.recommendations.push(evil);
-    const comfortHtml = generateComfortReportHtml(comfort, evil);
-    assert.ok(!comfortHtml.includes('<script>'));
-    assert.ok(comfortHtml.includes('&lt;script&gt;'));
+    const comfortPage = comfortHtml([{ what: evil, value: evil }], evil, new Date(0));
+    assert.ok(!comfortPage.includes('<script>'));
+    assert.equal(comfortPage.split('&lt;script&gt;').length, 5, 'the scene name in the title and the heading, and both sides of a row');
 
     const prof = new WebXRProfilerRuntime();
     for (let i = 0; i < 3; i++) {

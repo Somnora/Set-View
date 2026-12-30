@@ -71,6 +71,11 @@ export interface FOVComfortVignetteConfig {
   fadeSpeedMs: number;
 }
 
+/**
+ * Saved with the scene. AR reads only the vignette, without its turn threshold:
+ * it turns SNAP_TURN_RAD a push and glides at LOCOMOTION_SPEED (appShared.ts)
+ * whatever the rest says. The rest is kept so that saved scenes still load.
+ */
 export interface VRComfortConfig {
   enabled: boolean;
   locomotionMode: ComfortLocomotionMode;
@@ -83,38 +88,6 @@ export interface VRComfortConfig {
   userEyeHeightM: number;
   userArmLengthM: number;
   userIpdM: number;
-}
-
-export interface ComfortDiscomfortIncident {
-  timestampMs: number;
-  type:
-    | 'vestibular_jerk'
-    | 'excessive_angular_accel'
-    | 'reach_strain'
-    | 'neck_strain'
-    | 'vergence_strain'
-    | 'scale_mismatch';
-  severity: 'warning' | 'critical';
-  description: string;
-  metricValue: number;
-  limitValue: number;
-}
-
-export interface ComfortAuditReport {
-  totalDurationSec: number;
-  comfortScore: number;
-  comfortGrade: 'A' | 'B' | 'C' | 'F';
-  locomotionMode: ComfortLocomotionMode;
-  peakLinearAccelerationMPerSec2: number;
-  peakLinearJerkMPerSec3: number;
-  peakAngularVelocityDegPerSec: number;
-  peakAngularJerkDegPerSec3: number;
-  totalIncidentsCount: number;
-  incidents: ComfortDiscomfortIncident[];
-  reachEvaluations: ReachEvaluation[];
-  neckEvaluation: NeckStrainEvaluation;
-  passedAudit: boolean;
-  recommendations: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -309,14 +282,3 @@ export function vignetteTargetRadiusInto(m: VignetteMotion, config: FOVComfortVi
   m.targetRadius = Math.max(minR, Math.min(maxR, targetRadius));
   return m;
 }
-
-/**
- * Provenance of the vestibular samples behind a comfort report.
- *
- * `simulated` samples come from a synthetic motion profile, not from a worn headset.
- * The in-app panel labels this clearly, but the exported artifact used to carry no
- * marker at all, so a synthetic run left the app looking exactly like a measured
- * session. A safety report that cannot be told apart from real data is worse than
- * no report.
- */
-export type ComfortSampleProvenance = 'measured' | 'simulated';

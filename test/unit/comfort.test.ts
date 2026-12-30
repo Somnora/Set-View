@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import { createScene, normalizeScene } from '../../src/model.ts';
 import { applyScenePatch } from '../../src/collab.ts';
 import {
-  type ErgonomicReachTarget,
   type VestibularStateSample,
   calculateDynamicComfortVignetteRadius,
   createDefaultVignetteConfig,
@@ -14,15 +13,18 @@ import {
   normalizeVRComfortConfig,
 } from '../../src/comfortEngine.ts';
 import {
-  auditSceneComfort,
   calculateCybersicknessIndex,
   calculateVestibularKinematics,
+  comfortCsv,
+  comfortFacts,
+  comfortHtml,
   evaluateNeckStrain,
   evaluateReachability,
-  generateComfortReportCsv,
-  generateComfortReportHtml,
+  movementFacts,
+  vignetteAtFullGlide,
+  vignetteStrength,
 } from '../../src/comfortAudit.ts';
-
+import { escapeHtml } from '../../src/escape.ts';
 
 
 import { approx } from '../helpers/shared.ts';
@@ -186,128 +188,76 @@ test('VR Comfort Engine: Cybersickness Risk Index Calculations', () => {
   assert.equal(csExtreme, 100.0);
 });
 
-test('VR Comfort Engine: Full Scene Ergonomics & Motion Comfort Audit', () => {
-  const config = createVRComfortConfig();
-  config.locomotionMode = 'smooth_turn';
-  config.vignette.enabled = false; // Disabling vignette on smooth turn will trigger a critical incident
+/** What the dialog passes in: AR_MOVEMENT (appShared.ts). */
+const AR_MOVEMENT = { glideMPerSec: 1.8, turnDeg: 30 };
 
-  const reachTargets: ErgonomicReachTarget[] = [
-    { id: 'cam_1', name: 'Main Camera', position: { x: 0, y: 1.4, z: -0.5 }, category: 'camera_grip' },
-    { id: 'ui_floating', name: 'Inspector Panel', position: { x: 0, y: 1.4, z: -0.18 }, category: 'ui_panel' },
-    { id: 'prop_far', name: 'Far Studio Light', position: { x: 0, y: 1.4, z: -2.5 }, category: 'prop' },
-  ];
+test('VR Comfort dialog: the vignette line is what AR does at full stick', () => {
+  const v = createDefaultVignetteConfig();
+  assert.deepEqual(vignetteAtFullGlide(v, AR_MOVEMENT), {
+    warn: false,
+    text: 'At full stick the view narrows to 68% of its height. The edges dim softly and never go black.',
+  });
+  for (const minVignetteRadius of [0.1, 0.5, 0.9]) {
+    const set = { ...v, minVignetteRadius };
+    const opening = Math.round(calculateDynamicComfortVignetteRadius(1.8, 0, set) * 100);
+    assert.ok(vignetteAtFullGlide(set, AR_MOVEMENT).text.includes(` ${opening}% `), `strength ${vignetteStrength(set)}: ${opening}%`);
+  }
 
-  const vestibularSamples: VestibularStateSample[] = [
-    {
-      timestampMs: 0,
-      position: { x: 0, y: 1.4, z: 0 },
-      velocity: { x: 0, y: 0, z: 0 },
-      acceleration: { x: 0, y: 0, z: 0 },
-      jerk: { x: 0, y: 0, z: 0 },
-      yawDeg: 0,
-      pitchDeg: 0,
-      rollDeg: 0,
-      angularVelocityDegSec: 0,
-      angularJerkDegSec3: 0,
-    },
-    {
-      timestampMs: 100,
-      position: { x: 0.1, y: 1.4, z: 0 },
-      velocity: { x: 1.0, y: 0, z: 0 },
-      acceleration: { x: 10.0, y: 0, z: 0 },
-      jerk: { x: 100.0, y: 0, z: 0 }, // Exceeds threshold -> critical jerk
-      yawDeg: 25,
-      pitchDeg: 35, // Excessive neck pitch
-      rollDeg: 0,
-      angularVelocityDegSec: 250,
-      angularJerkDegSec3: 2500,
-    },
-  ];
+  const off = vignetteAtFullGlide({ ...v, enabled: false }, AR_MOVEMENT);
+  assert.ok(off.warn && off.text.startsWith('The vignette is off.'));
 
-  const report = auditSceneComfort(
-    reachTargets,
-    config,
-    vestibularSamples,
-  );
-
-  assert.equal(report.reachEvaluations.length, 3);
-  const optimalCount = report.reachEvaluations.filter((r) => r.classification === 'optimal_reach').length;
-  const nearCount = report.reachEvaluations.filter((r) => r.classification === 'near_eye_strain').length;
-  const excessiveCount = report.reachEvaluations.filter((r) => r.classification === 'excessive_reach').length;
-  assert.equal(optimalCount, 1);
-  assert.equal(nearCount, 1);
-  assert.equal(excessiveCount, 1);
-  assert.ok(report.incidents.length >= 3);
-  assert.equal(report.passedAudit, false);
-  assert.ok(report.comfortScore < 75);
-  assert.ok(report.recommendations.length > 0);
+  // It closes only ABOVE its start speed, so one at the top glide speed does nothing either.
+  for (const speedThresholdMPerSec of [1.8, 2.5]) {
+    const never = vignetteAtFullGlide({ ...v, speedThresholdMPerSec }, AR_MOVEMENT);
+    assert.ok(never.warn, `starting above ${speedThresholdMPerSec} m/s warns`);
+    assert.equal(never.text, `The vignette never comes on: it starts above ${speedThresholdMPerSec.toFixed(1)} m/s, and gliding tops out at 1.8 m/s.`);
+  }
+  assert.equal(vignetteAtFullGlide({ ...v, speedThresholdMPerSec: 1.7 }, AR_MOVEMENT).warn, false);
 });
 
-test('VR Comfort Engine: RFC 4180 CSV & Standalone HTML Safety Report Export', () => {
-  const config = createVRComfortConfig();
-  const sample: VestibularStateSample = {
-    timestampMs: 1500,
-    position: { x: 0.2, y: 1.4, z: -0.3 },
-    velocity: { x: 0.4, y: 0, z: -0.1 },
-    acceleration: { x: 1.2, y: 0, z: 0 },
-    jerk: { x: 2.5, y: 0, z: 0 },
-    yawDeg: 15.0,
-    pitchDeg: 5.0,
-    rollDeg: 0.0,
-    angularVelocityDegSec: 25.0,
-    angularJerkDegSec3: 50.0,
-  };
+test('VR Comfort dialog: the strength is the other side of the stored opening', () => {
+  const v = createDefaultVignetteConfig();
+  assert.equal(vignetteStrength(v), 0.65);
+  assert.equal(vignetteStrength({ ...v, minVignetteRadius: 0.1 }), 0.9);
+  assert.equal(vignetteStrength({ ...v, minVignetteRadius: 0.9 }), 0.1);
+});
 
-  const csv = generateComfortReportCsv([sample]);
-  // Row 1 states provenance, row 2 is the column header. Every exported comfort
-  // artifact has to say whether its samples were measured on a headset or generated
-  // from a synthetic profile: the in-app panel labels the simulator clearly, but the
-  // file used to leave with no marker, so a simulated run was indistinguishable from
-  // a recorded session once it was out of the app.
-  const csvLines = csv.split('\n');
-  assert.ok(csvLines[0].startsWith('DataSource,'), `row 1 must declare provenance, got: ${csvLines[0]}`);
-  assert.ok(csvLines[0].includes('MEASURED'), 'default provenance is measured');
-  assert.equal(
-    csvLines[1],
-    'TimestampMs,PosX,PosY,PosZ,VelX,VelY,VelZ,AccX,AccY,AccZ,JerkX,JerkY,JerkZ,YawDeg,PitchDeg,RollDeg,AngularVelocityDegSec,AngularJerkDegSec3',
+test('VR Comfort dialog: its files hold the facts, say nothing was measured, and give no grade', () => {
+  const v = createDefaultVignetteConfig();
+  const at = new Date('2026-12-29T20:00:00Z');
+  const facts = comfortFacts(v, AR_MOVEMENT);
+  assert.deepEqual(facts.slice(0, 4), movementFacts(AR_MOVEMENT));
+  assert.deepEqual(
+    facts.map((f) => `${f.what}: ${f.value}`),
+    [
+      'Walking: Your own steps, one to one',
+      'Gliding (left stick): Up to 1.8 m/s',
+      'Turning (right stick): 30° a push, in one step',
+      'Teleporting (right stick click): To the spot you aim at, behind a short fade',
+      'Vignette: On, above 0.8 m/s',
+      'Vignette strength: 65%',
+      'Vignette fade: 120 ms',
+      `Vignette while gliding: ${vignetteAtFullGlide(v, AR_MOVEMENT).text}`,
+    ],
   );
-  assert.ok(csv.includes('1500,0.200,1.400,-0.300'));
+  const off = comfortFacts({ ...v, enabled: false }, AR_MOVEMENT).map((f) => f.what);
+  assert.ok(off.includes('Vignette') && !off.includes('Vignette strength'), 'settings that do nothing are left out');
 
-  // A simulated export must be self-evidently simulated from the file alone.
-  const simCsv = generateComfortReportCsv([sample], undefined, 'simulated');
-  assert.ok(simCsv.split('\n')[0].includes('SIMULATED'), 'simulated samples must be labelled');
-  assert.ok(
-    /NOT recorded/i.test(simCsv.split('\n')[0]),
-    'the simulated label must be unambiguous to a human reading the file',
-  );
+  const csv = comfortCsv(facts, 'Kitchen, night', at);
+  assert.deepEqual(csv.split('\r\n').slice(0, 4), [
+    'SetView VR comfort settings,"Kitchen, night"',
+    'Exported,2026-12-29T20:00:00.000Z',
+    'Measured on a headset,Nothing',
+    'Walking,"Your own steps, one to one"',
+  ]);
+  assert.equal(csv.split('\r\n').length, 3 + facts.length);
+  assert.ok(comfortCsv(facts, '=HYPERLINK("x")', at).includes(`"'=HYPERLINK(""x"")"`), 'a scene name cannot be a formula');
 
-  // The full audit report form carries provenance too, not just the raw-sample form.
-  const simReport = generateComfortReportCsv(
-    auditSceneComfort([], config, [sample]),
-    [sample],
-    'simulated',
-  );
-  assert.ok(simReport.includes('DataSource,SIMULATED'), 'audit report form must carry provenance');
-
-  const report = auditSceneComfort([], config, [sample]);
-  const html = generateComfortReportHtml(report, 'Stage 2 Comfort Studio');
-
-  // The deck is the artifact most likely to be forwarded to a producer or a safety
-  // reviewer, so simulated input must be called out visibly in the document itself,
-  // not just in the CSV alongside it.
-  assert.ok(!html.includes('SIMULATED DATA'), 'a measured deck must not carry the warning');
-  const simHtml = generateComfortReportHtml(report, 'Stage 2 Comfort Studio', 'simulated');
-  assert.ok(simHtml.includes('SIMULATED DATA'), 'a simulated deck must carry the warning');
-  assert.ok(
-    /not recorded from a headset/i.test(simHtml),
-    'the deck warning must say plainly that no headset was involved',
-  );
-
-  assert.ok(html.includes('<!DOCTYPE html>'));
-  assert.ok(html.includes('Stage 2 Comfort Studio'));
-  assert.ok(html.includes('VR Spatial Comfort & Ergonomics Safety Deck'));
-  assert.ok(html.includes('Comfort Score'));
-  assert.ok(html.includes('Audit Status'));
+  const html = comfortHtml(facts, 'Kitchen, night', at);
+  assert.ok(html.startsWith('<!DOCTYPE html>') && html.includes('VR comfort settings: Kitchen, night'));
+  for (const f of facts) assert.ok(html.includes(`<th>${escapeHtml(f.what)}</th><td>${escapeHtml(f.value)}</td>`), f.what);
+  assert.ok(html.includes('None of this was measured on a headset.'));
+  for (const file of [csv, html]) assert.doesNotMatch(file, /\bgrade|passed|failed|\/ ?100\b|safety|audit/i);
 });
 
 test('VR Comfort Engine: Data Model Normalization & Multi-User Collab Patches', () => {

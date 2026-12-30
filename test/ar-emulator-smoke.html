@@ -271,12 +271,16 @@
           stick('left', 0, -1);
           await sleep(900);
           const held = comfort().getVignetteIntensity(), shown = comfort().vignetteMesh.visible, dark = comfort().vignetteMesh.material.uniforms.uStrength.value;
+          const opening = comfort().vignetteMesh.material.uniforms.uRadius.value;
           stick('left', 0, 0);
           await sleep(900);
           const moved = app.views.teleportOffset.distanceTo(from);
           check(moved > 0.8, `the left stick glides the set (${f2(moved)} m)`);
           check(held > 0.3 && shown, `the glide closes the vignette (${f2(held)})`);
           check(dark > 0.2 && dark <= 0.6, `and dims the room by ${Math.round(dark * 100)}%, never to black`);
+          const { calculateDynamicComfortVignetteRadius } = await import('../src/comfortEngine.ts'), { LOCOMOTION_SPEED } = await import('../src/appShared.ts');
+          const says = calculateDynamicComfortVignetteRadius(LOCOMOTION_SPEED, 0, scene().comfort.vignette); // what the VR Comfort dialog prints
+          check(Math.abs(opening - says) < 0.01, `it narrows to the size the VR Comfort dialog gives (${opening.toFixed(3)}, dialog ${says.toFixed(3)})`);
           check(!comfort().vignetteMesh.visible, 'and it opens again after the stick is let go');
           const yaw = app.contentRoot.rotation.y;
           stick('right', 1, 0); await settle(120); stick('right', 0, 0); await settle();

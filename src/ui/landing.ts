@@ -118,7 +118,7 @@ export interface LandingCallbacks {
   onOpenScreenplayStudio?: (sceneId: string) => void;
   /** Opens the Quest 3 Profiler: the last AR session's measurements and the budgets. */
   onOpenWebXRProfiler?: (sceneId: string) => void;
-  /** Opens the VR Motion Sickness, Ergonomics & Spatial Comfort Studio modal. */
+  /** Opens the VR Comfort dialog. */
   onOpenVRComfort?: (sceneId: string) => void;
   /** Opens the Virtual Set Dressing, Generative Spatial Scatter & Gemini AI Omni Set Director Studio modal. */
   onOpenSetDressingStudio?: (sceneId: string) => void;

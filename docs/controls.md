@@ -123,6 +123,16 @@ Every AR session writes a report on the device that ran it, while it runs. The 2
 - **The Quest 3 Profiler** (the scene card's Profiler Studio, or Profiler in the 3D preview) shows the newest session against the budgets set there. Before the first session it says nothing has been measured.
 - **Nothing is sent anywhere** unless you press Send to computer. The report names the scene and the things you pointed at.
 
+## VR Comfort
+
+VR Comfort, on the scene card and in the 3D preview, says how AR moves you (up to 1.8 m/s on the left stick, 30° for each push of the right) and sets the vignette, which dims the edges of the view while you glide:
+
+- **Starts above.** The glide speed at which it begins to close. From 1.8 m/s up it never comes on, and the dialog says so.
+- **Strength.** How far it closes. The line under the sliders gives the result at full stick.
+- **Fade.** How quickly it closes and opens.
+
+It follows the left stick, not your head or your steps, and a change is saved with the scene. There is no comfort score: SetView does not record head movement or how anyone felt.
+
 ## Props in AR: Scale, Nudge and Size
 
 In Dress mode, point at a prop or kit piece and pull the trigger. Besides Floor, Grid, Duplicate and Delete, the radial offers:

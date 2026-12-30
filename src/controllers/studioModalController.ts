@@ -400,7 +400,7 @@ export class StudioModalController {
   }
 
   openVRComfort(sceneToUse?: SceneData): void {
-    const host = this.studioHost('VR Comfort Studio');
+    const host = this.studioHost('VR Comfort');
     if (!host) return;
     const sc = sceneToUse ?? this.host.sceneData;
     void studioModals.openVRComfortModal(
@@ -414,13 +414,6 @@ export class StudioModalController {
           () => this.host.layers.refresh('comfort'),
           { type: 'comfort_update', config },
         );
-      },
-      undefined,
-      () => {
-        this.host.debug.log('Exported VR comfort telemetry CSV');
-      },
-      () => {
-        this.host.debug.log('Exported VR standalone comfort audit deck HTML');
       },
       host,
     );

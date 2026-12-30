@@ -73,6 +73,8 @@ export const LOCOMOTION_SPEED = 1.8;
 export const LOCOMOTION_DEADZONE = 0.15;
 /** Snap-turn increment (radians) per thumbstick push. */
 export const SNAP_TURN_RAD = Math.PI / 6; // 30°
+/** Both, as the VR Comfort dialog and its scene card print them. */
+export const AR_MOVEMENT = { glideMPerSec: LOCOMOTION_SPEED, turnDeg: Math.round((SNAP_TURN_RAD * 180) / Math.PI) };
 
 /** Run Space Setup needs a second press within this window (anchor warning). */
 export const SPACE_SETUP_CONFIRM_MS = 5_000;

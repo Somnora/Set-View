@@ -6,6 +6,8 @@
  * then).
  */
 import type { Landing } from './landing.ts';
+import { AR_MOVEMENT } from '../appShared.ts';
+import { vignetteAtFullGlide } from '../comfortAudit.ts';
 import { formatDims } from '../units.ts';
 import { check180LineOfAction } from '../continuityCore.ts';
 import { classifyShotSize, findCamerasInFrustums } from '../lens.ts';
@@ -588,13 +590,14 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
   profilerCard.appendChild(profInfo);
   grid.appendChild(profilerCard);
 
-  // --- Card 9: VR Motion Sickness, Ergonomics & Spatial Comfort ---
+  // --- Card 9: VR Comfort ---
   const comfortCard = document.createElement('div');
   comfortCard.className = 'manager-card';
   const comfortTitle = document.createElement('div');
   comfortTitle.className = 'card-title';
   const comfConfig = scene.comfort ?? createVRComfortConfig();
-  comfortTitle.innerHTML = `<span>🛡️ VR Motion Sickness, Ergonomics & Comfort (${comfConfig.locomotionMode.replace(/_/g, ' ').toUpperCase()} | Vignette: ${comfConfig.vignette.enabled ? 'ON' : 'OFF'})</span>`;
+  const gliding = vignetteAtFullGlide(comfConfig.vignette, AR_MOVEMENT);
+  comfortTitle.innerHTML = `<span>🛡️ VR Comfort (Vignette: ${comfConfig.vignette.enabled ? 'ON' : 'OFF'})</span>`;
   const comfBtns = document.createElement('div');
   comfBtns.style.display = 'flex';
   comfBtns.style.gap = '6px';
@@ -613,9 +616,8 @@ export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
   comfInfo.className = 'cam-edit';
   comfInfo.innerHTML = `
     <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px; width:100%;">
-      <div><strong>Locomotion:</strong> ${comfConfig.locomotionMode} (Snap: ${comfConfig.snapTurnAngleDeg}°) <span class="badge ${comfConfig.enabled ? 'badge-success' : 'badge-danger'}" style="margin-left:6px; font-size:10px;">${comfConfig.enabled ? 'AUDITOR ACTIVE' : 'DISABLED'}</span></div>
-      <div><strong>Ergonomics:</strong> Eye H: ${comfConfig.userEyeHeightM}m | Arm: ${comfConfig.userArmLengthM}m | Near-Eye Vergence: &gt; 0.25m</div>
-      <div><strong>FOV Tunneling:</strong> Vignette ${comfConfig.vignette.enabled ? 'Enabled' : 'Disabled'} (Min Rad: ${comfConfig.vignette.minVignetteRadius.toFixed(2)}, Fade: ${comfConfig.vignette.fadeSpeedMs}ms)</div>
+      <div><strong>Moving in AR:</strong> glides at up to ${AR_MOVEMENT.glideMPerSec} m/s and turns ${AR_MOVEMENT.turnDeg}° a push</div>
+      <div>${gliding.warn ? '⚠️ ' : ''}${escapeHtml(gliding.text)}</div>
     </div>
   `;
   comfortCard.appendChild(comfInfo);

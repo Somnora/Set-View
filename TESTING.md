@@ -123,7 +123,7 @@ The **desktop prep** surface (scene rename; per-camera lens/format/aspect/T-stop
 - [ ] Full-scale teleport: aim at a far floor point, click thumbstick → quick 150 ms fade, scene shifts so that point is at your feet. No smooth slide, no nausea.
 - [ ] Wrist **Re-align** snaps content back to true room registration after any mix of walk / glide / turn / teleport.
 - [ ] **Teleport-then-Mini (regression):** thumbstick-click to teleport, and immediately (within the fade) press **Y** to Miniature. The diorama shows correctly on the platform, the scene does *not* pop back to life-size overlapping the room, and the platform isn't left empty.
-- [ ] **Comfort:** a few minutes of glide + snap-turn shouldn't induce sickness at the default speed. If smooth strafe feels too much, `LOCOMOTION_SPEED` in `main.ts` is the knob; snap-turn (vs smooth-turn) is already the comfort default.
+- [ ] **Comfort:** a few minutes of glide + snap-turn shouldn't induce sickness at the default speed. If smooth strafe feels too much, `LOCOMOTION_SPEED` in `src/appShared.ts` is the knob, and the scene's VR Comfort dialog sets the vignette; snap-turn (vs smooth-turn) is already the comfort default.
 
 ## Phase 4: Keyframes & playback
 

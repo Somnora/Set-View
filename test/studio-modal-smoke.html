@@ -19,6 +19,8 @@
              stored per device and never in the scene; offline NLP "add a desk"
              saves AND renders a new prop; an AI scatter survives a later Save;
              no collab patch sent along the way carries a key.
+       VR Comfort: shows how AR really moves you and the vignette's effect, gives
+             no grade (nor do its files), and saves a setting when it is let go.
 
      It also checks the in-AR CSS contract (#overlay stays click-through, each
      studio root inside it takes pointer events back). The AR routing itself
@@ -346,6 +348,66 @@
         check(hook?.splatCloudId() === null, 'P0.13 the replaced studio\'s unsaved preview left the renderer');
         document.querySelector('#splat-cancel-btn')?.click();
         await sleep(50);
+
+        // --- VR Comfort: what AR does, the vignette, and no grade ---
+        const cardOf = (name) => Array.from(rowFor(name).querySelectorAll('.manager-card')).find((c) => c.textContent.includes('VR Comfort'))?.textContent ?? '';
+        const grade = /grade|passed|safety|audit|sickness risk|real-time|\/ ?100/i;
+        check(cardOf('smoke A').includes('turns 30° a push') && cardOf('smoke A').includes('narrows to 68% of its height') && !grade.test(cardOf('smoke A')), 'the scene card says how AR moves you, with no grade');
+        prepButton('smoke A', '🛡️ VR Comfort')?.click();
+        await opened('.comfort-modal-overlay');
+        const comfort = assertUsable('.comfort-modal-overlay', '.comfort-modal-dialog', 'landing VR Comfort');
+        const says = () => comfort.querySelector('#comfort-result').textContent;
+        const drag = (id, value) => {
+          const input = comfort.querySelector(id);
+          if (input.type === 'checkbox') input.checked = value;
+          else input.value = value;
+          input.dispatchEvent(new Event('input'));
+          return () => input.dispatchEvent(new Event('change'));
+        };
+        const kept = (id) => stored(id).comfort.vignette;
+        check(comfort.textContent.includes('Up to 1.8 m/s') && comfort.textContent.includes('30° a push') && comfort.textContent.includes('None of this was measured'), 'it says how AR moves you, and that nothing was measured');
+        check(!grade.test(comfort.textContent), 'it gives no grade');
+        check(says() === 'At full stick the view narrows to 68% of its height. The edges dim softly and never go black.', `the vignette's effect: ${says()}`);
+        let letGo = drag('#rng-vignette-speed', '2');
+        check(says().startsWith('⚠️ The vignette never comes on') && comfort.querySelector('#out-vignette-speed').textContent === '2.0 m/s', `a start above the top speed warns while the slider moves: ${says()}`);
+        check(kept(a.id).speedThresholdMPerSec === 0.8, 'and nothing is saved until it is let go');
+        letGo();
+        check(kept(a.id).speedThresholdMPerSec === 2 && cardOf('smoke A').includes('⚠️ The vignette never comes on'), 'letting go saves it, and the scene card warns too');
+        drag('#rng-vignette-speed', '0.5')();
+        drag('#rng-vignette-strength', '0.8')();
+        drag('#rng-vignette-fade', '300')();
+        const v = kept(a.id);
+        check(v.speedThresholdMPerSec === 0.5 && v.minVignetteRadius === 0.2 && v.fadeSpeedMs === 300, `every slider reaches the scene (${v.speedThresholdMPerSec} m/s, opening ${v.minVignetteRadius}, ${v.fadeSpeedMs} ms)`);
+        check(says().includes(' 48% '), `and the effect follows: ${says()}`);
+        letGo = drag('#rng-vignette-fade', '500');
+        check(kept(a.id).fadeSpeedMs === 300 && hook.app().sceneData.comfort.vignette.fadeSpeedMs === 300, 'the live scene does not share the dialog\'s half-made change');
+        letGo();
+        drag('#chk-vignette', false)();
+        check(kept(a.id).enabled === false && says().startsWith('⚠️ The vignette is off'), `off is saved, and warns: ${says()}`);
+        check(cardOf('smoke A').includes('Vignette: OFF'), 'the scene card shows it off');
+        // Its two files, read instead of downloaded.
+        const files = [];
+        const { createObjectURL } = URL, { click } = HTMLAnchorElement.prototype;
+        URL.createObjectURL = (blob) => { files.push(blob); return 'blob:none'; };
+        HTMLAnchorElement.prototype.click = function () { files.push(this.download); };
+        comfort.querySelector('#btn-export-comfort-html').click();
+        comfort.querySelector('#btn-export-comfort-csv').click();
+        URL.createObjectURL = createObjectURL;
+        HTMLAnchorElement.prototype.click = click;
+        const texts = [await files[0].text(), await files[2].text()];
+        check(files[1] === 'smoke_A_comfort.html' && texts[0].startsWith('<!DOCTYPE html>') && files[3] === 'smoke_A_comfort.csv' && texts[1].startsWith('SetView VR comfort settings,smoke A'), `it saves ${files[1]} and ${files[3]}`);
+        check(texts.every((t) => t.includes('smoke A') && t.includes('Up to 1.8 m/s') && /measured on a headset/i.test(t) && !grade.test(t)), 'both hold the facts, say nothing was measured, and give no grade');
+        comfort.querySelector('#btn-close-comfort').click();
+        check(!document.querySelector('.comfort-modal-overlay'), 'it closes');
+        const aKept = JSON.stringify(stored(a.id).comfort);
+        prepButton('smoke B', '🛡️ VR Comfort')?.click();
+        await opened('.comfort-modal-overlay');
+        const chkB = document.querySelector('#chk-vignette');
+        check(chkB?.checked === true, 'scene B opens with its own setting');
+        chkB.checked = false;
+        chkB.dispatchEvent(new Event('change'));
+        check(kept(b.id).enabled === false && JSON.stringify(stored(a.id).comfort) === aKept, 'a change for scene B saves B and leaves the open scene alone');
+        document.querySelector('.comfort-modal-overlay')?.remove();
 
         // --- P0.15 Set Dressing: device key, offline AI add, AI scatter survives Save ---
         prepButton('smoke A', '🎲 Set Dressing')?.click();
