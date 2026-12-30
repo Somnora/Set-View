@@ -446,6 +446,11 @@ export class SolarEnvironmentRenderer {
     this.hemiLight.visible = backdrop;
   }
 
+  /** The sun's path over the day and the compass on the floor: not in any camera's picture. The sky and the sun are. */
+  public overlayObjects(): THREE.Object3D[] {
+    return [this.sunPathLine, this.hourMarkersGroup, this.compassMesh];
+  }
+
   /** Gets the current configuration. */
   public getConfig(): SolarEnvironmentConfig {
     return this.config;

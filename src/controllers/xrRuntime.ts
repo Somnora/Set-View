@@ -1627,17 +1627,13 @@ export function hiddenForVirtualCamera(app: XrApp): THREE.Object3D[] {
     app.contextualRadial.group,
     app.guide.left,
     app.guide.right,
-    ...(app.layers.comfort ? [app.layers.comfort.vignetteMesh] : []),
     ...app.actors.overlayObjects(),
     ...app.cams.overlayObjects(),
     ...app.props.overlayObjects(),
-    // Planning aids, not part of the shot: light stands (P4.5) and the floor plan (P4.6).
-    ...(app.layers.lightRig ? [app.layers.lightRig.group] : []),
-    ...(app.layers.floorPlan ? [app.layers.floorPlan.group] : []),
+    // Planning aids, not part of the shot: light stands, the floor plan, the sun's path, pickup patterns...
+    ...app.layers.overlayObjects(),
     // The Convert room preview (P3.3) is a ghost for the wearer, not set.
     ...(appRoomGhost(app) ? [appRoomGhost(app)!] : []),
-    // A set blockout's ghost (P4.7) is a preview too.
-    ...(app.layers.setDressing ? [app.layers.setDressing.blockoutGroup] : []),
   ];
   app.hiddenCacheVersion = app.contentVersion;
   return app.hiddenCache;

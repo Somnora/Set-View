@@ -220,6 +220,15 @@ export class StudioLayers {
     return this.inst.liveLink ?? null;
   }
 
+  /**
+   * What the loaded layers draw for the people on the set and no camera films: light stands, the floor
+   * plan, the sun's path and compass, pickup patterns, the line of action, reach shells.
+   */
+  overlayObjects(): THREE.Object3D[] {
+    const { icvfx, acoustics, solar, screenplay, setDressing, comfort, lightRig, floorPlan } = this.inst;
+    return [icvfx, acoustics, solar, screenplay, setDressing, comfort, lightRig, floorPlan].flatMap((l) => l?.overlayObjects() ?? []);
+  }
+
   /** Loaded (or loading) layers, for tests and the dev hooks. */
   loadedKinds(): LayerKind[] {
     return LAYER_KINDS.filter((k) => this.inst[k] !== undefined);
@@ -254,8 +263,10 @@ export class StudioLayers {
    * when loaded, loads it when the scene now wants it.
    */
   refresh(kind: LayerKind): void {
-    if (this.inst[kind]) this.apply(kind);
-    else if (layerWanted(kind, this.host.sceneData)) void this.ensure(kind).catch(() => {});
+    if (this.inst[kind]) {
+      this.apply(kind);
+      this.host.bumpContentVersion(); // some build their objects again
+    } else if (layerWanted(kind, this.host.sceneData)) void this.ensure(kind).catch(() => {});
   }
 
   /** refresh() for every layer (a scene was loaded or restored). */

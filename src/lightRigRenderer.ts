@@ -43,6 +43,11 @@ export class LightRigRenderer {
     this.group.name = 'light-rig';
   }
 
+  /** Stands and heads show where the lights are: not in any camera's picture. */
+  overlayObjects(): THREE.Object3D[] {
+    return [this.group];
+  }
+
   /** Rebuilds the proxies for these lights (user-paced: placement, an edit, undo, a load). */
   setLights(lights: readonly LightData[]): void {
     const keep = new Set(lights.map((l) => l.id));

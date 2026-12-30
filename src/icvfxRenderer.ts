@@ -148,6 +148,11 @@ export class LedVolumeRenderer {
   }
 
   /** Updates or replaces the LED Volume configuration and rebuilds stage geometry. */
+  /** The camera's frustum on the wall and the moire map: not in any camera's picture. */
+  public overlayObjects(): THREE.Object3D[] {
+    return [this.frustumLineGroup, ...this.heatmapMeshes];
+  }
+
   public setConfig(newConfig: LedVolumeConfig): void {
     this.config = normalizeLedVolumeConfig(newConfig);
     this.rebuild();

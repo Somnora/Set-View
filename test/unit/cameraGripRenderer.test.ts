@@ -145,13 +145,16 @@ test('another arm length, track or type builds the model again; clearing the rig
 
 test('Camera View, photos and takes leave the rigs out of the frame, in AR and in the 3D preview', () => {
   const gripRoot = new THREE.Group();
+  const compass = new THREE.Group();
   const group = new THREE.Group();
   const none = { group, overlayObjects: () => [] };
   const app = {
     session: { reticle: group }, input: { hudObjects: () => [] }, wrist: none, wheel: none, driftMarker: none, contextualRadial: none,
     cams: { ...none, frameLines: group, monitor: group, gizmoGroup: group, gripRoot }, actors: none, props: none,
-    views: { platform: group, fadeSphere: group }, keyframes: { vizGroup: group }, guide: { left: group, right: group }, layers: {},
+    views: { platform: group, fadeSphere: group }, keyframes: { vizGroup: group }, guide: { left: group, right: group }, layers: { overlayObjects: () => [compass] },
   };
-  assert.ok(hiddenForVirtualCamera(app as unknown as XrApp).includes(gripRoot));
-  assert.ok(previewHooks(app as unknown as App).cameraHidden!().includes(gripRoot));
+  for (const hidden of [hiddenForVirtualCamera(app as unknown as XrApp), previewHooks(app as unknown as App).cameraHidden!()]) {
+    assert.ok(hidden.includes(gripRoot));
+    assert.ok(hidden.includes(compass), 'what the studio layers draw for the crew');
+  }
 });

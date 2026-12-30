@@ -215,6 +215,20 @@ export class AcousticsRenderer {
     this.rebuild();
   }
 
+  /** Pickup patterns, speech waves and the frame's edge: not in any camera's picture. The boom itself is, when it dips in. */
+  public overlayObjects(): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [this.speechWaveGroup];
+    if (this.incursionWarningMesh) out.push(this.incursionWarningMesh);
+    if (this.incursionWarningLine) out.push(this.incursionWarningLine);
+    for (const mics of [this.boomGroups, this.lavalierGroups]) {
+      for (const mic of mics.values()) {
+        const pattern = mic.getObjectByName('PolarLobe') ?? mic.getObjectByName('OmniPickupRadius');
+        if (pattern) out.push(pattern);
+      }
+    }
+    return out;
+  }
+
   public setConfig(newConfig: AcousticsConfig): void {
     this.config = normalizeAcousticsConfig(newConfig);
     this.rebuild();

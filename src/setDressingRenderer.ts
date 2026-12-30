@@ -152,6 +152,11 @@ export class SetDressingRenderer {
   /**
    * Sets new set dressing configuration directly.
    */
+  /** The regions and what is only suggested so far: not in any camera's picture. */
+  public overlayObjects(): THREE.Object3D[] {
+    return [this.regionsGroup, this.ghostPropsGroup, this.blockoutGroup];
+  }
+
   public setConfig(config: SetDressingConfig, ghostItems?: SettledPropItem[]): void {
     if (!this.isVisible) return;
     this.syncRegions(config.regions || []);

@@ -186,6 +186,8 @@ export class DesktopPreview {
   private planOpacity: number | null = null;
   /** Camera cut (wild walls as Camera View hides them): index into sceneData.cameras, or null for off. */
   private cutIndex: number | null = null;
+  /** The orbit view's cut (a camera id) while a camera is looked through, which has the cut on by itself. */
+  private orbitCutId: string | null = null;
   /** Convert room to walls: idle, reading the scan, or a ghost waiting for Apply. */
   private convertState: 'idle' | 'busy' | 'pending' = 'idle';
   private convertWalls = 0;
@@ -269,6 +271,7 @@ export class DesktopPreview {
     this.lightsShown = true;
     this.planOpacity = null;
     this.cutIndex = null;
+    this.orbitCutId = null;
     this.convertState = 'idle';
     this.convertWalls = 0;
     this.lastStatsT = -Infinity;
@@ -408,8 +411,26 @@ export class DesktopPreview {
     }
     if (this.lensIndex !== prevLens) {
       if (this.controls) this.controls.enabled = this.lensIndex === null;
+      this.cutFollowsLens(prevLens);
       this.syncLensLabel();
     }
+  }
+
+  /**
+   * Looking through a camera shows what it films: the cut comes on with the lens view (Cut: Off brings
+   * labels, paths and other cameras back), follows the camera, and is as it was once back in orbit.
+   */
+  private cutFollowsLens(was: number | null): void {
+    if (was === null && this.lensIndex !== null) {
+      this.orbitCutId = this.cutCameraId();
+      this.cutIndex = Math.max(0, this.lensIndex);
+    } else if (was !== null && this.lensIndex === null) {
+      const i = this.orbitCutId === null ? -1 : (this.sceneData?.cameras ?? []).findIndex((c) => c.id === this.orbitCutId);
+      this.cutIndex = i >= 0 ? i : null;
+    } else if (this.cutIndex !== null && this.lensIndex !== null && this.lensIndex >= 0) {
+      this.cutIndex = this.lensIndex;
+    }
+    this.syncSetLabels();
   }
 
   /** Remembers the lens and cut cameras by id (after cycleLens, cycleCut and setLensCamera). */
@@ -1045,6 +1066,7 @@ export class DesktopPreview {
   private cycleLens(): void {
     const s = this.sceneData;
     const n = s?.cameras.length ?? 0;
+    const was = this.lensIndex;
     if (!n) {
       this.lensIndex = null;
       if (this.lensBtn) this.lensBtn.textContent = 'View: Orbit (no cams)';
@@ -1061,11 +1083,7 @@ export class DesktopPreview {
     }
 
     if (this.controls) this.controls.enabled = this.lensIndex === null;
-    // The cut follows the camera being looked through.
-    if (this.cutIndex !== null && this.lensIndex !== null && this.lensIndex >= 0) {
-      this.cutIndex = this.lensIndex;
-      this.syncSetLabels();
-    }
+    this.cutFollowsLens(was);
     this.syncLensLabel();
     this.noteViewCameras();
     this.editor?.viewChanged();
@@ -1093,12 +1111,11 @@ export class DesktopPreview {
   private setLensCamera(id: string | null): void {
     const cams = this.sceneData?.cameras ?? [];
     const i = id === null ? -1 : cams.findIndex((c) => c.id === id);
+    const was = this.lensIndex;
     this.lensIndex = i >= 0 ? i : null;
     if (this.controls) this.controls.enabled = this.lensIndex === null;
-    // The cut follows the camera being looked through, as in cycleLens.
-    if (this.cutIndex !== null && this.lensIndex !== null) this.cutIndex = this.lensIndex;
+    this.cutFollowsLens(was);
     this.syncLensLabel();
-    this.syncSetLabels();
     this.noteViewCameras();
     this.editor?.viewChanged();
   }

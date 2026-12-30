@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   collectBlobRefs,
+  createActor,
   createFloorPlanData,
   createLight,
   createScene,
@@ -50,7 +51,9 @@ import { dropActionsFor } from '../../src/dropBox.ts';
 import { parsePackageManifest } from '../../src/bundle.ts';
 import { wheelMenu, wheelSectorRoute } from '../../src/wheel.ts';
 import { VolumetricManager } from '../../src/volumetrics.ts';
+import { createAcousticsConfig, createLavalierMicEntity } from '../../src/acousticsConfig.ts';
 import { createAtmosphereConfig } from '../../src/atmosphere.ts';
+import { createLedVolumeConfig } from '../../src/icvfxConfig.ts';
 import { StudioLayers } from '../../src/controllers/studioLayers.ts';
 import {
   LET_GO_FIRST,
@@ -314,6 +317,48 @@ test('haze is loaded once a scene has any; every lit spotlight has its beam, and
   host.sceneData = createScene('clear');
   frame();
   assert.equal(host.scene3.fog, null);
+});
+
+test('no camera films what the studio layers draw for the crew, and films the rest', async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const had = 'document' in g;
+  const noop: unknown = new Proxy(() => noop, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : noop), set: () => true });
+  if (!had) g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => noop, style: {} }) };
+  try {
+    const scene = createScene('everything on');
+    const a = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
+    createLight(scene, [0, 2, 0], 'spot');
+    scene.icvfx = createLedVolumeConfig('horseshoe_270', { enabled: true });
+    scene.acoustics = { ...createAcousticsConfig('int_location'), lavalierMics: [createLavalierMicEntity({ actorId: a.id })] };
+    let version = 0;
+    const host = { sceneData: scene, contentRoot: new THREE.Group(), scene3: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), bumpContentVersion: () => version++, reportLoadError: assert.fail, selectedLightId: () => null, loadBlob: async () => null, note: () => {} };
+    const layers = new StudioLayers(host as unknown as ConstructorParameters<typeof StudioLayers>[0]);
+    for (const kind of ['icvfx', 'acoustics', 'solar', 'screenplay', 'setDressing', 'comfort', 'lightRig', 'floorPlan'] as const) await layers.ensure(kind);
+    const filmed = () => {
+      const hidden = new Set(layers.overlayObjects());
+      const names: string[] = [];
+      const walk = (o: THREE.Object3D): void => {
+        if (hidden.has(o)) return;
+        if (o.name && (o as THREE.Mesh).isMesh) names.push(o.name);
+        o.children.forEach(walk);
+      };
+      walk(host.contentRoot);
+      return names;
+    };
+    const names = filmed();
+    for (const seen of ['SkyDome', 'SunDiscMesh', 'TelescopingPole', 'WindscreenBlimp']) assert.ok(names.includes(seen), `${seen} is in the picture: ${names.join(', ')}`);
+    assert.ok(names.some((n) => n.startsWith('LedWall_')), 'so is the LED wall');
+    for (const aid of ['FloorCompassRose', 'PolarLobe', 'OmniPickupRadius', 'BoomIncursionPlane']) assert.ok(!names.includes(aid), `${aid} is not`);
+    const hidden = layers.overlayObjects();
+    for (const all of [layers.lightRig!.group, layers.floorPlan!.group, layers.comfort!.group, layers.screenplay!.group, layers.setDressing!.blockoutGroup]) assert.ok(hidden.includes(all));
+    // A change builds microphones and walls again: the lists kept by content version must not go stale.
+    const before = version;
+    layers.refresh('acoustics');
+    assert.ok(version > before);
+    assert.ok(!filmed().includes('PolarLobe'));
+  } finally {
+    if (!had) delete g.document;
+  }
 });
 
 // --- P4.6: the floor plan -------------------------------------------------------------------

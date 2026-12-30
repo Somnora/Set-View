@@ -38,15 +38,12 @@ export function previewHooks(app: App): PreviewHooks {
     },
     // What Camera View leaves out of the frame (xrRuntime.hiddenForVirtualCamera),
     // as far as it exists on the 2D page: paths and marks, camera gizmos, rigs and
-    // frame overlays, light stands, the floor plan.
+    // frame overlays, and the planning aids of the studio layers.
     cameraHidden: () => {
-      const out: THREE.Object3D[] = [app.keyframes.vizGroup, app.cams.gizmoGroup, app.cams.gripRoot];
-      if (app.layers.lightRig) out.push(app.layers.lightRig.group);
-      if (app.layers.floorPlan) out.push(app.layers.floorPlan.group);
+      const out: THREE.Object3D[] = [app.keyframes.vizGroup, app.cams.gizmoGroup, app.cams.gripRoot, ...app.layers.overlayObjects()];
       out.push(...app.actors.overlayObjects(), ...app.cams.overlayObjects(), ...app.props.overlayObjects());
       const ghost = appRoomGhost(app); // the Convert room preview is not set
       if (ghost) out.push(ghost);
-      if (app.layers.setDressing) out.push(app.layers.setDressing.blockoutGroup); // nor is a blockout (P4.7)
       return out;
     },
     layers: () => app.layers.loadedKinds(),

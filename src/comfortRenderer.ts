@@ -243,6 +243,11 @@ export class SpatialComfortRenderer {
     this.updateVisibility();
   }
 
+  /** All of it is for the wearer: not in any camera's picture. */
+  public overlayObjects(): THREE.Object3D[] {
+    return [this.group, this.vignetteMesh];
+  }
+
   public setConfig(config?: Partial<VRComfortConfig> | null): void {
     this.config = createDefaultComfortConfig(config ?? undefined);
     this.isVignetteEnabled = this.config.vignette.enabled;

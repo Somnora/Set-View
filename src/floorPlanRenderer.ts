@@ -53,6 +53,11 @@ export class FloorPlanRenderer {
     return this.plan;
   }
 
+  /** Not in any camera's picture. */
+  overlayObjects(): THREE.Object3D[] {
+    return [this.group];
+  }
+
   /** Lays the quad out for a plan (or hides it), loading the image when it changed. */
   setPlan(plan: FloorPlanData | null): void {
     this.plan = plan;

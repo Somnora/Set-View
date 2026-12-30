@@ -205,6 +205,11 @@ export class ScreenplayContinuityRenderer {
     }
   }
 
+  /** The line of action and the eyelines: not in any camera's picture. */
+  public overlayObjects(): THREE.Object3D[] {
+    return [this.group];
+  }
+
   public setConfig(config?: ScreenplayConfig | null): void {
     this.snapshotValid = false; // dialogue partners may have changed
     if (!config) {

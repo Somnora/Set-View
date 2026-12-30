@@ -430,28 +430,40 @@
         button('Cut').click(); // off
         expect(button('Cut').textContent === 'Cut: Off', 'cut cycles back to off');
 
-        // Lens view of CAM A: off draws the flat and the paths; cut on drops both (Camera View's frame).
+        // Lens view of CAM A: what Camera View films, without the flat and the paths; Cut: Off draws both.
         const viewBtn = button('View:');
         viewBtn.click(); // CAM A lens
-        const lensOff = await measure();
-        expect(lensOff.flat > 0, `lens A, cut off: flat drawn (${lensOff.flat})`);
-        button('Cut').click();
-        expect(button('Cut').textContent === 'Cut: CAM A', 'lens cut follows CAM A');
+        expect(button('Cut').textContent === 'Cut: CAM A', `the cut comes on with the lens view: ${button('Cut').textContent}`);
         const lensCut = await measure();
         expect(lensCut.flat === 0, `lens A, cut: flat not drawn (${lensCut.flat})`);
         expect(lensCut.paths === 0, `lens A, cut: paths not drawn (${lensCut.paths})`);
         expect(keyframes.vizGroup.visible === true, 'paths visible again after the pass');
         button('Cut').click();
         expect(button('Cut').textContent === 'Cut: Off', 'lens view: Cut toggles off');
-        button('Cut').click();
+        const lensOff = await measure();
+        expect(lensOff.flat > 0, `lens A, cut off: flat drawn (${lensOff.flat})`);
+        viewBtn.click(); // CAM B lens
+        expect(button('Cut').textContent === 'Cut: Off', 'off stays off from camera to camera');
+        viewBtn.click(); // Village
+        viewBtn.click(); // orbit
+        viewBtn.click(); // CAM A lens again
+        expect(button('Cut').textContent === 'Cut: CAM A', 'and is on again at the next look');
         // Video Village (2 cams), cut on: the flat is drawn once per frame at most (CAM B's slot, if in its frame), never for CAM A.
         viewBtn.click(); // CAM B lens
         viewBtn.click(); // Village
         const village = await measure();
         expect(village.flatA === 0, `village: flat not drawn in CAM A's slot (${village.flatA})`);
         viewBtn.click(); // back to orbit
-        button('Cut').click(); // off (orbit: cut was CAM A, now CAM B)
-        for (let i = 0; i < 4 && button('Cut').textContent !== 'Cut: Off'; i++) button('Cut').click();
+        expect(button('Cut').textContent === 'Cut: Off', `the orbit view's cut is as it was: ${button('Cut').textContent}`);
+        button('Cut').click(); // CAM A
+        button('Cut').click(); // CAM B
+        viewBtn.click(); // CAM A lens
+        expect(button('Cut').textContent === 'Cut: CAM A', 'the lens camera\'s own cut');
+        viewBtn.click();
+        viewBtn.click();
+        viewBtn.click(); // orbit
+        expect(button('Cut').textContent === 'Cut: CAM B', `and the orbit view\'s again: ${button('Cut').textContent}`);
+        button('Cut').click();
         expect(button('Cut').textContent === 'Cut: Off', 'cut off again in orbit');
 
         // Lights: stands and beams.
