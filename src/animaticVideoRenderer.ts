@@ -10,7 +10,7 @@
 
 import * as THREE from 'three';
 import type { CameraSetupData, SceneData } from './model.ts';
-import { vFovDeg } from './lens.ts';
+import { cameraFormat, vFovDeg } from './lens.ts';
 import {
   calculateAnimaticSequencePlan,
   calculateQuadSplitViewports,
@@ -652,7 +652,7 @@ export class AnimaticVideoRenderer {
     cam.fov = vFovDeg(
       setup.lensFocalLength || 35,
       setup.aspect || '16:9',
-      setup.formatId || 'super35',
+      cameraFormat(setup),
     );
     cam.aspect = aspect;
     cam.updateProjectionMatrix();

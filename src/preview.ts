@@ -19,7 +19,7 @@ import {
 import { computeVillageLayout } from './villageLayout.ts';
 import { createAtmosphereConfig } from './atmosphere.ts';
 import type { LocationDisplayMode } from './model.ts';
-import { classifyShotSize, vFovDeg } from './lens.ts';
+import { cameraFormat, classifyShotSize, vFovDeg } from './lens.ts';
 import { buildCameraTimeline, buildTimeline, sampleCameraTimeline, sampleTimeline } from './timeline.ts';
 import type { KeyframeSystem } from './keyframes.ts';
 import { generateDawStemManifest } from './audioCues.ts';
@@ -102,6 +102,8 @@ export interface PreviewHooks {
     accept(): string | null;
     discard(): void;
   };
+  /** Every frame, once cameras and actors are posed: camera rigs follow a played move or a drag. */
+  frame?: (timeMs: number) => void;
   /** The live scene (P1): undo, redo and loads replace App.sceneData, so it is read every frame. Absent: the scene open() got. */
   scene?: () => SceneData;
   /** The desktop blocking editor (P1), built for each open. Absent: the preview stays view-only (the smoke harness). */
@@ -453,6 +455,7 @@ export class DesktopPreview {
     const dt = this.lastT ? Math.min((t - this.lastT) / 1000, 0.1) : 0;
     this.lastT = t;
     this.keyframes.tick(dt);
+    this.hooks.frame?.(t);
     this.volumetrics?.tick(dt, this.sceneData?.atmosphere, this.sceneData?.lights ?? [], this.camera);
     this.applyViewToggles();
     this.syncBar();
@@ -589,7 +592,7 @@ export class DesktopPreview {
           }
         }
 
-        this.camera.fov = vFovDeg(focal, d.aspect, d.formatId);
+        this.camera.fov = vFovDeg(focal, d.aspect, cameraFormat(d));
         this.camera.aspect = aspectValue(d.aspect);
         this.camera.updateProjectionMatrix();
         this.camera.position.set(pos.x, pos.y, pos.z);
@@ -649,7 +652,7 @@ export class DesktopPreview {
       }
     }
 
-    this.camera.fov = vFovDeg(focal, d.aspect, d.formatId);
+    this.camera.fov = vFovDeg(focal, d.aspect, cameraFormat(d));
     this.camera.aspect = this.fitLetterbox(aspectValue(d.aspect));
     this.camera.updateProjectionMatrix();
     this.camera.position.set(pos.x, pos.y, pos.z);
@@ -1145,7 +1148,7 @@ export class DesktopPreview {
       this.lensBtn.textContent = `View: 🎬 Video Village (${n} Cams)`;
     } else if (s && d) {
       const focus = computeFocusDistance(d, s.actors);
-      const shot = classifyShotSize(d.lensFocalLength, d.aspect, d.formatId, focus);
+      const shot = classifyShotSize(d.lensFocalLength, d.aspect, cameraFormat(d), focus);
       this.lensBtn.textContent = `View: ${d.name} · ${Math.round(d.lensFocalLength)}mm [${shot.shotSize}] · ${d.aspect}`;
     } else {
       this.lensBtn.textContent = 'View: Orbit';

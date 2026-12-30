@@ -50,6 +50,7 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **8.4** The first Rec asks for the microphone. Does the question show inside AR? While it is up the wrist and the Rec sector say it is waiting. If it does not show, press Rec again to cancel, exit AR, allow the microphone for the page in the browser's site settings, and note it here.
 - [ ] **8.5** Start a take, wait 20 s, then close the browser from the Quest's menu while it rolls. Open the page again: the take is under Takes and stills, marked "cut short", and plays for about 18 s or more. The session is under Headset sessions, marked "cut short"; its report gives the frame rate with a take rolling and without.
 - [ ] **8.6** Exit AR and look under Headset sessions on the 2D page: this session's length, frame rate and errors. View reads well in the headset's browser. Press Send to computer: the report lands in the Mac's `drop/` folder (without the LAN server, press Save).
+- [ ] **8.7** Before AR: on the scene card, Grip / Lens on a camera: a crane and a 2× squeeze, Save. In AR the crane stands on the floor with its arm at the camera. Carry the camera somewhere else and let go: the crane stands there. Camera View is wider than before and does not show the crane.
 
 **9. Align and coming back**
 - [ ] **9.1** Two-point Align with Moves: Everything; exit, re-enter from another spot, align again; tape marks line up.

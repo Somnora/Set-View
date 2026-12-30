@@ -221,28 +221,36 @@ export function stepFocal(f: number, dir: 1 | -1): number {
 }
 
 /**
- * A capture format. Horizontal angle of view depends on the physical gate
- * width and the anamorphic squeeze (2x anamorphic on a 50mm frames like a 25mm
- * spherical). cocMm is the circle of confusion used for depth-of-field.
+ * A capture format: a sensor and the squeeze in front of it. The horizontal
+ * angle of view comes from frameWidthMm. A camera whose lens has a squeeze of
+ * its own frames differently: ask cameraFormat(cam) in lens.ts, not this table.
+ * cocMm is the circle of confusion used for depth-of-field.
  */
 export interface SensorFormat {
   id: string;
   name: string;
   /** Compact label for slates/readouts. */
   short: string;
-  /** Horizontal gate width in mm. */
+  /** Sensor (gate) width in mm. */
   gateWidthMm: number;
+  /** Sensor (gate) height in mm. */
+  gateHeightMm: number;
   /** Circle of confusion in mm (DOF). */
   cocMm: number;
   /** Anamorphic squeeze (1 = spherical, 2 = 2x anamorphic). */
   squeeze: number;
+  /**
+   * Width of the finished (desqueezed) frame in mm at the sensor: the gate
+   * width times the squeeze. A 2x anamorphic 50mm frames like a 25mm spherical.
+   */
+  frameWidthMm: number;
 }
 
 export const SENSOR_FORMATS: readonly SensorFormat[] = [
-  { id: 'super35', name: 'Super 35', short: 'S35', gateWidthMm: 24.89, cocMm: 0.025, squeeze: 1 },
-  { id: 'fullframe', name: 'Full Frame / VV', short: 'FF', gateWidthMm: 36.0, cocMm: 0.029, squeeze: 1 },
-  { id: 'super16', name: 'Super 16', short: 'S16', gateWidthMm: 12.52, cocMm: 0.015, squeeze: 1 },
-  { id: 'anamorphic35', name: 'S35 Anamorphic 2×', short: 'ANA2×', gateWidthMm: 24.89, cocMm: 0.025, squeeze: 2 },
+  { id: 'super35', name: 'Super 35', short: 'S35', gateWidthMm: 24.89, gateHeightMm: 18.66, cocMm: 0.025, squeeze: 1, frameWidthMm: 24.89 },
+  { id: 'fullframe', name: 'Full Frame / VV', short: 'FF', gateWidthMm: 36.0, gateHeightMm: 24.0, cocMm: 0.029, squeeze: 1, frameWidthMm: 36.0 },
+  { id: 'super16', name: 'Super 16', short: 'S16', gateWidthMm: 12.52, gateHeightMm: 7.42, cocMm: 0.015, squeeze: 1, frameWidthMm: 12.52 },
+  { id: 'anamorphic35', name: 'S35 Anamorphic 2×', short: 'ANA2×', gateWidthMm: 24.89, gateHeightMm: 18.66, cocMm: 0.025, squeeze: 2, frameWidthMm: 49.78 },
 ];
 
 export const DEFAULT_FORMAT_ID = 'super35';

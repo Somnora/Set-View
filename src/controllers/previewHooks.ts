@@ -18,6 +18,7 @@ export function previewHooks(app: App): PreviewHooks {
   return {
     // The live scene: undo, redo and loads replace app.sceneData (P1).
     scene: () => app.sceneData,
+    frame: (timeMs) => app.cams.updateRigs(timeMs),
     // The desktop blocking editor (P1), one per open. Its code loads with this module, never with the entry.
     edit: (view) => {
       const editor = new PreviewEditor(previewEditHost(app), view);
@@ -29,10 +30,10 @@ export function previewHooks(app: App): PreviewHooks {
     lightRig: () => app.layers.lightRig?.group ?? null,
     floorPlan: () => app.layers.floorPlan ?? null,
     // What Camera View leaves out of the frame (xrRuntime.hiddenForVirtualCamera),
-    // as far as it exists on the 2D page: paths and marks, camera gizmos and
+    // as far as it exists on the 2D page: paths and marks, camera gizmos, rigs and
     // frame overlays, light stands, the floor plan.
     cameraHidden: () => {
-      const out: THREE.Object3D[] = [app.keyframes.vizGroup, app.cams.gizmoGroup];
+      const out: THREE.Object3D[] = [app.keyframes.vizGroup, app.cams.gizmoGroup, app.cams.gripRoot];
       if (app.layers.lightRig) out.push(app.layers.lightRig.group);
       if (app.layers.floorPlan) out.push(app.layers.floorPlan.group);
       out.push(...app.actors.overlayObjects(), ...app.cams.overlayObjects(), ...app.props.overlayObjects());

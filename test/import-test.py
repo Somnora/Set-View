@@ -278,15 +278,24 @@ def run_coordinate_tests():
     print("  [ok] lights: [x,y,z] position, aim, area -> RectLight, candelas and Kelvin")
 
     # --- Cameras: anamorphic filmback and focus ---------------------------------
-    fb = m.camera_filmback("anamorphic35", "2.39:1")
+    fb = m.camera_filmback({"formatId": "anamorphic35", "aspect": "2.39:1"})
     assert abs(fb["sensorWidthMm"] - 49.78) < 1e-9 and abs(fb["sensorHeightMm"] - 49.78 / 2.39) < 1e-9
-    assert m.camera_filmback("super35", "16:9")["sensorWidthMm"] == 24.89
+    assert m.camera_filmback({"formatId": "super35", "aspect": "16:9"})["sensorWidthMm"] == 24.89
+    assert m.camera_filmback({})["sensorWidthMm"] == 24.89
+    # A 2x lens: the whole sensor height, desqueezed. A spherical or broken one changes nothing.
+    fb = m.camera_filmback({"formatId": "super35", "aspect": "2.39:1", "lensProfile": {"anamorphicSqueeze": 2}})
+    assert abs(fb["sensorWidthMm"] - 18.66 * 2.39) < 1e-9 and abs(fb["sensorHeightMm"] - 18.66) < 1e-9 and fb["squeeze"] == 2.0
+    for lens in (None, {}, {"anamorphicSqueeze": 1.0}, {"anamorphicSqueeze": "2"}, {"anamorphicSqueeze": float("nan")}):
+        assert m.camera_filmback({"formatId": "super35", "aspect": "2.39:1", "lensProfile": lens})["sensorWidthMm"] == 24.89
+    import setview_acoustics_bridge as acoustics
+    vfov, aspect = acoustics.camera_vfov_and_aspect({"lensFocalLength": 50, "aspect": "2.39:1", "lensProfile": {"anamorphicSqueeze": 2}})
+    assert abs(vfov - math.degrees(2 * math.atan(18.66 / 100))) < 1e-9 and abs(aspect - 2.39) < 1e-9, "the boom check frames as the importer does"
     actors = {"a": {"id": "a", "position": {"x": 0, "y": 0, "z": -3}, "heightM": 1.7}}
     assert m.camera_focus_cm({"focusDistanceM": 2.5}, actors) == 250.0
     d = m.camera_focus_cm({"position": {"x": 0, "y": 1.581, "z": 0}, "focusTargetActorId": "a"}, actors)
     assert abs(d - 300.0) < 0.01, f"focus on the target's eyes, got {d}"
     assert m.camera_focus_cm({}, actors) == 300.0
-    print("  [ok] cameras: desqueezed anamorphic filmback, focus distance and focus target")
+    print("  [ok] cameras: desqueezed anamorphic filmback (format and lens), focus distance and focus target")
 
     # --- Walls, props, furniture ---------------------------------------------------
     wall = {
@@ -2539,10 +2548,11 @@ def run_simulation_tests(tmp):
 
 def base_report(chk, scene):
     """Cameras, actors, lights, walls, the scan and its furniture as a correct import reports them."""
-    spawned = [
-        {"label": c["name"], "class": "CineCameraActor", "loc": list(m.sv_to_ue_location(c["position"])), "rot": rot_d(m.sv_quat_to_ue_rotator(c["rotation"]))}
-        for c in scene["cameras"]
-    ]
+    spawned = []
+    for c in scene["cameras"]:
+        fb = m.camera_filmback(c)
+        spawned.append({"label": c["name"], "class": "CineCameraActor", "loc": list(m.sv_to_ue_location(c["position"])), "rot": rot_d(m.sv_quat_to_ue_rotator(c["rotation"])),
+                        "filmbackMm": [fb["sensorWidthMm"], fb["sensorHeightMm"]], "focalLengthMm": float(c["lensFocalLength"])})
     for a in scene["actors"]:
         loc, r = m.actor_placeholder_transform(a["position"], a.get("rotationY", 0.0), a.get("stance", "standing"), float(a.get("heightM") or m.ACTOR_HEIGHT_M_DEFAULT))
         spawned.append({"label": a["name"], "class": "StaticMeshActor", "loc": list(loc), "rot": rot_d(r)})
@@ -2766,7 +2776,15 @@ def run_report_checker_tests(sample_json, pkgs, tmp):
     def scan_hidden(r):
         r["scan"]["visible"] = False
 
+    def lens_ignored(r):
+        r["spawned"][0]["filmbackMm"] = [24.89, 24.89 / (16 / 9)]
+
+    def wrong_focal(r):
+        r["spawned"][1]["focalLengthMm"] += 1
+
     expect((
+        ("a camera framed without its lens", lens_ignored, "camera CAM A filmback"),
+        ("a camera with another focal length", wrong_focal, "camera CAM B focal length"),
         ("mirrored scan", mirror_scan, "scan mesh bounds"),
         ("light moved 2 cm", move_light, "location"),
         ("faces inside out", inside_out, "scan faces point"),
@@ -2778,7 +2796,7 @@ def run_report_checker_tests(sample_json, pkgs, tmp):
         ("steps winding magnitude off by 10 percent", steps_winding_10, "steps Steps windingOutward against SetView"),
         ("photo null but scan hidden", scan_hidden, "scan visible (no Photo original stands in for it)"),
     ), scene, report)
-    print(f"  [ok] the JSON scene: an ideal report passes ({good.checked} values); a mirrored scan, a moved light, inside-out faces, "
+    print(f"  [ok] the JSON scene: an ideal report passes ({good.checked} values); a camera without its lens or with another focal length, a mirrored scan, a moved light, inside-out faces, "
           "a lost prop, a stray warning, steps as a cube, reversed or inward steps, a 10 percent winding error and a hidden scan are each caught")
 
     if not pkgs:

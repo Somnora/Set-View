@@ -20,9 +20,9 @@
 // heading n; a light shines along its local -Z.
 // ---------------------------------------------------------------------------
 
-import { computeFocusDistance, sensorFormat, TRIPOD_HEIGHTS } from './model.ts';
+import { computeFocusDistance, TRIPOD_HEIGHTS } from './model.ts';
 import type { ActorData, AspectName, CameraMoveType, CameraSetupData, LightData, LightType, SceneData } from './model.ts';
-import { classifyShotSize, depthOfFieldFor, hFovDeg, vFovDeg } from './lens.ts';
+import { cameraFormat, classifyShotSize, depthOfFieldFor, hFovDeg, vFovDeg } from './lens.ts';
 import type { ShotSize } from './lens.ts';
 import { cameraWedgePx, planLightAim, planPropFootprint, planWallRuns } from './plan.ts';
 import type { PlanLayout } from './plan.ts';
@@ -44,7 +44,7 @@ import { secondsToSmpte } from './timecode.ts';
 import { DMX_FIXTURE_PROFILES } from './dmxConfig.ts';
 import { kelvinToRgb } from './color.ts';
 import { poseFor } from './pose.ts';
-import type { GripRigType, LensSeriesType } from './cameraGripConfig.ts';
+import { GRIP_RIG_LABELS, LENS_SERIES_LABELS } from './cameraGripConfig.ts';
 
 export interface ShotBookOptions {
   /** Which unit system prints first; both always print. Default 'metric'. */
@@ -180,7 +180,7 @@ export interface ShotCardWarning {
 export interface ShotCard {
   cameraId: string;
   name: string;
-  /** sensorFormat(formatId).name */
+  /** cameraFormat(cam): the sensor format, named with the lens's squeeze if it has one. */
   formatName: string;
   formatShort: string;
   gateWidthMm: number;
@@ -189,7 +189,7 @@ export interface ShotCard {
   focalMm: number;
   tStop: number;
   aspect: AspectName;
-  /** cam.lensProfile?.series humanized, or null. */
+  /** The lens's name, or null (no lens set, or one without a name). */
   lensSeries: string | null;
   /** cam.position.y */
   heightM: number;
@@ -219,28 +219,6 @@ export interface ShotCard {
   /** "Action: ..." / "Dialogue: ..." / "Director note: <name>: <transcript>" */
   notes: string[];
 }
-
-/** The Camera Grip studio's names for its rigs and lens series. */
-const GRIP_RIG_LABELS: Record<GripRigType, string> = {
-  tripod_fluid_head: 'Tripod with Fluid Head',
-  handheld_rig: 'Handheld Rig with EasyRig',
-  steadicam: 'Steadicam Sled & Arm',
-  dolly_curved_track: 'Chapman Dolly on Track',
-  jib_crane: 'Jib Crane (Fixed Arm)',
-  technocrane: 'Technocrane (Telescoping)',
-  cable_cam: 'Cable Cam Highwire',
-  drone_uav: 'Drone / Heavy UAV',
-};
-
-const LENS_SERIES_LABELS: Record<LensSeriesType, string> = {
-  cooke_anamorphic_prime: 'Cooke Anamorphic /i Prime',
-  arri_master_prime: 'ARRI Master Prime',
-  canon_k35_vintage: 'Canon K35 Vintage',
-  atlas_orion_anamorphic: 'Atlas Orion Anamorphic',
-  angenieux_optimo_zoom: 'Angenieux Optimo Zoom',
-  zeiss_supreme: 'Zeiss Supreme Prime',
-  custom: 'Custom Lens Optics',
-};
 
 function label<K extends string>(table: Record<K, string>, id: unknown): string | null {
   if (typeof id !== 'string' || !id) return null;
@@ -339,12 +317,12 @@ export function buildShotCards(scene: SceneData, audit?: ContinuityAuditReport):
   const report = audit ?? auditSceneContinuity(scene);
   const actors = scene.actors ?? [];
   return (scene.cameras ?? []).map((cam): ShotCard => {
-    const fmt = sensorFormat(cam.formatId);
+    const fmt = cameraFormat(cam);
     const focusM = computeFocusDistance(cam, actors);
     const subject = subjectOf(cam, actors);
     const subjectHeight = subject && isNum(subject.heightM) && subject.heightM > 0 ? subject.heightM : 1.75;
     const dof = depthOfFieldFor(cam, focusM);
-    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, cam.formatId, focusM, subjectHeight);
+    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, fmt, focusM, subjectHeight);
     const kfs = cam.keyframes ?? [];
     const move = classifyCameraMove(kfs);
     return {
@@ -357,7 +335,7 @@ export function buildShotCards(scene: SceneData, audit?: ContinuityAuditReport):
       focalMm: cam.lensFocalLength,
       tStop: cam.tStop,
       aspect: cam.aspect,
-      lensSeries: label(LENS_SERIES_LABELS, cam.lensProfile?.series),
+      lensSeries: cam.lensProfile?.series === 'custom' ? null : label(LENS_SERIES_LABELS, cam.lensProfile?.series),
       heightM: cam.position.y,
       tripodLabel: tripodLabelFor(cam.position.y),
       focusM,
@@ -365,8 +343,8 @@ export function buildShotCards(scene: SceneData, audit?: ContinuityAuditReport):
       dofNearM: dof.nearM,
       dofFarM: dof.farM,
       hyperfocalM: dof.hyperfocalM,
-      hFovDeg: hFovDeg(cam.lensFocalLength, cam.formatId),
-      vFovDeg: vFovDeg(cam.lensFocalLength, cam.aspect, cam.formatId),
+      hFovDeg: hFovDeg(cam.lensFocalLength, fmt),
+      vFovDeg: vFovDeg(cam.lensFocalLength, cam.aspect, fmt),
       fieldWidthM: framing.fieldWidthM,
       fieldHeightM: framing.fieldHeightM,
       shotSize: framing.shotSize,
@@ -936,7 +914,7 @@ function camerasSvg(out: string[], scene: SceneData, L: PlanLayout, greyed: bool
       }
     }
     out.push(`<rect x="${n1(p.x - 8)}" y="${n1(p.y - 8)}" width="16" height="16" rx="2" fill="${ink}" stroke="#ffffff" stroke-width="1.5"/>`);
-    const fmt = sensorFormat(cam.formatId);
+    const fmt = cameraFormat(cam);
     const caption = greyed ? cam.name : `${cam.name} ${short(cam.lensFocalLength, 1)}mm ${fmt.short}`;
     out.push(text(p.x + 13, p.y + 20, caption, greyed ? 12 : 14, greyed ? '#6b7280' : CAMERA_INK, greyed ? '' : ' font-weight="700"'));
   }
@@ -1274,7 +1252,6 @@ const FOCUS_SOURCE_TEXT: Record<ShotCard['focusSource'], string> = {
 
 function cardHtml(card: ShotCard, units: UnitSystem): string {
   const row = (head: string, body: string) => `<dt>${h(head)}</dt><dd>${body}</dd>`;
-  const squeeze = card.squeeze > 1 ? `, ${h(short(card.squeeze, 2))}× anamorphic squeeze` : '';
   const lens = `${h(short(card.focalMm, 1))} mm at T${h(short(card.tStop, 1))}${card.lensSeries ? `, ${h(card.lensSeries)}` : ''}`;
   const height = `${h(lengthBoth(card.heightM, units))}${card.tripodLabel ? `, ${h(card.tripodLabel)} height` : ''}`;
   const focus = `${h(lengthBoth(card.focusM, units))}, ${h(FOCUS_SOURCE_TEXT[card.focusSource])}`;
@@ -1287,7 +1264,7 @@ function cardHtml(card: ShotCard, units: UnitSystem): string {
       ? `${h(m.description)}: ${h(plural(m.marks, 'mark'))}, ${h(lengthBoth(m.distanceM, units))} in ${h(fixed(m.durationS, 1))} s${m.focalPull ? `, zoom ${h(m.focalPull)}` : ''}`
       : h(m.description);
   const specs = [
-    row('Format', `${h(card.formatName)} (${h(card.formatShort)}), gate ${h(short(card.gateWidthMm, 2))} mm${squeeze}`),
+    row('Format', `${h(card.formatName)} (${h(card.formatShort)}), gate ${h(short(card.gateWidthMm, 2))} mm`),
     row('Lens', lens),
     row('Aspect', h(card.aspect)),
     row('Height', height),

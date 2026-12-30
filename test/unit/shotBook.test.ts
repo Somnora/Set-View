@@ -51,13 +51,14 @@ test('Shot Book: shot cards on the sample scene', () => {
   near(a.dofNearM, 2.71, 0.005, 'CAM A DOF near');
   near(a.dofFarM, 3.907, 0.005, 'CAM A DOF far');
   near(a.hyperfocalM, 17.54, 0.05, 'CAM A hyperfocal');
-  near(a.fieldWidthM, 2.276, 0.005, 'CAM A field width');
-  near(a.fieldHeightM, 1.28, 0.005, 'CAM A field height');
-  near(a.hFovDeg, 39.1, 0.1, 'CAM A hFOV');
-  near(a.vFovDeg, 22.6, 0.1, 'CAM A vFOV');
+  // Its 1.33x lens: 24.89 * 1.33 = 33.1 mm wide, 18.6 mm high.
+  near(a.fieldWidthM, 3.027, 0.005, 'CAM A field width');
+  near(a.fieldHeightM, 1.702, 0.005, 'CAM A field height');
+  near(a.hFovDeg, 50.6, 0.1, 'CAM A hFOV');
+  near(a.vFovDeg, 29.8, 0.1, 'CAM A vFOV');
   assert.equal(a.shotSize, 'CU');
-  near(a.coveragePct, 137, 1, 'CAM A coverage');
-  assert.equal(a.formatName, 'Super 35');
+  near(a.coveragePct, 103, 1, 'CAM A coverage');
+  assert.equal(a.formatName, 'Super 35 1.33× anamorphic');
   assert.equal(a.tripodLabel, 'Eye');
   assert.equal(a.subjectName, 'Actor 1 (Director)', 'CAM A has no target: the nearest actor');
   assert.equal(a.focalMm, 35);

@@ -215,26 +215,30 @@ export const STOCK_LENS_PROFILES: Record<LensSeriesType, LensOpticalProfile> = {
   },
 };
 
-const VALID_GRIP_RIG_TYPES: readonly GripRigType[] = [
-  'tripod_fluid_head',
-  'handheld_rig',
-  'steadicam',
-  'dolly_curved_track',
-  'jib_crane',
-  'technocrane',
-  'cable_cam',
-  'drone_uav',
-];
+/** The names the Camera Grip & Lens page and the Shot Book print. */
+export const GRIP_RIG_LABELS: Record<GripRigType, string> = {
+  tripod_fluid_head: 'Tripod with Fluid Head',
+  handheld_rig: 'Handheld Rig with EasyRig',
+  steadicam: 'Steadicam Sled & Arm',
+  dolly_curved_track: 'Chapman Dolly on Track',
+  jib_crane: 'Jib Crane (Fixed Arm)',
+  technocrane: 'Technocrane (Telescoping)',
+  cable_cam: 'Cable Cam Highwire',
+  drone_uav: 'Drone / Heavy UAV',
+};
 
-const VALID_LENS_SERIES: readonly LensSeriesType[] = [
-  'cooke_anamorphic_prime',
-  'arri_master_prime',
-  'canon_k35_vintage',
-  'atlas_orion_anamorphic',
-  'angenieux_optimo_zoom',
-  'zeiss_supreme',
-  'custom',
-];
+export const LENS_SERIES_LABELS: Record<LensSeriesType, string> = {
+  cooke_anamorphic_prime: 'Cooke Anamorphic /i Prime',
+  arri_master_prime: 'ARRI Master Prime',
+  canon_k35_vintage: 'Canon K35 Vintage',
+  atlas_orion_anamorphic: 'Atlas Orion Anamorphic',
+  angenieux_optimo_zoom: 'Angenieux Optimo Zoom',
+  zeiss_supreme: 'Zeiss Supreme Prime',
+  custom: 'Other lens',
+};
+
+const VALID_GRIP_RIG_TYPES = Object.keys(GRIP_RIG_LABELS) as GripRigType[];
+const VALID_LENS_SERIES = Object.keys(LENS_SERIES_LABELS) as LensSeriesType[];
 
 export function isFiniteNum(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n);
@@ -447,6 +451,18 @@ export function createLensProfile(
   return profile;
 }
 
+/**
+ * The bokeh oval, height over width: 1 is round, 2 is twice as tall. Until
+ * 2026-12-30 the lens page saved width over height for any squeeze set by hand
+ * (a 2x lens got 0.5), and isLensProfile refused every value under 1, so the
+ * whole scene would not open again. Such a value is turned the right way up
+ * here, which also lets versions that still have that check open the scene.
+ */
+function bokehOval(ratio: unknown, stock: number): number {
+  if (!isFiniteNum(ratio) || ratio <= 0) return stock;
+  return Math.max(1.0, Math.min(2.5, ratio < 1 ? 1 / ratio : ratio));
+}
+
 export function isLensProfile(raw: unknown): raw is LensOpticalProfile {
   const p = raw as LensOpticalProfile;
   return (
@@ -458,7 +474,7 @@ export function isLensProfile(raw: unknown): raw is LensOpticalProfile {
     isFiniteNum(p.apertureBlades) &&
     p.apertureBlades >= 0 &&
     isFiniteNum(p.anamorphicBokehOvalRatio) &&
-    p.anamorphicBokehOvalRatio >= 1.0 &&
+    p.anamorphicBokehOvalRatio > 0 && // under 1: see bokehOval
     isFiniteNum(p.lensBreathingFactor) &&
     p.lensBreathingFactor >= 0 &&
     isFiniteNum(p.chromaticAberrationPx) &&
@@ -493,10 +509,7 @@ export function normalizeLensProfile(raw: unknown): LensOpticalProfile {
       isFiniteNum(p.apertureBlades)
         ? Math.max(0, Math.min(18, Math.round(p.apertureBlades)))
         : stock.apertureBlades,
-    anamorphicBokehOvalRatio:
-      isFiniteNum(p.anamorphicBokehOvalRatio)
-        ? Math.max(0.4, Math.min(2.5, p.anamorphicBokehOvalRatio))
-        : stock.anamorphicBokehOvalRatio,
+    anamorphicBokehOvalRatio: bokehOval(p.anamorphicBokehOvalRatio, stock.anamorphicBokehOvalRatio),
     lensBreathingFactor:
       isFiniteNum(p.lensBreathingFactor)
         ? Math.max(0, Math.min(0.25, p.lensBreathingFactor))

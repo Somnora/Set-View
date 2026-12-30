@@ -6,6 +6,7 @@ import {
   createCameraSetup,
   createScene,
   duplicateCameraSetup,
+  isSceneData,
   normalizeCameraData,
   normalizeScene,
   type CameraSetupData,
@@ -28,6 +29,7 @@ import {
   STOCK_GRIP_RIGS,
   STOCK_LENS_PROFILES,
   type GripRigConfig,
+  type LensOpticalProfile,
 } from '../../src/cameraGripConfig.ts';
 
 
@@ -213,7 +215,7 @@ test('cinema lens optics: createLensProfile, stock series presets, and normaliza
     series: 'custom',
     anamorphicSqueeze: 5.0, // clamped to 2.5
     apertureBlades: 30, // clamped to 18
-    anamorphicBokehOvalRatio: 0.1, // clamped to 0.4
+    anamorphicBokehOvalRatio: 0.1, // width over height: turned over (10), then clamped to 2.5
     lensBreathingFactor: 0.8, // clamped to 0.25
     chromaticAberrationPx: -5, // clamped to 0
     barrelDistortionFactor: 1.0, // clamped to 0.2
@@ -224,12 +226,60 @@ test('cinema lens optics: createLensProfile, stock series presets, and normaliza
 
   assert.equal(sanitized.anamorphicSqueeze, 2.5);
   assert.equal(sanitized.apertureBlades, 18);
-  assert.equal(sanitized.anamorphicBokehOvalRatio, 0.4);
+  assert.equal(sanitized.anamorphicBokehOvalRatio, 2.5);
   assert.equal(sanitized.lensBreathingFactor, 0.25);
   assert.equal(sanitized.chromaticAberrationPx, 0);
   assert.equal(sanitized.barrelDistortionFactor, 0.2);
   assert.equal(sanitized.vignettingFactor, 0.95);
   assert.equal(sanitized.flareStreakColorHex, '#3b82f6');
+});
+
+/** What versions before 2026-12-30 asked of a lens before they opened a scene. They are still out there: a save must pass it. */
+function oldLoadCheck(p: LensOpticalProfile): boolean {
+  return (
+    p.series in STOCK_LENS_PROFILES &&
+    Number.isFinite(p.anamorphicSqueeze) && p.anamorphicSqueeze >= 1 &&
+    Number.isFinite(p.apertureBlades) && p.apertureBlades >= 0 &&
+    Number.isFinite(p.anamorphicBokehOvalRatio) && p.anamorphicBokehOvalRatio >= 1 &&
+    Number.isFinite(p.lensBreathingFactor) && p.lensBreathingFactor >= 0 &&
+    Number.isFinite(p.chromaticAberrationPx) && p.chromaticAberrationPx >= 0 &&
+    Number.isFinite(p.barrelDistortionFactor) &&
+    Number.isFinite(p.vignettingFactor) && p.vignettingFactor >= 0 && p.vignettingFactor <= 1 &&
+    typeof p.flareStreakColorHex === 'string' &&
+    typeof p.opticalFlawsEnabled === 'boolean'
+  );
+}
+
+test('a lens the page can save always opens again, in this version and in older ones', () => {
+  const odd: unknown[] = [undefined, null, NaN, Infinity, -Infinity, -3, 0, 1e-9, 0.3, 0.4, 0.5, 0.77, 0.999, 1, 1.33, 2, 2.4, 2.5, 9, 1e9, 'x', {}, true];
+  for (const series of [...Object.keys(STOCK_LENS_PROFILES), 'nonsense', undefined]) {
+    for (const field of Object.keys(STOCK_LENS_PROFILES.custom)) {
+      for (const v of odd) {
+        const cleaned = normalizeLensProfile({ ...STOCK_LENS_PROFILES.custom, series, ...(field === 'series' ? {} : { [field]: v }) });
+        const what = `${String(series)}, ${field} = ${String(v)}: ${JSON.stringify(cleaned)}`;
+        assert.ok(isLensProfile(cleaned), `refused by this version: ${what}`);
+        assert.ok(oldLoadCheck(cleaned), `refused by older versions: ${what}`);
+        assert.deepEqual(normalizeLensProfile(cleaned), cleaned, `cleaning twice changes it: ${what}`);
+      }
+    }
+  }
+});
+
+test('a scene the old squeeze slider locked (oval ratio under 1) opens again, with the same oval', () => {
+  for (const squeeze of [1.1, 1.3, 1.5, 1.8, 2]) {
+    const scene = createScene('Locked');
+    const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 50, '2.39:1');
+    // What the page stored: the squeeze, and one over it as the oval.
+    cam.lensProfile = { ...STOCK_LENS_PROFILES.arri_master_prime, anamorphicSqueeze: squeeze, anamorphicBokehOvalRatio: 1 / squeeze };
+    const saved = JSON.parse(JSON.stringify(scene)) as unknown;
+    assert.ok(isSceneData(saved), `a ${squeeze}x scene is refused`);
+    const opened = normalizeScene(saved as typeof scene);
+    assert.equal(opened.cameras.length, 1);
+    assert.equal(opened.cameras[0].lensProfile!.anamorphicSqueeze, squeeze);
+    approx(opened.cameras[0].lensProfile!.anamorphicBokehOvalRatio, squeeze, 1e-9);
+    // Saved again, an older version opens it too.
+    assert.ok(oldLoadCheck(JSON.parse(JSON.stringify(opened)).cameras[0].lensProfile));
+  }
 });
 
 test('cinema lens optics: calculateLensBreathingFocalLength', () => {

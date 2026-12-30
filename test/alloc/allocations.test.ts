@@ -14,7 +14,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { createScene } from '../../src/model.ts';
+import { createCameraSetup, createScene } from '../../src/model.ts';
+import { cameraFormat } from '../../src/lens.ts';
+import { createGripRigConfig, createLensProfile, GRIP_RIG_LABELS, type GripRigType } from '../../src/cameraGripConfig.ts';
 import { createWallData, createArchitecturalSet, type WallData } from '../../src/architecture.ts';
 import * as color from '../../src/color.ts';
 import * as pose from '../../src/actorPose.ts';
@@ -814,6 +816,46 @@ test('alloc: tickArCollab with the real CollabController (This Device Only, live
     resetArCollab(xr);
     ctl.session.disconnect();
   }
+});
+
+test('alloc: cameraFormat (every frame, for the camera view, Live Link and the LED wall) allocates nothing', () => {
+  const scene = createScene('t');
+  const cams = (['2.39:1', '16:9', '4:3'] as const).flatMap((aspect) =>
+    [1, 1.33, 1.8, 2].map((squeeze) => {
+      const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 50, aspect);
+      cam.lensProfile = createLensProfile('custom', { anamorphicSqueeze: squeeze });
+      return cam;
+    }),
+  );
+  let wide = 0;
+  const d = heapDelta((i) => {
+    if (cameraFormat(cams[i % cams.length]).frameWidthMm > 30) wide++;
+  });
+  assert.ok(wide > 0);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k calls`);
+});
+
+test('alloc: camera rigs following their cameras (every frame) allocate nothing', async () => {
+  const THREE = await import('three');
+  const { CameraGripVisualizer } = await import('../../src/cameraGripRenderer.ts');
+  const scene = createScene('t');
+  const gizmos = new THREE.Group();
+  const cams = (Object.keys(GRIP_RIG_LABELS) as GripRigType[]).map((type, n) => {
+    const data = createCameraSetup(scene, { x: n, y: 1.6, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 50, '16:9');
+    data.gripRig = createGripRigConfig(type);
+    const root = new THREE.Group();
+    gizmos.add(root);
+    return { data, root };
+  });
+  const vis = new CameraGripVisualizer(gizmos);
+  const d = heapDelta((i) => {
+    const root = cams[i % cams.length].root;
+    root.position.set(i % 7, 1 + (i % 5) * 0.3, i % 3);
+    root.quaternion.set(0, 0.6, 0, 0.8);
+    vis.updateAll(cams, i);
+  });
+  assert.equal(vis.container.children.length, cams.length);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k calls`);
 });
 
 test('alloc: SessionMeter.frame (the session report, every frame) allocates nothing', async () => {

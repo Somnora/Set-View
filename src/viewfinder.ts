@@ -162,7 +162,7 @@ export function evaluateViewfinderGesture(
 
   out.heightM = (left.indexTip.distanceTo(left.thumbTip) + right.indexTip.distanceTo(right.thumbTip)) * 0.5;
   const sensor = sensorFormat(format);
-  out.focalLengthMm = computeViewfinderFocalLength(out.widthM, distToHead, sensor.gateWidthMm * sensor.squeeze);
+  out.focalLengthMm = computeViewfinderFocalLength(out.widthM, distToHead, sensor.frameWidthMm);
   out.active = true;
   out.progress = 0;
   return out;

@@ -25,6 +25,7 @@ import * as p5Net from '../../src/network.ts';
 import * as p2Proto from '../../src/collabProtocol.ts';
 import { createPropData } from '../../src/props.ts';
 import { createAudioCue } from '../../src/audioCues.ts';
+import { createGripRigConfig, createLensProfile, normalizeGripRigConfig } from '../../src/cameraGripConfig.ts';
 import { createArchitecturalSet, createWallData } from '../../src/architecture.ts';
 import { createBoomMicEntity } from '../../src/acousticsConfig.ts';
 import * as p5DmxStreamer from '../../src/dmxStreamer.ts';
@@ -1022,7 +1023,7 @@ test('P2 collab (D17a): historyAmendFor re-applies what reproduces and copies wh
 // --- P2 review fixes: protocol-1 (holder patches carry what changed; the D31 merge), INT-1 (the floor plan and the
 // configs Align Everything moves are in the entity diff), INT-2 (peer bodies a loaded scene would accept) ----------
 
-/** A normalized scene with every kind of synced data: actors (one with IK targets), a camera, props, lights, a cue,
+/** A normalized scene with every kind of synced data: actors (one with IK targets), a camera on a crane with a lens, props, lights, a cue,
  *  walls, a floor plan, an LED wall, a boom mic, a dressing item and solar north. */
 function populatedScene() {
   const s = createScene('populated');
@@ -1032,6 +1033,8 @@ function populatedScene() {
   a.ikTargets = { leftHand: { x: 1.2, y: 1.1, z: -2 } };
   const cam = createCameraSetup(s, { x: -1, y: 1.6, z: 3 }, { x: 0, y: 0.38268343, z: 0, w: 0.92387953 }, 35, '2.39:1');
   if (!s.cameras.includes(cam)) s.cameras.push(cam);
+  cam.lensProfile = createLensProfile('cooke_anamorphic_prime');
+  cam.gripRig = createGripRigConfig('jib_crane');
   s.props = [createPropData('apple_box_full', 'Box A', { x: 0.5, y: 0, z: 1.5 })];
   createLight(s, [3, 2.5, 1], 'spot');
   s.audioCues = [createAudioCue({ id: 'cue-1', name: 'Door', position: { x: 4, y: 1, z: -1 } })];
@@ -1171,6 +1174,57 @@ test('P2 fix (protocol-1): the D31 merge keeps a refused change wherever the hol
   assert.equal(p4Collab.baseFieldsOf('actor', undefined), null, 'an entity the baseline did not have');
 });
 
+test("a camera's lens and support travel: only when they change, null when cleared, checked before they are used", () => {
+  const a = populatedScene();
+  const b = JSON.parse(JSON.stringify(a)) as typeof a;
+  const [cam] = a.cameras;
+  cam.lensProfile = cam.gripRig = undefined;
+  let base = p4Collab.blockingBaseline(a);
+  const step = () => {
+    const d = p4Collab.diffBlocking(base, a);
+    base = d.next;
+    for (const p of d.patches) assert.equal(applyScenePatch(b, p), true);
+    return d.patches as Record<string, unknown>[];
+  };
+  const extra = (p: Record<string, unknown>) => Object.keys(p).filter((k) => !['type', 'cameraId', 'position', 'rotation'].includes(k));
+
+  cam.lensProfile = createLensProfile('custom', { anamorphicSqueeze: 1.33, anamorphicBokehOvalRatio: 1.33 });
+  let sent = step();
+  assert.deepEqual(sent.map(extra), [['lensProfile']]);
+  assert.deepEqual(b.cameras[0].lensProfile, cam.lensProfile);
+  assert.notEqual(b.cameras[0].lensProfile, cam.lensProfile, 'a copy');
+
+  cam.gripRig = createGripRigConfig('technocrane', { armLengthM: 6 });
+  assert.deepEqual(step().map(extra), [['gripRig']]);
+  assert.equal(b.cameras[0].gripRig?.armLengthM, 6);
+  cam.gripRig = normalizeGripRigConfig(cam.gripRig); // the same rig, its fields in another order
+  assert.deepEqual(step(), []);
+
+  // What a refused edit and an undo put back, and what the other side starts from.
+  const fields = p4Collab.baseFieldsOf('camera', base.cameras.get(cam.id))!;
+  assert.deepEqual([fields.lensProfile, fields.gripRig], [cam.lensProfile, cam.gripRig]);
+  const other = JSON.parse(JSON.stringify(b)) as typeof b;
+  delete other.cameras[0].lensProfile;
+  delete other.cameras[0].gripRig;
+  for (const p of p4Collab.entityStatePatches(a, 'camera', cam.id)) assert.equal(applyScenePatch(other, p), true);
+  assert.deepEqual([other.cameras[0].lensProfile, other.cameras[0].gripRig], [cam.lensProfile, cam.gripRig]);
+
+  // A bad lens or support refuses the whole patch.
+  const move = { type: 'camera_move', cameraId: cam.id, position: { x: 9, y: 9, z: 9 }, rotation: cam.rotation };
+  for (const bad of [{ lensProfile: { ...cam.lensProfile, anamorphicSqueeze: 0 } }, { lensProfile: {} }, { gripRig: { type: 'rope' } }, { gripRig: 'crane' }]) {
+    assert.equal(applyScenePatch(b, { ...move, ...bad } as unknown as CollabScenePatch), false, JSON.stringify(bad));
+  }
+  assert.notEqual(b.cameras[0].position.x, 9);
+
+  delete cam.lensProfile;
+  cam.gripRig = undefined;
+  sent = step();
+  assert.deepEqual([sent.length, sent[0].lensProfile, sent[0].gripRig], [1, null, null]);
+  assert.deepEqual([b.cameras[0].lensProfile, b.cameras[0].gripRig], [undefined, undefined]);
+  for (const p of p4Collab.entityStatePatches(a, 'camera', cam.id)) assert.equal(applyScenePatch(other, p), true);
+  assert.deepEqual([other.cameras[0].lensProfile, other.cameras[0].gripRig], [undefined, undefined]);
+});
+
 test('P2 fix (INT-1): the floor plan and the configs Align Everything moves travel in the diff; after Align Everything a peer matches', () => {
   const a = populatedScene();
   const b = JSON.parse(JSON.stringify(a)) as typeof a;
@@ -1190,11 +1244,10 @@ test('P2 fix (INT-1): the floor plan and the configs Align Everything moves trav
   reg.transformSceneRigid(a, { dx: 1.5, dy: 0, dz: -0.5, rotY: Math.PI / 2 });
   const types = sync().map((p) => p.type);
   for (const t of ['floor_plan_update', 'icvfx_update', 'acoustics_update', 'set_dressing_update', 'solar_update']) assert.ok(types.includes(t as CollabScenePatch['type']), `${t} in ${types.join(', ')}`);
-  // Everything matches but the two fields no patch carries (grip rigs, IK targets: documented) and device-local splats.
+  // Everything matches but the one field no patch carries (IK targets: documented) and device-local splats.
   const comparable = (s: typeof a) => {
     const c = p4Model.normalizeScene(JSON.parse(JSON.stringify(s)) as typeof a);
     for (const x of c.actors) delete x.ikTargets;
-    for (const x of c.cameras) delete x.gripRig;
     for (const l of c.lights ?? []) delete (l as { kelvin?: number }).kelvin;
     delete c.gaussianClouds;
     return p4Collab.stableStringify(c);
@@ -1273,7 +1326,7 @@ test('P2 fix (INT-2): a peer patch never leaves a scene a load would refuse, and
   ];
   const fields = [
     'actor', 'camera', 'light', 'prop', 'cue', 'plan', 'position', 'rotation', 'rotationY', 'rotationX', 'rotationZ', 'scale', 'stance',
-    'keyframes', 'keyframe', 'markIndex', 'lensFocalLength', 'tStop', 'formatId', 'aspect', 'focusDistanceM', 'focusTargetActorId',
+    'keyframes', 'keyframe', 'markIndex', 'lensFocalLength', 'tStop', 'formatId', 'aspect', 'focusDistanceM', 'focusTargetActorId', 'lensProfile', 'gripRig',
     'intensity', 'kelvin', 'coneAngleDeg', 'lightType', 'updates', 'name', 'walkSpeed', 'atmosphere', 'architecture', 'wall', 'walls',
     'wallIdToRemove', 'wallIdsToRemove', 'config', 'mic', 'patch', 'cloud', 'timeOfDayHours', 'weather', 'scriptText', 'coverage',
     'scenarioId', 'enabled', 'theme', 'density', 'regionId', 'items', 'isPlaying', 'currentTimeS', 'cloudId',

@@ -51,6 +51,14 @@ import {
 import { type AtmosphereConfig, normalizeAtmosphereConfig } from './atmosphere.ts';
 import { type AudioCueData, isAudioCueData, normalizeAudioCue } from './audioCues.ts';
 import {
+  type GripRigConfig,
+  isGripRigConfig,
+  isLensProfile,
+  type LensOpticalProfile,
+  normalizeGripRigConfig,
+  normalizeLensProfile,
+} from './cameraGripConfig.ts';
+import {
   type DmxBridgeConfig,
   type DmxPatchEntry,
   isDmxPatchEntry,
@@ -248,6 +256,9 @@ export type CollabScenePatch =
       aspect?: AspectName;
       focusDistanceM?: number;
       focusTargetActorId?: string | null;
+      /** The Camera Grip & Lens page's two choices; null clears one. */
+      lensProfile?: LensOpticalProfile | null;
+      gripRig?: GripRigConfig | null;
     }
   | {
       type: 'camera_add';
@@ -764,24 +775,26 @@ const actorSig = (a: ActorData): ActorSig => ({
 });
 
 /** camera_move's optional lens fields, in the order cameraSig stores them. */
-const CAMERA_LENS_KEYS = ['lensFocalLength', 'tStop', 'formatId', 'aspect', 'focusDistanceM', 'focusTargetActorId'] as const;
+const CAMERA_LENS_KEYS = ['lensFocalLength', 'tStop', 'formatId', 'aspect', 'focusDistanceM', 'focusTargetActorId', 'lensProfile', 'gripRig'] as const;
 
 const cameraSig = (c: CameraSetupData): CameraSig => ({
   pose: JSON.stringify([c.position, c.rotation]),
-  lens: JSON.stringify([
+  lens: stableStringify([
     c.lensFocalLength,
     c.tStop ?? null,
     c.formatId ?? null,
     c.aspect,
     c.focusDistanceM ?? null,
     c.focusTargetActorId ?? null,
+    c.lensProfile ?? null,
+    c.gripRig ?? null,
   ]),
   keyframes: JSON.stringify(c.keyframes ?? []),
 });
 
 /**
  * camera_move's lens fields whose value changed between two CameraSig.lens strings. A field that became undefined
- * cannot be sent (a patch cannot delete it) and is skipped, except the focus target, which goes out as null (cleared).
+ * cannot be sent (a patch cannot delete it) and is skipped, except the ones null clears: focus target, lens and rig.
  */
 function changedLensFields(wasLens: string, nowLens: string, c: CameraSetupData): Partial<Extract<CollabScenePatch, { type: 'camera_move' }>> {
   if (wasLens === nowLens) return {};
@@ -799,6 +812,8 @@ function changedLensFields(wasLens: string, nowLens: string, c: CameraSetupData)
     if (key === 'lensFocalLength') out.lensFocalLength = c.lensFocalLength;
     else if (key === 'aspect') out.aspect = c.aspect;
     else if (key === 'focusTargetActorId') out.focusTargetActorId = c.focusTargetActorId ?? null;
+    else if (key === 'lensProfile') out.lensProfile = c.lensProfile ? safeClone(c.lensProfile) : null;
+    else if (key === 'gripRig') out.gripRig = c.gripRig ? safeClone(c.gripRig) : null;
     else if (c[key] !== undefined) (out as Record<string, unknown>)[key] = c[key];
   });
   return out;
@@ -1334,6 +1349,8 @@ export function entityStatePatches(scene: SceneData, kind: EntityLock['entityTyp
           aspect: c.aspect,
           ...(c.focusDistanceM !== undefined ? { focusDistanceM: c.focusDistanceM } : {}),
           focusTargetActorId: c.focusTargetActorId ?? null,
+          lensProfile: c.lensProfile ? safeClone(c.lensProfile) : null,
+          gripRig: c.gripRig ? safeClone(c.gripRig) : null,
         },
         { type: 'camera_keyframes_set', cameraId: id, keyframes: safeClone(c.keyframes ?? []) },
       ];
@@ -1688,6 +1705,8 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (patch.aspect !== undefined && !(ASPECT_NAMES as readonly string[]).includes(patch.aspect)) return false;
       if (patch.focusDistanceM !== undefined && !isFinitePositive(patch.focusDistanceM)) return false;
       if (patch.focusTargetActorId !== undefined && patch.focusTargetActorId !== null && typeof patch.focusTargetActorId !== 'string') return false;
+      if (patch.lensProfile !== undefined && patch.lensProfile !== null && !isLensProfile(patch.lensProfile)) return false;
+      if (patch.gripRig !== undefined && patch.gripRig !== null && !isGripRigConfig(patch.gripRig)) return false;
       cam.position = { x: patch.position.x, y: patch.position.y, z: patch.position.z };
       cam.rotation = { x: patch.rotation.x, y: patch.rotation.y, z: patch.rotation.z, w: patch.rotation.w };
       if (patch.lensFocalLength !== undefined) cam.lensFocalLength = patch.lensFocalLength;
@@ -1696,6 +1715,8 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (patch.aspect !== undefined) cam.aspect = patch.aspect;
       if (patch.focusDistanceM !== undefined) cam.focusDistanceM = patch.focusDistanceM;
       if (patch.focusTargetActorId !== undefined) cam.focusTargetActorId = patch.focusTargetActorId || undefined;
+      if (patch.lensProfile !== undefined) cam.lensProfile = patch.lensProfile ? normalizeLensProfile(patch.lensProfile) : undefined;
+      if (patch.gripRig !== undefined) cam.gripRig = patch.gripRig ? normalizeGripRigConfig(patch.gripRig) : undefined;
       return true;
     }
     case 'camera_add': {

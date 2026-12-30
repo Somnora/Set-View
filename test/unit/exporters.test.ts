@@ -19,7 +19,11 @@ import {
 import { createPropData } from '../../src/props.ts';
 import { getBuiltinPropDefinition } from '../../src/props.ts';
 import { createAtmosphereConfig } from '../../src/atmosphere.ts';
-import { hFovRad } from '../../src/lens.ts';
+import { cameraFormat, frameSizeAtDistance, hFovRad } from '../../src/lens.ts';
+import { createLensProfile } from '../../src/cameraGripConfig.ts';
+import { buildShotCards } from '../../src/shotBook.ts';
+import { streamLiveLink } from '../../src/controllers/xrRuntime.ts';
+import type { XrApp } from '../../src/xrRuntimeLoader.ts';
 import { poseFor, STANCES, type StanceId } from '../../src/pose.ts';
 import { readFileSync } from 'node:fs';
 import {
@@ -1293,6 +1297,54 @@ test('generateUe5JsonManifest: formats structured JSON interchange document', ()
 
   assert.ok(manifest.atmosphere);
   assert.equal(manifest.atmosphere.preset, 'dramatic_shafts');
+});
+
+test('a 2x lens frames the same in every export: USD, manifest, Live Link, shot list, edit lists and Shot Book', () => {
+  const scene = createScene('Anamorphic');
+  createActor(scene, { x: 0, y: 0, z: -4 }, 0);
+  const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 50, '2.39:1', 2.8, 'super35');
+  const opts: Ue5ExportOptions = { fps: 24, scaleFactor: 100.0, unrealEngineVersion: '5.4' };
+  const apertures = () => {
+    const usda = generateOpenUsdScene(scene, opts);
+    return ['horizontal', 'vertical'].map((k) => Number(new RegExp(`${k}Aperture = ([\\d.]+)`).exec(usda)![1]));
+  };
+  const manifestFilmback = () => (JSON.parse(generateUe5JsonManifest(scene, opts)) as { cameras: { filmback: Record<string, unknown> }[] }).cameras[0].filmback;
+  const live = () => {
+    let sent: Record<string, number> = {};
+    const app = {
+      sceneData: Object.assign(scene, { livelink: { enabled: true } }),
+      cams: { active: { data: cam, root: { position: cam.position, quaternion: cam.rotation } } },
+      layers: { liveLink: { sendFrame: (_p: unknown, _r: unknown, lens: Record<string, number>) => (sent = lens) }, updateHudOptics: () => {} },
+    } as unknown as XrApp;
+    streamLiveLink(app, {} as XRFrame, 0, 0.014);
+    return sent;
+  };
+
+  // No lens chosen: the Super 35 gate, as before.
+  assert.deepEqual(apertures(), [24.89, 10.414]);
+  approx(live().sensorWidthMm, 24.89, 1e-9);
+  assert.match(generateCsvShotList(scene), /,Super 35,/);
+
+  cam.lensProfile = createLensProfile('cooke_anamorphic_prime');
+  const wide = 18.66 * 2.39; // the whole sensor height, desqueezed
+  assert.deepEqual(apertures(), [44.597, 18.66]);
+  const fb = manifestFilmback();
+  approx(fb.frameWidthMm as number, wide, 1e-9);
+  approx(fb.gateWidthMm as number, wide / 2, 1e-9); // on the sensor, before the squeeze is undone
+  approx(fb.gateHeightMm as number, 18.66, 1e-9);
+  assert.equal(fb.squeeze, 2);
+  const sent = live();
+  approx(sent.sensorWidthMm, wide, 1e-9);
+  approx(sent.sensorHeightMm, 18.66, 1e-9);
+  approx(sent.fieldOfViewDeg, (2 * Math.atan(wide / 100) * 180) / Math.PI, 1e-9);
+
+  assert.match(generateCsvShotList(scene), /,Super 35 2× anamorphic,/);
+  assert.ok(generateFcpxml(scene).includes('(50mm S35 2×)'));
+  assert.equal(calculateSceneShotSegments(scene)[0].shotSize, 'CU', 'a 1.6 m tall frame; the same shot on a spherical lens is an ECU');
+  const [card] = buildShotCards(scene);
+  approx(card.fieldWidthM, frameSizeAtDistance(50, '2.39:1', card.focusM, cameraFormat(cam)).width, 1e-9);
+  assert.equal(card.formatName, 'Super 35 2× anamorphic');
+  assert.equal(card.gateWidthMm, 24.89, 'the sensor itself is as wide as ever');
 });
 
 test('exportUe5BridgePackage: packages all three formats with correct filenames and mime types', () => {

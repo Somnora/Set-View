@@ -241,3 +241,33 @@ test('P0.13 Splat studio save as one undo step: History restores the previous cl
   assert.equal(undone.actors.length, 1, 'the edit before the import is still there');
   assert.ok(h.canUndo, 'earlier history survives the studio save');
 });
+
+test('whatever a studio page saves opens again: every cleaner passes its own load check', async () => {
+  // A saved scene that fails one of these checks does not open at all, so a cleaner may never let a value through that
+  // the check refuses. The lens page's did: a squeeze above 1 gave a bokeh ratio below the least the check took.
+  const names = ['acousticsConfig', 'atmosphere', 'cameraGripConfig', 'comfortEngine', 'dailiesEngine', 'dmxConfig', 'icvfxConfig',
+    'livelinkConfig', 'performanceGovernor', 'profilerConfig', 'screenplayConfig', 'setDressingConfig', 'solarConfig'];
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const jitter = (v: unknown): unknown => {
+    if (typeof v === 'number') return [0, -v, 1 / (v || 1), v * rnd() * 4, v + 1000, v][Math.floor(rnd() * 6)];
+    if (typeof v === 'boolean') return rnd() < 0.5;
+    if (Array.isArray(v)) return v.map(jitter);
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, jitter(x)])) : v;
+  };
+  let pairs = 0;
+  for (const name of names) {
+    const mod = (await import(`../../src/${name}.ts`)) as Record<string, (v: unknown) => unknown>;
+    for (const key of Object.keys(mod)) {
+      const check = mod[key.replace(/^normalize/, 'is')];
+      if (!key.startsWith('normalize') || !check) continue;
+      pairs++;
+      const base = mod[key]({});
+      for (let i = 0; i < 400; i++) {
+        const saved: unknown = JSON.parse(JSON.stringify(mod[key](jitter(base))));
+        assert.ok(check(saved), `${name}: ${key} let through ${JSON.stringify(saved).slice(0, 400)}`);
+      }
+    }
+  }
+  assert.ok(pairs >= 19, `${pairs} cleaners checked`);
+});

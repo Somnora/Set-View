@@ -29,6 +29,7 @@ import * as THREE from 'three';
 import type { App } from '../main.ts';
 import type { ActorObject } from '../actors.ts';
 import type { WallData } from '../architecture.ts';
+import { cameraFormat } from '../lens.ts';
 import { createLight, MAX_KEYFRAMES, sensorFormat, type LightData, type LightType, type SceneData } from '../model.ts';
 import { poseFor } from '../pose.ts';
 import { getBuiltinPropDefinition, stepPropScaleInto } from '../props.ts';
@@ -698,7 +699,7 @@ export function previewEditHost(app: App): PreviewEditHost {
       if (!changed) return DONE;
       app.cams.refreshCamera(id);
       app.markDirty(); // camera_move with the lens through diffBlocking
-      return { ok: true, message: `${d.name}: ${num(d.lensFocalLength)}mm T${num(d.tStop)} ${sensorFormat(d.formatId).short}.` };
+      return { ok: true, message: `${d.name}: ${num(d.lensFocalLength)}mm T${num(d.tStop)} ${cameraFormat(d).short}.` };
     },
 
     setLight: (id, patch, commit) => {

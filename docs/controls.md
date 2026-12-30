@@ -123,6 +123,14 @@ Every AR session writes a report on the device that ran it, while it runs. The 2
 - **The Quest 3 Profiler** (the scene card's Profiler Studio, or Profiler in the 3D preview) shows the newest session against the budgets set there. Before the first session it says nothing has been measured.
 - **Nothing is sent anywhere** unless you press Send to computer. The report names the scene and the things you pointed at.
 
+## Camera Grip & Lens
+
+The 🎥 Grip / Lens button on a camera's row, on the scene card, says what holds the camera and which lens it wears:
+
+- **Camera support.** A tripod, dolly, crane, cable or drone, drawn at the camera in AR and in the 3D preview, and named in the Shot Book. It follows the camera through a move. Camera View, photos and takes leave it out, and it does not limit where the camera can go.
+- **Anamorphic squeeze** (1.33× to 2×). Widens the frame in Camera View, takes, plans and every export, Unreal's included. The page gives the frame's size where the camera is focused, with the lens and without. The lens widens the frame until the sensor's height is used up: a 2× lens on Super 35 fills 2.39:1 with the middle of the sensor, not its whole width, and the page says how much it uses.
+- **Lens.** A name for the Shot Book, which brings its own squeeze. Its look (flares, blur shape, distortion) is not simulated.
+
 ## VR Comfort
 
 VR Comfort, on the scene card and in the 3D preview, says how AR moves you (up to 1.8 m/s on the left stick, 30° for each push of the right) and sets the vignette, which dims the edges of the view while you glide:
@@ -423,7 +431,7 @@ A ping from someone else shows a ring and a beacon in their role colour at the s
 
 An edit that still reaches an item someone else holds (from a studio, say) is refused by the bridge, and the wrist says "Jane is moving Actor 2: your other changes to it are sent when they let go." Your change is sent when they let go, and kept where they did not change the same thing.
 
-**Align Everything** in a live room moves the set for everyone in the room (camera grip rigs and actor IK targets do not travel yet): with Moves: Everything set, the first Align line and the Apply line add "LAN Live Sync is on: everyone in the room sees the set move.", as does switching the scope to Everything.
+**Align Everything** in a live room moves the set for everyone in the room (actor IK targets do not travel yet): with Moves: Everything set, the first Align line and the Apply line add "LAN Live Sync is on: everyone in the room sees the set move.", as does switching the scope to Everything.
 
 A change too large to share live (over 512 KB, such as an actor with a long mocap take) is not sent: the wrist says so, and the Collaboration dialog counts it.
 

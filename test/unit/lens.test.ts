@@ -12,10 +12,13 @@ import {
   vecDistance,
 } from '../../src/model.ts';
 import {
+  cameraFormat,
+  classifyShotSize,
   cocDiameterMm,
   depthOfField,
   depthOfFieldFor,
   dFovDeg,
+  findCamerasInFrustums,
   frameSizeAtDistance,
   hFovDeg,
   hyperfocalM,
@@ -24,6 +27,9 @@ import {
 
 
 
+import { readdirSync, readFileSync } from 'node:fs';
+import { createLensProfile } from '../../src/cameraGripConfig.ts';
+import { cameraHalfFovRad, buildShotList } from '../../src/plan.ts';
 import { S35, approx } from '../helpers/shared.ts';
 
 test('hFOV: 35mm on S35 (24.89mm gate) ≈ 39.15°', () => {
@@ -46,6 +52,116 @@ test('hFOV scales with sensor format at 50mm (S16 < S35 < FF)', () => {
 test('anamorphic 2× at 50mm frames like a 25mm spherical', () => {
   approx(hFovDeg(50, 'anamorphic35'), hFovDeg(25, S35), 1e-6);
   assert.ok(hFovDeg(50, 'anamorphic35') > 52 && hFovDeg(50, 'anamorphic35') < 54);
+});
+
+const shotOn = (lens: { series?: 'cooke_anamorphic_prime' | 'arri_master_prime' | 'custom'; squeeze?: number } | null, aspect: '2.39:1' | '16:9' | '4:3' = '2.39:1', formatId = 'super35') => {
+  const cam = createCameraSetup(createScene('t'), { x: 0, y: 1.6, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 50, aspect, 2.8, formatId);
+  if (lens) cam.lensProfile = createLensProfile(lens.series ?? 'custom', lens.squeeze ? { anamorphicSqueeze: lens.squeeze } : undefined);
+  return cam;
+};
+
+test("a camera's frame has its lens's squeeze: a 2x lens on Super 35", () => {
+  // The sensor is 24.89 x 18.66 mm. Past 24.89 x 2 = 49.78 or the full height times the aspect, the sides are cropped.
+  approx(cameraFormat(shotOn({ series: 'cooke_anamorphic_prime' })).frameWidthMm, 18.66 * 2.39, 1e-9); // 44.6
+  approx(cameraFormat(shotOn({ series: 'cooke_anamorphic_prime' }, '16:9')).frameWidthMm, 18.66 * (16 / 9), 1e-9); // 33.2
+  approx(cameraFormat(shotOn({ series: 'cooke_anamorphic_prime' }, '4:3')).frameWidthMm, 24.88, 1e-9); // no wider than spherical
+  // 1.33x at 2.39:1 uses the whole width (33.1 mm of frame) and not all of the height.
+  approx(cameraFormat(shotOn({ squeeze: 1.33 })).frameWidthMm, 24.89 * 1.33, 1e-9);
+
+  // 50 mm at 4 m, 2.39:1: 2.0 m of frame on a spherical lens, 3.6 m on a 2x one.
+  approx(frameSizeAtDistance(50, '2.39:1', 4, cameraFormat(shotOn(null))).width, 1.991, 1e-3);
+  approx(frameSizeAtDistance(50, '2.39:1', 4, cameraFormat(shotOn({ squeeze: 2 }))).width, 3.568, 1e-3);
+});
+
+test('a lens without a squeeze, and no lens, leave the format as it is', () => {
+  for (const formatId of ['super35', 'fullframe', 'super16', 'anamorphic35']) {
+    for (const aspect of ['2.39:1', '16:9', '4:3'] as const) {
+      const plain = cameraFormat(shotOn(null, aspect, formatId));
+      assert.equal(plain, sensorFormat(formatId));
+      assert.equal(cameraFormat(shotOn({ series: 'arri_master_prime' }, aspect, formatId)), plain, 'a spherical lens never undoes a format squeeze');
+    }
+  }
+});
+
+test("the lens's squeeze takes the place of the format's: 2x glass on S35 Anamorphic 2x is not 4x", () => {
+  const onAna = cameraFormat(shotOn({ squeeze: 2 }, '2.39:1', 'anamorphic35'));
+  const onS35 = cameraFormat(shotOn({ squeeze: 2 }));
+  assert.equal(onAna.squeeze, 2);
+  assert.equal(onAna.frameWidthMm, onS35.frameWidthMm);
+  const wide = cameraFormat(shotOn({ squeeze: 1.5 }, '2.39:1', 'anamorphic35'));
+  approx(wide.frameWidthMm, 24.89 * 1.5, 1e-9);
+  assert.equal(wide.short, 'S35 1.5×');
+  assert.equal(wide.id, 'anamorphic35', 'still the format the camera is set to');
+  assert.equal(onS35.name, 'Super 35 2× anamorphic');
+});
+
+test('cameraFormat follows every change to the camera and its lens, and hands back the same object until then', () => {
+  const cam = shotOn({ squeeze: 2 });
+  const first = cameraFormat(cam);
+  assert.equal(cameraFormat(cam), first);
+  cam.aspect = '16:9';
+  approx(cameraFormat(cam).frameWidthMm, 18.66 * (16 / 9), 1e-9);
+  cam.formatId = 'fullframe';
+  approx(cameraFormat(cam).frameWidthMm, 24 * (16 / 9), 1e-9);
+  cam.lensProfile!.anamorphicSqueeze = 1.33;
+  approx(cameraFormat(cam).frameWidthMm, 24 * (16 / 9), 1e-9); // 36 x 1.33 = 47.9 would be taller than the sensor
+  cam.lensProfile!.anamorphicSqueeze = 1.1;
+  approx(cameraFormat(cam).frameWidthMm, 36 * 1.1, 1e-9);
+  cam.lensProfile!.anamorphicSqueeze = 1;
+  assert.equal(cameraFormat(cam), sensorFormat('fullframe'));
+  delete cam.lensProfile;
+  assert.equal(cameraFormat(cam), sensorFormat('fullframe'));
+  // Two cameras on one shared lens object do not get each other's frame.
+  const lens = createLensProfile('cooke_anamorphic_prime');
+  const a = shotOn(null), b = shotOn(null, '16:9');
+  a.lensProfile = lens;
+  b.lensProfile = lens;
+  for (let i = 0; i < 3; i++) {
+    approx(cameraFormat(a).frameWidthMm, 18.66 * 2.39, 1e-9);
+    approx(cameraFormat(b).frameWidthMm, 18.66 * (16 / 9), 1e-9);
+  }
+});
+
+test('what is read off a camera uses its lens: plan wedge, shot list, shot size, cameras in shot', () => {
+  const scene = createScene('t');
+  createActor(scene, { x: 0, y: 0, z: -4 }, 0);
+  const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 50, '2.39:1');
+  // 4 m off and 1.4 m to the side: outside a spherical 50 mm frame (1.0 m each side), inside a 2x one (1.8 m).
+  const other = createCameraSetup(scene, { x: 1.4, y: 1.6, z: -4 }, { x: 0, y: 1, z: 0, w: 0 }, 50, '2.39:1');
+  const seen = () => findCamerasInFrustums(scene.cameras).filter((c) => c.observerCamId === cam.id).map((c) => c.observedCamId);
+  assert.deepEqual(seen(), []);
+  const spherical = cameraHalfFovRad(cam);
+  cam.lensProfile = createLensProfile('cooke_anamorphic_prime');
+  assert.deepEqual(seen(), [other.id]);
+  approx(Math.tan(cameraHalfFovRad(cam)) / Math.tan(spherical), (18.66 * 2.39) / 24.89, 1e-9);
+  assert.match(buildShotList(scene), /\| CAM A \| 50mm \| S35 2× \| 2\.39:1 \| T2\.8 \| 48\.1° \|/);
+  assert.equal(classifyShotSize(50, '2.39:1', cameraFormat(cam), 4).shotSize, 'CU');
+});
+
+test('no source file works out a frame from formatId alone', () => {
+  // cameraFormat(cam) knows the lens; sensorFormat(cam.formatId) does not. These may still use the plain format:
+  const allowed: Record<string, string> = {
+    'lens.ts': 'cameraFormat itself, and the circle of confusion, which a squeeze does not change',
+    'model.ts': 'the table',
+    'viewfinder.ts': 'no camera yet: the format a new one would get',
+    'cameraView.ts': 'the format button, and the frame lines before a camera is placed',
+    'controllers/xrRuntime.ts': 'the format button on the wrist and the wheel',
+    'ui/modals/cameraGrip.ts': "tells the format's own squeeze from the lens's",
+    'controllers/studioLayers.ts': "the LED wall's moire check reads the sensor's own pixel pitch",
+    'controllers/previewEditHost.ts': 'checks that a typed format exists',
+  };
+  const root = new URL('../../src/', import.meta.url);
+  const bad: string[] = [];
+  for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+    if (!file.endsWith('.ts') || file.startsWith('generated')) continue;
+    const text = readFileSync(new URL(file, root), 'utf8');
+    text.split('\n').forEach((line, i) => {
+      if (/\bsensorFormat\(/.test(line) && !(file in allowed)) bad.push(`${file}:${i + 1} ${line.trim()}`);
+      // A format id handed straight to the lens maths.
+      if (/\b(hFov|vFov|dFov|frameSize|classifyShot|isPointInFrustum)\w*\(.*\bformatId\b/.test(line)) bad.push(`${file}:${i + 1} ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(bad, [], 'use cameraFormat(cam)');
 });
 
 test('vFOV depends on aspect (constant-width gate)', () => {

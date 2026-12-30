@@ -21,8 +21,8 @@ export interface DofParams {
   focusDistM: number;
   focalMm: number;
   fNumber: number;
-  /** Sensor gate width (mm) for the active format. */
-  gateWidthMm: number;
+  /** Width of the finished frame in mm at the sensor (cameraFormat's frameWidthMm). */
+  frameWidthMm: number;
   /** rtCamera near/far, to linearize the depth texture. */
   near: number;
   far: number;
@@ -48,7 +48,7 @@ const FRAG = /* glsl */ `
   uniform float focusDist;
   uniform float focalMm;
   uniform float fNumber;
-  uniform float gateWidthMm;
+  uniform float frameWidthMm;
   uniform vec2 texel;
   uniform float maxCoCPx;
 
@@ -59,14 +59,14 @@ const FRAG = /* glsl */ `
   }
 
   // Blur radius in pixels from the thin-lens circle of confusion (mm on the
-  // sensor) mapped through the gate width to the image width. Mirrors
+  // sensor) mapped through the frame width to the image width. Mirrors
   // lens.ts cocDiameterMm.
   float cocPx(float S2) {
     float F = focalMm / 1000.0; // focal length in meters
     if (S2 <= 0.0 || focusDist <= F) return 0.0;
     float cMeters = (F * F * abs(S2 - focusDist)) / (fNumber * S2 * (focusDist - F));
     float cMm = cMeters * 1000.0;
-    float px = (cMm / gateWidthMm) / texel.x; // fraction of width * width(px)
+    float px = (cMm / frameWidthMm) / texel.x; // fraction of width * width(px)
     return clamp(px, 0.0, maxCoCPx);
   }
 
@@ -109,7 +109,7 @@ export class DofPass {
         focusDist: new FloatUniform(3),
         focalMm: new FloatUniform(35),
         fNumber: new FloatUniform(2.8),
-        gateWidthMm: new FloatUniform(24.89),
+        frameWidthMm: new FloatUniform(24.89),
         texel: { value: new THREE.Vector2(1 / 1024, 1 / 430) },
         maxCoCPx: new FloatUniform(18),
       },
@@ -138,7 +138,7 @@ export class DofPass {
     u.focusDist.value = p.focusDistM;
     u.focalMm.value = p.focalMm;
     u.fNumber.value = p.fNumber;
-    u.gateWidthMm.value = p.gateWidthMm;
+    u.frameWidthMm.value = p.frameWidthMm;
     u.maxCoCPx.value = p.maxCoCPx;
     (u.texel.value as THREE.Vector2).set(1 / out.width, 1 / out.height);
 

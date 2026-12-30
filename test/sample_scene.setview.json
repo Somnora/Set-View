@@ -102,7 +102,19 @@
       "aspect": "16:9",
       "tStop": 2.8,
       "formatId": "super35",
-      "focusDistanceM": 3.2
+      "focusDistanceM": 3.2,
+      "lensProfile": {
+        "series": "custom",
+        "anamorphicSqueeze": 1.33,
+        "apertureBlades": 9,
+        "anamorphicBokehOvalRatio": 1,
+        "lensBreathingFactor": 0.02,
+        "chromaticAberrationPx": 1,
+        "barrelDistortionFactor": 0.01,
+        "vignettingFactor": 0.15,
+        "flareStreakColorHex": "#3b82f6",
+        "opticalFlawsEnabled": true
+      }
     },
     {
       "id": "cam-b",

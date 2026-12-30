@@ -12,13 +12,8 @@
 // ---------------------------------------------------------------------------
 
 import { effectiveDropFrame, framesToTimecode, timecodeToFrames } from './timecode.ts';
-import {
-  sensorFormat,
-  type ActorData,
-  type CameraSetupData,
-  type SceneData,
-} from './model.ts';
-import { classifyShotSize, depthOfFieldFor, type ShotSize } from './lens.ts';
+import type { ActorData, CameraSetupData, SceneData } from './model.ts';
+import { cameraFormat, classifyShotSize, depthOfFieldFor, type ShotSize } from './lens.ts';
 import { cameraYaw, nearestActorDistance } from './plan.ts';
 import {
   buildCameraTimeline,
@@ -211,8 +206,8 @@ export function calculateSceneShotSegments(
 
     const dist = nearestActorDistance(cam, scene);
     const dof = dist !== null ? depthOfFieldFor(cam, dist) : null;
-    const fmt = sensorFormat(cam.formatId);
-    const shotFraming = classifyShotSize(cam.lensFocalLength, cam.aspect, cam.formatId, dist ?? 3.0);
+    const fmt = cameraFormat(cam);
+    const shotFraming = classifyShotSize(cam.lensFocalLength, cam.aspect, fmt, dist ?? 3.0);
     const move = cam.keyframes ? classifyCameraMove(cam.keyframes) : {
       moveType: 'static' as const,
       description: 'Static Lock-off Tripod',
@@ -591,7 +586,7 @@ export function generateFcpxml(scene: SceneData, options?: NleExportOptions): st
   let cumulativeOffsetFrames = 0;
 
   for (const shot of segments) {
-    const clipName = `${shot.camera.name} (${Math.round(shot.camera.lensFocalLength)}mm ${sensorFormat(shot.camera.formatId).short})`;
+    const clipName = `${shot.camera.name} (${Math.round(shot.camera.lensFocalLength)}mm ${cameraFormat(shot.camera).short})`;
 
     xml.push(`            <clip name="${escapeXml(clipName)}" offset="${t(cumulativeOffsetFrames)}" duration="${t(shot.durationFrames)}" start="0s" format="r1">`);
     // The FCPXML DTD puts a clip's markers before its metadata (metadata is the
@@ -664,7 +659,7 @@ export function generateCsvShotList(scene: SceneData, options?: NleExportOptions
   rows.push(headers.map((v) => escapeCsvField(v)).join(','));
 
   for (const s of segments) {
-    const fmt = sensorFormat(s.camera.formatId);
+    const fmt = cameraFormat(s.camera);
     const row = [
       scene.name,
       s.shotNumber,
@@ -708,7 +703,7 @@ export function generateAvidMarkerList(scene: SceneData, options?: NleExportOpti
 
   for (const shot of segments) {
     const color = shot.moveClassification.moveType === 'static' ? 'green' : 'cyan';
-    const comment = `[SHOT ${shot.shotNumber}] ${shot.camera.name} (${Math.round(shot.camera.lensFocalLength)}mm ${sensorFormat(shot.camera.formatId).short}, T${shot.camera.tStop.toFixed(1)}) - ${shot.shotSize} | ${shot.moveClassification.description}`;
+    const comment = `[SHOT ${shot.shotNumber}] ${shot.camera.name} (${Math.round(shot.camera.lensFocalLength)}mm ${cameraFormat(shot.camera).short}, T${shot.camera.tStop.toFixed(1)}) - ${shot.shotSize} | ${shot.moveClassification.description}`;
     lines.push(['V1', shot.recordInTc, color, sanitizeNleField(comment)].join('\t'));
   }
 

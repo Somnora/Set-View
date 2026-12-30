@@ -16,7 +16,7 @@ import { floorCorrection, newFloorEstimate } from '../floor.ts';
 import { returnFurniture, spinAboutWorldUp } from '../carry.ts';
 import { locomotionAmount, locomotionSuppressed, snapTurnAngle } from '../locomotion.ts';
 import { aspectValue, computeFocusDistance, sensorFormat } from '../model.ts';
-import { classifyShotSize, findCamerasInFrustums, hFovDeg } from '../lens.ts';
+import { cameraFormat, classifyShotSize, findCamerasInFrustums, hFovDeg } from '../lens.ts';
 import { recordingClock } from '../recording.ts';
 import { MIC_WAIT_TEXT, micWaiting } from './recording.ts';
 import { armPinch, endPinch, pinchActive, pinchCarrying, pinchHand, pinchTarget, stepPinch } from './pinchCarry.ts';
@@ -490,7 +490,7 @@ function syncLive(app: XrApp, _frame: XRFrame, time: number): void {
   tickArCollab(app, time);
 }
 
-function streamLiveLink(app: XrApp, _frame: XRFrame, _time: number, dt: number): void {
+export function streamLiveLink(app: XrApp, _frame: XRFrame, _time: number, dt: number): void {
   // Stream LiveLink telemetry to Unreal Engine (once the streamer has loaded)
   const liveLink = app.layers.liveLink;
   if (liveLink && app.sceneData.livelink?.enabled) {
@@ -512,9 +512,10 @@ function streamLiveLink(app: XrApp, _frame: XRFrame, _time: number, dt: number):
       focalMm = activeCam.data.lensFocalLength;
       tStop = activeCam.data.tStop;
       focusDist = computeFocusDistance(activeCam.data, app.sceneData.actors);
-      const sFmt = sensorFormat(activeCam.data.formatId);
-      sensorW = sFmt.gateWidthMm;
-      sensorH = sFmt.gateWidthMm / aspectValue(activeCam.data.aspect);
+      // The desqueezed frame, as the importer's filmback: Unreal then has this camera's angle of view.
+      const sFmt = cameraFormat(activeCam.data);
+      sensorW = sFmt.frameWidthMm;
+      sensorH = sFmt.frameWidthMm / aspectValue(activeCam.data.aspect);
       fov = hFovDeg(focalMm, sFmt);
     } else {
       streamPos = { x: app.lastViewerPos.x, y: app.lastViewerPos.y, z: app.lastViewerPos.z };
@@ -1309,7 +1310,7 @@ export function refreshSmartwatchState(app: XrApp, time: number): void {
   const activeCam = app.cams.active;
   const focusDist = activeCam ? computeFocusDistance(activeCam.data, app.sceneData.actors) : 2.5;
   const framing = activeCam
-    ? classifyShotSize(activeCam.data.lensFocalLength, activeCam.data.aspect, activeCam.data.formatId, focusDist)
+    ? classifyShotSize(activeCam.data.lensFocalLength, activeCam.data.aspect, cameraFormat(activeCam.data), focusDist)
     : undefined;
 
   let lineOfActionCrossing = false;
@@ -1368,7 +1369,7 @@ export function refreshSmartwatchState(app: XrApp, time: number): void {
     activeCamName: activeCam?.data.name || 'CAM A',
     focalLengthMm: activeCam?.data.lensFocalLength || 35,
     tStop: activeCam?.data.tStop || 2.8,
-    formatShort: sensorFormat(activeCam?.data.formatId ?? 's35').short,
+    formatShort: activeCam ? cameraFormat(activeCam.data).short : 'S35',
     focusDistanceM: focusDist,
     focusTargetName: activeCam?.data.focusTargetActorId
       ? app.sceneData.actors.find((a) => a.id === activeCam.data.focusTargetActorId)?.name
@@ -1613,6 +1614,7 @@ export function hiddenForVirtualCamera(app: XrApp): THREE.Object3D[] {
     app.cams.frameLines,
     app.cams.monitor,
     app.cams.gizmoGroup,
+    app.cams.gripRoot,
     app.driftMarker.group,
     app.views.platform,
     app.views.fadeSphere,

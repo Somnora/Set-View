@@ -7,7 +7,7 @@
  * frame read as in shot. Pure: no three.js, no DOM.
  */
 import { calculateBoomFrameIncursion, type BoomIncursionAlert } from './acousticsEngine.ts';
-import { vFovDeg } from './lens.ts';
+import { cameraFormat, vFovDeg } from './lens.ts';
 import { aspectValue, type CameraSetupData, type Vec3 } from './model.ts';
 
 /** Default focal length when a camera has none set. */
@@ -16,7 +16,7 @@ const FALLBACK_FOCAL_MM = 35;
 export function boomIncursionForCamera(
   micPos: Vec3,
   micRadiusM: number,
-  camera: Pick<CameraSetupData, 'position' | 'rotation' | 'lensFocalLength' | 'aspect' | 'formatId'>,
+  camera: Pick<CameraSetupData, 'position' | 'rotation' | 'lensFocalLength' | 'aspect' | 'formatId' | 'lensProfile'>,
 ): BoomIncursionAlert {
   const focal = camera.lensFocalLength || FALLBACK_FOCAL_MM;
   return calculateBoomFrameIncursion(
@@ -24,7 +24,7 @@ export function boomIncursionForCamera(
     micRadiusM,
     camera.position,
     camera.rotation,
-    vFovDeg(focal, camera.aspect, camera.formatId),
+    vFovDeg(focal, camera.aspect, cameraFormat(camera)),
     aspectValue(camera.aspect),
   );
 }

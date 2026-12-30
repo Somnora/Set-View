@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import { isWallWildAnywhere } from './architecture.ts';
-import { sensorFormat, type FurniturePlacement, type SceneData } from './model.ts';
+import type { FurniturePlacement, SceneData } from './model.ts';
 import { poseFor } from './pose.ts';
 import {
   buildShotList,
@@ -18,7 +18,7 @@ import {
   planWallRuns,
   type PlanLayout,
 } from './plan.ts';
-import { depthOfFieldFor, frameSizeAtDistance, hFovDeg, vFovDeg } from './lens.ts';
+import { cameraFormat, depthOfFieldFor, frameSizeAtDistance, hFovDeg, vFovDeg } from './lens.ts';
 import { moveStats } from './timeline.ts';
 import { escapeHtml, sanitizeCssColor } from './escape.ts';
 import { buildShotBookHtml, type ShotBookOptions } from './shotBook.ts';
@@ -186,7 +186,7 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
     const wedge = cameraWedgePx(c, scene, layout);
     elements.push(`<path d="${wedge.svgPath}" fill="rgba(102,204,255,0.14)" stroke="rgba(102,204,255,0.6)" stroke-width="2" />`);
     elements.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="10" fill="#66ccff" />`);
-    const fmt = sensorFormat(c.formatId);
+    const fmt = cameraFormat(c);
     elements.push(
       `<text x="${(p.x + 14).toFixed(1)}" y="${(p.y + 6).toFixed(1)}" fill="#bfe6ff" font-family="monospace" font-size="18" font-weight="700">${escapeHtml(c.name)} ${Math.round(c.lensFocalLength)}mm ${escapeHtml(fmt.short)}</text>`,
     );
@@ -231,14 +231,14 @@ export function buildAiShotAnalysisPrompt(scene: SceneData, floorplanSvg?: strin
     lines.push('');
   } else {
     for (const c of scene.cameras) {
-      const fmt = sensorFormat(c.formatId);
+      const fmt = cameraFormat(c);
       const dist = nearestActorDistance(c, scene);
       const dof = dist !== null ? depthOfFieldFor(c, dist) : null;
       const hFov = hFovDeg(c.lensFocalLength, fmt);
-      const vFov = vFovDeg(c.lensFocalLength, c.aspect, fmt.id);
+      const vFov = vFovDeg(c.lensFocalLength, c.aspect, fmt);
       const yawRad = cameraYaw(c.rotation);
       const yawDeg = (yawRad * 180) / Math.PI;
-      const fieldWidth = dist !== null ? frameSizeAtDistance(c.lensFocalLength, c.aspect, dist, fmt.id).width : null;
+      const fieldWidth = dist !== null ? frameSizeAtDistance(c.lensFocalLength, c.aspect, dist, fmt).width : null;
 
       lines.push(`### Camera: ${c.name}`);
       lines.push(`- **Position (XYZ)**: (${c.position.x.toFixed(2)}, ${c.position.y.toFixed(2)}, ${c.position.z.toFixed(2)}) m (Height: ${c.position.y.toFixed(2)}m)`);
@@ -493,7 +493,7 @@ export function renderFloorplanCanvas(scene: SceneData, sizePx = 1400): HTMLCanv
     ctx.beginPath();
     ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
     ctx.fill();
-    const fmt = sensorFormat(c.formatId);
+    const fmt = cameraFormat(c);
     ctx.fillStyle = '#bfe6ff';
     ctx.font = '700 20px ui-monospace, monospace';
     ctx.textAlign = 'left';
@@ -588,7 +588,7 @@ export function buildAIPrompt(scene: SceneData): string {
 
   if (scene.cameras.length > 0) {
     const cam = scene.cameras[0];
-    const fmt = sensorFormat(cam.formatId);
+    const fmt = cameraFormat(cam);
     parts.push(
       `Filmed on ${cam.name} (${Math.round(cam.lensFocalLength)}mm lens, ${fmt.name} format, T${cam.tStop.toFixed(1)} aperture, aspect ratio ${cam.aspect}, camera height ${cam.position.y.toFixed(1)}m).`,
     );

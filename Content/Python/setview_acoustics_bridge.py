@@ -192,8 +192,8 @@ def camera_vfov_and_aspect(cam: Dict[str, Any]) -> Tuple[float, float]:
     """Vertical field of view (deg) and aspect of a SetView scene camera."""
     focal = float(cam.get("lensFocalLength", 35.0) or 35.0)
     if _camera_filmback is not None:
-        fb = _camera_filmback(str(cam.get("formatId", "super35")), str(cam.get("aspect", "16:9")))
-        w, h = float(fb["sensor_width"]), float(fb["sensor_height"])
+        fb = _camera_filmback(cam)
+        w, h = fb["sensorWidthMm"], fb["sensorHeightMm"]
     else:
         w = 24.89
         h = w / {"2.39:1": 2.39, "4:3": 4.0 / 3.0}.get(str(cam.get("aspect")), 16.0 / 9.0)

@@ -10,17 +10,32 @@
 //   - Drone / UAV (quadcopter carbon arms, motor pods, rotors, 3-axis gimbal)
 //   - Cable Cam (overhead span cable, motorized trolley carriage, drop rod)
 //   - Handheld EasyRig (shoulder base, dual 15mm rods/grips, overhead support)
-//   - Reach envelope wireframes (crane reach dome, track paths, elevation bounds)
+//   - The crane's reach, as a wireframe dome
+//
+// Every rig stands where its camera is and turns with the way it looks, so the
+// camera is on the tripod, on the dolly or at the end of the arm, also while a
+// move plays. The models are planning aids: Camera View, photos and takes leave
+// them out. They hold nothing back: a camera can go where its rig could not.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
 import { type GripRigConfig, type GripRigType, normalizeGripRigConfig } from './cameraGripConfig.ts';
-import type { CameraSetupData } from './model.ts';
+import type { CameraSetupData, Quat, Vec3 } from './model.ts';
+import { cameraYaw } from './plan.ts';
 import { disposeTree } from './ui/spatialPrimitives.ts';
 import { sharedLambert } from './sharedMaterials.ts';
 
-// Scratch math objects allocated once to prevent runtime GC in WebXR
-const _v1 = new THREE.Vector3();
+/** Underside of the camera body (cameraView.ts draws it 9 cm tall, centered on the lens point). */
+const BODY_BELOW_M = 0.045;
+/** Height of a crane's pivot above the floor. */
+const PIVOT_M = 0.8;
+
+/** Stands a model on the floor under a camera, its -Z turned the way the camera looks. */
+function standUnder(root: THREE.Object3D, at: Vec3, aim: Quat): void {
+  root.position.copy(at);
+  root.position.y = 0;
+  root.rotation.y = cameraYaw(aim) + Math.PI;
+}
 
 // Shared material cache: flat Lambert per the Quest 3 budget (CLAUDE.md).
 // roughness / metalness stay in the signature so the rig builders read as
@@ -58,37 +73,47 @@ export interface GripRigVisualInstance {
   spreaderRing?: THREE.Mesh;
   droneRotors?: THREE.Mesh[];
   envelopeMesh?: THREE.LineSegments | THREE.Mesh;
-  update: (cam: CameraSetupData, dt: number, timeS?: number) => void;
+  update: (position: Vec3, rotation: Quat, timeMs: number) => void;
   dispose: () => void;
+}
+
+/** A camera and its gizmo, which a move being played takes away from the saved place. */
+export interface RiggedCamera {
+  data: CameraSetupData;
+  root: THREE.Object3D;
 }
 
 export class CameraGripVisualizer {
   private readonly instances = new Map<string, GripRigVisualInstance>();
+  /** The rig each model was built from: an edit replaces the camera's rig, which builds the model again. */
+  private readonly builtFrom = new WeakMap<GripRigVisualInstance, GripRigConfig>();
   readonly container = new THREE.Group();
+  /** The gizmos' own group: a camera carried in a hand has left it. */
+  private readonly gizmos: THREE.Object3D;
 
-  constructor() {
+  constructor(gizmos: THREE.Object3D) {
+    this.gizmos = gizmos;
     this.container.name = 'CameraGripVisualizers';
   }
 
-  /**
-   * Builds or updates the 3D physical grip rig visualizer for a given camera.
-   */
+  /** The model of a camera's rig, built at the camera's saved place if it is not there yet; null without a rig. */
   syncCameraRig(cam: CameraSetupData): GripRigVisualInstance | null {
-    if (!cam.gripRig) {
+    const rig = cam.gripRig;
+    if (!rig) {
       this.removeCameraRig(cam.id);
       return null;
     }
 
     const current = this.instances.get(cam.id);
-    if (current && current.type === cam.gripRig.type) {
-      return current;
-    }
+    if (current && this.builtFrom.get(current) === rig) return current;
 
     // Rebuild visual model
     this.removeCameraRig(cam.id);
-    const instance = this.createVisualInstance(cam.gripRig, cam);
+    const instance = this.createVisualInstance(rig, cam);
+    this.builtFrom.set(instance, rig);
     this.instances.set(cam.id, instance);
     this.container.add(instance.root);
+    instance.update(cam.position, cam.rotation, 0);
     return instance;
   }
 
@@ -101,28 +126,21 @@ export class CameraGripVisualizer {
     }
   }
 
-  updateAll(cameras: CameraSetupData[], dt: number, timeS = 0): void {
-    const currentCamIds = new Set<string>();
-    for (const cam of cameras) {
-      if (cam.gripRig) {
-        currentCamIds.add(cam.id);
-        let inst = this.instances.get(cam.id);
-        if (!inst || inst.type !== cam.gripRig.type) {
-          inst = this.syncCameraRig(cam) ?? undefined;
-        }
-        if (inst) {
-          inst.update(cam, dt, timeS);
-        }
-      }
+  /** Puts every rig at its camera's gizmo; builds and removes models as needed. Runs per frame: allocates only then. */
+  updateAll(cams: readonly RiggedCamera[], timeMs = 0): void {
+    let rigged = 0;
+    for (let i = 0; i < cams.length; i++) {
+      const root = cams[i].root;
+      const inst = this.syncCameraRig(cams[i].data);
+      if (!inst) continue;
+      rigged++;
+      // A carried camera's place is told in the hand's space: its rig waits where it was.
+      if (root.parent === this.gizmos) inst.update(root.position, root.quaternion, timeMs);
     }
-
-    // Prune removed cameras
-    for (const [id, inst] of this.instances.entries()) {
-      if (!currentCamIds.has(id)) {
-        this.container.remove(inst.root);
-        inst.dispose();
-        this.instances.delete(id);
-      }
+    if (this.instances.size === rigged) return;
+    // Another scene: rigs whose camera is not in it.
+    for (const id of Array.from(this.instances.keys())) {
+      if (!cams.some((c) => c.data.id === id)) this.removeCameraRig(id);
     }
   }
 
@@ -145,38 +163,29 @@ export class CameraGripVisualizer {
     root.name = `GripRig_${cam.id}_${rig.type}`;
 
     switch (rig.type) {
-      case 'tripod_fluid_head':
-        return this.buildTripodInstance(root, rig, cam);
       case 'dolly_curved_track':
-        return this.buildDollyInstance(root, rig, cam);
+        return this.buildDollyInstance(root, rig);
       case 'jib_crane':
       case 'technocrane':
-        return this.buildTechnocraneInstance(root, rig, cam);
+        return this.buildCraneInstance(root, rig);
       case 'steadicam':
-        return this.buildSteadicamInstance(root, rig, cam);
+        return this.buildSteadicamInstance(root);
       case 'handheld_rig':
-        return this.buildHandheldInstance(root, rig, cam);
+        return this.buildHandheldInstance(root);
       case 'drone_uav':
-        return this.buildDroneInstance(root, rig, cam);
+        return this.buildDroneInstance(root);
       case 'cable_cam':
-        return this.buildCableCamInstance(root, rig, cam);
+        return this.buildCableCamInstance(root, rig);
       default:
-        return this.buildTripodInstance(root, rig, cam);
+        return this.buildTripodInstance(root);
     }
   }
 
   // 1. Tripod with Fluid Head
-  private buildTripodInstance(
-    root: THREE.Group,
-    rig: GripRigConfig,
-    _cam: CameraSetupData,
-  ): GripRigVisualInstance {
+  private buildTripodInstance(root: THREE.Group): GripRigVisualInstance {
     const darkMat = getMaterial(0x22262e, 0.4, 0.6);
     const carbonMat = getMaterial(0x181a1f, 0.3, 0.8);
     const goldMat = getMaterial(0xd4af37, 0.3, 0.9);
-
-    const basePos = rig.turretBasePos ?? { x: _cam.position.x, y: 0, z: _cam.position.z };
-    root.position.set(basePos.x, 0, basePos.z);
 
     // Fluid Head
     const headGroup = new THREE.Group();
@@ -215,10 +224,11 @@ export class CameraGripVisualizer {
       type: 'tripod_fluid_head',
       tripodLegs,
       spreaderRing,
-      update: (camData: CameraSetupData) => {
-        const h = Math.max(0.3, camData.position.y);
+      update: (at: Vec3, aim: Quat) => {
+        standUnder(root, at, aim);
+        // The plate carries the camera body.
+        const h = Math.max(0.1, at.y - BODY_BELOW_M - 0.0125);
         headGroup.position.y = h;
-        headGroup.rotation.y = 0;
 
         const legSpreadRadius = Math.max(0.2, h * 0.45);
         spreaderRing.scale.set(legSpreadRadius / 0.26, 1, legSpreadRadius / 0.26);
@@ -237,21 +247,14 @@ export class CameraGripVisualizer {
     };
   }
 
-  // 2. Chapman Hybrid Dolly on Curved / Straight Track
-  private buildDollyInstance(
-    root: THREE.Group,
-    rig: GripRigConfig,
-    _cam: CameraSetupData,
-  ): GripRigVisualInstance {
+  // 2. Chapman Hybrid Dolly on Curved Track: half a circle around what the camera looks at, the camera at its middle
+  private buildDollyInstance(root: THREE.Group, rig: GripRigConfig): GripRigVisualInstance {
     const chassisMat = getMaterial(0x1e293b, 0.5, 0.7);
     const chromeMat = getMaterial(0xe2e8f0, 0.2, 0.95);
     const railMat = getMaterial(0x94a3b8, 0.3, 0.9);
     const tireMat = getMaterial(0x0f172a, 0.8, 0.1);
 
-    const basePos = rig.turretBasePos ?? { x: 0, y: 0, z: 0 };
-    root.position.set(basePos.x, 0, basePos.z);
-
-    // Track Rails
+    // Track Rails: an arc through +Z of its middle, which is one radius ahead of the camera
     const trackGroup = new THREE.Group();
     const radius = rig.trackRadiusM ?? 5.0;
 
@@ -274,6 +277,7 @@ export class CameraGripVisualizer {
       sleeper.rotation.y = -angle;
       trackGroup.add(sleeper);
     }
+    trackGroup.position.z = -radius;
     root.add(trackGroup);
 
     // Dolly Chassis
@@ -297,6 +301,7 @@ export class CameraGripVisualizer {
     const pedestalMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.0, 16), chromeMat);
     pedestalMesh.position.y = 0.6;
     dollyChassis.add(chassisBody, pedestalBase, pedestalMesh);
+    dollyChassis.rotation.y = Math.PI / 2; // its long side runs along the rails
     root.add(dollyChassis);
 
     return {
@@ -305,17 +310,11 @@ export class CameraGripVisualizer {
       dollyChassis,
       pedestalMesh,
       trackGroup,
-      update: (camData: CameraSetupData) => {
-        const dx = camData.position.x - basePos.x;
-        const dz = camData.position.z - basePos.z;
-        const angle = Math.atan2(dz, dx);
-
-        dollyChassis.position.set(radius * Math.cos(angle), 0, radius * Math.sin(angle));
-        dollyChassis.rotation.y = -angle + Math.PI / 2;
-
-        const pedestalHeight = Math.max(0.4, camData.position.y);
-        pedestalMesh.scale.set(1, pedestalHeight, 1);
-        pedestalMesh.position.y = 0.2 + pedestalHeight / 2;
+      update: (at: Vec3, aim: Quat) => {
+        standUnder(root, at, aim);
+        const column = Math.max(0.1, at.y - BODY_BELOW_M - 0.2);
+        pedestalMesh.scale.set(1, column, 1);
+        pedestalMesh.position.y = 0.2 + column / 2;
       },
       dispose: () => {
         disposeTree(root);
@@ -323,33 +322,30 @@ export class CameraGripVisualizer {
     };
   }
 
-  // 3. Technocrane & Jib Crane
-  private buildTechnocraneInstance(
-    root: THREE.Group,
-    rig: GripRigConfig,
-    _cam: CameraSetupData,
-  ): GripRigVisualInstance {
+  // 3. Technocrane & Jib Crane: the base stands behind the camera, as far as the arm reaches at that height
+  private buildCraneInstance(root: THREE.Group, rig: GripRigConfig): GripRigVisualInstance {
     const baseMat = getMaterial(0x1e293b, 0.6, 0.7);
     const armOuterMat = getMaterial(0x0f172a, 0.4, 0.85);
     const armInnerMat = getMaterial(0x475569, 0.2, 0.9);
     const weightMat = getMaterial(0x64748b, 0.7, 0.4);
     const wireMat = getMaterial(0x38bdf8, 0.5, 0.1, true, 0.35);
 
-    const basePos = rig.turretBasePos ?? { x: 0, y: 0, z: 0 };
-    root.position.set(basePos.x, 0, basePos.z);
+    const armLength = rig.armLengthM ?? (rig.type === 'technocrane' ? 9.14 : 3.6);
+    const base = new THREE.Group();
+    root.add(base);
 
     // Crane Heavy Base Truck with 4 Outriggers
     const truck = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.25, 1.6), baseMat);
     truck.position.y = 0.15;
-    root.add(truck);
+    base.add(truck);
 
     // Rotating Turret
     const turretGroup = new THREE.Group();
-    turretGroup.position.y = 0.8;
+    turretGroup.position.y = PIVOT_M;
     const turretPost = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.6, 16), baseMat);
     turretPost.position.y = -0.3;
     turretGroup.add(turretPost);
-    root.add(turretGroup);
+    base.add(turretGroup);
 
     // Boom Pivot & Arm
     const boomGroup = new THREE.Group();
@@ -360,26 +356,27 @@ export class CameraGripVisualizer {
     boomGroup.add(fulcrumPivot);
 
     // Outer Truss Section
-    const boomOuter = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 2.5), armOuterMat);
-    boomOuter.position.z = -1.25;
+    const outerLength = Math.min(2.5, armLength * 0.6);
+    const boomOuter = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, outerLength), armOuterMat);
+    boomOuter.position.z = -outerLength / 2;
 
-    // Inner Telescoping Boom Section
-    const boomInnerMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 3.0), armInnerMat);
-    boomInnerMesh.position.z = -2.5;
+    // Inner Boom Section, out to the camera
+    const boomInnerMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, armLength), armInnerMat);
+    boomInnerMesh.position.z = -armLength / 2;
 
     // Counterweight Section (Rear of Fulcrum)
     const counterweightMesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.4, 0.8), weightMat);
-    counterweightMesh.position.z = 0.9;
+    counterweightMesh.position.z = 1.2;
 
     boomGroup.add(boomOuter, boomInnerMesh, counterweightMesh);
     turretGroup.add(boomGroup);
 
     // Reach Envelope Wireframe Dome
-    const maxReach = rig.armLengthM ?? (rig.type === 'technocrane' ? 9.14 : 3.6);
-    const envelopeGeo = new THREE.SphereGeometry(maxReach, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2);
+    const envelopeGeo = new THREE.SphereGeometry(armLength, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2);
     const envelopeMesh = new THREE.LineSegments(new THREE.WireframeGeometry(envelopeGeo), wireMat);
-    envelopeMesh.position.y = 0.8;
-    root.add(envelopeMesh);
+    envelopeGeo.dispose(); // only the wireframe is drawn
+    envelopeMesh.position.y = PIVOT_M;
+    base.add(envelopeMesh);
 
     return {
       root,
@@ -389,23 +386,13 @@ export class CameraGripVisualizer {
       boomInnerMesh,
       counterweightMesh,
       envelopeMesh,
-      update: (camData: CameraSetupData) => {
-        _v1.set(camData.position.x - basePos.x, camData.position.y - 0.8, camData.position.z - basePos.z);
-        const yaw = Math.atan2(_v1.x, -_v1.z);
-        turretGroup.rotation.y = yaw;
-
-        const horizDist = Math.sqrt(_v1.x * _v1.x + _v1.z * _v1.z);
-        const pitch = Math.atan2(_v1.y, horizDist);
-        boomGroup.rotation.x = -pitch;
-
-        const totalDist = _v1.length();
-        const extension = Math.min(totalDist, maxReach);
-        const scaleZ = Math.max(0.5, extension / 3.0);
-        boomInnerMesh.scale.set(1, 1, scaleZ);
-        boomInnerMesh.position.z = -scaleZ * 1.5;
-
-        // Dynamic counterweight shift for realistic balance
-        counterweightMesh.position.z = 0.6 + (extension / maxReach) * 0.6;
+      update: (at: Vec3, aim: Quat) => {
+        standUnder(root, at, aim);
+        // Up or down to the camera; what is left of the arm is how far back the base stands. A camera
+        // higher than the arm is long gets it straight up from below, short of the camera.
+        const rise = Math.max(-1, Math.min(1, (at.y - PIVOT_M) / armLength));
+        base.position.z = armLength * Math.sqrt(1 - rise * rise);
+        boomGroup.rotation.x = Math.asin(rise);
       },
       dispose: () => {
         disposeTree(root);
@@ -414,11 +401,7 @@ export class CameraGripVisualizer {
   }
 
   // 4. Steadicam System (Sled, Iso-Elastic Arm, Battery/Monitor Stage)
-  private buildSteadicamInstance(
-    root: THREE.Group,
-    _rig: GripRigConfig,
-    _cam: CameraSetupData,
-  ): GripRigVisualInstance {
+  private buildSteadicamInstance(root: THREE.Group): GripRigVisualInstance {
     const carbonMat = getMaterial(0x181a1f, 0.3, 0.85);
     const titaniumMat = getMaterial(0x64748b, 0.3, 0.9);
     const goldMat = getMaterial(0xd4af37, 0.3, 0.9);
@@ -459,9 +442,9 @@ export class CameraGripVisualizer {
     return {
       root,
       type: 'steadicam',
-      update: (camData: CameraSetupData) => {
-        root.position.set(camData.position.x, camData.position.y, camData.position.z);
-        root.quaternion.set(camData.rotation.x, camData.rotation.y, camData.rotation.z, camData.rotation.w);
+      update: (at: Vec3, aim: Quat) => {
+        root.position.copy(at);
+        root.quaternion.copy(aim);
       },
       dispose: () => {
         disposeTree(root);
@@ -470,11 +453,7 @@ export class CameraGripVisualizer {
   }
 
   // 5. Handheld Rig with EasyRig Overhead Suspension
-  private buildHandheldInstance(
-    root: THREE.Group,
-    _rig: GripRigConfig,
-    _cam: CameraSetupData,
-  ): GripRigVisualInstance {
+  private buildHandheldInstance(root: THREE.Group): GripRigVisualInstance {
     const cageMat = getMaterial(0x1e293b, 0.4, 0.7);
     const rubberMat = getMaterial(0x0f172a, 0.9, 0.1);
     const cordMat = getMaterial(0xf59e0b, 0.5, 0.2);
@@ -502,9 +481,9 @@ export class CameraGripVisualizer {
     return {
       root,
       type: 'handheld_rig',
-      update: (camData: CameraSetupData) => {
-        root.position.set(camData.position.x, camData.position.y, camData.position.z);
-        root.quaternion.set(camData.rotation.x, camData.rotation.y, camData.rotation.z, camData.rotation.w);
+      update: (at: Vec3, aim: Quat) => {
+        root.position.copy(at);
+        root.quaternion.copy(aim);
       },
       dispose: () => {
         disposeTree(root);
@@ -513,11 +492,7 @@ export class CameraGripVisualizer {
   }
 
   // 6. Drone / UAV Quadcopter with 3-Axis Gimbal
-  private buildDroneInstance(
-    root: THREE.Group,
-    _rig: GripRigConfig,
-    _cam: CameraSetupData,
-  ): GripRigVisualInstance {
+  private buildDroneInstance(root: THREE.Group): GripRigVisualInstance {
     const carbonMat = getMaterial(0x0f172a, 0.3, 0.9);
     const motorMat = getMaterial(0xd97706, 0.3, 0.8);
     const rotorMat = getMaterial(0x38bdf8, 0.2, 0.1, false, 0.35);
@@ -561,10 +536,11 @@ export class CameraGripVisualizer {
       root,
       type: 'drone_uav',
       droneRotors,
-      update: (camData: CameraSetupData, _dt: number, timeS = 0) => {
-        root.position.set(camData.position.x, camData.position.y, camData.position.z);
+      update: (at: Vec3, aim: Quat, timeMs: number) => {
+        standUnder(root, at, aim); // level: its gimbal tilts the camera
+        root.position.y = at.y;
         // Spin rotor discs
-        const spin = timeS * 45.0;
+        const spin = timeMs * 0.045;
         for (let i = 0; i < droneRotors.length; i++) {
           droneRotors[i].rotation.y = spin * (i % 2 === 0 ? 1 : -1);
         }
@@ -575,18 +551,11 @@ export class CameraGripVisualizer {
     };
   }
 
-  // 7. Cable Cam Overhead Highwire
-  private buildCableCamInstance(
-    root: THREE.Group,
-    rig: GripRigConfig,
-    _cam: CameraSetupData,
-  ): GripRigVisualInstance {
+  // 7. Cable Cam Overhead Highwire: the cable crosses over the camera, side to side as it looks
+  private buildCableCamInstance(root: THREE.Group, rig: GripRigConfig): GripRigVisualInstance {
     const cableMat = getMaterial(0x94a3b8, 0.2, 0.95);
     const trolleyMat = getMaterial(0x1e293b, 0.5, 0.7);
     const pulleyMat = getMaterial(0xd97706, 0.3, 0.8);
-
-    const basePos = rig.turretBasePos ?? { x: 0, y: 0, z: 0 };
-    root.position.set(basePos.x, 0, basePos.z);
 
     // Highwire Overhead Span Cable
     const span = rig.armLengthM ?? 50.0;
@@ -594,12 +563,10 @@ export class CameraGripVisualizer {
       new THREE.CylinderGeometry(0.008, 0.008, span, 8).rotateZ(Math.PI / 2),
       cableMat,
     );
-    cableMesh.position.y = 8.0;
     root.add(cableMesh);
 
     // Trolley Carriage
     const trolley = new THREE.Group();
-    trolley.position.y = 8.0;
     const trolleyBody = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.12, 0.2), trolleyMat);
     const pulleyL = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 12).rotateX(Math.PI / 2), pulleyMat);
     pulleyL.position.set(-0.16, 0.05, 0);
@@ -607,8 +574,7 @@ export class CameraGripVisualizer {
     pulleyR.position.set(0.16, 0.05, 0);
 
     // Drop Down Support Rod
-    const dropRod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 5.0, 8), trolleyMat);
-    dropRod.position.y = -2.5;
+    const dropRod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 1.0, 8), trolleyMat);
 
     trolley.add(trolleyBody, pulleyL, pulleyR, dropRod);
     root.add(trolley);
@@ -616,11 +582,14 @@ export class CameraGripVisualizer {
     return {
       root,
       type: 'cable_cam',
-      update: (camData: CameraSetupData) => {
-        trolley.position.set(camData.position.x - basePos.x, 8.0, camData.position.z - basePos.z);
-        const dropHeight = Math.max(0.5, 8.0 - camData.position.y);
-        dropRod.scale.set(1, dropHeight / 5.0, 1);
-        dropRod.position.y = -dropHeight / 2;
+      update: (at: Vec3, aim: Quat) => {
+        standUnder(root, at, aim);
+        const cableY = Math.max(8, at.y + 1); // always above the camera
+        cableMesh.position.y = cableY;
+        trolley.position.y = cableY;
+        const drop = cableY - at.y - BODY_BELOW_M;
+        dropRod.scale.set(1, drop, 1);
+        dropRod.position.y = -drop / 2;
       },
       dispose: () => {
         disposeTree(root);

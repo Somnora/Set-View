@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createArchitecturalSet, createDoorData, createWallData, createWindowData } from '../src/architecture.ts';
 import { createAudioCueForScene, createActor, createCameraSetup, createLight, createScene, addKeyframe, isSceneData, type SceneData } from '../src/model.ts';
 import { buildSceneFile } from '../src/persistence.ts';
+import { createLensProfile } from '../src/cameraGripConfig.ts';
 import { createPropData } from '../src/props.ts';
 import { summarizeScan, type LocationScan } from '../src/scan.ts';
 import { findKitPiece, kitFlatToWall } from '../src/setKit.ts';
@@ -48,6 +49,7 @@ export function buildSampleScene(): { scene: SceneData; scan: LocationScan } {
   const camA = createCameraSetup(scene, { x: 0, y: 1.6, z: -1 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9', 2.8, 'super35');
   camA.id = 'cam-a';
   camA.focusDistanceM = 3.2;
+  camA.lensProfile = createLensProfile('custom', { anamorphicSqueeze: 1.33 });
   const camB = createCameraSetup(scene, { x: 2.5, y: 1.1, z: 2 }, { x: 0, y: 0.7071068, z: 0, w: 0.7071068 }, 50, '2.39:1', 2, 'anamorphic35');
   camB.id = 'cam-b';
   camB.focusTargetActorId = 'act-1';

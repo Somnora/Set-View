@@ -58,15 +58,20 @@ and `src/ueCoords.ts` on the TypeScript side; `src/ue5Bridge.ts`, `src/livelink.
 
 SetView models physical camera gates verbatim:
 
-| Sensor Format ID | Format Name | Gate Width ($mm$) | Squeeze | Unreal Filmback Sensor Width ($mm$) |
+| Sensor Format ID | Format Name | Gate ($mm$) | Squeeze | Unreal Filmback Sensor Width ($mm$) |
 | :--- | :--- | :--- | :--- | :--- |
-| `super35` | Super 35 | 24.89 | 1.0× | $24.89\,mm$ |
-| `fullframe` | Full Frame / VistaVision | 36.00 | 1.0× | $36.00\,mm$ |
-| `super16` | Super 16 | 12.52 | 1.0× | $12.52\,mm$ |
-| `anamorphic35` | S35 Anamorphic 2× | 24.89 | 2.0× | $24.89\,mm$ |
+| `super35` | Super 35 | 24.89 x 18.66 | 1.0× | $24.89\,mm$ |
+| `fullframe` | Full Frame / VistaVision | 36.00 x 24.00 | 1.0× | $36.00\,mm$ |
+| `super16` | Super 16 | 12.52 x 7.42 | 1.0× | $12.52\,mm$ |
+| `anamorphic35` | S35 Anamorphic 2× | 24.89 x 18.66 | 2.0× | $49.78\,mm$ |
+
+The filmback is the desqueezed one, so Unreal needs no lens squeeze setting. An anamorphic
+lens chosen on the camera (`lensProfile.anamorphicSqueeze`, 1.33 to 2) takes the place of the
+format's squeeze and widens the frame until the gate's height is used up:
+$$\text{Sensor Width} = \min(\text{Gate Width} \times \text{Squeeze},\ \text{Gate Height} \times \text{Aspect Ratio})$$
 
 The camera aspect ratio determines the vertical sensor height:
-$$\text{Sensor Height} = \frac{\text{Gate Width}}{\text{Aspect Ratio}}$$
+$$\text{Sensor Height} = \frac{\text{Sensor Width}}{\text{Aspect Ratio}}$$
 
 The CineCameraComponent's `current_focal_length` and `current_aperture` are set directly from the `.setview.json` values.
 

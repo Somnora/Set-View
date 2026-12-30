@@ -9,13 +9,13 @@
 
 import {
   aspectValue,
-  sensorFormat,
   type CameraSetupData,
   type SceneData,
   type Vec3,
 } from './model.ts';
 import { check180LineOfAction } from './continuityCore.ts';
 import {
+  cameraFormat,
   classifyShotSize,
   depthOfFieldFor,
   isPointInFrustum,
@@ -397,7 +397,7 @@ export function auditSceneContinuity(scene: SceneData): ContinuityAuditReport {
         camA.rotation,
         camA.lensFocalLength,
         camA.aspect,
-        camA.formatId,
+        cameraFormat(camA),
       );
 
       if (inside) {
@@ -424,8 +424,8 @@ export function auditSceneContinuity(scene: SceneData): ContinuityAuditReport {
       // Shot Size Classification
       const dist1 = nearestActorDistance(cam1, scene) ?? 3.0;
       const dist2 = nearestActorDistance(cam2, scene) ?? 3.0;
-      const shotSize1 = classifyShotSize(cam1.lensFocalLength, cam1.aspect, cam1.formatId, dist1).shotSize;
-      const shotSize2 = classifyShotSize(cam2.lensFocalLength, cam2.aspect, cam2.formatId, dist2).shotSize;
+      const shotSize1 = classifyShotSize(cam1.lensFocalLength, cam1.aspect, cameraFormat(cam1), dist1).shotSize;
+      const shotSize2 = classifyShotSize(cam2.lensFocalLength, cam2.aspect, cameraFormat(cam2), dist2).shotSize;
 
       // A. 30-Degree Jump Cut Check
       const jumpCutCheck = check30DegreeRule(cam1, cam2);
@@ -592,7 +592,7 @@ export function renderStoryboardPanelSvg(
   const w = panel.widthPx ?? 480;
   const h = panel.heightPx ?? 270;
   const cam = panel.camera;
-  const fmt = sensorFormat(cam.formatId);
+  const fmt = cameraFormat(cam);
   const aspect = aspectValue(cam.aspect);
 
   // Calculate active frame area maintaining aspect ratio within w x h
@@ -743,7 +743,7 @@ export function generateStoryboard(scene: SceneData, breakdown?: ScriptBreakdown
     const cam = cameras[i];
     const dist = nearestActorDistance(cam, scene);
     const dof = dist !== null ? depthOfFieldFor(cam, dist) : null;
-    const shotSize = classifyShotSize(cam.lensFocalLength, cam.aspect, cam.formatId, dist ?? 3.0).shotSize;
+    const shotSize = classifyShotSize(cam.lensFocalLength, cam.aspect, cameraFormat(cam), dist ?? 3.0).shotSize;
 
     const relatedBeats = script.beats.filter(
       (b) => b.targetCameraId === cam.id || b.type === 'dialogue' || b.type === 'action',
@@ -859,7 +859,7 @@ export function renderStoryboardHtml(
         </div>
         <div class="optics-row">
           <span><strong>Lens:</strong> ${Math.round(p.camera.lensFocalLength)}mm (T${escapeXml(p.camera.tStop)})</span>
-          <span><strong>Format:</strong> ${escapeXml(p.camera.formatId)} (${escapeXml(p.camera.aspect)})</span>
+          <span><strong>Format:</strong> ${escapeXml(cameraFormat(p.camera).name)} (${escapeXml(p.camera.aspect)})</span>
           <span><strong>Scale:</strong> ${escapeXml(p.shotSizeLabel)}</span>
         </div>
         <div class="script-snippet">
@@ -1034,10 +1034,10 @@ export function buildAiContinuityPromptPackage(scene: SceneData): string {
 
   lines.push('## Camera Setups & Optical Framing Telemetry');
   for (const c of scene.cameras) {
-    const fmt = sensorFormat(c.formatId);
+    const fmt = cameraFormat(c);
     const dist = nearestActorDistance(c, scene);
     const dof = dist !== null ? depthOfFieldFor(c, dist) : null;
-    const shotSize = classifyShotSize(c.lensFocalLength, c.aspect, c.formatId, dist ?? 3.0).shotSize;
+    const shotSize = classifyShotSize(c.lensFocalLength, c.aspect, fmt, dist ?? 3.0).shotSize;
     const fwd = getCameraForwardVector(c.rotation);
 
     lines.push(`### ${c.name}`);
@@ -1105,7 +1105,7 @@ export function simulateAiContinuityBreakdown(scene: SceneData): string {
     lines.push(`- Setup provides ${scene.cameras.length} camera angles: ${scene.cameras.map((c) => c.name).join(', ')}.`);
     for (const c of scene.cameras) {
       const dist = nearestActorDistance(c, scene) ?? 3.0;
-      const size = classifyShotSize(c.lensFocalLength, c.aspect, c.formatId, dist).shotSize;
+      const size = classifyShotSize(c.lensFocalLength, c.aspect, cameraFormat(c), dist).shotSize;
       lines.push(`  - **${c.name}**: ${SHOT_SCALE_LABELS[size]} (${Math.round(c.lensFocalLength)}mm T${c.tStop})`);
     }
   }

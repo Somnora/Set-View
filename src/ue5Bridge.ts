@@ -12,12 +12,12 @@
 import {
   aspectValue,
   computeFocusDistance,
-  sensorFormat,
   type ActorData,
   type CameraSetupData,
   type SceneData,
   type Vec3,
 } from './model.ts';
+import { cameraFormat } from './lens.ts';
 import { poseFor, type StanceId } from './pose.ts';
 import { BUILTIN_PROPS, getBuiltinPropDefinition } from './props.ts';
 import { IMPORT_SETVIEW_PY } from './generated/importSetviewPy.ts';
@@ -493,10 +493,10 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
   lines.push('    {');
   for (const cam of scene.cameras) {
     const camPrimName = sanitizePrimName(cam.name);
-    const fmt = sensorFormat(cam.formatId);
-    const aspectVal = aspectValue(cam.aspect);
-    const gateWidthMm = fmt.gateWidthMm;
-    const gateHeightMm = gateWidthMm / aspectVal;
+    // The desqueezed frame, as the importer's filmback (import_setview.py camera_filmback).
+    const fmt = cameraFormat(cam);
+    const frameWidthMm = fmt.frameWidthMm;
+    const frameHeightMm = frameWidthMm / aspectValue(cam.aspect);
     const focalLengthMm = cam.lensFocalLength > 0 ? cam.lensFocalLength : 35.0;
     const fStop = cam.tStop > 0 ? cam.tStop : 2.8;
     const focusDistM = computeFocusDistance(cam, scene.actors);
@@ -513,8 +513,8 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
     lines.push('        {');
     lines.push('            float2 clippingRange = (10, 100000)');
     lines.push(`            float fStop = ${fStop.toFixed(2)}`);
-    lines.push(`            float horizontalAperture = ${gateWidthMm.toFixed(3)}`);
-    lines.push(`            float verticalAperture = ${gateHeightMm.toFixed(3)}`);
+    lines.push(`            float horizontalAperture = ${frameWidthMm.toFixed(3)}`);
+    lines.push(`            float verticalAperture = ${frameHeightMm.toFixed(3)}`);
     lines.push('            float horizontalApertureOffset = 0');
     lines.push('            float verticalApertureOffset = 0');
     lines.push('            token projection = "perspective"');
@@ -962,10 +962,8 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
         }
       : null,
     cameras: scene.cameras.map((c) => {
-      const fmt = sensorFormat(c.formatId);
+      const fmt = cameraFormat(c);
       const aspectVal = aspectValue(c.aspect);
-      const gateWidthMm = fmt.gateWidthMm;
-      const gateHeightMm = gateWidthMm / aspectVal;
       const focalLengthMm = c.lensFocalLength > 0 ? c.lensFocalLength : 35.0;
       const tStop = c.tStop > 0 ? c.tStop : 2.8;
       const focusDistM = computeFocusDistance(c, scene.actors);
@@ -977,8 +975,10 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
         filmback: {
           formatId: c.formatId,
           formatName: fmt.name,
-          gateWidthMm,
-          gateHeightMm,
+          // The part of the sensor the frame uses, before the squeeze is undone, and the finished frame's width.
+          gateWidthMm: fmt.frameWidthMm / fmt.squeeze,
+          gateHeightMm: fmt.frameWidthMm / aspectVal,
+          frameWidthMm: fmt.frameWidthMm,
           aspect: c.aspect,
           aspectRatio: aspectVal,
           squeeze: fmt.squeeze,

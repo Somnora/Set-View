@@ -32,6 +32,7 @@ import {
 import { check180LineOfAction } from './continuityCore.ts';
 import { computeVillageLayout, type VideoVillageLayoutMode } from './villageLayout.ts';
 import {
+  cameraFormat,
   classifyShotSize,
   depthOfFieldFor,
   dFovDeg,
@@ -54,7 +55,7 @@ function m(v: number): string {
 }
 
 export function cameraGizmoLabelText(data: CameraSetupData): string {
-  const fmt = sensorFormat(data.formatId);
+  const fmt = cameraFormat(data);
   const tStr = `T${data.tStop.toFixed(1).replace(/\.0$/, '')}`;
   return `${data.name} · ${fmt.short} ${Math.round(data.lensFocalLength)}mm ${tStr}`;
 }
@@ -99,7 +100,8 @@ export class CameraSystem {
    */
   gripVisualizer: CameraGripVisualizer | null = null;
   private gripLoad: Promise<void> | null = null;
-  private readonly gripRoot = new THREE.Group();
+  /** Holds the rig models. A planning aid like the gizmos: Camera View, photos and takes hide it. */
+  readonly gripRoot = new THREE.Group();
   /** Floating director's monitor; child of the scene root (world space). */
   readonly monitor = new THREE.Group();
   /** Frame-line overlay; child of the user camera. */
@@ -200,15 +202,20 @@ export class CameraSystem {
     if (this.gripVisualizer || this.gripLoad) return;
     this.gripLoad = import('./cameraGripRenderer.ts').then(
       ({ CameraGripVisualizer }) => {
-        const v = new CameraGripVisualizer();
+        const v = new CameraGripVisualizer(this.gizmoGroup);
         this.gripRoot.add(v.container);
         this.gripVisualizer = v;
-        v.updateAll(this.scene.cameras, 0, 0);
+        v.updateAll(this.list());
       },
       () => {
         this.gripLoad = null; // try again with the next rig
       },
     );
+  }
+
+  /** Rigs go where their cameras are now: every frame, in AR and in the desktop preview. */
+  updateRigs(timeMs = 0): void {
+    this.gripVisualizer?.updateAll(this.list(), timeMs);
   }
 
   /** Resolves once a pending grip visualizer load has finished (tests, smokes). */
@@ -227,7 +234,7 @@ export class CameraSystem {
     this.listCache = null;
     this.activeId = null;
     for (const c of scene.cameras) this.buildGizmo(c);
-    if (this.gripVisualizer) this.gripVisualizer.updateAll(scene.cameras, 0, 0);
+    if (this.gripVisualizer) this.updateRigs();
     else if (scene.cameras.some((c) => c.gripRig)) this.ensureGripVisualizer();
     if (scene.cameras.length) this.setActive(scene.cameras[scene.cameras.length - 1].id);
     this.refreshMonitorInfo();
@@ -363,12 +370,8 @@ export class CameraSystem {
     obj.root.quaternion.set(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w);
     obj.label.setText(cameraGizmoLabelText(obj.data));
     this.rebuildFrustum(obj);
-    if (this.gripVisualizer) {
-      this.gripVisualizer.syncCameraRig(d);
-      this.gripVisualizer.updateAll(this.scene.cameras, 0, 0);
-    } else if (d.gripRig) {
-      this.ensureGripVisualizer();
-    }
+    if (this.gripVisualizer) this.updateRigs();
+    else if (d.gripRig) this.ensureGripVisualizer();
     if (this.activeId === id) {
       this.refreshRT();
       this.refreshMonitorInfo();
@@ -750,7 +753,7 @@ export class CameraSystem {
       const d = o.root.getWorldPosition(_wp).distanceTo(headPos);
       o.root.visible = d > threshold;
     }
-    this.gripVisualizer?.updateAll(this.scene.cameras, dt, time / 1000);
+    this.updateRigs(time);
     if (this.frameLabelFlashUntil && time > this.frameLabelFlashUntil) {
       this.frameLabelFlashUntil = 0;
       this.rebuildFrameLines();
@@ -836,7 +839,7 @@ export class CameraSystem {
       focusDistM: focus,
       focalMm: obj.data.lensFocalLength,
       fNumber: obj.data.tStop,
-      gateWidthMm: sensorFormat(obj.data.formatId).gateWidthMm,
+      frameWidthMm: cameraFormat(obj.data).frameWidthMm,
       near: this.rtCamera.near,
       far: this.rtCamera.far,
       maxCoCPx: out.width * 0.03, // cap blur at ~3% of frame width
@@ -890,7 +893,7 @@ export class CameraSystem {
     ctx.putImageData(img, 0, 0);
 
     const stamp = new Date();
-    const fmt = sensorFormat(obj.data.formatId);
+    const fmt = cameraFormat(obj.data);
     const hd = hFovDeg(obj.data.lensFocalLength, fmt);
     const dist = this.nearestActorDistance(obj.data);
     const dof = dist !== null ? depthOfFieldFor(obj.data, dist) : null;
@@ -919,7 +922,7 @@ export class CameraSystem {
     const d = obj.data;
     this.rtCamera.position.set(d.position.x, d.position.y, d.position.z);
     this.rtCamera.quaternion.set(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w);
-    this.rtCamera.fov = vFovDeg(d.lensFocalLength, d.aspect, sensorFormat(d.formatId));
+    this.rtCamera.fov = vFovDeg(d.lensFocalLength, d.aspect, cameraFormat(d));
     this.rtCamera.aspect = aspectValue(d.aspect);
     this.rtCamera.updateProjectionMatrix();
   }
@@ -939,12 +942,12 @@ export class CameraSystem {
    * view, shot scale classification, guardrail telemetry, and depth of field.
    */
   private cameraReadout(cam: CameraSetupData): string {
-    const fmt = sensorFormat(cam.formatId);
+    const fmt = cameraFormat(cam);
     const h = hFovDeg(cam.lensFocalLength, fmt);
     const dia = dFovDeg(cam.lensFocalLength, cam.aspect, fmt);
     const activeObj = this.objects.get(cam.id);
     const focusDist = activeObj?.currentFocusDistanceM ?? computeFocusDistance(cam, this.scene.actors);
-    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, cam.formatId, focusDist);
+    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, fmt, focusDist);
     let s = `${cam.name} · ${Math.round(cam.lensFocalLength)}mm ${fmt.short} · ${cam.aspect} · T${cam.tStop} · [${framing.shotSize}]`;
     s += `\nAoV H${h.toFixed(1)}° Ø${dia.toFixed(1)}°`;
     const dof = depthOfFieldFor(cam, focusDist);
@@ -1116,7 +1119,7 @@ export class CameraSystem {
       const modeLabel = this.villageMode.toUpperCase();
       const camSummaries = this.scene.cameras.map((c) => {
         const focus = computeFocusDistance(c, this.scene.actors);
-        const shot = classifyShotSize(c.lensFocalLength, c.aspect, c.formatId, focus);
+        const shot = classifyShotSize(c.lensFocalLength, c.aspect, cameraFormat(c), focus);
         const activeMarker = c.id === this.activeId ? '▶ ' : '';
         return `${activeMarker}${c.name} (${Math.round(c.lensFocalLength)}mm ${shot.shotSize})`;
       }).join(' · ');
@@ -1173,7 +1176,7 @@ export class CameraSystem {
       obj.data.lensFocalLength,
       obj.data.aspect,
       depth,
-      sensorFormat(obj.data.formatId),
+      cameraFormat(obj.data),
     );
     const hw = width / 2;
     const hh = height / 2;

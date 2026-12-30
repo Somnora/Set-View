@@ -10,7 +10,7 @@ import { AR_MOVEMENT } from '../appShared.ts';
 import { vignetteAtFullGlide } from '../comfortAudit.ts';
 import { formatDims } from '../units.ts';
 import { check180LineOfAction } from '../continuityCore.ts';
-import { classifyShotSize, findCamerasInFrustums } from '../lens.ts';
+import { cameraFormat, classifyShotSize, findCamerasInFrustums } from '../lens.ts';
 import { escapeHtml } from '../escape.ts';
 import { createSolarEnvironmentConfig } from '../solarConfig.ts';
 import { calculateSolarEphemeris } from '../solarEngine.ts';
@@ -929,7 +929,7 @@ export function buildCameraEditor(app: Landing, sceneId: string, cam: CameraSetu
 
   if (scene) {
     const focus = computeFocusDistance(cam, scene.actors);
-    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, cam.formatId, focus);
+    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, cameraFormat(cam), focus);
     const badge = document.createElement('span');
     badge.style.cssText = 'background:#1e3a8a;color:#93c5fd;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;align-self:center;margin-right:6px;';
     badge.title = framing.shotSizeLabel;
@@ -1009,7 +1009,8 @@ export function buildCameraEditor(app: Landing, sceneId: string, cam: CameraSetu
   gripBtn.className = 'btn-ghost';
   gripBtn.style.cssText = 'padding: 4px 8px; font-size: 11px; font-weight: bold; background: #0f172a; border: 1px solid #38bdf8; color: #38bdf8; border-radius: 4px; cursor: pointer; margin-left: 4px; align-self: center;';
   const rigLabel = cam.gripRig ? cam.gripRig.type.replace(/_/g, ' ') : 'free';
-  const lensLabel = cam.lensProfile ? `${cam.lensProfile.anamorphicSqueeze}x` : 'spherical';
+  const { squeeze } = cameraFormat(cam);
+  const lensLabel = squeeze > 1 ? `${squeeze}× anamorphic` : 'spherical';
   gripBtn.title = `Grip: ${rigLabel} · Lens: ${lensLabel}`;
   gripBtn.textContent = `🎥 Grip / Lens (${rigLabel})`;
   gripBtn.onclick = (e) => {

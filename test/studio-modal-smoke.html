@@ -21,6 +21,8 @@
              no collab patch sent along the way carries a key.
        VR Comfort: shows how AR really moves you and the vignette's effect, gives
              no grade (nor do its files), and saves a setting when it is let go.
+       Camera Grip & Lens: every control, what is saved, and that a scene with any
+             squeeze opens again (until 2026-12-30 most of them did not).
 
      It also checks the in-AR CSS contract (#overlay stays click-through, each
      studio root inside it takes pointer events back). The AR routing itself
@@ -57,7 +59,7 @@
     <div id="overlay" hidden></div>
     <pre id="out" style="position:fixed;top:4px;right:8px;z-index:100000;color:#9f6;background:#000c;max-width:60vw;white-space:pre-wrap;font-size:11px">running…</pre>
     <script type="module">
-      import { createScene } from '../src/model.ts';
+      import { createCameraSetup, createScene } from '../src/model.ts';
 
       const out = document.getElementById('out');
       const lines = [];
@@ -111,6 +113,7 @@
         localStorage.clear();
         const a = JSON.parse(JSON.stringify(createScene('smoke A')));
         a.setDressing.aiConfig.apiKey = 'AIzaSy-SEEDED';
+        createCameraSetup(a, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 50, '2.39:1').focusDistanceM = 4;
         const b = JSON.parse(JSON.stringify(createScene('smoke B')));
         b.setDressing.aiConfig.apiKey = 'AIzaSy-OLDER';
         const t0 = Date.now() - 60_000;
@@ -408,6 +411,59 @@
         chkB.dispatchEvent(new Event('change'));
         check(kept(b.id).enabled === false && JSON.stringify(stored(a.id).comfort) === aKept, 'a change for scene B saves B and leaves the open scene alone');
         document.querySelector('.comfort-modal-overlay')?.remove();
+
+        // --- Camera Grip & Lens: one page, and nothing on it that does nothing ---
+        localStorage.setItem('setview.units', 'metric');
+        const camA = () => stored(a.id).cameras[0];
+        const openGrip = async () => {
+          Array.from(rowFor('smoke A').querySelectorAll('button')).find((x) => x.textContent.includes('Grip / Lens'))?.click();
+          return (await opened('.grip-studio-overlay'))?.querySelector('.grip-studio-dialog');
+        };
+        let grip = await openGrip();
+        assertUsable('.grip-studio-overlay', '.grip-studio-dialog', 'landing Camera Grip & Lens');
+        const pick = (id, value) => {
+          const input = grip.querySelector(id);
+          input.value = value;
+          input.dispatchEvent(new Event(input.type === 'range' ? 'input' : 'change'));
+        };
+        const chosen = () => ['#grip-type', '#lens-series', '#lens-squeeze'].map((id) => grip.querySelector(id).selectedOptions[0]?.textContent).join(' / ');
+        const frame = () => grip.querySelector('#lens-result p').textContent;
+        const saveGrip = async () => {
+          grip.querySelector('#grip-save').click();
+          await sleep(30);
+        };
+        check(chosen() === 'None / Not set / 1× (spherical)', `a new camera has no support and no lens (${chosen()})`);
+        check(frame() === '4.00 m away, where it is focused, the frame is 1.99 m wide and 0.83 m high, 28.0° across.', frame());
+        check(!/mass|damping|breathing|blade|aberration|vignett/i.test(grip.textContent), 'no setting that does nothing');
+        await saveGrip();
+        check(!document.querySelector('.grip-studio-overlay') && !camA().gripRig && !camA().lensProfile, 'saving it as it is records neither');
+        grip = await openGrip();
+        pick('#grip-type', 'technocrane');
+        check(!grip.querySelector('#grip-size-row').hidden && grip.querySelector('#grip-size-row label').textContent === 'Arm length9.14 m', `a crane has an arm length (${grip.querySelector('#grip-size-row label').textContent})`);
+        pick('#grip-size', '6');
+        pick('#lens-series', 'cooke_anamorphic_prime');
+        check(chosen() === 'Technocrane (Telescoping) / Cooke Anamorphic /i Prime / 2×', `a named lens brings its squeeze (${chosen()})`);
+        check(frame().includes('3.57 m wide') && grip.querySelector('#lens-result').textContent.includes('22.3 of its 24.9 mm'), grip.querySelector('#lens-result').textContent);
+        pick('#lens-squeeze', '1.33');
+        check(chosen().endsWith('Other lens / 1.33×') && frame().includes('2.65 m wide'), `another squeeze is another lens (${chosen()}): ${frame()}`);
+        await saveGrip();
+        check(camA().gripRig?.type === 'technocrane' && camA().gripRig.armLengthM === 6 && camA().lensProfile?.anamorphicSqueeze === 1.33, 'Save stores the crane, its arm and the lens');
+        check(hook.app().persistence.loadScene(a.id)?.cameras.length === 1, 'the saved set opens again');
+        check(rowFor('smoke A').textContent.includes('Grip / Lens (technocrane)') && !!rowFor('smoke A').querySelector('button[title*="Lens: 1.33× anamorphic"]'), 'the camera row says so');
+        grip = await openGrip();
+        check(chosen() === 'Technocrane (Telescoping) / Other lens / 1.33×', `it opens with what was saved (${chosen()})`);
+        pick('#grip-type', 'steadicam');
+        check(grip.querySelector('#grip-size-row').hidden && grip.querySelector('#grip-size-row').getBoundingClientRect().height === 0, 'a Steadicam has no size');
+        pick('#lens-series', '');
+        check(chosen() === 'Steadicam Sled & Arm / Not set / 1× (spherical)' && frame().includes('1.99 m wide'), `Not set takes the squeeze away (${chosen()})`);
+        grip.querySelector('#grip-cancel').click();
+        check(!document.querySelector('.grip-studio-overlay') && camA().gripRig?.type === 'technocrane' && !!camA().lensProfile, 'Cancel leaves the camera as it was');
+        grip = await openGrip();
+        pick('#grip-type', '');
+        pick('#lens-series', '');
+        await saveGrip();
+        check(!camA().gripRig && !camA().lensProfile, 'None and Not set clear both');
+        localStorage.removeItem('setview.units');
 
         // --- P0.15 Set Dressing: device key, offline AI add, AI scatter survives Save ---
         prepButton('smoke A', '🎲 Set Dressing')?.click();

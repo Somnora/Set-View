@@ -720,6 +720,9 @@ def check(scene, report, package_path=None):
         c.eq(got['class'], 'CineCameraActor', f'camera {i} class')
         c.vec(got['loc'], m.sv_to_ue_location(cam.get('position', {})), LOC_TOL_CM, f'camera {cam.get("name")} location')
         c.orient(got['rot'], as_rot(m.sv_quat_to_ue_rotator(cam.get('rotation', {}))), f'camera {cam.get("name")}')
+        fb = m.camera_filmback(cam)
+        c.vec(got.get('filmbackMm'), [fb['sensorWidthMm'], fb['sensorHeightMm']], 1e-3, f'camera {cam.get("name")} filmback')
+        c.near(got.get('focalLengthMm'), float(cam.get('lensFocalLength', 35.0)), 1e-3, f'camera {cam.get("name")} focal length')
     for j, a in enumerate(actors):
         got = spawned[len(cams) + j] if len(cams) + j < len(spawned) else None
         if not got:

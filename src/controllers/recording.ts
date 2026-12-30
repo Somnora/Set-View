@@ -4,7 +4,7 @@
  */
 import type { App } from '../main.ts';
 import type { TakeMetadata } from '../recorder.ts';
-import { sensorFormat } from '../model.ts';
+import { cameraFormat } from '../lens.ts';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
 
 /** A microphone the user already allowed answers well inside this; past it, the wait is shown. */
@@ -51,7 +51,7 @@ export async function toggleRecording(app: App): Promise<void> {
     focalLengthMm: activeCam?.data.lensFocalLength || 35,
     tStop: activeCam?.data.tStop || 2.8,
     aspect: activeCam?.data.aspect || '16:9',
-    formatShort: sensorFormat(activeCam?.data.formatId ?? 's35').short,
+    formatShort: activeCam ? cameraFormat(activeCam.data).short : 'S35',
     sceneId: app.sceneData.id,
     sceneName: app.sceneData.name,
   };

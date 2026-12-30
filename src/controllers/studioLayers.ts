@@ -13,7 +13,7 @@
 import * as THREE from 'three';
 import type { SceneData } from '../model.ts';
 import { aspectValue, sensorFormat } from '../model.ts';
-import { vFovDeg } from '../lens.ts';
+import { cameraFormat, vFovDeg } from '../lens.ts';
 import type { CamObject } from '../cameraView.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
 import { createLedVolumeConfig } from '../icvfxConfig.ts';
@@ -298,13 +298,12 @@ export class StudioLayers {
     if (splat) splat.update(camera);
     const icvfx = this.inst.icvfx;
     if (icvfx && activeCam && icvfx.getConfig().enabled) {
-      const fmt = sensorFormat(activeCam.data.formatId);
       const cam = this.icvfxCam;
       cam.position.copy(activeCam.root.position);
       cam.quaternion.copy(activeCam.root.quaternion);
-      cam.fov = vFovDeg(activeCam.data.lensFocalLength, activeCam.data.aspect, fmt);
+      cam.fov = vFovDeg(activeCam.data.lensFocalLength, activeCam.data.aspect, cameraFormat(activeCam.data));
       cam.aspect = aspectValue(activeCam.data.aspect);
-      icvfx.update(cam, Number(activeCam.data.lensFocalLength) || 35, fmt.gateWidthMm, 4096);
+      icvfx.update(cam, Number(activeCam.data.lensFocalLength) || 35, sensorFormat(activeCam.data.formatId).gateWidthMm, 4096);
     }
     // update() returns at once (no allocation) while acoustics are disabled.
     this.inst.acoustics?.update(scene.actors, activeCam?.data, timeMs * 0.001);

@@ -10,7 +10,6 @@
 // ---------------------------------------------------------------------------
 
 import {
-  sensorFormat,
   vecDistance,
   type CameraSetupData,
   type LightData,
@@ -19,7 +18,7 @@ import {
 } from './model.ts';
 import type { WallData } from './architecture.ts';
 import { getBuiltinPropDefinition, type PropData } from './props.ts';
-import { depthOfFieldFor, hFovDeg, hFovRad } from './lens.ts';
+import { cameraFormat, depthOfFieldFor, hFovDeg, hFovRad } from './lens.ts';
 import { poseFor } from './pose.ts';
 import { moveStats } from './timeline.ts';
 
@@ -99,7 +98,7 @@ export function cameraYaw(q: Quat): number {
 
 /** Half-angle (radians) of a camera's horizontal FOV wedge. */
 export function cameraHalfFovRad(cam: CameraSetupData): number {
-  return hFovRad(cam.lensFocalLength, sensorFormat(cam.formatId)) / 2;
+  return hFovRad(cam.lensFocalLength, cameraFormat(cam)) / 2;
 }
 
 /** A camera's field-of-view wedge in page pixels, ready for SVG or a 2D canvas. */
@@ -270,7 +269,7 @@ export function buildShotList(scene: SceneData, header = ''): string {
     lines.push('| Cam | Lens | Format | Aspect | Stop | AoV H | Height | Subject | DOF |');
     lines.push('|-----|------|--------|--------|------|-------|--------|---------|-----|');
     for (const c of scene.cameras) {
-      const fmt = sensorFormat(c.formatId);
+      const fmt = cameraFormat(c);
       const h = hFovDeg(c.lensFocalLength, fmt).toFixed(1);
       const dist = nearestActorDistance(c, scene);
       const dof = dist !== null ? depthOfFieldFor(c, dist) : null;

@@ -290,6 +290,15 @@ def importer_rotators_match_ts():
         rotator_close(imp.sv_body_rotator(imp.sv_prop_quat(row["prop"])), row["rot"], f'prop {row["prop"]}', 1e-5)
 
 
+def importer_filmbacks_match_ts():
+    assert len(T["filmbacks"]) == 4 * 3 * 6
+    for row in T["filmbacks"]:
+        got = imp.camera_filmback(row["cam"])
+        close(got["sensorWidthMm"], row["width"], 1e-9, f'filmback width {row["cam"]}')
+        close(got["sensorHeightMm"], row["height"], 1e-9, f'filmback height {row["cam"]}')
+        assert got["squeeze"] == row["squeeze"], row["cam"]
+
+
 def importer_walls_and_furniture_match_ts():
     got = imp.wall_pieces(T["wall"])
     want = T["wallPieces"]
@@ -638,6 +647,7 @@ if __name__ == "__main__":
         ("nDisplay parser reads generateNDisplayConfigXml", ndisplay_parses_ts_xml),
         ("LiveLink loopback: ping, packets, oversize line, stop closes clients", livelink_loopback),
         ("importer rotators equal ueCoords (16 stances, lights, cameras, tilted props)", importer_rotators_match_ts),
+        ("importer filmbacks equal cameraFormat (4 formats, 3 aspects, with and without a lens)", importer_filmbacks_match_ts),
         ("importer wall pieces and furniture equal architecture.ts / scan.ts", importer_walls_and_furniture_match_ts),
         ("set-dressing rotator equals the importer basis solver", setdressing_rotator_matches_importer),
         ("package paths equal bundle.ts", package_paths_match_bundle),

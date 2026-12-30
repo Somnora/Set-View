@@ -20,6 +20,8 @@ import { DMX_FIXTURE_PROFILES, type DmxPatchEntry } from '../src/dmxConfig.ts';
 import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
 import { generateNDisplayConfigXml } from '../src/icvfxExports.ts';
 import { STANCES } from '../src/pose.ts';
+import { ASPECT_NAMES, aspectValue, SENSOR_FORMATS } from '../src/model.ts';
+import { cameraFormat } from '../src/lens.ts';
 import {
   svActorToUeRotator,
   svBodyQuatToUeRotator,
@@ -456,6 +458,11 @@ process.stdout.write(
     actorRotators: STANCES.map((s) => ({ stance: s.id, heading, rot: svActorToUeRotator(heading, s.bodyRot) })),
     lightRotators: [[0, 0], [0.9, -0.6], [-2.4, 0.3], [0, -Math.PI / 2 + 1e-9]].map(([ry, rx]) => ({ ry, rx, rot: svLightToUeRotator(ry, rx) })),
     cameraRotators: quats.map((q) => ({ q, rot: svQuatToUeRotator(q) })),
+    filmbacks: SENSOR_FORMATS.flatMap(({ id }) => ASPECT_NAMES.flatMap((aspect) => [null, 1, 1.33, 1.5, 1.8, 2].map((squeeze) => {
+      const cam = { formatId: id, aspect, ...(squeeze ? { lensProfile: { anamorphicSqueeze: squeeze } } : {}) };
+      const { frameWidthMm, squeeze: used } = cameraFormat(cam);
+      return { cam, width: frameWidthMm, height: frameWidthMm / aspectValue(aspect), squeeze: used };
+    }))),
     propRotators: props.map((p) => ({ prop: p, rot: svBodyQuatToUeRotator(svPropQuat(p)) })),
     wall,
     wallPieces: wallPieces(wall),
