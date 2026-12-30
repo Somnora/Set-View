@@ -3,11 +3,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ASPECT_NAMES,
+  aspectValue,
   computeFocusDistance,
   createActor,
   createCameraSetup,
   createScene,
   normalizeScene,
+  SENSOR_FORMATS,
   sensorFormat,
   vecDistance,
 } from '../../src/model.ts';
@@ -73,13 +76,26 @@ test("a camera's frame has its lens's squeeze: a 2x lens on Super 35", () => {
   approx(frameSizeAtDistance(50, '2.39:1', 4, cameraFormat(shotOn({ squeeze: 2 }))).width, 3.568, 1e-3);
 });
 
-test('a lens without a squeeze, and no lens, leave the format as it is', () => {
-  for (const formatId of ['super35', 'fullframe', 'super16', 'anamorphic35']) {
-    for (const aspect of ['2.39:1', '16:9', '4:3'] as const) {
-      const plain = cameraFormat(shotOn(null, aspect, formatId));
-      assert.equal(plain, sensorFormat(formatId));
-      assert.equal(cameraFormat(shotOn({ series: 'arri_master_prime' }, aspect, formatId)), plain, 'a spherical lens never undoes a format squeeze');
-    }
+test('no frame is taller than the sensor, whatever the format; one that fits is the format as it is', () => {
+  // S35 24.89 x 18.66, full frame 36 x 24, Super 16 12.52 x 7.42: the frame's width in mm, desqueezed.
+  const want: Record<string, [number, number, number]> = {
+    super35: [24.89, 24.89, 24.89],
+    fullframe: [36, 36, 32],
+    super16: [12.52, 12.52, 9.8933],
+    anamorphic35: [44.5974, 33.1733, 24.88],
+  };
+  for (const { id, squeeze, gateHeightMm } of SENSOR_FORMATS) {
+    ASPECT_NAMES.forEach((aspect, i) => {
+      const plain = cameraFormat(shotOn(null, aspect, id));
+      approx(plain.frameWidthMm, want[id][i], 1e-4);
+      assert.ok(plain.frameWidthMm / aspectValue(aspect) <= gateHeightMm * 1.001, `${id} ${aspect} fits the sensor`);
+      if (want[id][i] === sensorFormat(id).frameWidthMm) assert.equal(plain, sensorFormat(id));
+      assert.deepEqual({ ...plain, frameWidthMm: 0 }, { ...sensorFormat(id), frameWidthMm: 0 }, 'only the width changes');
+      assert.equal(cameraFormat(shotOn(null, aspect, id)), plain, 'kept, not made again');
+      assert.equal(cameraFormat(shotOn({ series: 'arri_master_prime' }, aspect, id)), plain, 'a spherical lens never undoes a format squeeze');
+      // The format's own 2x and a 2x lens are the same glass.
+      if (squeeze === 2) approx(cameraFormat(shotOn({ squeeze: 2 }, aspect)).frameWidthMm, plain.frameWidthMm, 1e-9);
+    });
   }
 });
 
@@ -143,8 +159,8 @@ test('no source file works out a frame from formatId alone', () => {
   const allowed: Record<string, string> = {
     'lens.ts': 'cameraFormat itself, and the circle of confusion, which a squeeze does not change',
     'model.ts': 'the table',
-    'viewfinder.ts': 'no camera yet: the format a new one would get',
-    'cameraView.ts': 'the format button, and the frame lines before a camera is placed',
+    'viewfinder.ts': "the format's short name on the label",
+    'cameraView.ts': 'the format button',
     'controllers/xrRuntime.ts': 'the format button on the wrist and the wheel',
     'ui/modals/cameraGrip.ts': "tells the format's own squeeze from the lens's",
     'controllers/studioLayers.ts': "the LED wall's moire check reads the sensor's own pixel pitch",

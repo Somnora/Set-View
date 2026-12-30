@@ -37,6 +37,7 @@ test('framingLines: a format with a squeeze of its own says so', () => {
   const own = (lines: string[]) => lines.at(-1);
   assert.equal(own(framingLines(cam, undefined, 4, 'metric')), "This camera's format, S35 Anamorphic 2×, has a 2× squeeze already.");
   assert.equal(own(framingLines(cam, lens(1.5), 4, 'metric')), "This camera's format, S35 Anamorphic 2×, has a 2× squeeze already: the lens takes its place.");
+  assert.deepEqual(framingLines(cam, lens(2), 4, 'metric'), framingLines(cam, undefined, 4, 'metric'), 'a 2x lens on it changes nothing');
 });
 
 test('the page states the frame every other view uses, for every squeeze and aspect', () => {

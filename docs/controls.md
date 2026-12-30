@@ -143,7 +143,7 @@ Every AR session writes a report on the device that ran it, while it runs. The 2
 The Grip / Lens button on a camera's row, on the scene card, says what holds the camera and which lens it wears:
 
 - **Camera support.** A tripod, dolly, crane, cable or drone, drawn at the camera in AR and in the 3D preview, and named in the Shot Book. It follows the camera through a move. Camera View, photos and takes leave it out, and it does not limit where the camera can go.
-- **Anamorphic squeeze** (1.33× to 2×). Widens the frame in Camera View, takes, plans and every export, Unreal's included. The page gives the frame's size where the camera is focused, with the lens and without. The lens widens the frame until the sensor's height is used up: a 2× lens on Super 35 fills 2.39:1 with the middle of the sensor, not its whole width, and the page says how much it uses.
+- **Anamorphic squeeze** (1.33× to 2×). Widens the frame in Camera View, takes, plans and every export, Unreal's included. The page gives the frame's size where the camera is focused, with the lens and without. A frame is never taller than the sensor: a 2× lens on Super 35 fills 2.39:1 with the middle of the sensor, not its whole width, and the page says how much it uses.
 - **Lens.** A name for the Shot Book, which brings its own squeeze. Its look (flares, blur shape, distortion) is not simulated.
 
 ## VR Comfort

@@ -12,6 +12,7 @@
 
 import * as THREE from 'three';
 import type { Hand, InputManager } from './input.ts';
+import { cameraFormat, type FramingCamera } from './lens.ts';
 import { aspectValue, sensorFormat, type AspectName } from './model.ts';
 
 export interface ViewfinderState {
@@ -88,6 +89,7 @@ const _index = new THREE.Vector3();
 const _toEyes = new THREE.Vector3();
 const _head = new THREE.Vector3();
 const _gaze = new THREE.Vector3();
+const _newCam: FramingCamera = { formatId: 'super35', aspect: '2.39:1' };
 
 const STANDARD_PRIMES = [18, 24, 35, 50, 85, 100, 135];
 
@@ -136,7 +138,7 @@ export function isFramingHand(h: FramingHand, eyes: THREE.Vector3): boolean {
 /**
  * The frame two hands make in front of the eyes, written into `out`, or null
  * when they are not framing. `gaze` is the way the head points (unit length);
- * `format` is the sensor the focal length is for.
+ * `format` and `aspect` are the new camera's: its focal length fits the frame they give.
  */
 export function evaluateViewfinderGesture(
   left: FramingHand | null,
@@ -144,7 +146,8 @@ export function evaluateViewfinderGesture(
   eyes: THREE.Vector3,
   gaze: THREE.Vector3,
   out: ViewfinderState,
-  format: string
+  format: string,
+  aspect: AspectName
 ): ViewfinderState | null {
   if (!left || !right) return null;
 
@@ -161,8 +164,9 @@ export function evaluateViewfinderGesture(
   if (!isFramingHand(left, eyes) || !isFramingHand(right, eyes)) return null;
 
   out.heightM = (left.indexTip.distanceTo(left.thumbTip) + right.indexTip.distanceTo(right.thumbTip)) * 0.5;
-  const sensor = sensorFormat(format);
-  out.focalLengthMm = computeViewfinderFocalLength(out.widthM, distToHead, sensor.frameWidthMm);
+  _newCam.formatId = format;
+  _newCam.aspect = aspect;
+  out.focalLengthMm = computeViewfinderFocalLength(out.widthM, distToHead, cameraFormat(_newCam).frameWidthMm);
   out.active = true;
   out.progress = 0;
   return out;
@@ -261,7 +265,8 @@ export class ViewfinderRig {
         _head,
         _gaze,
         this.scratch,
-        lens.currentFormat
+        lens.currentFormat,
+        lens.currentAspect
       );
     }
 

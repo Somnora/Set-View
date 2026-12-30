@@ -279,7 +279,7 @@ def run_coordinate_tests():
 
     # --- Cameras: anamorphic filmback and focus ---------------------------------
     fb = m.camera_filmback({"formatId": "anamorphic35", "aspect": "2.39:1"})
-    assert abs(fb["sensorWidthMm"] - 49.78) < 1e-9 and abs(fb["sensorHeightMm"] - 49.78 / 2.39) < 1e-9
+    assert abs(fb["sensorWidthMm"] - 18.66 * 2.39) < 1e-9 and abs(fb["sensorHeightMm"] - 18.66) < 1e-9
     assert m.camera_filmback({"formatId": "super35", "aspect": "16:9"})["sensorWidthMm"] == 24.89
     assert m.camera_filmback({})["sensorWidthMm"] == 24.89
     # A 2x lens: the whole sensor height, desqueezed. A spherical or broken one changes nothing.
