@@ -339,6 +339,8 @@ const ON_DEMAND_MODULES = [
   'planeConvert',
   'controllers/roomConvert',
   'controllers/previewHooks',
+  // Fog, light beams and dust: a studio layer, loaded once a scene has haze.
+  'volumetrics',
   // Set blockout (P4.7): loaded with the Set Dressing Studio, the preview or the XR runtime.
   'layoutSolver',
   'controllers/blockout',

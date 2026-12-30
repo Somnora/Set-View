@@ -1,8 +1,8 @@
 /**
  * The optional virtual-production layers: ICVFX volume, acoustics, solar sky,
  * screenplay continuity overlay, set dressing, comfort overlay and vignette,
- * WebXR profiler, 3D Gaussian splats, the DMX streamer and the LiveLink
- * streamer (with its VCam HUD).
+ * WebXR profiler, 3D Gaussian splats, haze (with light beams and dust), the
+ * DMX streamer and the LiveLink streamer (with its VCam HUD).
  *
  * None of them is in the boot bundle. Each loads (dynamic import, so its
  * renderer and engine are their own chunk) the first time the active scene
@@ -32,6 +32,7 @@ import type { WebXRProfilerRuntime } from '../webxrProfiler.ts';
 import type { GaussianSplatRenderer } from '../gaussianRenderer.ts';
 import type { LightRigRenderer } from '../lightRigRenderer.ts';
 import type { FloorPlanRenderer } from '../floorPlanRenderer.ts';
+import type { VolumetricManager } from '../volumetrics.ts';
 import { cloudNeedsSplats, type GaussianCloudData } from '../gaussianSplat.ts';
 import type { DmxStreamer } from '../dmxStreamer.ts';
 import type { LiveLinkStreamer } from '../liveLinkStreamer.ts';
@@ -60,6 +61,8 @@ export interface LayerTypes {
   lightRig: LightRigRenderer;
   /** The floor-plan underlay (P4.6), while the scene has a plan. */
   floorPlan: FloorPlanRenderer;
+  /** Haze: fog, light beams and dust, while the scene's atmosphere is on. */
+  haze: VolumetricManager;
 }
 export type LayerKind = keyof LayerTypes;
 export const LAYER_KINDS: readonly LayerKind[] = [
@@ -75,6 +78,7 @@ export const LAYER_KINDS: readonly LayerKind[] = [
   'liveLink',
   'lightRig',
   'floorPlan',
+  'haze',
 ];
 
 /** What the layers read and drive in the App. */
@@ -82,6 +86,8 @@ export interface StudioLayersHost {
   /** The live scene (replaced by undo, redo and loads: read it each time). */
   readonly sceneData: SceneData;
   readonly contentRoot: THREE.Object3D;
+  /** The whole scene: fog belongs to it. */
+  readonly scene3: THREE.Scene;
   /** The viewer camera: the comfort vignette rides it. */
   readonly camera: THREE.Camera;
   /** Where DMX and LiveLink reach the local bridge (scripts/bridge.mjs). */
@@ -137,6 +143,8 @@ export function layerWanted(kind: LayerKind, scene: SceneData): boolean {
       return (scene.lights?.length ?? 0) > 0;
     case 'floorPlan':
       return !!scene.floorPlan;
+    case 'haze':
+      return scene.atmosphere?.enabled === true;
   }
 }
 
@@ -159,6 +167,8 @@ export class StudioLayers {
   private vcamHud: VcamHudOverlay | null = null;
   /** Where the VCam HUD mounts while a session is live, else null. */
   private hudContainer: HTMLElement | null = null;
+  /** The atmosphere the haze was last asked for, so a load that failed is not tried again every frame. */
+  private hazeFor: SceneData['atmosphere'];
   /** Reused camera descriptor for the per-frame ICVFX frustum update. */
   private readonly icvfxCam = {
     position: new THREE.Vector3(),
@@ -197,6 +207,9 @@ export class StudioLayers {
   }
   get floorPlan(): FloorPlanRenderer | null {
     return this.inst.floorPlan ?? null;
+  }
+  get haze(): VolumetricManager | null {
+    return this.inst.haze ?? null;
   }
   get splat(): GaussianSplatRenderer | null {
     return this.inst.splat ?? null;
@@ -311,6 +324,18 @@ export class StudioLayers {
     this.inst.screenplay?.update(scene.actors, scene.cameras);
     const comfort = this.inst.comfort;
     if (comfort) comfort.update(camera, dt, comfort.getIsVisible() ? this.host.comfortReachTargets() : undefined, stick);
+    this.updateHaze(dt, camera);
+  }
+
+  /** Fog, light beams and dust, per frame: here in the headset, and called by the desktop preview, which draws itself. */
+  updateHaze(dt: number, camera: THREE.Camera): void {
+    const { atmosphere, lights } = this.host.sceneData;
+    if (this.inst.haze) {
+      this.inst.haze.update(atmosphere, lights, camera, dt);
+    } else if (atmosphere?.enabled && atmosphere !== this.hazeFor) {
+      this.hazeFor = atmosphere;
+      this.refresh('haze');
+    }
   }
 
   /** Applies the live scene's config for `kind` to the loaded layer. */
@@ -362,6 +387,9 @@ export class StudioLayers {
       }
       case 'floorPlan':
         this.inst.floorPlan?.setPlan(scene.floorPlan ?? null);
+        break;
+      case 'haze':
+        this.inst.haze?.update(scene.atmosphere, scene.lights, this.host.camera);
         break;
     }
   }
@@ -471,6 +499,10 @@ export class StudioLayers {
         h.contentRoot.add(r.group);
         h.bumpContentVersion();
         return r;
+      }
+      case 'haze': {
+        const { VolumetricManager } = await import('../volumetrics.ts');
+        return new VolumetricManager(h.scene3, h.contentRoot);
       }
       case 'dmx': {
         const { DmxStreamer } = await import('../dmxStreamer.ts');

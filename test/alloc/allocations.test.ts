@@ -371,6 +371,25 @@ test('alloc: solar timelapse playback allocates nothing per frame', async () => 
   }
 });
 
+test('alloc: haze (fog, dust and three moving light beams) allocates nothing per frame', async () => {
+  const { VolumetricManager } = await import('../../src/volumetrics.ts');
+  const { createAtmosphereConfig } = await import('../../src/atmosphere.ts');
+  const { createLight } = await import('../../src/model.ts');
+  const scene = createScene('haze');
+  for (const x of [-1, 0, 1]) createLight(scene, [x, 2.4, 0], 'spot');
+  createLight(scene, [0, 2, 2], 'point');
+  const haze = new VolumetricManager(new THREE.Scene());
+  const air = createAtmosphereConfig('subtle_haze');
+  const camera = new THREE.PerspectiveCamera();
+  const lights = scene.lights!;
+  const d = heapDelta((i) => {
+    lights[1].rotationY = (i % 100) * 0.01;
+    haze.update(air, lights, camera, 1 / 72);
+  });
+  assert.equal(haze.activeConeCount, 3);
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+});
+
 test('alloc: the comfort vignette and reach markers allocate nothing per frame', async () => {
   const { SpatialComfortRenderer } = await import('../../src/comfortRenderer.ts');
   const { createVRComfortConfig } = await import('../../src/comfortEngine.ts');

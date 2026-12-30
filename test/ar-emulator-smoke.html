@@ -1153,7 +1153,7 @@
           await framesIn(700);
           check(n.ar > 5 && n.drawn === n.ar && n.page === 0, `each frame of AR is drawn once (${n.ar} frames, ${n.drawn} drawn, ${n.page} from the page)`);
 
-          breaks(app.volumetrics, 'tick', 'one bad frame');
+          breaks(app.layers, 'update', 'one bad frame');
           await settle(100);
           const words = app.wrist.status;
           check(/^Error in studio layers\. AR goes on/.test(words), `the wrist says so: "${words}"`);

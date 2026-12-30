@@ -17,7 +17,6 @@ import {
   type Vec3,
 } from './model.ts';
 import { computeVillageLayout } from './villageLayout.ts';
-import { createAtmosphereConfig } from './atmosphere.ts';
 import type { LocationDisplayMode } from './model.ts';
 import { cameraFormat, classifyShotSize, vFovDeg } from './lens.ts';
 import { buildCameraTimeline, buildTimeline, sampleCameraTimeline, sampleTimeline } from './timeline.ts';
@@ -25,7 +24,6 @@ import type { KeyframeSystem } from './keyframes.ts';
 import { generateDawStemManifest } from './audioCues.ts';
 import { STUDIO_MODAL_ROOT_CLASSES } from './ui/modalRoots.ts';
 import { studioModals } from './ui/lazyModals.ts';
-import { VolumetricManager } from './volumetrics.ts';
 import { createDefaultVRThresholds } from './profilerConfig.ts';
 // The desktop blocking editor (P1) as types only: its code loads with
 // controllers/previewHooks.ts (PreviewHooks.edit), never with this chunk.
@@ -85,6 +83,8 @@ export interface PreviewHooks {
   lightRig?: () => THREE.Object3D | null;
   /** The floor-plan underlay (P4.6), once loaded. */
   floorPlan?: () => { setViewOpacity(opacity: number | null): void } | null;
+  /** Fog, light beams and dust, which the preview keeps going while it draws. */
+  haze?: { update(dt: number, camera: THREE.Camera): void; showBeams(on: boolean): void };
   /** Planning aids Camera View leaves out (paths, gizmos, stands, the plan): hidden in a cut lens view. */
   cameraHidden?: () => readonly THREE.Object3D[];
   /** Optional layers loaded (stats chip). */
@@ -137,13 +137,6 @@ export class DesktopPreview {
   private scene3: THREE.Scene;
   private contentRoot: THREE.Group;
   private keyframes: KeyframeSystem;
-  private volumetrics: VolumetricManager | null = null;
-  /**
-   * The app's own VolumetricManager (main.ts already put one in scene3). The
-   * preview ticks it while it owns the loop instead of adding a second set of
-   * beams and dust motes to the same scene, and never disposes it.
-   */
-  private sharedVolumetrics: VolumetricManager | null;
   /** Renderer clear state saved around the Video Village pass. */
   private readonly savedClearColor = new THREE.Color();
   /** Objects that live in the scene for AR but must not show on desktop. */
@@ -223,9 +216,7 @@ export class DesktopPreview {
     contentRoot: THREE.Group,
     keyframes: KeyframeSystem,
     hideInPreview: THREE.Object3D[],
-    sharedVolumetrics: VolumetricManager | null = null,
   ) {
-    this.sharedVolumetrics = sharedVolumetrics;
     this.renderer = renderer;
     this.scene3 = scene3;
     this.contentRoot = contentRoot;
@@ -255,13 +246,6 @@ export class DesktopPreview {
     this.scene3.background = new THREE.Color(0x14181f);
     this.grid = new THREE.GridHelper(20, 20, 0x3c4a63, 0x232a36);
     this.scene3.add(this.grid);
-
-    this.volumetrics = this.sharedVolumetrics ?? new VolumetricManager(this.scene3);
-    this.volumetrics.update(
-      scene.atmosphere ?? createAtmosphereConfig('clear'),
-      scene.lights ?? [],
-      this.camera,
-    );
 
     // Frame the scene: orbit target at the content center, dolly back by size.
     const center = new THREE.Vector3(0, 0.9, 0);
@@ -310,8 +294,6 @@ export class DesktopPreview {
     this.keyframes.stop();
     window.removeEventListener('keydown', this.keyHandler);
 
-    if (this.volumetrics && this.volumetrics !== this.sharedVolumetrics) this.volumetrics.dispose();
-    this.volumetrics = null;
 
     this.controls?.dispose();
     this.controls = null;
@@ -335,7 +317,7 @@ export class DesktopPreview {
     if (this.hooks.walls) this.hooks.walls.group.visible = true;
     const rig = this.hooks.lightRig?.();
     if (rig) rig.visible = true;
-    this.sharedVolumetrics?.setBeamsShown(true);
+    this.hooks.haze?.showBeams(true);
     this.hooks.floorPlan?.()?.setViewOpacity(null);
     this.renderer.info.autoReset = this.savedInfoAutoReset;
     window.clearTimeout(this.msgTimer);
@@ -456,7 +438,7 @@ export class DesktopPreview {
     this.lastT = t;
     this.keyframes.tick(dt);
     this.hooks.frame?.(t);
-    this.volumetrics?.tick(dt, this.sceneData?.atmosphere, this.sceneData?.lights ?? [], this.camera);
+    this.hooks.haze?.update(dt, this.camera);
     this.applyViewToggles();
     this.syncBar();
 
@@ -538,6 +520,7 @@ export class DesktopPreview {
     if (walls && walls.group.visible !== this.wallsShown) walls.group.visible = this.wallsShown;
     const rig = this.hooks.lightRig?.();
     if (rig && rig.visible !== this.lightsShown) rig.visible = this.lightsShown;
+    this.hooks.haze?.showBeams(this.lightsShown);
   }
 
   /**
@@ -841,8 +824,6 @@ export class DesktopPreview {
     if ((s.lights?.length ?? 0) > 0 || h.lightRig) {
       this.lightsBtn = btn(this.lightsLabel(), () => {
         this.lightsShown = !this.lightsShown;
-        this.sharedVolumetrics?.setBeamsShown(this.lightsShown);
-        this.volumetrics?.setBeamsShown(this.lightsShown);
         this.applyViewToggles();
         this.syncSetLabels();
       });

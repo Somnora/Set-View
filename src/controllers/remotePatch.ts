@@ -197,7 +197,7 @@ export function refreshForRemotePatch(app: App, patch: CollabScenePatch): void {
       // The light rig layer and the beams only: no manager rebuild, no drag cancelled (P3's held light aim
       // checks its own light).
       app.layers.refresh('lightRig');
-      if (app.sceneData.atmosphere) app.volumetrics.update(app.sceneData.atmosphere, app.sceneData.lights ?? [], app.camera);
+      app.layers.refresh('haze');
       app.syncDmxFromScene();
       return;
     }

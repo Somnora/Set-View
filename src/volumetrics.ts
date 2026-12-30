@@ -10,6 +10,7 @@ import { kelvinToRgb255, type Rgb } from './color.ts';
 import { FloatUniform } from './uniforms.ts';
 
 const _kelvin: Rgb = { r: 0, g: 0, b: 0 };
+const NO_LIGHTS: readonly LightData[] = [];
 
 /** Blackbody color of a temperature (color.ts) as a three.js color, written into `out`. */
 export function kelvinToColor(kelvin: number, out: THREE.Color): THREE.Color {
@@ -247,13 +248,14 @@ export class VolumetricManager {
 
   private conePool = new Map<string, ConeEntry>();
   private accumulatedTime = 0;
-  private currentConfig: AtmosphereConfig | null = null;
   /** False hides the light beams (the desktop preview's Lights toggle); fog and motes are unaffected. */
   private beamsShown = true;
 
   // Reused objects to eliminate per-frame allocations
   private tempColor = new THREE.Color();
   private tempTint = new THREE.Color();
+  /** The tint tempTint was read from. */
+  private tintHex = '';
   private tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private tempQuat = new THREE.Quaternion();
   private tempCamPos = new THREE.Vector3();
@@ -316,19 +318,16 @@ export class VolumetricManager {
     if (!on) this.beamsGroup.visible = false;
   }
 
-  /**
-   * Updates the volumetric simulation state for the active frame.
-   */
+  /** Brings fog, beams and dust in line with the scene: every frame, while there is any haze. Allocates nothing. */
   update(
-    atmosphere: AtmosphereConfig,
-    lights: LightData[] = [],
+    atmosphere: AtmosphereConfig | undefined,
+    lights: readonly LightData[] = NO_LIGHTS,
     camera?: THREE.Camera,
-    deltaSeconds: number = 0.016,
+    deltaSeconds = 0,
   ): void {
-    this.currentConfig = atmosphere;
     this.accumulatedTime += Math.min(deltaSeconds, 0.1);
 
-    if (!atmosphere.enabled || atmosphere.density <= 0) {
+    if (!atmosphere?.enabled || atmosphere.density <= 0) {
       this.beamsGroup.visible = false;
       if (this.motesMesh) this.motesMesh.visible = false;
       if (this.scene.fog) this.scene.fog = null;
@@ -338,7 +337,10 @@ export class VolumetricManager {
     this.beamsGroup.visible = this.beamsShown;
 
     // 1. Height-attenuated scene fog integration
-    this.tempTint.set(atmosphere.tintHex);
+    if (atmosphere.tintHex !== this.tintHex) {
+      this.tintHex = atmosphere.tintHex;
+      this.tempTint.set(atmosphere.tintHex);
+    }
     const fogDensity = atmosphere.density * 0.032;
     if (!this.scene.fog || !(this.scene.fog instanceof THREE.FogExp2)) {
       this.scene.fog = new THREE.FogExp2(this.tempTint.getHex(), fogDensity);
@@ -371,22 +373,24 @@ export class VolumetricManager {
     }
 
     // 4. Analytical light beam cones for spot lights
-    const spotLights = lights.filter((l) => l.type === 'spot' && l.intensity > 0);
-    const activeLightIds = new Set<string>();
-
-    for (const light of spotLights) {
-      activeLightIds.add(light.id);
+    let beams = 0;
+    for (let i = 0; i < lights.length; i++) {
+      const light = lights[i];
+      if (light.type !== 'spot' || !(light.intensity > 0)) continue;
       this.updateLightBeam(light, atmosphere);
+      beams++;
     }
+    // More beams than lights: one was removed, switched off or made another kind of light.
+    if (this.conePool.size > beams) this.dropBeams(lights);
+  }
 
-    // Clean up inactive light cones
-    for (const [id, entry] of this.conePool.entries()) {
-      if (!activeLightIds.has(id)) {
-        this.beamsGroup.remove(entry.mesh);
-        entry.geometry.dispose();
-        entry.material.dispose();
-        this.conePool.delete(id);
-      }
+  private dropBeams(lights: readonly LightData[]): void {
+    for (const [id, entry] of this.conePool) {
+      if (lights.some((l) => l.id === id && l.type === 'spot' && l.intensity > 0)) continue;
+      this.beamsGroup.remove(entry.mesh);
+      entry.geometry.dispose();
+      entry.material.dispose();
+      this.conePool.delete(id);
     }
   }
 
@@ -442,21 +446,6 @@ export class VolumetricManager {
     u.uConeAngleRad.value = (coneAngle * Math.PI) / 180;
     u.uConeLength.value = beamLength;
     u.uTime.value = this.accumulatedTime;
-  }
-
-  /**
-   * Advances the internal simulation time and refreshes shader uniforms.
-   */
-  tick(
-    deltaSeconds: number,
-    atmosphere?: AtmosphereConfig,
-    lights: LightData[] = [],
-    camera?: THREE.Camera,
-  ): void {
-    const config = atmosphere ?? this.currentConfig;
-    if (config) {
-      this.update(config, lights, camera, deltaSeconds);
-    }
   }
 
   get activeConeCount(): number {

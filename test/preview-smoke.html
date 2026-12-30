@@ -138,7 +138,7 @@
         contentRoot.add(keyframes.vizGroup);
         keyframes.setScene(scene);
 
-        // ?set: lights with haze (beams), shared with the preview as the app shares its own.
+        // ?set: lights with haze (beams), kept going by the preview through its hooks.
         let vol = null;
         if (params.has('set')) {
           scene.atmosphere = createAtmosphereConfig('subtle_haze');
@@ -147,7 +147,7 @@
           createLight(scene, [2, 2.2, -1.5], 'spot');
           vol = new VolumetricManager(scene3, contentRoot);
         }
-        const preview = new DesktopPreview(renderer, scene3, contentRoot, keyframes, [], vol);
+        const preview = new DesktopPreview(renderer, scene3, contentRoot, keyframes, []);
         let scanLoc = null;
         if (params.has('scan')) {
           const room = createSyntheticLocationScan(6, 5, 2.8, ['couch', 'table', 'desk']);
@@ -178,7 +178,7 @@
           walls.setArchitecture(normalizeScene(JSON.parse(JSON.stringify(scene))).architecture);
         }
         let set = null;
-        if (params.has('set')) set = await buildSet(scene, contentRoot, preview, keyframes);
+        if (params.has('set')) set = await buildSet(scene, contentRoot, preview, keyframes, vol);
         // ?focus=x,z zooms the orbit onto one spot (stance close-ups).
         const focus = params.get('focus');
         let bounds = new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(2, 1.8, 2.2));
@@ -297,7 +297,7 @@
       }
 
       /** Walls (a flat wild for CAM A), light stands, a floor plan, a plane scan and the preview hooks. */
-      async function buildSet(scene, contentRoot, preview, keyframes) {
+      async function buildSet(scene, contentRoot, preview, keyframes, vol) {
         const [camA, camB] = scene.cameras;
         const flat = createWallData({ name: 'Wild flat', start: { x: -1.2, y: 0, z: 2.2 }, end: { x: 1.2, y: 0, z: 2.2 }, heightM: 2.4, thicknessM: 0.08,
           hiddenForCameraIds: [camA.id] });
@@ -369,6 +369,7 @@
           location: { beginCameraPass() {}, endCameraPass() {} },
           lightRig: () => rig.group,
           floorPlan: () => plan,
+          haze: { update: (dt, camera) => vol.update(scene.atmosphere, scene.lights, camera, dt), showBeams: (on) => vol.setBeamsShown(on) },
           cameraHidden: () => [keyframes.vizGroup, rig.group, plan.group, conv.ghost.group],
           layers: () => ['lightRig', 'floorPlan'],
           roomConvert: {
@@ -383,7 +384,7 @@
             discard: () => blockout.discard(),
           },
         };
-        return { scene, walls, flat, rig, plan, conv, counts, dressing, blockout, bcounts, vol: preview['sharedVolumetrics'], camA, camB };
+        return { scene, walls, flat, rig, plan, conv, counts, dressing, blockout, bcounts, vol, camA, camB };
       }
 
       /** Frames: wait for n animation frames (the preview renders in its own loop). */

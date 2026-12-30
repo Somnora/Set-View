@@ -122,7 +122,6 @@ function harness(withAtmosphere = false) {
       removeProp: spy('props.removeProp'),
     },
     layers: { refresh: spy('layers.refresh'), splat: null },
-    volumetrics: { update: spy('volumetrics.update') },
     architecture: { setArchitecture: spy('architecture.setArchitecture') },
     cancelActiveManipulation: () => {
       calls.push(['cancelActiveManipulation']);
@@ -301,18 +300,13 @@ test('remotePatch lights: the light rig and the beams only; a removed selected l
   const [l1, l2] = h.scene.lights!;
   h.app.draggedActor = h.actorObjs.get(h.scene.actors[0].id)!;
   h.receive({ type: 'light_update', lightId: l1.id, position: { x: 1, y: 3, z: 1 }, intensity: 2 });
-  assert.deepEqual(h.calls.filter((c) => c[0] === 'layers.refresh').map((c) => c[1]), ['lightRig']);
-  assert.equal(h.count('volumetrics.update'), 1, 'beams follow when the scene has an atmosphere');
+  assert.deepEqual(h.calls.filter((c) => c[0] === 'layers.refresh').map((c) => c[1]), ['lightRig', 'haze']);
   assert.equal(h.count('syncDmxFromScene'), 1);
   assert.equal(h.count('applySceneToSubsystems'), 0);
   assert.equal(h.count('cancelActiveManipulation'), 0, 'a drag carries on');
   h.app.selectedLightId = l2.id;
   h.receive({ type: 'light_remove', lightId: l2.id });
   assert.equal(h.app.selectedLightId, null);
-  const g = harness(false);
-  delete g.scene.atmosphere;
-  g.receive({ type: 'light_update', lightId: g.scene.lights![0].id, position: { x: 0, y: 1, z: 0 } });
-  assert.equal(g.count('volumetrics.update'), 0, 'no atmosphere: the beams stay off');
 });
 
 test('remotePatch set_dressing_update: the layer only (it does not touch scene.props)', () => {

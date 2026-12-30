@@ -32,6 +32,10 @@ export function previewHooks(app: App): PreviewHooks {
     location: app.location,
     lightRig: () => app.layers.lightRig?.group ?? null,
     floorPlan: () => app.layers.floorPlan ?? null,
+    haze: {
+      update: (dt, camera) => app.layers.updateHaze(dt, camera),
+      showBeams: (on) => app.layers.haze?.setBeamsShown(on),
+    },
     // What Camera View leaves out of the frame (xrRuntime.hiddenForVirtualCamera),
     // as far as it exists on the 2D page: paths and marks, camera gizmos, rigs and
     // frame overlays, light stands, the floor plan.

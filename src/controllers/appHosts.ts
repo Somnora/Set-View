@@ -15,6 +15,7 @@ export function layersHost(app: App): StudioLayersHost {
   return {
     get sceneData() { return app.sceneData; },
     get contentRoot() { return app.contentRoot; },
+    get scene3() { return app.scene3; },
     get camera() { return app.camera; },
     get bridgeUrl() { return app.bridgeUrl; },
     bumpContentVersion: () => {

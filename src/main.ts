@@ -6,9 +6,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { createScene, normalizeScene, type CameraSetupData, type MarkOp, type SceneData } from './model.ts';
-import { createAtmosphereConfig } from './atmosphere.ts';
 import { cloudHasInlineSplats } from './gaussianSplat.ts';
-import { VolumetricManager } from './volumetrics.ts';
 import { History } from './history.ts';
 import type { StanceId } from './pose.ts';
 import { LocationRenderer, type LocationMode } from './location.ts';
@@ -145,7 +143,6 @@ export class App {
   location = new LocationRenderer();
   /** Walls, doors and windows from sceneData.architecture (roadmap P2.1). */
   architecture = new ArchitectureRenderer();
-  volumetrics: VolumetricManager;
   wrist: UIPanel | null = null;
   wristMount = new THREE.Group();
   landing: Landing;
@@ -430,7 +427,6 @@ export class App {
     this.scene3.add(this.driftMarker.group);
     // Beams under contentRoot, where the lights' positions are (scene space): they
     // stay on their fixtures through glide, teleport and Align. Fog stays on the scene.
-    this.volumetrics = new VolumetricManager(this.scene3, this.contentRoot);
 
     // No TransformGizmo here: its ray input (onPointerDown/Move/Up) is not
     // wired to any controller, so it is not built at all (no inert handles,
@@ -841,11 +837,6 @@ export class App {
 
     this.architecture.setArchitecture(data.architecture); // rebuilds only if the walls changed
 
-    this.volumetrics.update(
-      data.atmosphere ?? createAtmosphereConfig('clear'),
-      data.lights ?? [],
-      this.camera,
-    );
     // The studio layers this scene uses: loaded if needed, then configured.
     this.layers.refreshAll();
     // Recorded cue takes (Audio Cues Studio) decode into the sound engine's cache. Once any take was loaded in this page

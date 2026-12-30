@@ -97,7 +97,7 @@ export function loadPreview(app: App): Promise<DesktopPreview> {
     // AR-only objects the preview hides. A live list: the reticle and the
     // guide chips join it when the AR tools are built (installXrTools).
     app.hideInPreview.push(app.cams.monitor, app.cams.frameLines, app.views.platform, app.views.fadeSphere, app.driftMarker.group);
-    const preview = new DesktopPreview(app.renderer, app.scene3, app.contentRoot, app.keyframes, app.hideInPreview, app.volumetrics);
+    const preview = new DesktopPreview(app.renderer, app.scene3, app.contentRoot, app.keyframes, app.hideInPreview);
     preview.onClose = () => {
       app.landing.show(true);
       app.refreshLanding();

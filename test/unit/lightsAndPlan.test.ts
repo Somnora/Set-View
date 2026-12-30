@@ -50,6 +50,8 @@ import { dropActionsFor } from '../../src/dropBox.ts';
 import { parsePackageManifest } from '../../src/bundle.ts';
 import { wheelMenu, wheelSectorRoute } from '../../src/wheel.ts';
 import { VolumetricManager } from '../../src/volumetrics.ts';
+import { createAtmosphereConfig } from '../../src/atmosphere.ts';
+import { StudioLayers } from '../../src/controllers/studioLayers.ts';
 import {
   LET_GO_FIRST,
   activeLight,
@@ -278,6 +280,40 @@ test('P4.5: beams hang under the given parent (contentRoot), so they follow the 
   } finally {
     if (!had) delete g.document;
   }
+});
+
+test('haze is loaded once a scene has any; every lit spotlight has its beam, and nothing else has', async () => {
+  const scene = createScene('haze');
+  const host = { sceneData: scene, contentRoot: new THREE.Group(), scene3: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), bumpContentVersion: () => {}, reportLoadError: assert.fail };
+  const layers = new StudioLayers(host as unknown as ConstructorParameters<typeof StudioLayers>[0]);
+  const frame = () => layers.updateHaze(1 / 72, host.camera);
+  frame();
+  layers.refresh('haze');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(layers.haze, null);
+  scene.atmosphere = createAtmosphereConfig('subtle_haze');
+  const key = createLight(scene, [0, 2, 0], 'spot');
+  const fill = createLight(scene, [1, 2, 0], 'spot');
+  createLight(scene, [2, 2, 0], 'point');
+  frame();
+  const haze = await layers.ensure('haze');
+  const beams = () => haze.activeConeCount;
+  assert.equal(beams(), 2);
+  assert.ok(host.scene3.fog);
+  key.intensity = 0;
+  frame();
+  assert.equal(beams(), 1, 'switched off');
+  key.intensity = 1;
+  fill.type = 'area';
+  frame();
+  assert.equal(beams(), 1, 'one back on, one made another kind');
+  scene.lights = [fill];
+  frame();
+  assert.equal(beams(), 0, 'removed');
+  // A scene without haze after one with it.
+  host.sceneData = createScene('clear');
+  frame();
+  assert.equal(host.scene3.fog, null);
 });
 
 // --- P4.6: the floor plan -------------------------------------------------------------------

@@ -639,7 +639,6 @@ function updateLayers(app: XrApp, _frame: XRFrame, time: number, dt: number): vo
   // timelapse, screenplay overlay, comfort): controllers/studioLayers.ts.
   app.layers.update(dt, time, app.camera, app.cams.active ?? app.cams.list()[0], app.views.stickTravel);
   app.views.stickTravel.glideM = 0;
-  app.volumetrics.tick(dt, app.sceneData.atmosphere, app.sceneData.lights ?? [], app.camera);
 }
 
 function draw(app: XrApp): void {
@@ -649,7 +648,7 @@ function draw(app: XrApp): void {
 function stopTimers(app: XrApp): void {
   // No timestamp: the frame's `time` is its start, and handing that to endFrame
   // too would report a zero-length CPU span. It stamps its own clock.
-  app.performanceGovernor.endFrame(app.renderer, app.layers.splat, app.volumetrics);
+  app.performanceGovernor.endFrame(app.renderer, app.layers.splat, app.layers.haze);
   app.layers.profiler?.endFrame(app.renderer);
 }
 
