@@ -480,7 +480,7 @@ function updateScene(app: XrApp, _frame: XRFrame, time: number, dt: number): voi
   app.views.update(time);
   app.cams.update(dt, time, app.lastViewerPos, app.lastViewerQuat);
   app.actors.updateLabels(time);
-  app.actors.updateAnimations(time * 0.001);
+  app.actors.updateAnimations(time);
   app.driftMarker.update(time);
 }
 

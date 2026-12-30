@@ -416,7 +416,8 @@ export class KeyframeSystem {
       this.smoothedRotY.set(obj.data.id, rotY);
       obj.root.position.set(s.position.x, s.position.y, s.position.z);
       obj.root.rotation.y = rotY;
-      this.actors.setWalk(obj, s.moving && this.playing, Math.max(s.speed, 0.6), dt, s.stance);
+      // Paused or scrubbed in the middle of a move, the actor is caught in mid-stride.
+      this.actors.setWalk(obj, s.moving, s.speed, s.walkedM, s.stance);
     }
 
     // 2. Pose Cameras

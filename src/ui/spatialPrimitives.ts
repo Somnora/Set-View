@@ -31,6 +31,8 @@ export interface LabelStyle {
   fg?: string;
   bg?: string;
   mono?: boolean;
+  /** a line around the background in this color */
+  edge?: string;
   /** wrap text at this pixel width (enables multiline) */
   maxWidthPx?: number;
 }
@@ -60,7 +62,7 @@ export function makeLabel(text: string, worldHeight: number, style: LabelStyle =
   // must not pay that each time.
   let drawnText: string | null = null;
   let drawnStyleKey = '';
-  const styleKey = (s: LabelStyle) => `${s.fontPx}|${s.fg}|${s.bg}|${s.mono}|${s.maxWidthPx}`;
+  const styleKey = (s: LabelStyle) => `${s.fontPx}|${s.fg}|${s.bg}|${s.mono}|${s.edge}|${s.maxWidthPx}`;
   const draw = (t: string, s: LabelStyle = currentStyle) => {
     const key = styleKey(s);
     if (t === drawnText && key === drawnStyleKey) return;
@@ -99,6 +101,14 @@ export function makeLabel(text: string, worldHeight: number, style: LabelStyle =
       ctx.beginPath();
       ctx.roundRect(0, 0, canvas.width, canvas.height, fontPx * 0.35);
       ctx.fill();
+    }
+    if (s.edge) {
+      const wide = fontPx * 0.1;
+      ctx.strokeStyle = s.edge;
+      ctx.lineWidth = wide;
+      ctx.beginPath();
+      ctx.roundRect(wide / 2, wide / 2, canvas.width - wide, canvas.height - wide, fontPx * 0.32);
+      ctx.stroke();
     }
     ctx.font = font;
     ctx.fillStyle = s.fg ?? '#ffffff';

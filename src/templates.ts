@@ -32,6 +32,7 @@ import {
 import { addDoorAt, addWindowAt, BUILT_WALL_THICKNESS_M, createRoomFromCorners, WALL_HEIGHT_PRESETS_M, type WallData } from './architecture.ts';
 import { createLedVolumeConfig } from './icvfxConfig.ts';
 import type { StanceId } from './pose.ts';
+import { createPropData } from './props.ts';
 
 export type SceneTemplateId = 'empty-stage' | 'three-wall-interview' | 'four-wall-room' | 'icvfx-volume';
 
@@ -57,7 +58,7 @@ export const SCENE_TEMPLATES: readonly SceneTemplate[] = [
     id: 'three-wall-interview',
     name: '3-Wall Interview Set',
     summary: 'Three 10 ft walls open to camera, two seated actors, two cameras, three-point lighting.',
-    contents: '3 walls, 2 actors, 2 cameras (50 mm and 85 mm), 3 lights.',
+    contents: '3 walls, 2 actors on chairs, 2 cameras (50 mm and 85 mm), 3 lights.',
   },
   {
     id: 'four-wall-room',
@@ -72,6 +73,10 @@ export const SCENE_TEMPLATES: readonly SceneTemplate[] = [
     contents: 'A 5 m radius LED wall, 1 actor, 1 camera (35 mm) latched to the volume, 1 light.',
   },
 ];
+
+/** The office chair's seat is 0.56 m up; people sit 0.47 m up (scripts/people), and a little in front of its middle. */
+const CHAIR_SCALE_Y = 0.47 / 0.56;
+const CHAIR_BACK_M = 0.05;
 
 /** 10 ft: the built-wall height the P2 build tools use. */
 const WALL_H = WALL_HEIGHT_PRESETS_M[1];
@@ -98,6 +103,22 @@ function addActor(scene: SceneData, name: string, at: Vec3, faceTo: { x: number;
   actor.name = name;
   actor.stance = stance;
   return actor;
+}
+
+/** Two actors in conversation: one talks, the other listens, and they look at each other. */
+function converse(talks: ActorData, listens: ActorData): void {
+  talks.animationClip = 'talk';
+  listens.animationClip = 'listen';
+  talks.lookAtTargetActorId = listens.id;
+  listens.lookAtTargetActorId = talks.id;
+}
+
+/** An office chair under a seated actor, its back behind theirs. */
+function addChair(scene: SceneData, under: ActorData): void {
+  const { x, z } = under.position;
+  const at = { x: x - Math.sin(under.rotationY) * CHAIR_BACK_M, y: 0, z: z - Math.cos(under.rotationY) * CHAIR_BACK_M };
+  const chair = createPropData('office_chair', `${under.name}'s chair`, at, { rotationY: under.rotationY, scale: { x: 1, y: CHAIR_SCALE_Y, z: 1 } });
+  (scene.props ??= []).push(chair);
 }
 
 /** A 16:9, T2.8, Super 35 camera at `at` looking at `lookAt` (level), focused on `subject`. */
@@ -139,11 +160,14 @@ function threeWallInterview(scene: SceneData): void {
   );
   const interviewerAt = { x: -0.8, y: 0, z: -2.4 };
   const subjectAt = { x: 0.5, y: 0, z: -3.8 };
-  addActor(scene, 'Interviewer', interviewerAt, subjectAt, 'seated-chair');
+  const interviewer = addActor(scene, 'Interviewer', interviewerAt, subjectAt, 'seated-chair');
   const subject = addActor(scene, 'Subject', subjectAt, interviewerAt, 'seated-chair');
+  converse(subject, interviewer);
+  addChair(scene, interviewer);
+  addChair(scene, subject);
   addCamera(scene, { x: -0.45, y: 1.2, z: -1.6 }, subjectAt, 50, subject);
-  // A level 85 mm sees about 0.36 m of height here; a seated head is 1.03 to 1.26 m up.
-  addCamera(scene, { x: 1.9, y: 1.12, z: -2.2 }, subjectAt, 85, subject);
+  // A level 85 mm sees about 0.35 m of height here; the subject's head is 1.17 to 1.42 m up.
+  addCamera(scene, { x: 1.9, y: 1.28, z: -2.2 }, subjectAt, 85, subject);
   const head = { x: 0.5, y: 1.3, z: -3.8 };
   addLight(scene, 'Key', 'spot', [-1.6, 2.3, -3.6], head, 5600, 2.0, 40);
   addLight(scene, 'Fill', 'area', [1.2, 1.8, -2.4], head, 5600, 0.6, 90);
@@ -166,7 +190,7 @@ function fourWallRoom(scene: SceneData): void {
   const leadAt = { x: -0.6, y: 0, z: -2.6 };
   const partnerAt = { x: 0.6, y: 0, z: -2.9 };
   const lead = addActor(scene, 'Lead', leadAt, partnerAt, 'standing');
-  addActor(scene, 'Partner', partnerAt, leadAt, 'standing');
+  converse(lead, addActor(scene, 'Partner', partnerAt, leadAt, 'standing'));
   // CAM A looks straight down -Z at the pair (the identity rotation).
   addCamera(scene, { x: 0, y: 1.6, z: -0.2 }, { x: 0, z: -2.75 }, 24, lead);
   addCamera(scene, { x: 1.6, y: 1.5, z: -1.0 }, leadAt, 35, lead);

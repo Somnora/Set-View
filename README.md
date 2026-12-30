@@ -63,13 +63,13 @@ The dialog shows which mode the room uses, and why:
 
 The first device in a room hosts it. A device that joins gets the host's scene as a new scene; its own scene stays saved on that device. When the host leaves, the earliest member that has finished joining becomes host. If the host's connection drops while others are still joining and the host reconnects, it stays host. A device whose connection drops reconnects by itself (after 1 s, then longer waits up to 30 s) and resyncs from the host; **Resync from host** in the dialog does it by hand. Opening another scene leaves the room.
 
-**What travels and what stays.** Edits to actors, cameras (with their support and lens), marks, props, lights, walls, audio cues, the floor plan's placement and scale, and the studio settings travel as they happen, and so do a headset's head, pointer and active camera (shown as an avatar). Undo and redo of all of these travel too, except undo of the screenplay, profiler, comfort, atmosphere and DMX settings. One thing does not travel yet: actor IK targets. Scans, scanned furniture, splats, floor-plan images, uploaded models and recorded cue takes stay on the device that has them (Send to computer or Package carries them). There is no voice chat.
+**What travels and what stays.** Edits to actors, cameras (with their support and lens), marks, props, lights, walls, audio cues, the floor plan's placement and scale, and the studio settings travel as they happen, and so do a headset's head, pointer and active camera (shown as an avatar). Undo and redo of all of these travel too, except undo of the screenplay, profiler, comfort, atmosphere and DMX settings. Scans, scanned furniture, splats, floor-plan images, uploaded models and recorded cue takes stay on the device that has them (Send to computer or Package carries them). There is no voice chat.
 
 **Locks.** While someone moves an actor, camera, prop, light or wall (in AR or in the desktop editor), it is locked to them, and the dialog lists who holds what. Grabbing or editing it on another device is refused with a message naming them, and a lock lost mid-move puts the item back. An edit that still reaches an item someone else holds (a studio change, say) is refused by the bridge: the dialog says, for example, "Jane is moving Actor 2: your other changes to it are sent when they let go", and when they let go your change is sent, so every device ends with their move plus your other changes (where you both changed the same thing, theirs wins). Locks need LAN Live Sync.
 
 **Pings.** In AR, **Edit ▸ Ping** and then the trigger marks an item or a spot for everyone in the room: a ring and a beacon in the sender's role colour for 4 s, and on a headset a tick, a click at the spot and a wrist line ([docs/controls.md](docs/controls.md), "Collaboration in AR (P2)").
 
-**Align Everything** in a live room moves the set for every device in the room, not only yours (actor IK targets aside, as above); the Align line in AR says so when Align starts and when it applies.
+**Align Everything** in a live room moves the set for every device in the room, not only yours; the Align line in AR says so when Align starts and when it applies.
 
 **Undo with collaborators.** Undo keeps a collaborator's edit when the user undoes edits made after it, or the one edit made just before it. Undoing two or more edits made before it, or a redo after it, restores a snapshot that predates it, so it is reverted and the result is sent to everyone like any undo.
 
@@ -84,8 +84,10 @@ The first device in a room hosts it. A device that joins gets the host's scene a
 
 ## Major Features & Architecture
 
-### 1. Advanced Actor Rigging & Stance Library (16 Rich Poses & Scaling)
-- **16 Rich Stances:** Standing, leaning (L/R), seated chair (with forearm/thigh rests), seated lounge, seated cross-legged, crouching, kneeling, lying flat (up/down), lying side (L/R), and gesture poses (pointing, reaching, hand-on-hip).
+### 1. People Who Play the Actors (20 People, 16 Stances, 19 Actions)
+- **20 people:** modeled from life, ten men and ten women, in day clothes and in uniform. Each new actor is somebody else. **Character Studio** (an actor's **Studio** button on the landing page) chooses who plays an actor, how tall they are, what they are doing and whom or which camera they look at, with a live view; in AR an actor's pop-up has **Change Person** and **Change Action**.
+- **Captured movement:** they breathe, blink and shift their weight, talk with their hands and mouth, turn head and eyes to whom they look at, and walk, stroll or run at the pace of the move with feet that hold the floor. 19 actions, from talking, listening and phoning to dancing, go with sitting and walking where they can. An actor can also perform a BVH motion capture file of your own.
+- **16 stances:** standing, leaning (L/R), pointing, reaching, hands on hips, arms crossed, five ways to sit, and lying four ways.
 - **Actor Scaling:** Dynamic height adjustment (0.5m to 2.5m) via the wrist menu and desktop prep UI, with scale-aware proximity ghosting.
 - **Per-Keyframe Stance & Scale:** Each keyframe mark stamps stance, scale, facing, and position. Playback smoothly interpolates walking between marks and settles into target stances ("walk to chair and sit").
 
@@ -192,7 +194,11 @@ src/
   locationImport.ts  Parses imported mesh files with three's loaders
   idbOpen.ts      IndexedDB open with a time limit that is not final (late opens are used)
   input.ts        Controllers + hands input routing & edge detection
-  actors.ts       Humanoid meshes, scale, floor-locking, stance joints, walk cycle
+  actors.ts       The actors on the set: who plays them, labels, rings, floor-locking, the plain stand-in figure
+  personRenderer.ts  People: bodies, blended movement, feet on the floor, looking (loads with the first actor)
+  people.ts       Who can play an actor, and how tall they are (PURE)
+  movement.ts     What people do: stances, gaits, actions, and the movement files (PURE)
+  mocap.ts        BVH motion capture in and out (PURE)
   lightRig.ts     Light placement, aim and Lights sub-wheel steps (pure)
   lightRigRenderer.ts  Light fixture proxies (stand, head, lens), loaded with the first light
   floorPlanRenderer.ts Floor-plan underlay quad (one texture, at most 2048 px)
@@ -222,6 +228,8 @@ src/
   main.ts         Wiring + per-frame loop + input routing
 test/unit/           Node-runnable unit tests, one file per subsystem (node --test)
 test/helpers/        Shared test fixtures and fakes
+public/people/        The people and their movements, with their license (12 MB, loaded one by one as needed)
+scripts/people/       How that folder is made from the Microsoft Rocketbox Avatar Library
 Content/Python/
   import_setview.py   Unreal Engine 5.8 scene importer script
   import_people.py    Unreal Engine 5.8 character & furniture asset importer

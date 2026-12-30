@@ -25,6 +25,7 @@ import * as snap from '../../src/spatialInteraction.ts';
 import * as core from '../../src/continuityCore.ts';
 import { STANCES } from '../../src/pose.ts';
 import { heapDelta, HEAP_BUDGET } from '../helpers/heap.ts';
+import { onSet, usePeople, type OnSet } from '../helpers/people.ts';
 import type { XrApp } from '../../src/xrRuntimeLoader.ts';
 import { buildTriangleGrid, createGridHit, raycastTriangleGrid, scanSurfaceBuffers } from '../../src/scanGrid.ts';
 import { createSyntheticLocationScan } from '../../src/scanExporters.ts';
@@ -882,4 +883,42 @@ test('alloc: the frame loop does not box the time step again for each of its sta
   const d = heapDelta((i) => loop(app, 10 + i * 14, frame, stages));
   assert.equal(sum, 0);
   assert.ok(d < 10_000 * 40, `heap grew ${d / 10_000} bytes a frame; one boxed number is 16`);
+});
+
+test('alloc: people (every frame, whatever they do) allocate nothing', async () => {
+  usePeople();
+  const { performanceAsBvh } = await import('../../src/personRenderer.ts');
+  const { readBvh } = await import('../../src/mocap.ts');
+  const looking = await onSet({ person: 'w-suit', lookAtTargetCameraId: 'cam' });
+  const cam = createCameraSetup(looking.scene, { x: 1, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+  cam.id = 'cam';
+  const talking = await onSet({ person: 'm-jacket', stance: 'seated-chair', animationClip: 'talk' });
+  const walking = await onSet({ person: 'w-suit', animationClip: 'phone' });
+  const walk = { speed: 1.4, walkedM: 0.5 };
+  walking.actors.setWalk(walking.obj, true, walk.speed, walk.walkedM);
+  walking.run(0.1);
+  await walking.actors.whenPeopleReady();
+  const changing = await onSet({ person: 'm-jacket', stance: 'lying-up' });
+  const wave = await onSet({ person: 'm-jacket', animationClip: 'wave' });
+  const own = readBvh((await performanceAsBvh(wave.actor))!, 'own');
+  const captured = await onSet({ person: 'm-jacket', animationClip: 'custom_mocap', customMocap: own });
+  const frames: [string, OnSet, (i: number) => void][] = [
+    ['looking at a camera that moves', looking, (i) => { cam.position.x = (i % 7) - 3; }],
+    ['talking on a chair', talking, () => {}],
+    ['walking, on the phone', walking, () => {
+      walk.walkedM += 0.02;
+      walking.actors.setWalk(walking.obj, true, walk.speed, walk.walkedM);
+    }],
+    ['changing what they do all the time', changing, (i) => { changing.obj.state.stance = (i >> 3) & 1 ? 'lying-up' : 'seated-chair'; }],
+    ['a motion capture of the user\'s own', captured, () => {}],
+  ];
+  const grew: string[] = [];
+  for (const [name, o, before] of frames) {
+    const d = heapDelta((i) => {
+      before(i);
+      o.actors.updateAnimations(1000 + i * 14);
+    }, 10_000, 3);
+    if (d >= HEAP_BUDGET) grew.push(`${name}: ${d} bytes over 10k frames`);
+  }
+  assert.deepEqual(grew, []);
 });

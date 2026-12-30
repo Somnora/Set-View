@@ -8,6 +8,8 @@
  * Renderer-free at runtime: everything three.js or DOM sits behind
  * ContextActionHost, which main.ts implements over its own fields.
  */
+import { nextAction } from '../movement.ts';
+import { cyclePerson, personInfo, recast } from '../people.ts';
 import { cycleStance, type StanceId } from '../pose.ts';
 import { snapPropToGrid, stepPropScaleInto, PROP_SCALE_STEP } from '../props.ts';
 import { createSolarEnvironmentConfig } from '../solarConfig.ts';
@@ -52,7 +54,7 @@ export interface ContextActionHost {
   /** The explicit request to see the sun over passthrough. */
   showSolarInPassthrough(show: boolean): void;
   readonly cams: Pick<CameraSystem, 'stepActiveFocal'>;
-  readonly actors: Pick<ActorManager, 'all' | 'setStance' | 'spawn'>;
+  readonly actors: Pick<ActorManager, 'all' | 'get' | 'setStance' | 'spawn' | 'refreshLook' | 'flashLabel'>;
   readonly props: Pick<PropsManager, 'get' | 'duplicateProp' | 'removeProp' | 'updateProp'>;
   broadcast(patch: CollabScenePatch): void;
   markDirty(): void;
@@ -212,6 +214,22 @@ export const CONTEXT_ACTIONS: Readonly<Record<string, ContextAction>> = {
       h.debug.log(`Actor stance: ${next}`);
       h.markDirty();
     }
+  },
+  actor_change_action: (h, entityId) => {
+    const actor = h.actors.get(entityId);
+    if (!actor) return;
+    const next = nextAction(actor.data);
+    actor.data.animationClip = next?.clip;
+    h.actors.flashLabel(actor, next?.label ?? 'Nothing in particular');
+    h.markDirty();
+  },
+  actor_change_person: (h, entityId) => {
+    const actor = h.actors.get(entityId);
+    if (!actor) return;
+    recast(actor.data, cyclePerson(actor.data.person));
+    h.actors.refreshLook(actor);
+    h.actors.flashLabel(actor, personInfo(actor.data.person).label);
+    h.markDirty();
   },
   actor_add_mark: (h, entityId) => {
     const actor = h.actors.all().find((a) => a.data.id === entityId);

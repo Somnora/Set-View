@@ -43,6 +43,7 @@ import { CUE_TYPE_LABELS, generateDawStemManifest } from './audioCues.ts';
 import { secondsToSmpte } from './timecode.ts';
 import { DMX_FIXTURE_PROFILES } from './dmxConfig.ts';
 import { kelvinToRgb } from './color.ts';
+import { actorHeightM } from './people.ts';
 import { poseFor } from './pose.ts';
 import { GRIP_RIG_LABELS, LENS_SERIES_LABELS } from './cameraGripConfig.ts';
 
@@ -320,7 +321,7 @@ export function buildShotCards(scene: SceneData, audit?: ContinuityAuditReport):
     const fmt = cameraFormat(cam);
     const focusM = computeFocusDistance(cam, actors);
     const subject = subjectOf(cam, actors);
-    const subjectHeight = subject && isNum(subject.heightM) && subject.heightM > 0 ? subject.heightM : 1.75;
+    const subjectHeight = subject ? actorHeightM(subject) : 1.75;
     const dof = depthOfFieldFor(cam, focusM);
     const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, fmt, focusM, subjectHeight);
     const kfs = cam.keyframes ?? [];

@@ -70,7 +70,7 @@ export const studioModals = {
   openPropsLibraryModal: lazy('Prop Library', propsLibrary, 'openPropsLibraryModal'),
   openLiveLinkModal: lazy('LiveLink', liveLink, 'openLiveLinkModal'),
   downloadUe5LiveLinkScript: lazy('LiveLink', liveLink, 'downloadUe5LiveLinkScript'),
-  openActorStudioModal: lazy('Actor Studio', actorStudio, 'openActorStudioModal'),
+  openActorStudioModal: lazy('Character Studio', actorStudio, 'openActorStudioModal'),
   openCameraGripModal: lazy('Camera Grip', cameraGrip, 'openCameraGripModal'),
   openGaussianSplatStudioModal: lazy('3DGS Studio', gaussianSplatStudio, 'openGaussianSplatStudioModal'),
   openPerformanceSettingsModal: lazy('Performance settings', performanceSettings, 'openPerformanceSettingsModal'),

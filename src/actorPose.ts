@@ -1,13 +1,12 @@
 // ---------------------------------------------------------------------------
-// Actor joint angles: the one place a stance (pose.ts) or the keyframe walk
-// cycle turns into joint rotations. Both actor rigs read these numbers: the
-// flat-shaded mannequin (actors.ts) and the skinned humanoid
-// (characterRenderer.ts), so a realistic actor sits, kneels, lies and walks
-// exactly where the mannequin would. PURE DOMAIN MODULE - ZERO Three.js or DOM
-// imports, and nothing here allocates: callers keep one JointAngles per actor.
+// The plain figure's joint angles: the one place a stance (pose.ts) or the
+// walk turns into joint rotations. (People have captured movement instead:
+// movement.ts.) PURE DOMAIN MODULE - ZERO Three.js or DOM imports, and nothing
+// here allocates: callers keep one JointAngles per actor.
 //
-// Angles are radians in the mannequin's frame: limbs hang along -Y, the actor
-// faces +Z, and +X rotation swings a limb backward (toward -Z).
+// Angles are radians. Plus swings a limb forward, the way the actor faces
+// (+Z); a knee bends with minus. The spine leans forward with plus. actors.ts
+// turns them into rotations.
 // ---------------------------------------------------------------------------
 
 import { poseFor, type StanceId } from './pose.ts';
@@ -40,10 +39,12 @@ export interface JointAngles {
   phase: number;
 }
 
-/** Walk phase advance per second per m/s of travel (one step cycle is 2 pi). */
+/** Walk phase per meter of ground covered (one step cycle is 2 pi, so 0.97 m). */
 export const WALK_STEP_RATE = 6.5;
 /** Thigh swing amplitude while walking, radians. */
 export const WALK_HIP_SWING = 0.45;
+/** How far the knee of the leg swinging forward bends while walking, radians. */
+export const WALK_KNEE_BEND = 0.8;
 /** Arm swing amplitude while walking, radians (opposite to the legs). */
 export const WALK_ARM_SWING = 0.3;
 /** Peak vertical bob while walking, meters. */
@@ -94,22 +95,25 @@ export function stanceJointAngles(stance: StanceId | string | undefined, out: Jo
 
 /**
  * The procedural walk at `out.phase` (radians), written into `out`: upright
- * body, legs swinging opposite each other, arms opposite the legs, a small
- * bob. A walking actor always stands upright, whatever its stance. Advance
- * the walk with `out.phase += dt * speed * WALK_STEP_RATE` first.
+ * body, legs swinging opposite each other with the knee bent on the way
+ * forward, arms opposite the legs, a small bob. A walking actor always stands
+ * upright, whatever its stance. Set the phase first: ground covered times
+ * WALK_STEP_RATE.
  */
 export function walkJointAngles(out: JointAngles): JointAngles {
   const phase = out.phase;
   const s = Math.sin(phase);
+  const c = Math.cos(phase);
   out.bodyRotX = 0;
   out.bodyRotY = 0;
   out.bodyRotZ = 0;
-  out.bodyLift = Math.abs(Math.cos(phase)) * WALK_BOB_M;
+  out.bodyLift = Math.abs(c) * WALK_BOB_M;
   out.hipL = s * WALK_HIP_SWING;
   out.hipR = -s * WALK_HIP_SWING;
   out.legSplay = 0;
-  out.kneeL = 0;
-  out.kneeR = 0;
+  // A leg moves forward while its swing grows: c > 0 on the left, c < 0 on the right.
+  out.kneeL = c > 0 ? -c * WALK_KNEE_BEND : 0;
+  out.kneeR = c < 0 ? c * WALK_KNEE_BEND : 0;
   out.spine = 0;
   out.shoulderL = -s * WALK_ARM_SWING;
   out.shoulderR = s * WALK_ARM_SWING;
@@ -117,20 +121,4 @@ export function walkJointAngles(out: JointAngles): JointAngles {
   out.elbowR = 0;
   out.walking = true;
   return out;
-}
-
-/**
- * Whether a realistic actor plays its animation clip instead of the joint
- * angles: only standing still, in the Standing stance, with a clip the user
- * chose (mocap, or a stock clip other than the idle). Anything else (a walk,
- * any other stance) is driven by the joint angles.
- */
-export function clipDrivesSkeleton(
-  joints: JointAngles,
-  stance: StanceId | string | undefined,
-  actor: { animationClip?: string; customMocap?: unknown },
-): boolean {
-  if (joints.walking) return false;
-  if (poseFor(stance).id !== 'standing') return false;
-  return !!actor.customMocap || (!!actor.animationClip && actor.animationClip !== 'idle_breathing');
 }

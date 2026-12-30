@@ -18,12 +18,14 @@ import { check180LineOfActionPair } from '../../src/screenplayEngine.ts';
 import * as p8Core from '../../src/continuityCore.ts';
 import { PropRenderer as P8PropRenderer } from '../../src/propRenderer.ts';
 import * as p8Pose from '../../src/actorPose.ts';
+import { ActorManager } from '../../src/actors.ts';
+import { recast } from '../../src/people.ts';
+import { fakeDocument } from '../helpers/people.ts';
 import * as p8Arch from '../../src/architecture.ts';
 import * as p8Kit from '../../src/setKit.ts';
 import * as p8Snap from '../../src/spatialInteraction.ts';
 import * as p8Color from '../../src/color.ts';
 import * as p8Tc from '../../src/timecode.ts';
-import { HumanoidCharacterRenderer as P8Humanoid } from '../../src/characterRenderer.ts';
 import { poseFor as p8PoseFor, STANCES as P8_STANCES } from '../../src/pose.ts';
 
 
@@ -126,7 +128,7 @@ test('P8 continuity core: one side convention for the 180 line, eyelines and the
   assert.equal(p8Core.eyelineStatus('center', 'left'), 'neutral');
 });
 
-test('P8 actor pose: stance and walk angles drive the mannequin and the skinned humanoid alike', () => {
+test('P8 actor pose: the plain figure stands, sits and walks the right way round', () => {
   const j = p8Pose.createJointAngles();
   assert.equal(P8_STANCES.length, 16);
   for (const stance of P8_STANCES) {
@@ -144,39 +146,48 @@ test('P8 actor pose: stance and walk angles drive the mannequin and the skinned 
   assert.ok(Math.abs(j.hipL - p8Pose.WALK_HIP_SWING) < 1e-12 && Math.abs(j.hipR + p8Pose.WALK_HIP_SWING) < 1e-12);
   assert.ok(Math.abs(j.shoulderL + p8Pose.WALK_ARM_SWING) < 1e-12, 'arms swing opposite the legs');
   assert.equal(j.bodyRotX, 0);
-  // Clip vs. joints: a chosen clip plays only standing still in Standing.
-  const stand = p8Pose.stanceJointAngles('standing', p8Pose.createJointAngles());
-  assert.equal(p8Pose.clipDrivesSkeleton(stand, 'standing', { animationClip: 'idle_breathing' }), false);
-  assert.equal(p8Pose.clipDrivesSkeleton(stand, 'standing', { animationClip: 'talking_gesture' }), true);
-  assert.equal(p8Pose.clipDrivesSkeleton(stand, 'seated-chair', { animationClip: 'talking_gesture' }), false);
-  assert.equal(p8Pose.clipDrivesSkeleton(j, 'standing', { animationClip: 'talking_gesture' }), false, 'walking wins');
+  // The knee bends on the way forward and is straight on the way back.
+  j.phase = 0;
+  p8Pose.walkJointAngles(j);
+  assert.ok(Math.abs(j.kneeL + p8Pose.WALK_KNEE_BEND) < 1e-12 && j.kneeR === 0, 'the left leg comes forward');
+  j.phase = Math.PI;
+  p8Pose.walkJointAngles(j);
+  assert.ok(Math.abs(j.kneeR + p8Pose.WALK_KNEE_BEND) < 1e-12 && j.kneeL === 0, 'then the right one');
 
-  // The skinned skeleton takes the same angles: a hanging arm points down,
-  // a seated knee bends, and the forearm bends about the hanging frame.
-  const actor = createActor(createScene('p8'), { x: 0, y: 0, z: 0 }, 0);
-  actor.rigType = 'realistic_humanoid';
-  const inst = P8Humanoid.createSkinnedHumanoid(actor);
-  const sit = p8Pose.stanceJointAngles('seated-chair', p8Pose.createJointAngles());
-  P8Humanoid.applyJoints(sit, inst.bones);
-  const kneeQ = inst.bones.LeftLeg.quaternion;
-  const kneeAngle = 2 * Math.acos(Math.min(1, Math.abs(kneeQ.w)));
-  assert.ok(Math.abs(kneeAngle - Math.abs(p8PoseFor('seated-chair').knee)) < 1e-6, 'knee bent by the stance angle');
-  const standJ = p8Pose.stanceJointAngles('standing', p8Pose.createJointAngles());
-  P8Humanoid.applyJoints(standJ, inst.bones);
-  const armDir = new THREE.Vector3(-1, 0, 0).applyQuaternion(inst.bones.LeftArm.quaternion);
-  assert.ok(armDir.y < -0.99, `left arm hangs down (${armDir.toArray().map((v) => v.toFixed(2))})`);
-  // Per-bone manual overrides win over the stance.
-  const before = inst.bones.RightLeg.quaternion.clone();
-  P8Humanoid.applyJoints(sit, inst.bones, { RightLeg: { x: 0, y: 0, z: 0, w: 1 } });
-  assert.ok(inst.bones.RightLeg.quaternion.equals(before), 'overridden bone left alone');
-  // drive: joints win over the clip unless the clip is in charge
-  inst.setJoints(sit, false);
-  inst.update(0.5);
-  assert.ok(Math.abs(inst.group.rotation.x - p8PoseFor('seated-chair').bodyRot.x) < 1e-12 && Math.abs(inst.group.position.y - p8PoseFor('seated-chair').bodyLift) < 1e-12);
-  inst.setJoints(sit, true);
-  inst.update(0.5);
-  assert.equal(inst.group.position.y, 0, 'clip mode resets the whole-body transform');
-  inst.dispose();
+  // On the figure: ahead is +Z, and its left is +X.
+  fakeDocument();
+  const scene = createScene('p8');
+  const actor = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
+  recast(actor, 'plain');
+  const actors = new ActorManager({} as never, scene);
+  actors.setScene(scene);
+  const obj = actors.get(actor.id)!;
+  assert.ok(obj.body.visible && obj.personLoad === null, 'nothing to load');
+  const at = (part: THREE.Object3D, along: number) => {
+    actors.group.updateMatrixWorld(true);
+    return part.localToWorld(new THREE.Vector3(0, along, 0));
+  };
+  const show = (stance: (typeof P8_STANCES)[number]['id']) => {
+    actors.setStance(obj, stance);
+    return { lHand: at(obj.elbowL, -0.24), rHand: at(obj.elbowR, -0.24), knee: at(obj.kneeL, 0), foot: at(obj.kneeL, -0.34), head: at(obj.spine, 0.64) };
+  };
+  const stand = show('standing');
+  assert.ok(stand.lHand.x > 0.15 && stand.rHand.x < -0.15);
+  assert.ok(show('standing_point').rHand.z > 0.3, 'points ahead with the right hand');
+  assert.ok(show('standing_reach').rHand.y > stand.head.y, 'reaches up');
+  const crossed = show('standing_crossed_arms');
+  assert.ok(crossed.lHand.z > 0.1 && crossed.rHand.z > 0.1, 'arms in front of the chest, not behind the back');
+  const sit = show('seated-chair');
+  assert.ok(sit.knee.z > 0.25 && sit.foot.y < sit.knee.y - 0.25, 'knees ahead, feet under them');
+  assert.ok(show('seated_leaning_table').head.z > 0.15, 'leans forward');
+  assert.ok(show('lying-up').head.z < -1.2 && show('lying-down').head.z > 1.2);
+  assert.ok(show('lying-left').head.x < -1.2 && show('lying-right').head.x > 1.2);
+  assert.ok(show('lying-up').head.y > 0.05, 'on the floor, not in it');
+  // As tall as the actor, and its name over its head.
+  actor.heightM = 1.5;
+  actors.refreshLook(obj);
+  assert.ok(Math.abs(show('standing').head.y / stand.head.y - 1.5 / 1.75) < 0.01);
+  assert.ok(Math.abs(obj.label.sprite.position.y - 1.67) < 1e-9);
 });
 
 test('P8 architecture P2.3: corner snapping, runs and room boxes', () => {

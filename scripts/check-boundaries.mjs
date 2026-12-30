@@ -40,6 +40,10 @@ export const PURE_MODULES = [
   'lens',
   'pose',
   'actorPose',
+  // The people who play the actors, what they do, and motion capture of the user's own
+  'people',
+  'movement',
+  'mocap',
   'timeline',
   'history',
   'plan',
@@ -132,8 +136,6 @@ export const PURE_MODULES = [
   'nleExport',
   // The Shot Book print packet (P3), built in the exporters chunk
   'shotBook',
-  'characterRig',
-  'characterRigBvh',
   'livelink',
   'livelinkStudio',
   'ue5Bridge',
@@ -370,6 +372,10 @@ const ON_DEMAND_MODULES = [
   'controllers/landingActions',
   'ui/modals/templatePicker',
   'ui/landingPrep',
+  // People: loaded with the first actor that is one
+  'movement',
+  'personRenderer',
+  'mocap',
   // The takes and stills list and the headset session reports on the 2D page
   'ui/takesPanel',
   'ui/sessionsPanel',

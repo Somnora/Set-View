@@ -84,7 +84,7 @@ export interface MenuHost {
   cycleSelectedStance(dir?: 1 | -1): void;
   setSelectedStance(stance: StanceId): void;
   adjustSelectedActorScale(delta: number): void;
-  setSelectedActorScale(scale: number): void;
+  setSelectedActorHeight(metres: number): void;
   runSpaceSetup(): void;
   cycleLocationMode(): LocationMode;
   capturePhoto(): void;
@@ -158,11 +158,11 @@ export const WHEEL_ACTIONS: Readonly<Record<string, MenuAction>> = {
   ping: (h) => h.armPing(),
 };
 
-/** Actor height presets: the mannequin is 1.75 m at scale 1. */
+/** Actor height presets. */
 const heightPreset =
   (metres: number): MenuAction =>
   (h) =>
-    h.setSelectedActorScale(metres / 1.75);
+    h.setSelectedActorHeight(metres);
 
 /** Wrist-panel buttons, and the wheel sectors routed 'wrist' (the same action verbatim). */
 export const WRIST_ACTIONS: Readonly<Record<string, MenuAction>> = {
@@ -276,7 +276,7 @@ export const WRIST_ACTIONS: Readonly<Record<string, MenuAction>> = {
   'height-up': (h) => h.adjustSelectedActorScale(+0.05),
   'h-preset-150': heightPreset(1.5),
   'h-preset-165': heightPreset(1.65),
-  'h-preset-175': (h) => h.setSelectedActorScale(1.0),
+  'h-preset-175': heightPreset(1.75),
   'h-preset-185': heightPreset(1.85),
   'h-preset-200': heightPreset(2.0),
   exit: (h) => h.endSession(),

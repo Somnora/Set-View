@@ -1,6 +1,9 @@
 // ---------------------------------------------------------------------------
 // Actor visuals + floor-locking.
-//  - A stylized ~1.7 m humanoid built from flat-shaded primitives.
+//  - A person (personRenderer.ts): a textured body with captured movement,
+//    loaded when the first actor needs it. Until it is here, or if it cannot
+//    be loaded, a plain figure built from flat-shaded primitives stands in;
+//    an actor can also simply be the plain figure.
 //  - Root origin is at the FEET so actors sit exactly on the hit-test floor.
 //  - Position drift resistance: one XR anchor per actor when the session
 //    supports anchors; each frame the anchor's world position is written
@@ -11,9 +14,8 @@
 import * as THREE from 'three';
 import type { ActorData, SceneData, Vec3 } from './model.ts';
 import { createActor } from './model.ts';
-import type { StanceId } from './pose.ts';
+import { DEFAULT_STANCE, isStanceId, type StanceId } from './pose.ts';
 import {
-  clipDrivesSkeleton,
   createJointAngles,
   stanceJointAngles,
   walkJointAngles,
@@ -21,22 +23,21 @@ import {
   type JointAngles,
 } from './actorPose.ts';
 import type { AnchorSource } from './session.ts';
-import { disposeSprite, disposeTree, makeLabel, type Label } from './ui/spatialPrimitives.ts';
-import type { SkinnedHumanoidInstance } from './characterRenderer.ts';
+import { disposeSprite, disposeTree, makeLabel, type Label, type LabelStyle } from './ui/spatialPrimitives.ts';
+import { naturalHeightM, PLAIN_FIGURE, PLAIN_HEIGHT_M } from './people.ts';
+import type { LookTarget, Person, PersonState } from './personRenderer.ts';
 
-/**
- * The skinned humanoid (characterRenderer.ts, with the rig and IK solvers) is
- * loaded the first time a realistic actor is built, not at boot: most scenes
- * use the mannequin. Until it has loaded a realistic actor shows its ring,
- * label and pick proxy; the skeleton attaches as soon as it arrives.
- */
-type HumanoidModule = typeof import('./characterRenderer.ts');
-let humanoidModule: HumanoidModule | null = null;
-let humanoidLoad: Promise<HumanoidModule> | null = null;
-function loadHumanoidModule(): Promise<HumanoidModule> {
-  humanoidLoad ??= import('./characterRenderer.ts').then((m) => (humanoidModule = m));
-  return humanoidLoad;
-}
+/** How long an actor may show only its ring and name while its person loads, before the plain figure stands in. */
+const STAND_IN_AFTER_S = 1.5;
+/** The name floats this far over the crown of the head, meters. */
+const LABEL_GAP_M = 0.17;
+/** Half as thick as the plain figure: how far it lies above the floor it lies on. */
+const PLAIN_HALF_DEPTH_M = 0.15;
+/** And half its width at the arms, lying on its side. */
+const PLAIN_HALF_WIDTH_M = 0.272;
+
+/** An actor's name, edged in the color of its path and marks. */
+const nameStyle = (data: ActorData): LabelStyle => ({ edge: data.color });
 
 /** Reused each frame by updateFromAnchors to avoid per-actor allocations. */
 const _scratchAnchor = new THREE.Vector3();
@@ -48,10 +49,10 @@ export interface ActorObject {
   ring: THREE.Mesh;
   hoverRing: THREE.Mesh;
   noteGroup: THREE.Group;
-  /** Hip pivots (thigh + knee child). */
+  /** The plain figure's pivots, for any actor: hips (thigh + knee child)... */
   legL: THREE.Group;
   legR: THREE.Group;
-  /** Knee pivots (children of the hips). */
+  /** ...knees (children of the hips), and so on up. L is the actor's own left (+X, as it faces +Z). */
   kneeL: THREE.Group;
   kneeR: THREE.Group;
   armL: THREE.Group;
@@ -59,11 +60,23 @@ export interface ActorObject {
   elbowL: THREE.Group;
   elbowR: THREE.Group;
   spine: THREE.Group;
+  /** The plain figure. Out of the tree while a person is there instead. */
   body: THREE.Group;
-  skinnedInstance?: SkinnedHumanoidInstance;
-  /** This actor's joint angles (stance or walk), shared by both rigs. Reused, never reallocated. */
+  /** The plain figure's two materials: the actor's color, and darker for the limbs. */
+  paint: [THREE.MeshLambertMaterial, THREE.MeshLambertMaterial];
+  /** Who plays the actor, once loaded. */
+  person: Person | null;
+  /** Who should: a person's id, or the plain figure's. Changes as soon as somebody else is asked for. */
+  cast: string;
+  /** Settles when the person is there, or could not be loaded; null for the plain figure. */
+  personLoad: Promise<void> | null;
+  /** What the person should be doing; read every frame. */
+  state: PersonState;
+  /** When (updateAnimations' clock) the plain figure stands in for a person still loading. */
+  standInAt: number;
+  /** This actor's joint angles (stance or walk) for the plain figure. Reused, never reallocated. */
   joints: JointAngles;
-  /** The stance the joints were last set from (decides clip vs. stance on a skinned rig). */
+  /** The stance the joints were last set from. */
   jointStance: StanceId | undefined;
   anchor: XRAnchor | null;
   /** Bumped by each reanchor; a createAnchor resolving for an older one is stale. */
@@ -73,32 +86,39 @@ export interface ActorObject {
   labelFlashUntil: number;
 }
 
+/** The name of an ActorManager's group. */
+export const ACTORS_GROUP = 'actors';
+
 export class ActorManager {
   /** Parent for all actor roots; child of contentRoot. */
   readonly group = new THREE.Group();
 
   private objects = new Map<string, ActorObject>();
-
   /** Cached list() view; null after any add / remove. */
-
   private listCache: ActorObject[] | null = null;
   private session: AnchorSource;
   private scene: SceneData;
   private notesVisible = true;
+  /** Seconds. An array, so that handing it to every person boxes no number. */
+  private clock = new Float64Array(1);
+
+  /**
+   * Gets a person ready for the GPU before it is shown (textures, shaders).
+   * Set by the app, which has the renderer; without it a person shows at once.
+   */
+  prepare: ((object: THREE.Object3D) => Promise<void>) | null = null;
+  /** The live place of a camera an actor looks at (it moves in playback; its saved position does not). */
+  cameraPlace: ((id: string, out: THREE.Vector3) => boolean) | null = null;
 
   constructor(session: AnchorSource, scene: SceneData) {
     this.session = session;
     this.scene = scene;
+    this.group.name = ACTORS_GROUP;
   }
 
   setScene(scene: SceneData): void {
     this.scene = scene;
-    for (const obj of this.objects.values()) {
-      obj.anchor?.delete?.();
-      obj.skinnedInstance?.dispose();
-      this.group.remove(obj.root);
-      disposeTree(obj.root);
-    }
+    for (const obj of this.objects.values()) this.disposeObject(obj);
     this.objects.clear();
     this.listCache = null;
     for (const a of scene.actors) this.buildObject(a);
@@ -141,13 +161,20 @@ export class ActorManager {
   remove(id: string): void {
     const obj = this.objects.get(id);
     if (!obj) return;
-    obj.anchor?.delete?.();
-    obj.skinnedInstance?.dispose();
-    this.group.remove(obj.root);
-    disposeTree(obj.root);
+    this.disposeObject(obj);
     this.objects.delete(id);
     this.listCache = null;
     this.scene.actors = this.scene.actors.filter((a) => a.id !== id);
+  }
+
+  private disposeObject(obj: ActorObject): void {
+    obj.anchor?.delete?.();
+    // First: the person's geometry and textures are shared with everybody else who looks like that.
+    obj.person?.dispose();
+    obj.person = null;
+    this.group.remove(obj.root);
+    disposeTree(obj.root);
+    if (obj.body.parent !== obj.root) disposeTree(obj.body);
   }
 
   /** Writes a pose to both the data model and the visual. */
@@ -166,36 +193,37 @@ export class ActorManager {
   }
 
   /**
-   * Poses the rig into a stance (see pose.ts): whole-body tilt/recline/lie
-   * via the body group Euler + lift, plus hip/knee/spine/shoulder/elbow rotations.
-   * Defaults to the actor's rest stance; playback passes the held mark's
-   * stance as `override`. This is the "not walking" pose; the walk cycle
-   * overrides the limbs (and resets the body upright) while moving.
+   * Puts the actor in a stance (see pose.ts), the person and the plain figure
+   * alike. Defaults to the actor's rest stance; playback passes the held
+   * mark's stance as `override`. This is the "not walking" pose.
    */
   applyStance(obj: ActorObject, override?: StanceId): void {
     obj.jointStance = override ?? obj.data.stance;
+    obj.state.walking = false;
+    obj.state.stance = isStanceId(obj.jointStance) ? obj.jointStance : DEFAULT_STANCE;
     stanceJointAngles(obj.jointStance, obj.joints);
     this.applyJoints(obj);
   }
 
   /**
-   * Puts the actor's joint angles on both rigs: the mannequin's pivot groups
-   * and, for a realistic actor, the skinned skeleton (characterRenderer.ts).
+   * Puts the actor's joint angles on the plain figure's pivots. A limb hangs
+   * along -Y and the actor faces +Z, so swinging it forward is a turn by minus
+   * the angle; the spine points up, so leaning it forward is plus.
    */
   private applyJoints(obj: ActorObject): void {
     const j = obj.joints;
+    const lift = Math.abs(j.bodyRotX) > 1 ? PLAIN_HALF_DEPTH_M : Math.abs(j.bodyRotZ) > 1 ? PLAIN_HALF_WIDTH_M : 0;
     obj.body.rotation.set(j.bodyRotX, j.bodyRotY, j.bodyRotZ);
-    obj.body.position.y = j.bodyLift;
-    obj.legL.rotation.set(j.hipL, 0, j.legSplay);
-    obj.legR.rotation.set(j.hipR, 0, -j.legSplay);
-    obj.kneeL.rotation.x = j.kneeL;
-    obj.kneeR.rotation.x = j.kneeR;
+    obj.body.position.y = (j.bodyLift + lift) * obj.body.scale.y;
+    obj.legL.rotation.set(-j.hipL, 0, j.legSplay);
+    obj.legR.rotation.set(-j.hipR, 0, -j.legSplay);
+    obj.kneeL.rotation.x = -j.kneeL;
+    obj.kneeR.rotation.x = -j.kneeR;
     obj.spine.rotation.set(j.spine, 0, 0);
-    obj.armL.rotation.set(j.shoulderL, 0, 0);
-    obj.armR.rotation.set(j.shoulderR, 0, 0);
-    obj.elbowL.rotation.x = j.elbowL;
-    obj.elbowR.rotation.x = j.elbowR;
-    obj.skinnedInstance?.setJoints(j, clipDrivesSkeleton(j, obj.jointStance, obj.data));
+    obj.armL.rotation.set(-j.shoulderL, 0, 0);
+    obj.armR.rotation.set(-j.shoulderR, 0, 0);
+    obj.elbowL.rotation.x = -j.elbowL;
+    obj.elbowR.rotation.x = -j.elbowR;
   }
 
   /** Sets an actor's rest stance and re-poses it (when not being played back). */
@@ -292,19 +320,24 @@ export class ActorManager {
     for (const obj of this.objects.values()) {
       if (obj.labelFlashUntil && time > obj.labelFlashUntil) {
         obj.labelFlashUntil = 0;
-        obj.label.setText(obj.data.name);
+        obj.label.setText(obj.data.name, nameStyle(obj.data));
       }
     }
   }
 
   /**
-   * Procedural walk while moving; a stance while at rest (`holdStance` from
-   * the held keyframe, else the actor's rest stance). A walking actor always
-   * stands upright (the walk overrides any lean/seat/lie).
+   * Walks while moving; a stance while at rest (`holdStance` from the held
+   * keyframe, else the actor's rest stance). A walking actor always stands
+   * upright (the walk overrides any lean/seat/lie). `walkedM` is how far along
+   * its path the actor is: the legs follow the ground covered, so they are
+   * where they should be however the playhead got there.
    */
-  setWalk(obj: ActorObject, moving: boolean, speed: number, dt: number, holdStance?: StanceId): void {
+  setWalk(obj: ActorObject, moving: boolean, speed: number, walkedM: number, holdStance?: StanceId): void {
     if (moving) {
-      obj.joints.phase += dt * speed * WALK_STEP_RATE; // step frequency scales with speed
+      obj.state.walking = true;
+      obj.state.speed = speed;
+      obj.state.walkedM = walkedM;
+      obj.joints.phase = walkedM * WALK_STEP_RATE;
       walkJointAngles(obj.joints);
       this.applyJoints(obj);
     } else {
@@ -328,44 +361,32 @@ export class ActorManager {
   }
 
   private buildObject(data: ActorData): ActorObject {
-    // A realistic actor draws the skinned humanoid; the mannequin's pivot
-    // groups still exist (they carry the joint angles and the pick proxy), but
-    // none of its meshes are built.
-    const realistic = data.rigType === 'realistic_humanoid';
-    const color = new THREE.Color(data.color);
-    const mat = realistic ? null : new THREE.MeshLambertMaterial({ color, flatShading: true });
-    const matDark = realistic
-      ? null
-      : new THREE.MeshLambertMaterial({
-          color: color.clone().multiplyScalar(0.75),
-          flatShading: true,
-        });
+    const mat = new THREE.MeshLambertMaterial({ flatShading: true });
+    const matDark = new THREE.MeshLambertMaterial({ flatShading: true });
 
     const root = new THREE.Group();
     root.userData.actorId = data.id;
     const body = new THREE.Group(); // bobs vertically while walking
 
-    // Legs: hip pivot (y=0.84) -> thigh -> knee pivot (y=-0.34) -> shin.
+    // Legs: hip pivot (y=0.84) -> thigh -> knee pivot (y=-0.465) -> shin, 0.375 to the floor.
     const knees: THREE.Group[] = [];
     const mkLeg = (x: number) => {
       const hip = new THREE.Group();
       hip.position.set(x, 0.84, 0);
       const knee = new THREE.Group();
-      knee.position.y = -0.34;
+      knee.position.y = -0.465;
       hip.add(knee);
-      if (matDark) {
-        const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.3, 3, 8), matDark);
-        thigh.position.y = -0.17;
-        const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.3, 3, 8), matDark);
-        shin.position.y = -0.17;
-        knee.add(shin);
-        hip.add(thigh);
-      }
+      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.425, 3, 8), matDark);
+      thigh.position.y = -0.2325;
+      const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.3, 3, 8), matDark);
+      shin.position.y = -0.17;
+      knee.add(shin);
+      hip.add(thigh);
       knees.push(knee);
       return hip;
     };
-    const legL = mkLeg(-0.09);
-    const legR = mkLeg(0.09);
+    const legL = mkLeg(0.09);
+    const legR = mkLeg(-0.09);
     const [kneeL, kneeR] = knees;
 
     // Spine group at waist level (y=0.92) allows torso, head, and articulated arms to tilt forward/back.
@@ -381,43 +402,27 @@ export class ActorManager {
       const elbow = new THREE.Group();
       elbow.position.y = -0.24;
       pivot.add(elbow);
-      if (matDark) {
-        const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.22, 3, 8), matDark);
-        upperArm.position.y = -0.12;
-        const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.22, 3, 8), matDark);
-        forearm.position.y = -0.12;
-        elbow.add(forearm);
-        pivot.add(upperArm);
-      }
+      const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.22, 3, 8), matDark);
+      upperArm.position.y = -0.12;
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.22, 3, 8), matDark);
+      forearm.position.y = -0.12;
+      elbow.add(forearm);
+      pivot.add(upperArm);
       elbows.push(elbow);
       return pivot;
     };
-    const armL = mkArm(-0.23);
-    const armR = mkArm(0.23);
+    const armL = mkArm(0.23);
+    const armR = mkArm(-0.23);
     const [elbowL, elbowR] = elbows;
 
-    spine.add(armL, armR);
-    if (mat && matDark) {
-      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.155, 0.42, 3, 10), mat);
-      torso.position.y = 0.24;
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), mat);
-      head.position.y = 0.64;
-      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.07, 6).rotateX(Math.PI / 2), matDark);
-      nose.position.set(0, 0.64, 0.115);
-      spine.add(torso, head, nose);
-    }
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.155, 0.42, 3, 10), mat);
+    torso.position.y = 0.24;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), mat);
+    head.position.y = 0.64;
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.07, 6).rotateX(Math.PI / 2), matDark);
+    nose.position.set(0, 0.64, 0.115);
+    spine.add(armL, armR, torso, head, nose);
     body.add(legL, legR, spine);
-    if (realistic) {
-      // One invisible pick target that follows the stance tilt (the raycaster
-      // tests hidden meshes; the skinned mesh's bounds are its bind pose).
-      const proxy = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.22, 1.25, 2, 8),
-        new THREE.MeshBasicMaterial({ visible: false }),
-      );
-      proxy.position.y = 0.86;
-      proxy.name = 'actor-pick-proxy';
-      body.add(proxy);
-    }
     root.add(body);
 
     const ring = new THREE.Mesh(
@@ -433,21 +438,9 @@ export class ActorManager {
     hoverRing.position.y = 0.005;
     hoverRing.visible = false;
 
-    const label = makeLabel(data.name, 0.07);
-    label.sprite.position.y = 1.86;
+    const label = makeLabel(data.name, 0.07, nameStyle(data));
 
     const noteGroup = new THREE.Group();
-
-    let skinnedInstance: SkinnedHumanoidInstance | undefined;
-    if (data.rigType === 'realistic_humanoid') {
-      body.visible = false;
-      if (humanoidModule) {
-        skinnedInstance = humanoidModule.HumanoidCharacterRenderer.createSkinnedHumanoid(data);
-        root.add(skinnedInstance.group);
-      } else {
-        void loadHumanoidModule().then(() => this.attachPendingSkeletons());
-      }
-    }
 
     root.add(ring, hoverRing, label.sprite, noteGroup);
     root.position.set(data.position.x, data.position.y, data.position.z);
@@ -472,7 +465,12 @@ export class ActorManager {
       elbowR,
       spine,
       body,
-      skinnedInstance,
+      paint: [mat, matDark],
+      person: null,
+      cast: PLAIN_FIGURE.id,
+      personLoad: null,
+      state: { stance: DEFAULT_STANCE, walking: false, speed: 0, walkedM: 0 },
+      standInAt: 0,
       joints: createJointAngles(),
       jointStance: data.stance,
       anchor: null,
@@ -483,52 +481,120 @@ export class ActorManager {
     this.listCache = null;
     this.applyStance(obj);
     this.refreshNotes(obj);
+    this.refreshLook(obj);
     return obj;
   }
 
   /**
-   * Gives every realistic actor built before the skinned humanoid loaded its
-   * skeleton, in place (the ActorObject is kept: carries, anchors and the
-   * keyframe system hold it).
+   * Shows an actor's name, color, height and person as its data has them now,
+   * in place: whoever holds the ActorObject (a carry, an anchor, playback)
+   * keeps it. Whoever plays the actor stays until the next one is loaded.
    */
-  private attachPendingSkeletons(): void {
-    const mod = humanoidModule;
-    if (!mod) return;
-    for (const obj of this.objects.values()) {
-      if (obj.data.rigType !== 'realistic_humanoid' || obj.skinnedInstance) continue;
-      const skinned = mod.HumanoidCharacterRenderer.createSkinnedHumanoid(obj.data);
-      obj.root.add(skinned.group);
-      obj.skinnedInstance = skinned;
-      this.applyStance(obj);
+  refreshLook(obj: ActorObject): void {
+    const { data } = obj;
+    obj.paint[0].color.set(data.color);
+    obj.paint[1].color.set(data.color).multiplyScalar(0.75);
+    if (!obj.labelFlashUntil) obj.label.setText(data.name, nameStyle(data));
+    const heightM = data.heightM ?? naturalHeightM(data.person);
+    obj.body.scale.setScalar(heightM / PLAIN_HEIGHT_M);
+    this.applyJoints(obj);
+    obj.person?.setHeight(heightM);
+    if (!obj.person) obj.label.sprite.position.y = heightM + LABEL_GAP_M;
+    const cast = data.person ?? PLAIN_FIGURE.id;
+    if (cast === obj.cast) return;
+    obj.cast = cast;
+    if (cast === PLAIN_FIGURE.id) {
+      this.showPlain(obj);
+      obj.personLoad = null;
+      return;
     }
+    // While a person loads the figure is there to be picked (rays meet hidden meshes) but not drawn.
+    obj.body.visible = false;
+    obj.standInAt = this.clock[0] + STAND_IN_AFTER_S;
+    obj.personLoad = this.bringPerson(obj);
   }
 
-  /** Resolves once the skinned humanoid module has loaded (tests, smokes). */
-  static whenHumanoidLoaded(): Promise<void> {
-    return loadHumanoidModule().then(() => undefined);
+  private showPlain(obj: ActorObject): void {
+    obj.person?.dispose();
+    obj.person = null;
+    obj.root.add(obj.body);
+    obj.body.visible = true;
+    obj.label.sprite.position.set(0, (obj.data.heightM ?? naturalHeightM(obj.data.person)) + LABEL_GAP_M, 0);
   }
 
-  /** Updates skinned humanoid animations and real-time IK. */
-  updateAnimations(timeS: number): void {
-    for (const obj of this.objects.values()) {
-      if (obj.skinnedInstance) {
-        obj.skinnedInstance.update(timeS, this.scene);
+  /**
+   * Loads whoever plays the actor and puts them where the plain figure was, in
+   * place (the ActorObject is kept: carries, anchors and playback hold it).
+   */
+  private async bringPerson(obj: ActorObject): Promise<void> {
+    const { data, cast } = obj;
+    // Removed, or given to somebody else meanwhile.
+    const gone = () => this.objects.get(data.id) !== obj || obj.cast !== cast;
+    try {
+      const { loadPerson } = await import('./personRenderer.ts');
+      if (gone()) return;
+      const person = await loadPerson(data, cast, obj.state);
+      if (!gone() && this.prepare && !person.drawnBefore) {
+        // A person that could not be prepared still draws; it only costs a frame.
+        await this.prepare(person.group).catch((err: unknown) => console.warn('Preparing a person to draw failed', err));
+        person.drawnBefore = true;
       }
+      if (gone()) return person.dispose();
+      obj.person?.dispose();
+      obj.person = person;
+      person.setHeight(data.heightM ?? naturalHeightM(cast));
+      person.update(this.clock, this.lookTarget);
+      obj.root.add(person.group);
+      obj.body.removeFromParent();
+    } catch (err) {
+      console.warn(`${data.name} is shown as the plain figure: the person "${cast}" did not load`, err);
+      if (!gone()) this.showPlain(obj);
     }
   }
 
-  /** Rebuilds an actor visual (e.g. after toggling rigType or reloading mocap). */
-  rebuildVisual(id: string): ActorObject | null {
-    const old = this.objects.get(id);
-    if (!old) return null;
-    const data = old.data;
-    old.anchor?.delete?.();
-    old.skinnedInstance?.dispose();
-    this.group.remove(old.root);
-    disposeTree(old.root);
-    this.objects.delete(id);
-    this.listCache = null;
-    return this.buildObject(data);
+  /** Resolves once every actor's person, and every movement needed so far, is there or has failed to load (tests, animatics). */
+  async whenPeopleReady(): Promise<void> {
+    const loads = this.all().map((o) => o.personLoad).filter((l) => l !== null);
+    if (!loads.length) return;
+    await Promise.all(loads);
+    await (await import('./personRenderer.ts')).movementsReady();
+  }
+
+  /** Where the head of an actor is, in the world. */
+  headPlace(obj: ActorObject, out: THREE.Vector3): THREE.Vector3 {
+    if (obj.person) return obj.person.headPlace(out);
+    const up = obj.joints.walking ? 0 : obj.joints.bodyLift;
+    return obj.root.localToWorld(out.set(0, ((obj.data.heightM ?? PLAIN_HEIGHT_M) - 0.12) * (1 + up / PLAIN_HEIGHT_M), 0));
+  }
+
+  private readonly lookTarget: LookTarget = (actor, out) => {
+    if (actor.lookAtTargetCameraId !== undefined) {
+      if (this.cameraPlace) return this.cameraPlace(actor.lookAtTargetCameraId, out);
+      for (const c of this.scene.cameras) {
+        if (c.id !== actor.lookAtTargetCameraId) continue;
+        this.group.localToWorld(out.set(c.position.x, c.position.y, c.position.z));
+        return true;
+      }
+      return false;
+    }
+    if (actor.lookAtTargetActorId === undefined) return false;
+    const other = this.objects.get(actor.lookAtTargetActorId);
+    if (!other) return false;
+    this.headPlace(other, out);
+    return true;
+  };
+
+  /** Moves everybody. Call once a frame with a clock that keeps running, in milliseconds. */
+  updateAnimations(timeMs: number): void {
+    this.clock[0] = timeMs * 0.001;
+    const list = this.list();
+    for (let i = 0; i < list.length; i++) {
+      const obj = list[i];
+      if (obj.person) {
+        obj.person.update(this.clock, this.lookTarget);
+        obj.label.sprite.position.copy(obj.person.top).y += LABEL_GAP_M;
+      } else if (!obj.body.visible && this.clock[0] > obj.standInAt) obj.body.visible = true;
+    }
   }
 }
 

@@ -9,7 +9,8 @@ import { SCENE_TEMPLATES, createSceneFromTemplate, type SceneTemplateId } from '
 import { createScene, isSceneData, normalizeScene, type CameraSetupData, type SceneData, type Vec3 } from '../../src/model.ts';
 import { auditSceneContinuity } from '../../src/continuityReports.ts';
 import { aspectValue, sensorFormat } from '../../src/model.ts';
-import { poseFor } from '../../src/pose.ts';
+import { bodyOf } from '../../src/people.ts';
+import { HEADS } from '../helpers/people.ts';
 
 const RAD_TO_DEG = 180 / Math.PI;
 
@@ -84,6 +85,7 @@ test('templates: every template builds a valid, already normalized scene with un
       ['actor', scene.actors.map((a) => a.name)],
       ['camera', scene.cameras.map((x) => x.name)],
       ['light', (scene.lights ?? []).map((l) => l.name)],
+      ['prop', (scene.props ?? []).map((p) => p.name)],
       ['wall', (scene.architecture?.walls ?? []).map((w) => w.name)],
     ] as const) {
       assert.equal(new Set(names).size, names.length, `${t.id}: unique ${what} names (${names.join(', ')})`);
@@ -121,6 +123,10 @@ test('templates: the 3-wall interview set opens to camera; seated actors face ea
   const [interviewer, subject] = scene.actors;
   for (const [a, other] of [[interviewer, subject], [subject, interviewer]] as const) {
     assert.equal(a.stance, 'seated-chair');
+    assert.equal(a.lookAtTargetActorId, other.id);
+    const chair = scene.props!.find((p) => p.name === `${a.name}'s chair`)!;
+    assert.ok(Math.hypot(chair.position.x - a.position.x, chair.position.z - a.position.z) < 0.06, `${a.name} is on a chair`);
+    assert.equal(chair.rotationY, a.rotationY);
     // rotationY 0 faces +Z: facing (sin ry, 0, cos ry).
     const facing = { x: Math.sin(a.rotationY), y: 0, z: Math.cos(a.rotationY) };
     const toOther = { x: other.position.x - a.position.x, y: 0, z: other.position.z - a.position.z };
@@ -230,12 +236,11 @@ test('templates: every camera has the whole head of the actor it is focused on i
     for (const cam of scene.cameras) {
       const who = scene.actors.find((a) => a.id === cam.focusTargetActorId);
       assert.ok(who, `${t.id} ${cam.name}: focused on an actor`);
-      // actors.ts: the head is a 0.115 m ball 1.56 m up a standing body, and a stance lifts or drops the body.
-      const head = who.position.y + 1.56 + poseFor(who.stance).bodyLift;
+      const [chin, crown] = HEADS[bodyOf(who.person!)][who.stance as 'standing' | 'seated-chair'];
       const distance = Math.hypot(who.position.x - cam.position.x, who.position.z - cam.position.z);
       const height = ((sensorFormat(cam.formatId).gateWidthMm / aspectValue(cam.aspect)) * distance) / cam.lensFocalLength;
       const [low, high] = [cam.position.y - height / 2, cam.position.y + height / 2];
-      assert.ok(low < head - 0.115 && high > head + 0.115, `${t.id} ${cam.name}: sees ${low.toFixed(2)} to ${high.toFixed(2)} m, the head is around ${head.toFixed(2)} m`);
+      assert.ok(low < chin && high > crown, `${t.id} ${cam.name}: sees ${low.toFixed(2)} to ${high.toFixed(2)} m, the head is at ${chin} to ${crown} m`);
       seen++;
     }
   }

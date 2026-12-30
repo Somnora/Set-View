@@ -44,8 +44,9 @@
         }
       ],
       "stance": "standing",
+      "person": "m-jacket",
+      "heightM": 1.8,
       "scale": 1,
-      "rigType": "stylized_mannequin",
       "animationSpeed": 1
     },
     {
@@ -61,8 +62,9 @@
       "keyframes": [],
       "notes": [],
       "stance": "lean-left",
+      "person": "w-suit",
+      "heightM": 1.72,
       "scale": 1,
-      "rigType": "stylized_mannequin",
       "animationSpeed": 1
     },
     {
@@ -78,8 +80,9 @@
       "keyframes": [],
       "notes": [],
       "stance": "lying-left",
+      "person": "m-denim",
+      "heightM": 1.8,
       "scale": 1,
-      "rigType": "stylized_mannequin",
       "animationSpeed": 1
     }
   ],

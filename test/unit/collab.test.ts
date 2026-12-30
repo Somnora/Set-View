@@ -19,6 +19,7 @@ import {
   type CollabScenePatch,
 } from '../../src/collab.ts';
 import * as p4Collab from '../../src/collab.ts';
+import { recast } from '../../src/people.ts';
 import * as p4Model from '../../src/model.ts';
 
 import * as p5Net from '../../src/network.ts';
@@ -920,6 +921,45 @@ test('P2 collab (D31): patchEntityRefs names the lockable entities a patch touch
   assert.deepEqual(refs({ type: 'architecture_update', architecture: { walls: [{ id: 'w6' }] } }), []);
 });
 
+test('Collab: who plays an actor, what it does, its name, color and height reach the others, only what changed', () => {
+  const mine = createScene('people');
+  const a = createActor(mine, { x: 0, y: 0, z: 0 }, 0);
+  const b = createActor(mine, { x: 1, y: 0, z: 0 }, 0);
+  a.animationClip = 'talk';
+  const theirs = JSON.parse(JSON.stringify(mine)) as typeof mine;
+  const base = p4Collab.blockingBaseline(mine);
+  const send = () => {
+    const { patches, next } = p4Collab.diffBlocking(base, mine);
+    Object.assign(base, next);
+    for (const p of patches) assert.equal(applyScenePatch(theirs, JSON.parse(JSON.stringify(p))), true, p.type);
+    return patches;
+  };
+  assert.deepEqual(send(), []);
+  recast(a, 'w-chef');
+  a.animationClip = 'phone';
+  a.lookAtTargetActorId = b.id;
+  assert.deepEqual(send(), [{ type: 'actor_set', actorId: a.id, fields: { person: 'w-chef', heightM: 1.72, animationClip: 'phone', lookAtTargetActorId: b.id } }]);
+  assert.deepEqual(theirs.actors, mine.actors);
+  assert.deepEqual(p4Collab.patchEntityRefs({ type: 'actor_set', actorId: a.id, fields: {} }), [{ kind: 'actor', id: a.id }], 'an edit lock covers it');
+  // Clearing a field, and a move at the same time.
+  delete a.animationClip;
+  delete a.lookAtTargetActorId;
+  a.name = 'Nadia';
+  a.color = '#123456';
+  a.position.x = 3;
+  assert.deepEqual(send().map((p) => p.type), ['actor_move', 'actor_set']);
+  assert.ok(!('animationClip' in theirs.actors[0]) && !('lookAtTargetActorId' in theirs.actors[0]));
+  assert.deepEqual(theirs.actors, mine.actors);
+  // Junk from a peer changes nothing; what is out of range is repaired.
+  const before = JSON.stringify(theirs);
+  const set = (fields: unknown, actorId = a.id) => applyScenePatch(theirs, { type: 'actor_set', actorId, fields } as CollabScenePatch);
+  for (const bad of [null, 7, { name: 5 }, { heightM: 'tall' }, { animationSpeed: -1 }, { color: 3 }, { person: {} }]) assert.equal(set(bad), false, JSON.stringify(bad));
+  assert.equal(set({ name: 'X' }, 'gone'), false);
+  assert.equal(JSON.stringify(theirs), before);
+  assert.equal(set({ person: 'w-nobody', position: { x: 9, y: 9, z: 9 }, id: 'other' }), true);
+  assert.ok(theirs.actors[0].person !== 'w-nobody' && theirs.actors[0].position.x === 3 && theirs.actors[0].id === a.id, 'somebody we have, and nothing but those fields');
+});
+
 test('P2 collab (D31): entityStatePatches re-sends an entity whole, or its removal', () => {
   const src = entityScene();
   const actor = createActor(src, { x: 1, y: 0, z: 2 }, 0.3);
@@ -950,7 +990,7 @@ test('P2 collab (D31): entityStatePatches re-sends an entity whole, or its remov
     for (const p of ps) applyScenePatch(stale, p);
     return ps.map((p) => p.type);
   };
-  assert.deepEqual(apply('actor', actor.id), ['actor_move', 'actor_keyframes_set']);
+  assert.deepEqual(apply('actor', actor.id), ['actor_move', 'actor_keyframes_set', 'actor_set']);
   const ra = stale.actors.find((a) => a.id === actor.id)!;
   assert.deepEqual(ra.position, actor.position);
   assert.equal(ra.rotationY, actor.rotationY);
@@ -1315,7 +1355,7 @@ test('P2 fix (INT-2): a peer patch never leaves a scene a load would refuse, and
     wallId: scene.icvfx!.walls[0]?.id, micId: scene.acoustics!.boomMics[0]?.id, cloudId: 'none', patchId: 'none',
   };
   const types: CollabScenePatch['type'][] = [
-    'actor_move', 'actor_add', 'actor_remove', 'actor_stance', 'actor_keyframe_add', 'camera_move', 'camera_add', 'camera_keyframe_add',
+    'actor_move', 'actor_add', 'actor_remove', 'actor_stance', 'actor_set', 'actor_keyframe_add', 'camera_move', 'camera_add', 'camera_keyframe_add',
     'actor_keyframes_set', 'camera_keyframes_set', 'light_update', 'light_add', 'audio_cue_update', 'floor_plan_update', 'prop_add',
     'prop_move', 'prop_update', 'timeline_transport', 'scene_metadata', 'atmosphere_update', 'architecture_update', 'architecture_patch',
     'splat_cloud_add', 'splat_cloud_update', 'splat_cloud_active', 'dmx_bridge_update', 'dmx_patch_add', 'dmx_patch_update', 'dmx_cue_trigger',
@@ -1325,7 +1365,7 @@ test('P2 fix (INT-2): a peer patch never leaves a scene a load would refuse, and
     'set_dressing_clear',
   ];
   const fields = [
-    'actor', 'camera', 'light', 'prop', 'cue', 'plan', 'position', 'rotation', 'rotationY', 'rotationX', 'rotationZ', 'scale', 'stance',
+    'actor', 'camera', 'light', 'prop', 'cue', 'plan', 'fields', 'position', 'rotation', 'rotationY', 'rotationX', 'rotationZ', 'scale', 'stance',
     'keyframes', 'keyframe', 'markIndex', 'lensFocalLength', 'tStop', 'formatId', 'aspect', 'focusDistanceM', 'focusTargetActorId', 'lensProfile', 'gripRig',
     'intensity', 'kelvin', 'coneAngleDeg', 'lightType', 'updates', 'name', 'walkSpeed', 'atmosphere', 'architecture', 'wall', 'walls',
     'wallIdToRemove', 'wallIdsToRemove', 'config', 'mic', 'patch', 'cloud', 'timeOfDayHours', 'weather', 'scriptText', 'coverage',

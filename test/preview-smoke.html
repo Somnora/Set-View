@@ -604,12 +604,11 @@
         const sel = () => pe.selection();
         const FIRST_VIEW = [{ x: 0, y: 6, z: 8 }, { x: 0, y: 0.6, z: 0 }];
 
-        // 1. Seed: actor A, a seated realistic actor B (picked through its proxy), a spot light, one wall,
+        // 1. Seed: actor A, a seated actor B (a person, picked through its proxies), a spot light, one wall,
         //    no camera; metric units (a 10 cm grid and 1 cm nudges).
         const scene = createScene('preview edit smoke');
         const A = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
         const B = createActor(scene, { x: 1.5, y: 0, z: -1 }, 0);
-        B.rigType = 'realistic_humanoid';
         B.stance = 'seated-chair';
         createLight(scene, [-2, 2.2, 1], 'spot');
         scene.architecture = createArchitecturalSet('edit smoke', {

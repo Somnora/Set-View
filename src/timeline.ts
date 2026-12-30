@@ -74,6 +74,12 @@ export function buildTimeline(kfs: TransformKeyframe[], speed = WALK_SPEED_MS): 
   return { times, duration: t };
 }
 
+function floorDistance(a: TransformKeyframe, b: TransformKeyframe): number {
+  const dx = b.position.x - a.position.x;
+  const dz = b.position.z - a.position.z;
+  return Math.sqrt(dx * dx + dz * dz);
+}
+
 export interface TimelineSample {
   position: Vec3;
   /** Desired facing: travel heading while moving, keyframe facing at rest. */
@@ -81,6 +87,8 @@ export interface TimelineSample {
   moving: boolean;
   /** Instantaneous speed in m/s (0 when holding a mark). */
   speed: number;
+  /** Ground covered since the first mark, meters: where in its stride a walking actor is. */
+  walkedM: number;
   /**
    * Stance held at the governing mark while NOT moving: the first mark before
    * the move starts, the destination mark during a turn-in-place beat, the
@@ -102,14 +110,19 @@ export function sampleTimeline(
   if (kfs.length === 0) return null;
   if (kfs.length === 1 || t <= 0) {
     const k = kfs[0];
-    return { position: { ...k.position }, rotationY: k.rotationY, moving: false, speed: 0, stance: k.stance };
+    return { position: { ...k.position }, rotationY: k.rotationY, moving: false, speed: 0, walkedM: 0, stance: k.stance };
   }
+  let walkedM = 0;
   if (t >= tl.duration) {
     const k = kfs[kfs.length - 1];
-    return { position: { ...k.position }, rotationY: k.rotationY, moving: false, speed: 0, stance: k.stance };
+    for (let n = 1; n < kfs.length; n++) walkedM += floorDistance(kfs[n - 1], kfs[n]);
+    return { position: { ...k.position }, rotationY: k.rotationY, moving: false, speed: 0, walkedM, stance: k.stance };
   }
   let i = 0;
-  while (i < tl.times.length - 2 && t >= tl.times[i + 1]) i++;
+  while (i < tl.times.length - 2 && t >= tl.times[i + 1]) {
+    walkedM += floorDistance(kfs[i], kfs[i + 1]);
+    i++;
+  }
   const a = kfs[i];
   const b = kfs[i + 1];
   const t0 = tl.times[i];
@@ -123,6 +136,7 @@ export function sampleTimeline(
   const dx = b.position.x - a.position.x;
   const dz = b.position.z - a.position.z;
   const segLen = Math.sqrt(dx * dx + dz * dz);
+  walkedM += segLen * u;
   const segDur = t1 - t0;
   const speed = segDur > 0 ? segLen / segDur : 0;
   const moving = segLen > 0.05;
@@ -136,7 +150,7 @@ export function sampleTimeline(
   }
   // A turn-in-place beat settles into the destination mark's stance ("walk to
   // the chair, then sit" = a same-spot mark with a seated stance).
-  return { position, rotationY, moving, speed, stance: moving ? undefined : b.stance };
+  return { position, rotationY, moving, speed, walkedM, stance: moving ? undefined : b.stance };
 }
 
 // ---------------------------------------------------------------------------

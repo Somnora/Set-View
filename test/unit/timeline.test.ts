@@ -35,6 +35,25 @@ test('timeline durations derive from distance at 1.4 m/s', () => {
   approx(tl.duration, 3.0);
 });
 
+test('the ground an actor has covered grows with the way walked, not with time or height, and a pause adds none', () => {
+  const kfs = [
+    { position: { x: 0, y: 0, z: 0 }, rotationY: 0 },
+    { position: { x: 0, y: 0, z: 2.8 }, rotationY: 0 },
+    { position: { x: 0, y: 0, z: 2.8 }, rotationY: 1 }, // turns on the spot
+    { position: { x: 1.4, y: 1, z: 2.8 }, rotationY: 1 }, // up a step
+  ];
+  const tl = buildTimeline(kfs);
+  let last = 0;
+  for (let t = 0; t <= tl.duration + 1; t += 0.05) {
+    const s = sampleTimeline(kfs, tl, t)!;
+    const walked = s.position.z + s.position.x;
+    approx(s.walkedM, walked);
+    assert.ok(s.walkedM >= last);
+    last = s.walkedM;
+  }
+  approx(last, 4.2);
+});
+
 test('moveStats: distance, duration, average speed', () => {
   const kfs = [
     { position: { x: 0, y: 0, z: 0 }, rotationY: 0 },

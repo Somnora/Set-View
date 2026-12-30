@@ -4,27 +4,23 @@
  */
 import type { App } from '../main.ts';
 import { studioModals } from '../ui/lazyModals.ts';
+import { updateActor } from './selection.ts';
 import type { DesktopPreview } from '../preview.ts';
 
-/** Actor Rig Studio for the selected actor, else the first one. */
+/** Character Studio for the selected actor, else the first one. */
 export function openActorStudio(app: App): void {
   const actor =
     (app.selectedActorId ? app.sceneData.actors.find((a) => a.id === app.selectedActorId) : undefined) ??
     app.sceneData.actors[0];
   if (actor) {
-    const host = app.studios.studioHost('Actor Rig Studio');
+    const host = app.studios.studioHost('Character Studio');
     if (!host) return;
     void studioModals.openActorStudioModal(
       actor,
       app.sceneData,
       (updated) => {
         // Re-resolve: an undo while the studio was open replaces the scene's objects.
-        const live = app.sceneData.actors.find((a) => a.id === actor.id);
-        if (!live) return;
-        Object.assign(live, updated);
-        app.actors.rebuildVisual(live.id);
-        app.persistence.saveNow(app.sceneData);
-        app.markDirty();
+        updateActor(app, app.sceneData.id, actor.id, updated);
       },
       host,
     );

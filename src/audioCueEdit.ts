@@ -21,6 +21,7 @@ import {
 } from './audioCues.ts';
 import type { Quat, SceneData, Vec3 } from './model.ts';
 import type { CollabScenePatch } from './collab.ts';
+import { actorHeightM } from './people.ts';
 
 /** Types the studio offers, the spec's three first (D11). */
 export const STUDIO_CUE_TYPES: readonly AudioCueType[] = ['dialogue', 'sfx', 'ambience', 'foley', 'director_note'];
@@ -249,7 +250,7 @@ function rotate(q: Quat, x: number, y: number, z: number): Vec3 {
  * The poses a preview can listen from: the scene origin (0, 1.6, 0) facing -Z
  * first, then each camera (its lens, looking down its axis: forward is the
  * rotation applied to -Z, up the rotation applied to +Y), then each actor (the
- * head at position + (heightM ?? 1.75) - 0.1, facing (sin ry, 0, cos ry)).
+ * head 0.1 m under the actor's height, facing (sin ry, 0, cos ry)).
  */
 export function cueListeners(scene: SceneData): CueListener[] {
   const out: CueListener[] = [
@@ -265,7 +266,7 @@ export function cueListeners(scene: SceneData): CueListener[] {
     });
   }
   for (const a of scene.actors ?? []) {
-    const head = (isNum(a.heightM) && a.heightM > 0 ? a.heightM : 1.75) - 0.1;
+    const head = actorHeightM(a) - 0.1;
     const ry = isNum(a.rotationY) ? a.rotationY : 0;
     out.push({
       id: `actor:${a.id}`,

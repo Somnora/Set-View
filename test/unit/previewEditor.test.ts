@@ -1,7 +1,7 @@
 // Unit tests: the desktop blocking editor (P1, src/previewEditor.ts) through a
 // fake view and a fake host (no DOM, no WebGL): picking and gestures, keys,
 // locks, slider previews, the desktop surfaces, Place, Match Cam to View, the
-// Ghost scan from the default framing, a realistic actor through the real
+// Ghost scan from the default framing, a person through the real
 // ActorManager, the inspector pill over a minimal fake DOM, and the preview's
 // own routing (the focused scrub keeps its keys; preview.ts imports the editor
 // as types only).
@@ -16,7 +16,6 @@ import { createArchitecturalSet, createWallData, type WallData } from '../../src
 import { createSyntheticLocationScan } from '../../src/scanExporters.ts';
 import { quatYaw } from '../../src/scan.ts';
 import {
-  ACTOR_NOMINAL_HEIGHT_M,
   MATCH_VIEW_BACKOFF_M,
   placementPose,
   stopToIntensity,
@@ -29,6 +28,7 @@ import {
   type PreviewSelection,
 } from '../../src/previewEdit.ts';
 import { LOCK_TOUCH_EVERY_MS, PreviewEditor } from '../../src/previewEditor.ts';
+import { onSet, usePeople } from '../helpers/people.ts';
 import { PreviewInspector, type PreviewInspectorActions, type PreviewInspectorView } from '../../src/ui/previewInspector.ts';
 import type {
   CameraLensPatch,
@@ -1017,19 +1017,11 @@ test('PreviewEditor: the orbit view camera cut skips the wall wild for that came
   assert.deepEqual(r.calls.releaseLock, [`wall:${wall.id}`]);
 });
 
-test('PreviewEditor: a realistic actor is clickable standing, lying and seated (its pick proxy, real ActorManager)', async () => {
-  const { ActorManager } = await import('../../src/actors.ts');
-  const scene = createScene('rig');
-  const data = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
-  data.rigType = 'realistic_humanoid';
-  const actors = new ActorManager({} as never, scene);
-  actors.setScene(scene);
-  await ActorManager.whenHumanoidLoaded();
-  await new Promise((res) => setTimeout(res, 0));
-  const obj = actors.get(data.id);
-  assert.ok(obj?.skinnedInstance, 'the skeleton attached');
-  assert.equal(obj.body.visible, false, "the proxy's ancestor (the mannequin body) is hidden");
-  actors.group.updateMatrixWorld(true);
+test('PreviewEditor: a person is clickable standing, lying and seated (its pick proxy, real ActorManager)', async () => {
+  usePeople();
+  const { scene, actors, actor: data, obj, run } = await onSet();
+  assert.ok(obj.person, 'the person is there');
+  run(0.1);
   const r = rig({ scene });
   r.state.targets = actors.raycastTargets();
   r.click(r.client({ x: 0, y: 1.2, z: 0 }));
@@ -1037,7 +1029,9 @@ test('PreviewEditor: a realistic actor is clickable standing, lying and seated (
   for (const stance of ['lying-left', 'seated-chair'] as const) {
     actors.setStance(obj, stance);
     r.editor.select(null);
-    actors.group.updateMatrixWorld(true);
+    run(0.1);
+    await actors.whenPeopleReady();
+    run(2);
     r.state.targets = actors.raycastTargets();
     const proxy = obj.root.getObjectByName('actor-pick-proxy');
     assert.ok(proxy);
@@ -1775,8 +1769,8 @@ test('PreviewInspector: the DOM contract (fields, actions, live ranges, blur aft
     scale.value = '1.5';
     scale.fire('input');
     assert.deepEqual(last(log), ['actorScale', 'A', 1.5, false]);
-    insp.liveValue('scale', `${(ACTOR_NOMINAL_HEIGHT_M * 1.5).toFixed(2)} m`);
-    assert.match(root.textContent, /2\.63 m/);
+    insp.liveValue('scale', `${(1.8 * 1.5).toFixed(2)} m`);
+    assert.match(root.textContent, /2\.70 m/);
     scale.fire('change');
     assert.deepEqual(log[log.length - 2], ['actorScale', 'A', 1.5, true]);
     assert.deepEqual(last(log), ['liveEnd'], 'the blur after the change ends nothing left open');

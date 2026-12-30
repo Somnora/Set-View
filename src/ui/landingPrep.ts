@@ -18,6 +18,7 @@ import { createVRProfilerConfig } from '../profilerConfig.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
 import { createSetDressingConfig } from '../setDressingConfig.ts';
 import { ASPECT_NAMES, MAX_KEYFRAMES, SENSOR_FORMATS, TRIPOD_HEIGHTS, computeFocusDistance, createScene, type ActorData, type CameraSetupData, type LightData, type MarkOp, type SceneData } from '../model.ts';
+import { actorHeightM } from '../people.ts';
 import { STANCES, type StanceId } from '../pose.ts';
 import { studioModals } from './lazyModals.ts';
 
@@ -727,14 +728,12 @@ export function buildLightEditor(app: Landing, sceneId: string, light: LightData
   return row;
 }
 
-/** A per-actor blocking editor with color, height scaling, scale, stance, and keyframe marks. */
+/** A per-actor blocking editor with name, color, stance, height, resting place and keyframe marks. */
 export function buildActorEditor(app: Landing, sceneId: string, actor: ActorData): HTMLElement {
   const row = document.createElement('div');
   row.className = 'cam-edit actor-edit';
 
-  const patch = (p: Partial<ActorData>) => {
-    if (app.cb.onUpdateActor) app.cb.onUpdateActor(sceneId, actor.id, p);
-  };
+  const patch = (p: Partial<ActorData>) => app.cb.onUpdateActor?.(sceneId, actor.id, p);
 
   const nameInput = document.createElement('input');
   nameInput.type = 'text';
@@ -787,8 +786,7 @@ export function buildActorEditor(app: Landing, sceneId: string, actor: ActorData
     return i;
   };
 
-  field('Height (m)', numIn(actor.heightM ?? 1.75, 0.05, 0.5, 3.0, (n) => patch({ heightM: n })));
-  field('Scale', numIn(actor.scale ?? 1.0, 0.1, 0.2, 5.0, (n) => patch({ scale: n })));
+  field('Height (m)', numIn(Number(actorHeightM(actor).toFixed(2)), 0.05, 0.5, 3.0, (n) => patch({ heightM: n, scale: 1 })));
   field('Rest X', numIn(actor.position.x, 0.1, -20, 20, (x) => patch({ position: { ...actor.position, x } })));
   field('Rest Z', numIn(actor.position.z, 0.1, -20, 20, (z) => patch({ position: { ...actor.position, z } })));
 
@@ -804,13 +802,11 @@ export function buildActorEditor(app: Landing, sceneId: string, actor: ActorData
   const studioBtn = document.createElement('button');
   studioBtn.className = 'small primary';
   studioBtn.textContent = '🎭 Studio';
-  studioBtn.title = 'Open Character & Mocap Studio';
+  studioBtn.title = 'Who plays this actor, what they do and who they look at';
   studioBtn.onclick = () => {
     const scene = app.cb.getScene(sceneId);
     if (scene) {
-      void studioModals.openActorStudioModal(actor, scene, (updated) => {
-        patch(updated);
-      });
+      void studioModals.openActorStudioModal(actor, scene, patch);
     }
   };
   row.appendChild(studioBtn);

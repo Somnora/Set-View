@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
+import { ActorManager, ACTORS_GROUP } from './actors.ts';
 import type { CameraSetupData, SceneData } from './model.ts';
 import { cameraFormat, vFovDeg } from './lens.ts';
 import {
@@ -24,6 +25,7 @@ import {
 import {
   buildCameraTimeline,
   buildTimeline,
+  lerpAngle,
   sampleCameraTimeline,
   sampleTimeline,
   type CameraTimeline,
@@ -47,6 +49,10 @@ export interface DailiesRenderResult {
   height: number;
   fps: number;
   durationS: number;
+}
+
+function hideLabels(cast: ActorManager): void {
+  for (const obj of cast.all()) obj.label.sprite.visible = false;
 }
 
 export class AnimaticVideoRenderer {
@@ -171,6 +177,8 @@ export class AnimaticVideoRenderer {
 
     let scene3: THREE.Scene | null = null;
     let isStandaloneScene = false;
+    let cast: ActorManager | null = null;
+    let liveActors: THREE.Object3D | undefined;
     let audioContext: AudioContext | null = null;
     let audioDest: MediaStreamAudioDestinationNode | null = null;
     let videoStream: MediaStream | null = null;
@@ -209,6 +217,16 @@ export class AnimaticVideoRenderer {
         scene3 = created.scene3;
         contentRoot = created.contentRoot;
       }
+
+      liveActors = contentRoot.getObjectByName(ACTORS_GROUP);
+      cast = this.castActors(scene);
+      await cast.whenPeopleReady();
+      // Once through without drawing asks for every movement the video needs; then from the top.
+      for (let t = 0; t <= totalFrames / fps; t += 0.1) this.poseCast(cast, actorTimelines, t, 0.1);
+      await cast.whenPeopleReady();
+      cast.setScene(scene);
+      hideLabels(cast);
+      await cast.whenPeopleReady();
 
       // Pre-calculate scene bounding center for top-down orthographic view
       this.calculateSceneBounds(scene, this._boundsMin, this._boundsMax, this._topDownTarget);
@@ -278,8 +296,10 @@ export class AnimaticVideoRenderer {
 
         const t = frameIdx / fps;
 
-        // 1. Update actor positions and rotations at time t
-        this.updateActorPoses(scene, contentRoot, actorTimelines, t);
+        // 1. The actors at time t, in place of the open scene's own while this frame is drawn
+        this.poseCast(cast, actorTimelines, t, 1 / fps);
+        if (liveActors) liveActors.visible = false;
+        contentRoot.add(cast.group);
 
         // 2. Clear canvas
         renderer.setViewport(0, 0, width, height);
@@ -328,6 +348,9 @@ export class AnimaticVideoRenderer {
             height,
           );
         }
+
+        cast.group.removeFromParent();
+        if (liveActors) liveActors.visible = true;
 
         // 4. Render 2D Burned-In Timecode (BITC) and Slate Overlays
         const slateData = generateDailiesSlateData(frameIdx, plan, scene, options.bitc);
@@ -407,6 +430,9 @@ export class AnimaticVideoRenderer {
           // Ignore
         }
       }
+      if (liveActors) liveActors.visible = true; // stopped in the middle of a frame
+      cast?.group.removeFromParent();
+      cast?.setScene({ ...scene, actors: [] });
       if (isStandaloneScene && scene3) {
         this.disposeStandaloneScene(scene3);
       }
@@ -658,35 +684,30 @@ export class AnimaticVideoRenderer {
     cam.updateProjectionMatrix();
   }
 
-  /**
-   * Interpolates actor positions & rotations along their blocking timelines.
-   */
-  private updateActorPoses(
-    scene: SceneData,
-    contentRoot: THREE.Group,
-    timelines: Map<string, Timeline>,
-    t: number,
-  ): void {
-    if (!scene.actors) return;
-    for (const actor of scene.actors) {
-      const actorGroup = contentRoot.getObjectByName(`actor-${actor.id}`);
-      if (!actorGroup) continue;
+  /** The actors of the video: its own, on the video's clock, so that an open scene goes on undisturbed. */
+  private castActors(scene: SceneData): ActorManager {
+    const cast = new ActorManager({} as ConstructorParameters<typeof ActorManager>[0], scene);
+    cast.cameraPlace = (id, out) => {
+      const p = scene.cameras.find((c) => c.id === id)?.position;
+      if (p) out.set(p.x, p.y, p.z);
+      return p !== undefined;
+    };
+    cast.setScene(scene);
+    return cast;
+  }
 
-      const tl = timelines.get(actor.id);
-      if (tl && actor.keyframes && actor.keyframes.length >= 2) {
-        const sample = sampleTimeline(actor.keyframes, tl, t);
-        if (sample) {
-          actorGroup.position.set(sample.position.x, sample.position.y, sample.position.z);
-          actorGroup.rotation.y = sample.rotationY;
-        } else {
-          actorGroup.position.set(actor.position.x, actor.position.y, actor.position.z);
-          actorGroup.rotation.y = actor.rotationY;
-        }
-      } else {
-        actorGroup.position.set(actor.position.x, actor.position.y, actor.position.z);
-        actorGroup.rotation.y = actor.rotationY;
-      }
+  /** Walks the actors along their marks to time t, as playback does. */
+  private poseCast(cast: ActorManager, timelines: Map<string, Timeline>, t: number, dt: number): void {
+    for (const obj of cast.all()) {
+      const tl = timelines.get(obj.data.id);
+      const sample = tl && sampleTimeline(obj.data.keyframes, tl, t);
+      if (!sample) continue;
+      obj.root.position.set(sample.position.x, sample.position.y, sample.position.z);
+      // Turns at a mark are eased, not snapped.
+      obj.root.rotation.y = t > 0 ? lerpAngle(obj.root.rotation.y, sample.rotationY, Math.min(1, dt * 8)) : sample.rotationY;
+      cast.setWalk(obj, sample.moving, sample.speed, sample.walkedM, sample.stance);
     }
+    cast.updateAnimations(t * 1000);
   }
 
   /**
@@ -1055,44 +1076,6 @@ export class AnimaticVideoRenderer {
     const dirLight = new THREE.DirectionalLight(0xfff5ea, 1.2);
     dirLight.position.set(5, 8, 4);
     scene3.add(dirLight);
-
-    // Populate actors
-    if (scene.actors) {
-      for (const actor of scene.actors) {
-        const actorGroup = new THREE.Group();
-        actorGroup.name = `actor-${actor.id}`;
-        actorGroup.position.set(actor.position.x, actor.position.y, actor.position.z);
-        actorGroup.rotation.y = actor.rotationY;
-
-        // Visual mannequin cylinder
-        const bodyGeo = new THREE.CylinderGeometry(0.2, 0.25, 1.4, 16);
-        const bodyMat = new THREE.MeshStandardMaterial({
-          color: actor.color ? parseInt(actor.color.replace('#', '0x'), 16) : 0x38bdf8,
-          roughness: 0.4,
-        });
-        const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
-        bodyMesh.position.y = 0.7;
-        actorGroup.add(bodyMesh);
-
-        // Head sphere
-        const headGeo = new THREE.SphereGeometry(0.15, 16, 16);
-        const headMesh = new THREE.Mesh(headGeo, bodyMat);
-        headMesh.position.y = 1.55;
-        actorGroup.add(headMesh);
-
-        // Nose direction cone
-        const noseGeo = new THREE.ConeGeometry(0.06, 0.15, 12);
-        noseGeo.rotateX(Math.PI / 2);
-        const noseMesh = new THREE.Mesh(
-          noseGeo,
-          new THREE.MeshStandardMaterial({ color: 0xf59e0b }),
-        );
-        noseMesh.position.set(0, 1.55, 0.18);
-        actorGroup.add(noseMesh);
-
-        contentRoot.add(actorGroup);
-      }
-    }
 
     // Populate cameras
     if (scene.cameras) {

@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------
 
 import { uid, type Quat, type Vec3 } from './types/primitives.ts';
+import { isPersonId, naturalHeightM, nextPerson, PLAIN_FIGURE, recast } from './people.ts';
 import {
   DEFAULT_STANCE,
   isStanceId,
@@ -124,12 +125,6 @@ export interface ActorNote {
   createdAt: number;
 }
 
-/**
- * Actor rig. 'custom_gltf' is still accepted when reading older scene files,
- * but normalizeActor turns it into the mannequin: GLTF actors are not built.
- */
-export type ActorRigType = 'stylized_mannequin' | 'realistic_humanoid' | 'custom_gltf';
-
 export interface ActorData {
   id: string;
   name: string;
@@ -142,24 +137,24 @@ export interface ActorData {
   notes: ActorNote[];
   /** Body pose held at rest (see pose.ts). Absent = 'standing'. */
   stance?: StanceId;
+  /** Who plays the actor: a person's id or the plain figure's (people.ts). */
+  person?: string;
   /** Height in meters (e.g. 1.75m). */
   heightM?: number;
   /** Overall mesh scale multiplier (default 1.0, range 0.2 to 3.0). */
   scale: number;
-  /** Rig aesthetic & geometry type */
-  rigType?: ActorRigType;
-  /** Active stock animation clip name (e.g. 'idle_breathing', 'walk_cycle') */
+  /** What the actor is doing (ACTIONS in movement.ts, e.g. 'talk'), or 'custom_mocap' for customMocap. Absent: just being there. */
   animationClip?: string;
   /** Animation playback rate multiplier (default 1.0, range 0.1 to 5.0) */
   animationSpeed?: number;
-  /** Custom BVH motion capture clip data */
-  customMocap?: import('./characterRig.ts').AnimationClipData;
+  /** A motion capture of the user's own (mocap.ts), performed while animationClip is 'custom_mocap'. */
+  customMocap?: import('./mocap.ts').MocapClip;
   /** Entity ID of target actor to look towards with Look-At IK */
   lookAtTargetActorId?: string;
   /** Entity ID of target camera to look towards with Look-At IK */
   lookAtTargetCameraId?: string;
-  /** Per-bone quaternion orientation overrides */
-  poseOverrides?: Partial<Record<import('./characterRig.ts').HumanoidBoneName, Quat>>;
+  /** Bone rotations of scenes from before there were people. Kept in the file; nothing draws them. */
+  poseOverrides?: Partial<Record<string, Quat>>;
   /** Spatial IK end-effector targets in content space */
   ikTargets?: {
     leftHand?: Vec3;
@@ -711,6 +706,7 @@ export function nextCameraName(scene: SceneData): string {
 
 /** Creates an actor with a unique name and the next palette color. */
 export function createActor(scene: SceneData, position: Vec3, rotationY: number): ActorData {
+  const person = nextPerson(scene.actors);
   const actor: ActorData = {
     id: uid(),
     name: nextActorName(scene),
@@ -720,8 +716,9 @@ export function createActor(scene: SceneData, position: Vec3, rotationY: number)
     keyframes: [],
     notes: [],
     stance: DEFAULT_STANCE,
+    person,
+    heightM: naturalHeightM(person),
     scale: 1.0,
-    rigType: 'stylized_mannequin',
     animationSpeed: 1.0,
   };
   scene.actors.push(actor);
@@ -731,13 +728,12 @@ export function createActor(scene: SceneData, position: Vec3, rotationY: number)
 /** Normalizes an actor, ensuring valid fields, fallback defaults, and referential integrity. */
 export function normalizeActor(a: ActorData, scene?: SceneData): ActorData {
   if (!isStanceId(a.stance)) a.stance = DEFAULT_STANCE;
-  if (!isFiniteNum(a.heightM) || a.heightM <= 0) a.heightM = 1.75;
+  // Scenes from before there were people: everybody in the set gets one, in order, no two alike while they last.
+  // What they had instead, a choice between two rigs, meant nothing by then: nobody could save it.
+  if (!isPersonId(a.person)) a.person = nextPerson(scene?.actors ?? []);
+  delete (a as { rigType?: unknown }).rigType;
+  if (!isFiniteNum(a.heightM) || a.heightM <= 0) a.heightM = naturalHeightM(a.person);
   if (!isFiniteNum(a.scale) || a.scale < 0.2 || a.scale > 3.0) a.scale = 1.0;
-  // 'custom_gltf' is accepted from older files but was never implemented (it
-  // drew the mannequin), so it normalizes to what it always showed.
-  if (a.rigType !== 'stylized_mannequin' && a.rigType !== 'realistic_humanoid') {
-    a.rigType = 'stylized_mannequin';
-  }
   if (!isFiniteNum(a.animationSpeed) || a.animationSpeed <= 0) {
     a.animationSpeed = 1.0;
   }
@@ -777,6 +773,8 @@ export function duplicateActor(scene: SceneData, id: string): ActorData | null {
   const copy: ActorData = JSON.parse(JSON.stringify(src));
   copy.id = uid();
   copy.color = ACTOR_PALETTE[scene.actors.length % ACTOR_PALETTE.length];
+  // The same blocking, played by somebody else: a set seldom wants twins.
+  if (copy.person !== PLAIN_FIGURE.id) recast(copy, nextPerson(scene.actors));
   copy.position = { x: src.position.x + 0.6, y: src.position.y, z: src.position.z };
   for (const k of copy.keyframes) k.position.x += 0.6; // shift the whole path
   copy.name = nextActorName(scene);
@@ -1205,10 +1203,7 @@ function isActorData(v: unknown): boolean {
     Array.isArray(a.notes) &&
     a.notes.every(isActorNote) &&
     (a.scale === undefined || (isFiniteNum(a.scale) && a.scale > 0)) &&
-    (a.rigType === undefined ||
-      a.rigType === 'stylized_mannequin' ||
-      a.rigType === 'realistic_humanoid' ||
-      a.rigType === 'custom_gltf') &&
+    (a.person === undefined || typeof a.person === 'string') &&
     (a.animationClip === undefined || typeof a.animationClip === 'string') &&
     (a.animationSpeed === undefined || (isFiniteNum(a.animationSpeed) && a.animationSpeed > 0)) &&
     (a.lookAtTargetActorId === undefined || typeof a.lookAtTargetActorId === 'string') &&

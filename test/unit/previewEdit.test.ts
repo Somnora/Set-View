@@ -944,9 +944,9 @@ test('describeSelection: actor (16 stances, height in both unit systems, marks n
   actor.keyframes.push({ position: { x: 0, y: 0, z: 0 }, rotationY: 0 }, { position: { x: 1, y: 0, z: 0 }, rotationY: 0 });
   const ctx = { activeCameraId: null, lensCameraId: null, units: 'metric' as const };
   const m = describeSelection(scene, { kind: 'actor', id: 'act' }, ctx);
-  assert.deepEqual(m, { kind: 'actor', id: 'act', title: actor.name, stance: 'seated-chair', scale: 1.2, heightLabel: '2.10 m', marks: 2, maxMarks: 5 });
+  assert.deepEqual(m, { kind: 'actor', id: 'act', title: actor.name, stance: 'seated-chair', scale: 1.2, heightLabel: '2.16 m', marks: 2, maxMarks: 5 });
   const imperial = describeSelection(scene, { kind: 'actor', id: 'act' }, { ...ctx, units: 'imperial' });
-  assert.equal(imperial?.kind === 'actor' && imperial.heightLabel, '6 ft 11 in');
+  assert.equal(imperial?.kind === 'actor' && imperial.heightLabel, '7 ft 1 in');
   delete actor.stance;
   const plain = describeSelection(scene, { kind: 'actor', id: 'act' }, ctx);
   assert.equal(plain?.kind === 'actor' && plain.stance, 'standing');

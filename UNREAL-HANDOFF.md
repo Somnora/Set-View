@@ -10,7 +10,7 @@ SetView is designed as a fast, in-location spatial blocking tool. Directors and 
 
 Once a scene is authored and exported to `.setview.json`, the Unreal Engine importer recreates the complete set in Unreal Engine:
 - **CineCameraActors**: Matches exact sensor width (Super 35, Full Frame, Super 16, Anamorphic 2×), aspect ratio (2.39:1, 16:9, 4:3), free focal length (mm), T-stop aperture, and physical camera transform.
-- **Placeholder Actors**: Stance-aware placeholder cylinders (not MetaHumans or skeletal meshes), each at its actor's mark, facing heading and height, in any of the 16 stances of `src/pose.ts`.
+- **Placeholder Actors**: Stance-aware placeholder cylinders (not SetView's people, MetaHumans or other skeletal meshes), each at its actor's mark, facing heading and height, in any of the 16 stances of `src/pose.ts`.
 - **LevelSequence Assets**: Generated automatically at SetView's configured walk speed (`walkSpeed` in m/s) driving actor keyframe motion, stance holds, and camera cuts over the timeline.
 - **Cine Light Actors**: Spot, Point, and Rect lights created matching SetView light placements, intensities, color temperatures, and cone angles.
 - **Audio Cue Emitters**: One AmbientSound actor per audio cue, at the cue's world position or attached at head height to its actor, with the cue's volume. No sound asset or attenuation is assigned yet, and a cue attached to a camera is not attached to it: it goes to its stored world position, or 1.5 m above the scene origin when it has none.

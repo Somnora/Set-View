@@ -74,6 +74,7 @@ function harness(withAtmosphere = false) {
       get: (id: string) => actorObjs.get(id),
       applyPose: (obj: FakeObj) => void calls.push(['actors.applyPose', obj.data.id]),
       applyStance: (obj: FakeObj) => void calls.push(['actors.applyStance', obj.data.id]),
+      refreshLook: (obj: FakeObj) => void calls.push(['actors.refreshLook', obj.data.id]),
       setScene: spy('actors.setScene'),
       adopt: (data: FakeObj['data']) => {
         calls.push(['actors.adopt', data.id]);
@@ -90,6 +91,7 @@ function harness(withAtmosphere = false) {
       active: false,
       duration: 0,
       refreshActor: (d: { id: string }) => void calls.push(['keyframes.refreshActor', d.id]),
+      rebuildForActor: (d: { id: string }) => void calls.push(['keyframes.rebuildForActor', d.id]),
       addActor: (d: { id: string }) => void calls.push(['keyframes.addActor', d.id]),
       removeActor: spy('keyframes.removeActor'),
       refreshCamera: (d: { id: string }) => void calls.push(['keyframes.refreshCamera', d.id]),
@@ -216,6 +218,18 @@ test('remotePatch actor_move (amendment 11.2 (3)): a local drag of the same acto
   h.receive({ type: 'actor_move', actorId: h.scene.actors[0].id, position: { x: 1, y: 0, z: 1 }, rotationY: 0 });
   assert.equal(h.count('cancelActiveManipulation'), 0);
   assert.notEqual(h.app.draggedActor, null);
+});
+
+test('remotePatch actor_set: the one actor changes in place while it is carried or played; its path only with its name or color', () => {
+  const h = harness();
+  const a = h.scene.actors[0];
+  h.app.draggedActor = h.actorObjs.get(a.id)!;
+  h.app.keyframes.active = true;
+  h.receive({ type: 'actor_set', actorId: a.id, fields: { person: 'w-chef', animationClip: 'talk' } });
+  assert.deepEqual(h.calls, [['actors.refreshLook', a.id]]);
+  assert.notEqual(h.app.draggedActor, null, 'the carry goes on');
+  h.receive({ type: 'actor_set', actorId: a.id, fields: { color: '#ff0000' } });
+  assert.deepEqual(h.names(), ['actors.refreshLook', 'actors.refreshLook', 'keyframes.rebuildForActor']);
 });
 
 test('remotePatch actor_add, actor_remove and marks: targeted', () => {

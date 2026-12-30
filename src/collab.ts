@@ -237,6 +237,12 @@ export type CollabScenePatch =
       stance: StanceId;
     }
   | {
+      /** An actor's other fields: only the ones that changed. null clears one. */
+      type: 'actor_set';
+      actorId: string;
+      fields: { [K in (typeof ACTOR_LOOK_KEYS)[number]]?: ActorData[K] | null };
+    }
+  | {
       type: 'actor_keyframe_add';
       actorId: string;
       markIndex: number;
@@ -762,8 +768,11 @@ export interface BlockingBaseline {
   cameras: Map<string, CameraSig>;
 }
 
-/** An actor's synced fields: pose [x, y, z, rotationY], the height multiplier, stance and marks. */
-export interface ActorSig { pose: string; scale: string; stance: string; keyframes: string }
+/** What an actor is like, beyond where it stands and how: who plays it, what it is doing and looking at (actor_set). */
+const ACTOR_LOOK_KEYS = ['name', 'color', 'person', 'heightM', 'animationClip', 'animationSpeed', 'lookAtTargetActorId', 'lookAtTargetCameraId', 'customMocap'] as const;
+
+/** An actor's synced fields: pose [x, y, z, rotationY], the height multiplier, stance, marks and look (ACTOR_LOOK_KEYS order). */
+export interface ActorSig { pose: string; scale: string; stance: string; keyframes: string; look: string[] }
 /** A camera's synced fields: pose [position, rotation], the lens fields (CAMERA_LENS_KEYS order) and keyframes. */
 export interface CameraSig { pose: string; lens: string; keyframes: string }
 
@@ -772,7 +781,12 @@ const actorSig = (a: ActorData): ActorSig => ({
   scale: JSON.stringify(a.scale ?? 1),
   stance: a.stance ?? '',
   keyframes: JSON.stringify(a.keyframes ?? []),
+  look: ACTOR_LOOK_KEYS.map((k) => stableStringify(a[k] ?? null)),
 });
+
+function actorSetPatch(a: ActorData, keys: readonly (typeof ACTOR_LOOK_KEYS)[number][]): CollabScenePatch {
+  return { type: 'actor_set', actorId: a.id, fields: Object.fromEntries(keys.map((k) => [k, safeClone(a[k] ?? null)])) };
+}
 
 /** camera_move's optional lens fields, in the order cameraSig stores them. */
 const CAMERA_LENS_KEYS = ['lensFocalLength', 'tStop', 'formatId', 'aspect', 'focusDistanceM', 'focusTargetActorId', 'lensProfile', 'gripRig'] as const;
@@ -832,7 +846,8 @@ export function blockingBaseline(scene: SceneData): BlockingBaseline {
  * and cameras added or removed, moved (position, heading, stance, height;
  * camera pose and lens), and their whole mark lists. Main calls it from
  * markDirty, the one path every blocking edit takes, so drags, stance picks,
- * mark edits and undo all reach the other tabs. A move carries the pose plus
+ * mark edits and undo all reach the other tabs, and what an actor is like
+ * (actor_set: who plays it, what it does). A move carries the pose plus
  * only the other fields that changed (actor stance and scale, each camera lens
  * field), so it never overwrites a peer's change to a field this device did not
  * touch (review protocol-1: D31's holder patches, concurrent edits of different
@@ -865,6 +880,8 @@ export function diffBlocking(prev: BlockingBaseline, scene: SceneData): { patche
     if (was.keyframes !== now.keyframes) {
       patches.push({ type: 'actor_keyframes_set', actorId: a.id, keyframes: safeClone(a.keyframes ?? []) });
     }
+    const looks = ACTOR_LOOK_KEYS.filter((_, i) => was.look[i] !== now.look[i]);
+    if (looks.length) patches.push(actorSetPatch(a, looks));
   }
   for (const id of prev.actors.keys()) if (!next.actors.has(id)) patches.push({ type: 'actor_remove', actorId: id });
   for (const c of scene.cameras) {
@@ -1305,7 +1322,7 @@ export function patchEntityRefs(patch: CollabScenePatch): Array<{ kind: EntityLo
 
 /**
  * D31: the patches that give peers this entity's full current state, or its removal when the scene no longer has it.
- * actor: [actor_move { position, rotationY, stance?, scale }, actor_keyframes_set] | [actor_remove];
+ * actor: [actor_move { position, rotationY, stance?, scale }, actor_keyframes_set, actor_set] | [actor_remove];
  * camera: [camera_move (every field diffBlocking sends), camera_keyframes_set] | [camera_remove];
  * prop: [prop_update { updates: every field but id }] | [prop_remove];
  * light: [light_remove, light_add] (light_update cannot carry the name) | [light_remove];
@@ -1332,6 +1349,7 @@ export function entityStatePatches(scene: SceneData, kind: EntityLock['entityTyp
           scale: a.scale,
         },
         { type: 'actor_keyframes_set', actorId: id, keyframes: safeClone(a.keyframes ?? []) },
+        actorSetPatch(a, ACTOR_LOOK_KEYS),
       ];
     }
     case 'camera': {
@@ -1660,6 +1678,21 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       const actor = scene.actors.find((a) => a.id === patch.actorId);
       if (!actor || !isStanceId(patch.stance)) return false;
       actor.stance = patch.stance;
+      return true;
+    }
+    case 'actor_set': {
+      const actor = scene.actors.find((a) => a.id === patch.actorId);
+      if (!actor || !patch.fields || typeof patch.fields !== 'object') return false;
+      const sent = patch.fields as Record<string, unknown>;
+      const candidate = safeClone(actor) as unknown as Record<string, unknown>;
+      for (const key of ACTOR_LOOK_KEYS) {
+        if (!(key in sent)) continue;
+        if (sent[key] === null) delete candidate[key];
+        else candidate[key] = safeClone(sent[key]);
+      }
+      if (!isPeerActor(candidate) || !isOptFinite(candidate.heightM)) return false;
+      for (const key of ACTOR_LOOK_KEYS) if (!(key in candidate)) delete actor[key as 'person'];
+      Object.assign(actor, normalizeActor(candidate, scene));
       return true;
     }
     case 'actor_keyframes_set': {

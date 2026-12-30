@@ -56,6 +56,8 @@
         const actors = new ActorManager(session, scene);
         contentRoot.add(actors.group);
         actors.setScene(scene);
+        await actors.whenPeopleReady();
+        actors.updateAnimations(0);
 
         const eye = new THREE.PerspectiveCamera(70, W / H, 0.05, 50);
         eye.position.set(0, 1.6, 2);

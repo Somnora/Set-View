@@ -18,7 +18,10 @@ export function previewHooks(app: App): PreviewHooks {
   return {
     // The live scene: undo, redo and loads replace app.sceneData (P1).
     scene: () => app.sceneData,
-    frame: (timeMs) => app.cams.updateRigs(timeMs),
+    frame: (timeMs) => {
+      app.cams.updateRigs(timeMs);
+      app.actors.updateAnimations(timeMs);
+    },
     // The desktop blocking editor (P1), one per open. Its code loads with this module, never with the entry.
     edit: (view) => {
       const editor = new PreviewEditor(previewEditHost(app), view);

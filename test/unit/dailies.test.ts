@@ -2,8 +2,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addCameraKeyframe, createCameraSetup, createScene } from '../../src/model.ts';
+import * as THREE from 'three';
+import { ActorManager } from '../../src/actors.ts';
+import { addCameraKeyframe, addKeyframe, createActor, createCameraSetup, createScene } from '../../src/model.ts';
 import { framesToTimecode, timecodeToFrames } from '../../src/timecode.ts';
+import { usePeople } from '../helpers/people.ts';
 import {
   calculateAnimaticSequencePlan,
   calculateQuadSplitViewports,
@@ -391,7 +394,7 @@ function dailiesFakes() {
 }
 
 /** A borrowed WebGLRenderer stand-in: records renders and its size. */
-function fakeRenderer(domElement: unknown, presenting = false) {
+function fakeRenderer(domElement: unknown, presenting = false, seen: (scene: THREE.Scene) => void = () => {}) {
   const state = { w: 1280, h: 720, ratio: 2, renders: 0, setSizes: [] as number[][] };
   const r = {
     domElement,
@@ -415,7 +418,10 @@ function fakeRenderer(domElement: unknown, presenting = false) {
     setScissor: () => {},
     setScissorTest: () => {},
     clear: () => {},
-    render: () => state.renders++,
+    render: (scene: THREE.Scene) => {
+      state.renders++;
+      seen(scene);
+    },
   };
   return { renderer: r as unknown as import('three').WebGLRenderer, state };
 }
@@ -442,6 +448,73 @@ test('Dailies render: a borrowed renderer records what it drew (composite of its
     // Borrowed state restored: size and pixel ratio are the app's again.
     assert.deepEqual([state.w, state.h, state.ratio], [1280, 720, 2]);
     assert.ok(fakes.tracks.every((t) => t.stopped), 'capture tracks released');
+  } finally {
+    fakes.restore();
+  }
+});
+
+test('Dailies render: in the open set the video has a cast of its own that walks and acts; the actors there stay as they are', async () => {
+  const fakes = dailiesFakes();
+  usePeople();
+  try {
+    const { AnimaticVideoRenderer } = await import('../../src/animaticVideoRenderer.ts');
+    const scene = createScene('dailies');
+    createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+    const walker = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
+    addKeyframe(walker, { x: 0, y: 0, z: 0 }, Math.PI / 2, 'standing');
+    addKeyframe(walker, { x: 3, y: 0, z: 0 }, Math.PI / 2, 'seated-chair');
+    const passer = createActor(scene, { x: -3, y: 0, z: -4 }, 0); // still walking when the first one sits
+    addKeyframe(passer, { x: -3, y: 0, z: -4 }, Math.PI / 2, 'standing');
+    addKeyframe(passer, { x: 3, y: 0, z: -4 }, Math.PI / 2, 'standing');
+    const talker = createActor(scene, { x: 1, y: 0, z: -2 }, 0);
+    talker.animationClip = 'talk';
+    talker.lookAtTargetActorId = walker.id;
+    // The open set: its actors where somebody is just carrying one of them.
+    const live = new ActorManager({} as never, scene);
+    live.setScene(scene);
+    await live.whenPeopleReady();
+    const scene3 = new THREE.Scene();
+    const root = new THREE.Group();
+    scene3.add(root.add(live.group));
+    live.get(talker.id)!.root.position.x = 7;
+    const place = (g: THREE.Object3D, id: string, bone: string) => {
+      const who = g.children.find((c) => c.userData.actorId === id)!;
+      who.updateWorldMatrix(true, true);
+      return new THREE.Vector3().setFromMatrixPosition(who.getObjectByName(bone)!.matrixWorld);
+    };
+    const at: { x: number; hips: number; foot: number; hand: THREE.Vector3 }[] = [];
+    const { renderer } = fakeRenderer({ id: 'app-canvas' }, false, (s) => {
+      assert.equal(s, scene3);
+      const groups = root.children.filter((c) => c.name === live.group.name);
+      assert.equal(groups.length, 2);
+      const video = groups.find((c) => c !== live.group)!;
+      assert.equal(live.group.visible, false, 'everybody once');
+      video.traverse((o) => assert.ok(!(o as THREE.Sprite).isSprite || !o.visible || o.parent!.children.length === 0, 'no names in the picture'));
+      const hips = place(video, walker.id, 'Hips');
+      at.push({ x: hips.x, hips: hips.y, foot: place(video, walker.id, 'LeftFoot').x - hips.x, hand: place(video, talker.id, 'RightHand') });
+    });
+    const render = (signal?: AbortSignal, each?: () => void) =>
+      new AnimaticVideoRenderer().renderAnimaticVideo(scene, renderer, { audioEnabled: false, fps: 24 }, each, scene3, root, signal);
+    await render();
+    assert.ok(at.length > 48);
+    assert.ok(at[0].x < 0.1 && Math.max(...at.map((a) => a.x)) > 2.8, 'the walker goes from mark to mark');
+    const walking = at.filter((a) => a.x > 0.5 && a.x < 2.5);
+    assert.ok(Math.max(...walking.map((a) => a.foot)) > 0.2 && Math.min(...walking.map((a) => a.foot)) < -0.2, 'with legs that walk');
+    assert.ok(at[at.length - 1].hips < 0.7, 'and sits down on arriving');
+    assert.ok(Math.max(...at.map((a) => a.hand.distanceTo(at[0].hand))) > 0.08, 'the talker talks');
+    assert.ok(at.every((a) => Math.abs(a.hand.x - 1) < 0.8), 'where the scene has them');
+    const same = () => {
+      assert.deepEqual(root.children, [live.group], 'the open set is as it was');
+      assert.equal(live.group.visible, true);
+      assert.equal(live.get(talker.id)!.root.position.x, 7);
+      assert.ok(live.all().every((o) => o.person && o.label.sprite.visible));
+    };
+    same();
+    // Cancelled in the middle: the same.
+    const stop = new AbortController();
+    let n = 0;
+    await assert.rejects(render(stop.signal, () => void (++n === 5 && stop.abort())), /cancelled/);
+    same();
   } finally {
     fakes.restore();
   }

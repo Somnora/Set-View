@@ -57,7 +57,7 @@ test('Shot Book: shot cards on the sample scene', () => {
   near(a.hFovDeg, 50.6, 0.1, 'CAM A hFOV');
   near(a.vFovDeg, 29.8, 0.1, 'CAM A vFOV');
   assert.equal(a.shotSize, 'CU');
-  near(a.coveragePct, 103, 1, 'CAM A coverage');
+  near(a.coveragePct, 105.7, 0.5, 'CAM A coverage');
   assert.equal(a.formatName, 'Super 35 1.33× anamorphic');
   assert.equal(a.tripodLabel, 'Eye');
   assert.equal(a.subjectName, 'Actor 1 (Director)', 'CAM A has no target: the nearest actor');

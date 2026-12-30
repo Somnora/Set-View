@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import { ContextualRadialView, radialButtonPosition, radialLabelLines, radialScale } from '../../src/contextualRadialView.ts';
+import { createActor, createScene } from '../../src/model.ts';
 import { generateEntityContextActions } from '../../src/spatialInteraction.ts';
 import { contextActionFor, RADIAL_ENTITY_TYPES, type ContextActionHost } from '../../src/controllers/contextActions.ts';
 import { recordingHost } from '../helpers/recordingHost.ts';
@@ -52,6 +53,34 @@ test('pop-up: without page dialogs (a Quest) no button is one that opens a studi
     assert.equal(discs(v).length, quest.length, `${type}: a view shows the Quest's list until the session says otherwise`);
   }
   assert.deepEqual(types(generateEntityContextActions('camera', 'x', { pageDialogs: false })), ['camera_step_focal', 'record_take', 'camera_duplicate']);
+});
+
+test('pop-up: Change Action and Change Person go round, show at once, and say what they changed to', () => {
+  const scene = createScene('pop-up');
+  const actor = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
+  const said: string[] = [];
+  let refreshed = 0;
+  let saved = 0;
+  const host = {
+    actors: { get: (id: string) => (id === actor.id ? { data: actor } : undefined), refreshLook: () => refreshed++, flashLabel: (_: unknown, s: string) => said.push(s) },
+    markDirty: () => saved++,
+  } as unknown as ContextActionHost;
+  const press = (type: string, id = actor.id) => contextActionFor(type)!(host, id, type);
+  assert.ok(types(generateEntityContextActions('actor', actor.id)).includes('actor_change_action'));
+  press('actor_change_action');
+  assert.equal(actor.animationClip, 'talk');
+  press('actor_change_action');
+  assert.equal(actor.animationClip, 'talk-lively');
+  actor.animationClip = 'crouch';
+  press('actor_change_action');
+  assert.equal(actor.animationClip, undefined, 'after the last one: none');
+  assert.deepEqual(said.splice(0), ['Talk', 'Talk, lively', 'Nothing in particular']);
+  press('actor_change_person');
+  assert.deepEqual([actor.person, actor.heightM, refreshed], ['w-suit', 1.72, 1]);
+  assert.deepEqual(said, ['Dark suit']);
+  assert.equal(saved, 4);
+  press('actor_change_person', 'gone');
+  assert.equal(saved, 4);
 });
 
 test('pop-up: Aim Boom Cue only with a boom mic in the scene, and it says so if the boom has gone since', () => {

@@ -80,7 +80,7 @@ The **desktop prep** surface (scene rename; per-camera lens/format/aspect/T-stop
 
 ## Phase 1: Floor-locked actors, THE make-or-break test
 
-- [ ] Trigger on the floor reticle spawns a ~1.7 m flat-shaded humanoid, feet **on** the floor, facing you, name label overhead.
+- [ ] Trigger on the floor reticle spawns a person of 1.72 or 1.80 m (a plain figure while they load), feet **on** the floor, facing you, name label overhead.
 - [ ] Each new actor gets a distinct color and name (Actor 1, Actor 2, …).
 - [ ] Grip-grab an actor and drag: it follows the reticle **staying on the floor** (no lift, no tilt); thumbstick rotates its facing while held.
 - [ ] Wrist **Delete** removes the pointed-at actor.
@@ -381,7 +381,7 @@ Setup and limits: README, "LAN collaboration". AR controls: [docs/controls.md](d
 - [ ] A scene over 512 KB (a long screenplay or a mocap clip, say): the joiner gets it (sent in parts).
 - [ ] Room full: a 13th tab is told "The room is full (12 people)." and stays out.
 - [ ] Undo on the laptop right after a Quest edit keeps the Quest edit.
-- [ ] Align Everything on the Quest in a live room: the Align line says everyone in the room sees the set move (when Align starts and when it applies), and the set moves for every device, LED walls, boom mics, dressing and the floor plan included (camera grip rigs and actor IK targets do not travel). Undo on the Quest moves it back everywhere.
+- [ ] Align Everything on the Quest in a live room: the Align line says everyone in the room sees the set move (when Align starts and when it applies), and the set moves for every device, LED walls, boom mics, dressing and the floor plan included. Undo on the Quest moves it back everywhere.
 
 ## Emulated headset (2026-12-22)
 

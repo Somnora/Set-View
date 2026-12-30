@@ -9,9 +9,10 @@ import { propNudgeDeltaInto, propNudgeStepM } from '../props.ts';
 import * as THREE from 'three';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
 import { PROP_SPAWN_AHEAD_M, _radialPos } from '../appShared.ts';
-import { addNote, applyMarkOp, duplicateActor, duplicateCameraSetup, type MarkOp, type Vec3 } from '../model.ts';
+import { addNote, applyMarkOp, duplicateActor, duplicateCameraSetup, normalizeScene, type ActorData, type MarkOp, type Vec3 } from '../model.ts';
+import { actorHeightM } from '../people.ts';
 import { propSpawnHitUsable } from '../props.ts';
-import { cycleStance, poseFor, type StanceId } from '../pose.ts';
+import { cycleStance, isLying, poseFor, type StanceId } from '../pose.ts';
 
 export function selectActor(app: App, id: string | null): void {
   if (id) {
@@ -82,9 +83,8 @@ export function selectProp(app: App, id: string | null): void {
  * knees. By stance, not by the moving hips: it does not bob with a walk.
  */
 function actorRingPoint(actor: ActorObject, out: THREE.Vector3): THREE.Vector3 {
-  const pose = poseFor(actor.jointStance ?? actor.data.stance);
-  const lying = Math.abs(pose.bodyRot.x) > 1;
-  return actor.root.localToWorld(out.set(0, lying ? 0 : Math.max(0, 0.55 + pose.bodyLift), 0));
+  const stance = actor.jointStance ?? actor.data.stance;
+  return actor.root.localToWorld(out.set(0, isLying(stance) ? 0 : Math.max(0, 0.55 + poseFor(stance).bodyLift), 0));
 }
 
 /**
@@ -359,10 +359,49 @@ export function setSelectedActorScale(app: App, scale: number): void {
   }
   const clamped = Math.min(3.0, Math.max(0.2, scale));
   app.actors.setScale(obj, clamped);
-  const heightM = (1.75 * clamped).toFixed(2);
-  app.actors.flashLabel(obj, `${heightM}m`);
+  app.actors.flashLabel(obj, `${actorHeightM(obj.data).toFixed(2)}m`);
   app.refreshWristState();
   app.markDirty();
+}
+
+/** Makes the selected actor this tall, whoever plays it. */
+export function setSelectedActorHeight(app: App, metres: number): void {
+  const obj = app.selectedActorId ? app.actors.get(app.selectedActorId) : undefined;
+  if (obj) {
+    obj.data.heightM = metres;
+    app.actors.refreshLook(obj);
+  }
+  setSelectedActorScale(app, 1); // shows the height; or asks for an actor
+}
+
+/**
+ * Applies edits to an actor from the landing page or the Character Studio (in-
+ * or out-of-session): only the fields given; undefined clears one. One undo
+ * step, and it reaches the other people in a live session.
+ */
+export function updateActor(app: App, sceneId: string, actorId: string, patch: Partial<ActorData>): void {
+  const live = sceneId === app.sceneData.id;
+  const scene = live ? app.sceneData : app.persistence.loadScene(sceneId);
+  const a = scene?.actors.find((x) => x.id === actorId);
+  if (!scene || !a) return;
+  Object.assign(a, patch, { id: a.id });
+  normalizeScene(scene); // repairs what is out of range
+  if (live) {
+    const obj = app.actors.get(actorId);
+    if (obj) {
+      app.actors.refreshLook(obj);
+      app.actors.setScale(obj, a.scale);
+      if ('name' in patch || 'color' in patch) app.keyframes.rebuildForActor(a); // on its path and marks too
+      if (!obj.overridden) {
+        app.actors.applyPose(obj, a.position, a.rotationY);
+        app.actors.applyStance(obj);
+      }
+    }
+    app.persistence.saveNow(app.sceneData);
+    app.markDirty();
+    app.refreshWristState();
+  } else app.persistence.updateScene(scene);
+  app.refreshLanding();
 }
 
 /** Applies actor scale from the landing-page editor (in- or out-of-session). */

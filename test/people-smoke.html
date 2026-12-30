@@ -1,0 +1,199 @@
+<!doctype html>
+<!-- People smoke: real bodies and captured movements (public/people) through the real ActorManager and WebGL, judged by
+     the pixels: everybody in the cast, and every stance and action of a man and a woman, is drawn, in the colors of
+     their pictures, from the floor up to their height, solid (AR shows the room through anything that is not), within
+     the budget of draw calls and triangles. Where hands, feet and faces are is personRenderer.test.ts's.
+
+       npm run smoke:headless -- people
+
+     Add ?sheet=stances, actions, walk or cast (and &person=, &at=seconds, &turn=degrees) to see them instead. -->
+<html>
+  <head><meta charset="utf-8" /><title>people smoke</title></head>
+  <body style="margin: 0; background: #222">
+    <pre id="out" style="color:#9f6">running…</pre>
+    <script type="module">
+      import * as THREE from 'three';
+      import { ActorManager } from '../src/actors.ts';
+      import { createActor, createScene } from '../src/model.ts';
+      import { STANCES } from '../src/pose.ts';
+      import { ACTIONS } from '../src/movement.ts';
+      import { PEOPLE, PLAIN_FIGURE, recast } from '../src/people.ts';
+
+      const out = document.getElementById('out');
+      const q = new URLSearchParams(location.search);
+      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      const scene3 = new THREE.Scene();
+      scene3.background = new THREE.Color(0x8c95a3);
+      // The app's own light (main.ts).
+      scene3.add(new THREE.HemisphereLight(0xffffff, 0x3a4152, 1.6));
+      const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+      sun.position.set(2, 4, 3);
+      scene3.add(sun);
+      scene3.add(new THREE.GridHelper(6, 24, 0x445566, 0x667788));
+
+      /** One actor on an otherwise empty set. */
+      async function cast(change) {
+        const data = createScene('people');
+        const actor = createActor(data, { x: 0, y: 0, z: 0 }, 0);
+        if (change.person) recast(actor, change.person);
+        Object.assign(actor, change);
+        const actors = new ActorManager({}, data);
+        actors.setScene(data);
+        await actors.whenPeopleReady();
+        const obj = actors.get(actor.id);
+        if (!obj.person && actor.person !== PLAIN_FIGURE.id) throw new Error(`${actor.person} did not load`);
+        return { actors, obj, actor };
+      }
+
+      /** Lets the clock run until every movement asked for is here and eased in, then to `at` seconds. */
+      async function settle(one, at) {
+        for (let i = 0; i < 60; i++) {
+          one.actors.updateAnimations(i * 50);
+          if (i % 6 === 0) await new Promise((r) => setTimeout(r, 15));
+        }
+        for (let t = 3; t < 3 + at; t += 0.09) one.actors.updateAnimations(t * 1000);
+        one.actors.updateAnimations((3 + at) * 1000);
+      }
+
+      async function sheet() {
+        const kind = q.get('sheet');
+        const at = Number(q.get('at') ?? 1);
+        const turn = (Number(q.get('turn') ?? 25) * Math.PI) / 180;
+        const who = (q.get('person') ?? 'm-jacket,w-suit').split(',');
+        const cells = [];
+        if (kind === 'stances') for (const p of who) for (const s of STANCES) cells.push({ label: s.short, change: { person: p, stance: s.id } });
+        if (kind === 'actions') for (const p of who) for (const a of ACTIONS) cells.push({ label: a.label, change: { person: p, stance: q.get('stance') ?? 'standing', animationClip: a.id } });
+        if (kind === 'cast') for (const p of PEOPLE) cells.push({ label: p.label, change: { person: p.id, stance: q.get('stance') ?? 'standing' } });
+        if (kind === 'walk') for (const p of who) for (const speed of [0.8, 1.4, 1.9, 3]) for (let i = 0; i < 5; i++) cells.push({ label: `${speed} m/s`, change: { person: p }, walk: { speed, m: i * 0.3 } });
+        const only = q.get('only')?.split(',');
+        const list = only ? cells.filter((c) => only.includes(c.label)) : cells;
+        const cols = Number(q.get('cols') ?? (kind === 'walk' ? 10 : 8));
+        const w = Number(q.get('w') ?? 220), h = Number(q.get('h') ?? 300);
+        const rows = Math.ceil(list.length / cols);
+        renderer.setSize(cols * w, rows * h);
+        renderer.setScissorTest(true);
+        out.remove();
+        document.body.append(renderer.domElement);
+        for (let i = 0; i < list.length; i++) {
+          const c = list[i];
+          const one = await cast(c.change);
+          if (c.walk) one.actors.setWalk(one.obj, true, c.walk.speed, c.walk.m);
+          await settle(one, at);
+          one.obj.label.sprite.visible = false;
+          scene3.add(one.actors.group);
+          // Where the camera looks, from how far and how high: enough to judge a pose from any side.
+          const lying = c.change.stance?.startsWith('lying');
+          const close = q.get('close');
+          const cam = new THREE.PerspectiveCamera(Number(q.get('fov') ?? (close ? 14 : 30)), w / h, 0.05, 50);
+          const middle = one.obj.person?.top ?? new THREE.Vector3(); // of somebody lying down; else the mark
+          const look = close ? one.obj.person.headPlace(new THREE.Vector3()) : new THREE.Vector3(middle.x, Number(q.get('look') ?? (lying ? 0.2 : 0.92)), middle.z);
+          const d = Number(q.get('d') ?? (lying ? 4.6 : 4));
+          cam.position.set(look.x + Math.sin(turn) * d, look.y + Number(q.get('up') ?? (lying ? 2 : close ? 0 : 0.5)), look.z + Math.cos(turn) * d);
+          cam.lookAt(look);
+          const x = (i % cols) * w, y = (rows - 1 - Math.floor(i / cols)) * h;
+          renderer.setViewport(x, y, w, h);
+          renderer.setScissor(x, y, w, h);
+          renderer.render(scene3, cam);
+          scene3.remove(one.actors.group);
+          one.actors.setScene(createScene('empty'));
+        }
+        document.title = 'sheet ready';
+      }
+
+      // A pixel is a centimeter: straight ahead, no perspective, from 0.2 m under the floor.
+      const W = 440, H = 260, UNDER = 20;
+      const eye = new THREE.OrthographicCamera(-W / 200, W / 200, (H - UNDER) / 100, -UNDER / 100, 0.1, 20);
+      eye.position.z = 8;
+      const target = new THREE.WebGLRenderTarget(W, H, { samples: 4, colorSpace: THREE.SRGBColorSpace }); // colors as a screen shows them
+      const pixels = new Uint8Array(W * H * 4);
+
+      /** What is drawn of an actor and nothing else: from where to where (cm over the floor, cm wide), and in what colors. */
+      function picture(one) {
+        one.obj.label.sprite.visible = false;
+        const alone = new THREE.Scene();
+        for (const light of scene3.children.filter((o) => o.isLight)) alone.add(light.clone());
+        alone.add(one.actors.group);
+        renderer.setClearColor(0x000000, 0);
+        renderer.setRenderTarget(target);
+        renderer.clear();
+        renderer.render(alone, eye);
+        const { calls, triangles } = renderer.info.render;
+        renderer.readRenderTargetPixels(target, 0, 0, W, H, pixels);
+        renderer.setRenderTarget(null);
+        let low = H, high = -1, left = W, right = -1, solid = 0, thin = 0, light = 0;
+        const colors = new Set();
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const i = (y * W + x) * 4;
+            const a = pixels[i + 3];
+            if (a < 128) {
+              if (a > 0) thin++;
+              continue;
+            }
+            solid++;
+            low = Math.min(low, y);
+            high = Math.max(high, y);
+            left = Math.min(left, x);
+            right = Math.max(right, x);
+            light += (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+            colors.add(((pixels[i] >> 4) << 8) | ((pixels[i + 1] >> 4) << 4) | (pixels[i + 2] >> 4));
+          }
+        }
+        return { low: low - UNDER, high: high + 1 - UNDER, wide: right + 1 - left, solid, thin, light: light / solid, colors: colors.size, calls, triangles };
+      }
+
+      async function checks() {
+        const wrong = [];
+        let done = 0;
+        /** Draws an actor like this and holds the picture against what everybody has to be. */
+        const see = async (name, change, wait = 2) => {
+          const one = await cast(change);
+          for (let t = 0; t <= wait; t += 0.05) {
+            one.actors.updateAnimations(t * 1000);
+            if (t === 0) await one.actors.whenPeopleReady();
+          }
+          const p = picture(one);
+          const must = (ok, what) => { if (!ok) wrong.push(`${name}: ${what} ${JSON.stringify(p)}`); };
+          must(p.solid > 1200, 'hardly drawn');
+          must(p.low >= -5 && p.low <= 3, 'not on the floor');
+          must(p.thin < p.solid * 0.1, 'partly see-through');
+          done++;
+          one.actors.setScene(createScene('empty'));
+          return { p, must, tall: (one.actor.heightM ?? 1.75) * 100 };
+        };
+        const PICTURED = (p) => p.colors >= 25 && p.light > 12 && p.light < 215;
+        for (const { id } of PEOPLE) {
+          const { p, must, tall } = await see(id, { person: id }, 0.5);
+          must(p.high > tall * 0.97 && p.high < tall * 1.12, `not ${tall} cm tall`);
+          must(p.wide > 35 && p.wide < 90, 'not as wide as a person');
+          must(PICTURED(p), 'without the pictures');
+          must(p.calls <= 4 && p.triangles <= 13000, 'over the budget');
+        }
+        for (const person of ['m-jacket', 'w-suit']) {
+          for (const { id: stance } of STANCES) {
+            const { p, must, tall } = await see(`${person} ${stance}`, { person, stance });
+            const lying = stance.startsWith('lying');
+            must(lying ? p.high < 75 : p.high > tall * (stance === 'seated-cross' ? 0.5 : 0.75), 'the wrong height');
+            must(PICTURED(p), 'without the pictures');
+            if (stance === 'lying-left' || stance === 'lying-right') must(p.wide > 120, 'not lying across');
+          }
+          for (const { id } of ACTIONS) await see(`${person} ${id}`, { person, animationClip: id });
+        }
+        const plain = await see('the plain figure', { person: PLAIN_FIGURE.id });
+        plain.must(Math.abs(plain.p.high - plain.tall) < 6, `not ${plain.tall} cm tall`);
+        const verdict = wrong.length ? `PEOPLE-SMOKE FAIL ${wrong.length} of ${done}\n${wrong.join('\n')}` : `PEOPLE-SMOKE PASS ${done} people, stances and actions drawn`;
+        out.textContent = verdict;
+        document.title = verdict.split('\n')[0];
+      }
+
+      try {
+        if (q.has('sheet')) await sheet();
+        else await checks();
+      } catch (err) {
+        out.textContent = `PEOPLE-SMOKE ERROR ${err.stack ?? err}`;
+        if (!out.isConnected) document.body.prepend(out);
+        document.title = 'sheet failed';
+      }
+    </script>
+  </body>
+</html>

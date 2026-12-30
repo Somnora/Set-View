@@ -83,6 +83,13 @@ export function refreshForRemotePatch(app: App, patch: CollabScenePatch): void {
       // No contentVersion bump and no keyframes rebuild: either would stop playback.
       return;
     }
+    case 'actor_set': {
+      const obj = app.actors.get(patch.actorId);
+      if (!obj) break;
+      app.actors.refreshLook(obj); // in place: a carry or a played move goes on
+      if ('name' in patch.fields || 'color' in patch.fields) app.keyframes.rebuildForActor(obj.data); // on its path and marks too
+      return;
+    }
     case 'actor_keyframes_set': {
       const obj = app.actors.get(patch.actorId);
       if (!obj) break;

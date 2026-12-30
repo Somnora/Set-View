@@ -193,8 +193,8 @@ STANCES: Dict[str, Dict[str, Any]] = {
     'seated-cross': {'bodyLift': -0.62, 'bodyRot': (0.0, 0.0, 0.0)},
     'lying-up': {'bodyLift': 0.0, 'bodyRot': (-_HALF_PI, 0.0, 0.0)},
     'lying-down': {'bodyLift': 0.0, 'bodyRot': (_HALF_PI, 0.0, 0.0)},
-    'lying-left': {'bodyLift': 0.0, 'bodyRot': (-_HALF_PI, 0.0, _HALF_PI)},
-    'lying-right': {'bodyLift': 0.0, 'bodyRot': (-_HALF_PI, 0.0, -_HALF_PI)},
+    'lying-left': {'bodyLift': 0.0, 'bodyRot': (0.0, 0.0, _HALF_PI)},
+    'lying-right': {'bodyLift': 0.0, 'bodyRot': (0.0, 0.0, -_HALF_PI)},
 }
 
 

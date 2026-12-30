@@ -443,13 +443,11 @@ test('P0.11: wheel and wrist actions do what their sectors say', () => {
   assert.deepEqual(run('location').log, ['cycleLocationMode(0)', 'debug.log(1)']);
   assert.deepEqual(run('clearkf', { selectedActorId: null }).log, [], 'nothing to clear without a selection');
 
-  // Height presets scale the 1.75 m mannequin.
-  let scale = 0;
-  const host = { setSelectedActorScale: (s: number) => (scale = s) } as unknown as MenuHost;
-  wristActionFor('h-preset-150')!(host);
-  approx(scale, 1.5 / 1.75, 1e-12);
-  wristActionFor('h-preset-200')!(host);
-  approx(scale, 2 / 1.75, 1e-12);
+  // Height presets are heights, whoever plays the actor.
+  const heights: number[] = [];
+  const host = { setSelectedActorHeight: (m: number) => heights.push(m) } as unknown as MenuHost;
+  for (const id of ['150', '165', '175', '185', '200']) wristActionFor(`h-preset-${id}`)!(host);
+  assert.deepEqual(heights, [1.5, 1.65, 1.75, 1.85, 2]);
 
   // stance-<id> sets that stance; unknown ids, prototype keys and bad stances are unhandled.
   let stance = '';

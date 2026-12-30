@@ -81,7 +81,14 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **13.3** While the laptop drags an actor, grip it on the Quest: refused, the wrist names who is moving it, and an error haptic. Free again once the drag ends.
 - [ ] **13.4** Edit ▸ Ping, then the trigger on an actor and on the floor: the laptop preview shows the marker. A ping sent to the Quest (from a second headset): a tick haptic, a click at the spot and a wrist line.
 - [ ] **13.5** Take the headset off until it sleeps (60 s), then put it back on: "reconnecting", then back in the room with the laptop's latest edits. Wi-Fi off and on on the Quest: the same.
-- [ ] **13.6** Align with Moves: Everything in the room: the Align line says everyone in the room sees the set move (when Align starts and when it applies), and the set moves in the laptop preview too (floor plan, LED walls, boom mics and dressing included; camera grip rigs and actor IK targets do not travel). Undo moves it back on both.
+- [ ] **13.6** Align with Moves: Everything in the room: the Align line says everyone in the room sees the set move (when Align starts and when it applies), and the set moves in the laptop preview too (floor plan, LED walls, boom mics and dressing included). Undo moves it back on both.
+
+**14. People**
+- [ ] **14.1** Place six actors: six different people, each a plain figure for a moment first. Feet are on the real floor, nobody is see-through, and faces hold up at arm's length.
+- [ ] **14.2** Press Change Action and Change Person in an actor's pop-up a few times: the change is smooth and the label stays over the head.
+- [ ] **14.3** An actor with three marks across the room, Play: it walks without skating, turns, and settles at the last mark.
+- [ ] **14.4** The 3-Wall Interview Set: both sit on their chairs, talk, and look at each other from every side.
+- [ ] **14.5** Six people in view, Camera View open, a take rolling: the session report shows the frame rate of that stretch.
 
 **After:** on the Quest's 2D page, under Headset sessions, press Send to computer on every session of the day: each report has the frame rates, late frames, errors and presses with their times. File each failure with a screenshot or a video. To show a scene that misbehaves, send it with Send to computer (step 10.4). On the Mac, `npm run verify:unreal` checks that the importer still places the sample scene and two packages of it where SetView puts them; to take a scene from the session into Unreal, follow [UNREAL-HANDOFF.md](../UNREAL-HANDOFF.md).
 

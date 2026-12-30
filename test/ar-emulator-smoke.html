@@ -1076,13 +1076,30 @@
             ring.hide(); await aim(target); await trigger();
             return check(ring.isVisible() && ring.getActiveEntityId() === obj.data.id, `the trigger on ${obj.data.name} opens its own ring (${ring.getActiveEntityType()})`);
           };
-          for (const a of app.actors.all()) await open(a, centerOf(a.root)); // the cameras' frustum lines pass close by
-          checkRing('actor', studios ? 6 : 5);
+          await app.actors.whenPeopleReady();
+          /** A part of the actor in plain view: a chair's back, a camera or its frustum lines can be in front of others. */
+          const inView = async (a) => {
+            for (const part of ['Spine2', 'Head', 'LeftArm', 'RightArm', 'Hips', 'LeftLeg', 'RightLeg']) {
+              const p = a.root.getObjectByName(part).getWorldPosition(new THREE.Vector3());
+              await aim(p);
+              if (app.hover?.kind === 'actor' && app.hover.id === a.data.id) return p;
+            }
+            return centerOf(a.root);
+          };
+          for (const a of app.actors.all()) await open(a, await inView(a));
+          checkRing('actor', studios ? 8 : 7);
           const { acoustics } = scene(), booms = acoustics.boomMics;
           acoustics.boomMics = []; // Aim Boom Cue goes with the last boom
-          await open(app.actors.all()[0], centerOf(app.actors.all()[0].root));
-          checkRing('actor', studios ? 5 : 4);
+          await open(app.actors.all()[0], await inView(app.actors.all()[0]));
+          checkRing('actor', studios ? 7 : 6);
           acoustics.boomMics = booms;
+          const { id, person, animationClip } = scene().actors[0], now = () => app.actors.get(id);
+          await radial('actor_change_person');
+          check(await waitFor(() => now().data.person !== person && now().person?.id === now().data.person, 6000), `Change Person: ${person} is ${now().data.person} now, and is drawn`);
+          await open(now(), await inView(now())); await radial('actor_change_action');
+          check(now().data.animationClip !== animationClip, `Change Action: ${animationClip}, then ${now().data.animationClip}`);
+          await undo(); await undo();
+          check(now().data.person === person && now().data.animationClip === animationClip && await waitFor(() => now().person?.id === person, 6000), 'two Undos bring both back');
           for (const c of app.cams.all()) await open(c, c.root.getWorldPosition(new THREE.Vector3()));
           checkRing('camera', studios ? 7 : 3);
           ring.hide();

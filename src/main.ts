@@ -379,6 +379,12 @@ export class App {
     this.raycaster.camera = this.camera;
 
     this.actors = new ActorManager(this.anchors, this.sceneData);
+    this.actors.prepare = async (object) => (await import('./personRenderer.ts')).prepareToDraw(object, this.renderer, this.scene3, this.camera);
+    this.actors.cameraPlace = (id, out) => {
+      const cam = this.cams.get(id);
+      if (cam) cam.root.getWorldPosition(out);
+      return cam !== undefined;
+    };
     this.contentRoot.add(this.actors.group);
     this.props = new PropsManager(this.anchors, this.sceneData);
     this.contentRoot.add(this.props.group);
@@ -540,6 +546,7 @@ export class App {
       onSetPace: (sceneId, walkSpeed) => this.setScenePace(sceneId, walkSpeed),
       onSetStance: (sceneId, actorId, stance) => this.setActorStance(sceneId, actorId, stance),
       onSetScale: (sceneId, actorId, scale) => this.setActorScale(sceneId, actorId, scale),
+      onUpdateActor: (sceneId, actorId, patch) => selectionCtl.updateActor(this, sceneId, actorId, patch),
       onEditMarks: (sceneId, actorId, op) => this.editActorMarks(sceneId, actorId, op),
       onCollab: () => this.collab.openDialog(),
       onPropsLibrary: () => void this.studios.openPropsLibrary(),
@@ -1219,6 +1226,10 @@ export class App {
 
   setSelectedActorScale(scale: number): void {
     selectionCtl.setSelectedActorScale(this, scale);
+  }
+
+  setSelectedActorHeight(metres: number): void {
+    selectionCtl.setSelectedActorHeight(this, metres);
   }
 
   setActorScale(sceneId: string, actorId: string, scale: number): void {

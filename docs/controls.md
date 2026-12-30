@@ -97,10 +97,25 @@ In Block mode, point at an actor or a camera and pull the trigger (or pinch). It
 
 | On | Buttons |
 |---|---|
-| Actor | Set Dialogue Pair, Cycle Stance, Drop Mark, Duplicate, and Aim Boom Cue when the scene has a boom mic |
+| Actor | Set Dialogue Pair, Cycle Stance, Change Action, Change Person, Drop Mark, Duplicate, and Aim Boom Cue when the scene has a boom mic |
 | Camera | Step Lens, Record Take, Duplicate |
 
 A Quest cannot show page dialogs in AR, so the buttons that open a studio (Script Breakdown on an actor; 180° Axis Audit, AI Coverage, ICVFX Moiré and Boom Clearance on a camera) appear only in a browser that can. The studios themselves are on the 2D page. A camera is picked by its body or within 3 cm of its view lines, so an actor standing next to those lines can still be picked.
+
+## Who plays an actor, and what they do
+
+**Character Studio** (the Studio button beside an actor on the 2D page) shows the actor as it will be on the set; drag the picture to turn it. Nothing changes until Save, which is one undo step and reaches the other people in a live room.
+
+| Setting | What it does |
+|---|---|
+| Who | One of 20 people, or the plain figure. A height nobody changed goes with the person |
+| Height | 0.60 to 2.30 m, shown in your units. The Shot Book, cues heard from an actor and the Unreal placeholder use it too |
+| Looks at | Head and eyes follow a camera or another actor, as far as a neck turns |
+| What they are doing | 19 actions. While the actor sits, lies or walks, only the arms and head do it, and an arm the action does not need rests on the lap or swings; Dance, Knock and Crouch wait until the actor stands |
+| Speed | Half to double |
+| Motion capture | Open a BVH file (a capture suit, a phone app, Blender) and the actor performs it whenever it is not walking. Save this movement as BVH takes the present one to Blender or Unreal |
+
+In AR, **Change Action** and **Change Person** in the actor's pop-up step through the same lists, one press each. For the moment a person takes to load, and if a file cannot be loaded, a plain figure stands in.
 
 ## Takes and photos
 
@@ -431,7 +446,7 @@ A ping from someone else shows a ring and a beacon in their role colour at the s
 
 An edit that still reaches an item someone else holds (from a studio, say) is refused by the bridge, and the wrist says "Jane is moving Actor 2: your other changes to it are sent when they let go." Your change is sent when they let go, and kept where they did not change the same thing.
 
-**Align Everything** in a live room moves the set for everyone in the room (actor IK targets do not travel yet): with Moves: Everything set, the first Align line and the Apply line add "LAN Live Sync is on: everyone in the room sees the set move.", as does switching the scope to Everything.
+**Align Everything** in a live room moves the set for everyone in the room: with Moves: Everything set, the first Align line and the Apply line add "LAN Live Sync is on: everyone in the room sees the set move.", as does switching the scope to Everything.
 
 A change too large to share live (over 512 KB, such as an actor with a long mocap take) is not sent: the wrist says so, and the Collaboration dialog counts it.
 

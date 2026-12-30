@@ -807,6 +807,20 @@ function allContextActions(
           actionType: 'actor_cycle_stance',
         },
         {
+          id: `${entityId}_action`,
+          label: 'Change Action',
+          icon: '🎭',
+          category: 'pose',
+          actionType: 'actor_change_action',
+        },
+        {
+          id: `${entityId}_person`,
+          label: 'Change Person',
+          icon: '👤',
+          category: 'pose',
+          actionType: 'actor_change_person',
+        },
+        {
           id: `${entityId}_add_mark`,
           label: 'Drop Mark',
           icon: '📍',

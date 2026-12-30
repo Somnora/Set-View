@@ -273,7 +273,7 @@ test('P3 B: cue emitters, listeners, sheet length and the CSV file name', () => 
   const yf = cueListeners(yawed).find((l) => l.id === 'camera:cam-1')!.forward;
   assert.ok(Math.abs(yf.x + 1) < 1e-9 && Math.abs(yf.y) < 1e-9 && Math.abs(yf.z) < 1e-9, `yawed forward ${JSON.stringify(yf)}`);
   const ana = ls.find((l) => l.id === 'actor:actor-1')!;
-  assert.ok(Math.abs(ana.position.y - (1.75 - 0.1)) < 1e-9, 'default head height');
+  assert.ok(Math.abs(ana.position.y - (1.8 - 0.1)) < 1e-9, 'the first person cast is 1.80 m tall');
   assert.ok(Math.abs(ana.forward.z - 1) < 1e-9 && Math.abs(ana.forward.x) < 1e-9, 'rotationY 0 faces +Z');
   const ben = ls.find((l) => l.id === 'actor:actor-2')!;
   assert.ok(Math.abs(ben.position.y - 1.8) < 1e-9, 'heightM minus 0.1');

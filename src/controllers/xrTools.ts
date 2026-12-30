@@ -224,8 +224,8 @@ export function createMenuHost(app: XrApp): MenuHost {
     adjustSelectedActorScale: (delta) => {
       if (!editBlocked(app, app.selectedActorId)) app.adjustSelectedActorScale(delta);
     },
-    setSelectedActorScale: (scale) => {
-      if (!editBlocked(app, app.selectedActorId)) app.setSelectedActorScale(scale);
+    setSelectedActorHeight: (metres) => {
+      if (!editBlocked(app, app.selectedActorId)) app.setSelectedActorHeight(metres);
     },
     armPing: () => armPing(app),
     runSpaceSetup: () => app.runSpaceSetup(),

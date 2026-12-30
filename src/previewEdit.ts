@@ -21,6 +21,7 @@
 // ---------------------------------------------------------------------------
 
 import { KELVIN_PRESETS, MAX_KEYFRAMES, SENSOR_FORMATS, type LightType, type Quat, type SceneData, type Vec3 } from './model.ts';
+import { actorHeightM } from './people.ts';
 import { STANCES, type StanceId } from './pose.ts';
 import { formatLength, type UnitSystem } from './units.ts';
 import { PROP_SCALE_MAX, PROP_SCALE_MIN, type PropData } from './props.ts';
@@ -74,8 +75,6 @@ export const LIGHT_HALF_DEPTH_M = 0.15;
 /** ActorData.scale range. */
 export const ACTOR_SCALE_MIN = 0.2;
 export const ACTOR_SCALE_MAX = 3;
-/** The height label shows this times the scale (as AR's height flash). */
-export const ACTOR_NOMINAL_HEIGHT_M = 1.75;
 /** The landing camera editor's ranges. */
 export const FOCAL_MIN_MM = 8;
 export const FOCAL_MAX_MM = 400;
@@ -1065,7 +1064,7 @@ function kelvinOptionsFor(kelvin: number): readonly number[] {
   return [...presets, kelvin].sort((a, b) => a - b);
 }
 
-/** null when the entity is gone. heightLabel = formatLength(1.75 x scale, { system: units, fractionIn: 1, decimals: 2 });
+/** null when the entity is gone. heightLabel = formatLength(actorHeightM(a), { system: units, fractionIn: 1, decimals: 2 });
  *  kelvinOptions = KELVIN_PRESETS plus the current value when off-preset (sorted); intensityLabel = `${i.toFixed(2)}x`;
  *  finishLabel = finish with '_' -> ' '; wildLabel = `Wild for ${active camera name}`, or 'Wild for every camera'
  *  with no active camera or for a wall that is (wild: true);
@@ -1084,7 +1083,7 @@ export function describeSelection(scene: SceneData, sel: PreviewSelection, ctx: 
         title: a.name,
         stance: a.stance ?? 'standing',
         scale,
-        heightLabel: formatLength(ACTOR_NOMINAL_HEIGHT_M * scale, { system: ctx.units, fractionIn: 1, decimals: 2 }),
+        heightLabel: formatLength(actorHeightM(a), { system: ctx.units, fractionIn: 1, decimals: 2 }),
         marks: a.keyframes?.length ?? 0,
         maxMarks: MAX_KEYFRAMES,
       };
