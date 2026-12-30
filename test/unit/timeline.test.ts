@@ -16,7 +16,7 @@ import {
   type SceneData,
 } from '../../src/model.ts';
 import { History } from '../../src/history.ts';
-import { buildTimeline, lerpAngle, moveStats, sampleTimeline } from '../../src/timeline.ts';
+import { buildTimeline, moveStats, sampleTimeline } from '../../src/timeline.ts';
 
 
 
@@ -118,9 +118,26 @@ test('single keyframe: actor holds the mark', () => {
   approx(s.rotationY, 0.5);
 });
 
-test('lerpAngle takes the shortest arc across ±π', () => {
-  approx(lerpAngle(3.0, -3.0, 0.5), Math.PI, 0.01);
-  approx(lerpAngle(0, Math.PI / 2, 0.5), Math.PI / 4);
+test('an actor turns into the way they go as they leave a mark, and to face as the next one has them as they arrive', () => {
+  const kfs = [
+    { position: { x: 0, y: 0, z: 0 }, rotationY: 3 },
+    { position: { x: 0, y: 0, z: -2.8 }, rotationY: -3 }, // straight on
+    { position: { x: 0, y: 0, z: 0 }, rotationY: 0.5 }, // and back
+    { position: { x: 0, y: 0, z: 0 }, rotationY: 0.5 + Math.PI }, // half a turn on the spot
+  ];
+  const tl = buildTimeline(kfs);
+  const at = (t: number) => sampleTimeline(kfs, tl, t)!.rotationY;
+  approx(at(0), 3);
+  approx(at(0.2), (3 + Math.PI) / 2); // halfway into its turn
+  for (const t of [0.4, 1, 1.6]) approx(at(t), Math.PI);
+  approx(at(1.9999), 2 * Math.PI - 3, 1e-3); // 0.28 rad on, not 6 rad back
+  approx(at(2), 2 * Math.PI - 3);
+  approx(at(3), 2 * Math.PI);
+  approx(at(4), 2 * Math.PI + 0.5);
+  approx(at(4.2), 2 * Math.PI + 0.5 + Math.PI / 2);
+  approx(at(99), 3 * Math.PI + 0.5);
+  // It never jumps: no more than 180 degrees in 0.4 s, eased.
+  for (let t = 0; t < tl.duration; t += 0.001) assert.ok(Math.abs(at(t + 0.001) - at(t)) < 0.0119, `${t.toFixed(3)} s`);
 });
 
 function markScene(): { s: SceneData; a: ReturnType<typeof createActor> } {

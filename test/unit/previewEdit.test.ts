@@ -963,9 +963,11 @@ test('describeSelection: actor (16 stances, height in both unit systems, marks n
 
 test('describeSelection: camera (lens fields, formats, Look Through, marks)', () => {
   const scene = viewScene();
-  scene.cameras[1] = cameraSetup('B', 'CAM B', { lensFocalLength: 50, tStop: 4, formatId: 'fullframe', keyframes: [] });
+  scene.cameras[1] = cameraSetup('B', 'CAM B', { lensFocalLength: 50, tStop: 4, formatId: 'fullframe', keyframes: [], moveSpeedMs: 0.8, lookAtTargetActorId: 'A' });
   const m = describeSelection(scene, { kind: 'camera', id: 'B' }, { activeCameraId: 'B', lensCameraId: 'B', units: 'metric' });
-  assert.deepEqual(m, { kind: 'camera', id: 'B', title: 'CAM B', focalMm: 50, tStop: 4, formatId: 'fullframe', lookingThrough: true, marks: 0 });
+  const speeds = { speedMs: 0.8, speedOptions: [0.25, 0.5, 0.8, 1, 1.5, 2, 3, 5] };
+  const cast = scene.actors.map((a) => ({ value: a.id, label: a.name }));
+  assert.deepEqual(m, { kind: 'camera', id: 'B', title: 'CAM B', focalMm: 50, tStop: 4, formatId: 'fullframe', lookingThrough: true, marks: 0, maxMarks: 8, cast, follows: 'A', ...speeds });
   const orbit = describeSelection(scene, { kind: 'camera', id: 'B' }, { activeCameraId: 'B', lensCameraId: null, units: 'metric' });
   assert.equal(orbit?.kind === 'camera' && orbit.lookingThrough, false);
   assert.deepEqual(

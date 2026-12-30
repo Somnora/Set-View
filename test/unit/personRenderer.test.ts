@@ -146,8 +146,8 @@ test('People: hands move from one action to the next, sitting, walking and stand
         change(`${before} to ${after}`, () => (o.actor.animationClip = after));
         await o.actors.whenPeopleReady();
         change(`${before} to ${after}, its file there`, () => (o.actor.animationClip = before));
-        change(`${before}, then walks`, () => o.actors.setWalk(o.obj, true, 1.4, 0));
-        change(`${before}, then stops`, () => o.actors.setWalk(o.obj, false, 0, 0));
+        change(`${before}, then walks`, () => o.actors.setWalk(o.obj, { moving: true, speed: 1.4, walkedM: 0 }));
+        change(`${before}, then stops`, () => o.actors.setWalk(o.obj, { moving: false, speed: 0, walkedM: 0 }));
       }
     }
   }
@@ -283,7 +283,7 @@ test('People: walking feet stay where they are put down, at any speed, forward a
       walked += speed * dir * dt;
       t += dt;
       o.obj.root.position.z = walked;
-      o.actors.setWalk(o.obj, true, speed, walked);
+      o.actors.setWalk(o.obj, { moving: true, speed, walkedM: walked });
       o.actors.updateAnimations(t * 1000);
       o.actors.group.updateMatrixWorld(true);
     };
@@ -326,7 +326,7 @@ test('People: sitting or walking, an action has the arms and head while the rest
   chair.run(2);
   assert.ok(chair.at('RightHand').y < 0.85 && chair.at('Hips').y < 0.7);
   const walker = await onSet({ person: 'w-suit', animationClip: 'phone' });
-  walker.actors.setWalk(walker.obj, true, 1.4, 3);
+  walker.actors.setWalk(walker.obj, { moving: true, speed: 1.4, walkedM: 3 });
   walker.run(0.1);
   await walker.actors.whenPeopleReady();
   walker.run(1.5);
@@ -352,12 +352,12 @@ test('People: between gestures a talker on a chair has the hands on the lap, and
     }
     assert.ok(resting > 40 && gesturing > 10, `${person}: ${resting} at rest, ${gesturing} in the air, of 240`);
     const walker = await onSet({ person, animationClip: 'talk' });
-    walker.actors.setWalk(walker.obj, true, 1.4, 0);
+    walker.actors.setWalk(walker.obj, { moving: true, speed: 1.4, walkedM: 0 });
     walker.run(0.1);
     await walker.actors.whenPeopleReady();
     const z = { Left: [] as number[], Right: [] as number[] };
     for (let i = 0; i < 240; i++) {
-      walker.actors.setWalk(walker.obj, true, 1.4, i * 0.07);
+      walker.actors.setWalk(walker.obj, { moving: true, speed: 1.4, walkedM: i * 0.07 });
       walker.run(0.05);
       for (const side of ['Left', 'Right'] as const) if (walker.at(`${side}Hand`).y < 1) z[side].push(walker.at(`${side}Hand`).z);
     }
@@ -479,13 +479,13 @@ test('People: cameras see an actor where they are now: at rest, on the way, in a
   // Walking somewhere else than the scene says: upright, whatever they do when they stop.
   o.obj.root.position.set(2, 0.3, -1);
   o.obj.root.rotation.y = 2;
-  o.actors.setWalk(o.obj, true, 1.4, 1);
+  o.actors.setWalk(o.obj, { moving: true, speed: 1.4, walkedM: 1 });
   o.run(0.1);
   await o.actors.whenPeopleReady();
   o.run(1);
   assert.ok(seen().eyes.y > 1.9 && off() < 0.15, `walking: ${off().toFixed(2)} m off`);
   // Held in a hand that leans and turns, while the set itself has been turned.
-  o.actors.setWalk(o.obj, false, 0, 0);
+  o.actors.setWalk(o.obj, { moving: false, speed: 0, walkedM: 0 });
   const root = new THREE.Group();
   root.rotation.y = 1;
   root.position.set(3, 0, 0);

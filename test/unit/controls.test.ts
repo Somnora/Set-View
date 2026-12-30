@@ -441,7 +441,7 @@ test('P0.11: wheel and wrist actions do what their sectors say', () => {
   // Location with no scan explains instead of cycling a mode.
   assert.deepEqual(run('location', { 'location.hasScan': false }).log, ['debug.log(1)']);
   assert.deepEqual(run('location').log, ['cycleLocationMode(0)', 'debug.log(1)']);
-  assert.deepEqual(run('clearkf', { selectedActorId: null }).log, [], 'nothing to clear without a selection');
+  assert.deepEqual(run('clearkf').log, ['clearMarks(0)']);
 
   // Height presets are heights, whoever plays the actor.
   const heights: number[] = [];

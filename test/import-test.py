@@ -1303,9 +1303,10 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     <folder>/<file stem>/StaticMeshes/<node> (named after the file when there is one), a
     MaterialInstanceConstant per material (unlit ones parented to MI_Unlit_Opaque -> M_Unlit), a
     Texture2D per image and vertex colours for COLOR_0; an OBJ gives <folder>/<destination name or
-    file stem>; an asset that exists is never imported over. Asset tools make no LevelSequence (the
-    importer then skips the sequence), and get_editor_subsystem returns None for
-    StaticMeshEditorSubsystem, as the headless commandlet does. Injected failures:
+    file stem>; an asset that exists is never imported over. A LevelSequence keeps its bindings,
+    tracks and keys, and its player moves the actors by them, as measured on UE 5.8 (2026-12-30: a
+    scale without keys plays as 1). get_editor_subsystem returns None for StaticMeshEditorSubsystem,
+    as the headless commandlet does. Injected failures:
     fail_import(file, folder) makes that import give nothing (as a failed AssetImportTask does);
     fail_attach(label) and fail_visibility(label) raise RuntimeError for that actor.
     """
@@ -1380,11 +1381,136 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
                 raise RuntimeError(f"no property {key}")
             return MaterialInstanceConstant(self.parents[0], self.parents[1:]) if self.parents else None
 
-    class LevelSequence(_Asset):
+    class FrameNumber:
+        def __init__(self, value):
+            self.value = int(value)
+
+    class FrameTime:
+        def __init__(self, frame_number):
+            self.frame_number = frame_number
+
+    class FrameRate:
+        def __init__(self, numerator, denominator):
+            self.fps = numerator / denominator
+
+    class _Channel:
+        def __init__(self, without_keys):
+            self.without_keys, self.keys = without_keys, {}
+
+        def add_key(self, frame, value, interpolation):
+            assert interpolation == "<MovieSceneKeyInterpolation.LINEAR>" and math.isfinite(value), (interpolation, value)
+            self.keys[frame.value] = value
+
+        def at(self, frame):
+            if not self.keys:
+                return self.without_keys
+            before = max((k for k in self.keys if k <= frame), default=min(self.keys))
+            after = min((k for k in self.keys if k >= frame), default=max(self.keys))
+            u = (frame - before) / (after - before) if after != before else 0.0
+            return self.keys[before] + (self.keys[after] - self.keys[before]) * u
+
+    class _Section:
+        def __init__(self, channels):
+            self.channels, self.range, self.camera = channels, None, None
+
+        def set_range(self, start, end):
+            self.range = (start, end)
+
+        def get_all_channels(self):
+            return self.channels
+
+        def set_camera_binding_id(self, binding):
+            self.camera = binding
+
+    class _Track:
+        channels = ()
+
+        def __init__(self):
+            self.path, self.section = None, None
+
+        def add_section(self):
+            self.section = _Section([_Channel(v) for v in self.channels])
+            return self.section
+
+        def set_property_name_and_path(self, name, path):
+            self.path = path
+
+    class MovieScene3DTransformTrack(_Track):
+        channels = (0.0,) * 6 + (1.0,) * 3
+
+        def play(self, actor, v):
+            actor.loc, actor.rot, actor.scale = tuple(v[:3]), (v[4], v[5], v[3]), tuple(v[6:])
+
+    class MovieSceneFloatTrack(_Track):
+        channels = (0.0,)
+
+        def play(self, lens, v):
+            if self.path == "CurrentFocalLength":
+                lens.current_focal_length = v[0]
+            else:
+                assert self.path == "FocusSettings.ManualFocusDistance", self.path
+                lens.focus_settings.manual_focus_distance = v[0]
+
+    class MovieSceneCameraCutTrack(_Track):
         pass
+
+    class _Binding:
+        def __init__(self, bound):
+            self.bound, self.tracks = bound, []
+
+        def add_track(self, cls):
+            self.tracks.append(cls())
+            return self.tracks[-1]
+
+    class LevelSequence(_Asset):
+        def __init__(self, path):
+            super().__init__(path)
+            self.bindings, self.cuts = [], []
+
+        def set_display_rate(self, rate):
+            assert rate.fps == 30
+
+        def set_playback_start(self, frame):
+            assert frame == 0
+
+        def set_playback_end(self, frame):
+            self.end = frame
+
+        def add_possessable(self, bound):
+            assert bound not in [b.bound for b in self.bindings], "bound twice"
+            self.bindings.append(_Binding(bound))
+            return self.bindings[-1]
+
+        def add_track(self, cls):
+            self.cuts.append(cls())
+            return self.cuts[-1]
+
+        def make_binding_id(self, binding, space):
+            return binding
 
     class LevelSequenceFactoryNew:
         pass
+
+    class MovieSceneSequencePlaybackSettings:
+        pass
+
+    class MovieSceneSequencePlaybackParams:
+        def set_editor_property(self, key, value):
+            setattr(self, key, value)
+
+    class LevelSequencePlayer:
+        def __init__(self, sequence):
+            self.sequence = sequence
+
+        @staticmethod
+        def create_level_sequence_player(world, sequence, settings):
+            return LevelSequencePlayer(sequence), None
+
+        def set_playback_position(self, at):
+            for binding in self.sequence.bindings:
+                for track in binding.tracks:
+                    assert track.section.range == (0, self.sequence.end)
+                    track.play(binding.bound, [c.at(at.frame.frame_number.value) for c in track.section.channels])
 
     def add(asset):
         store[package_of(asset.path)] = asset
@@ -1484,8 +1610,8 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
             for task in tasks:
                 interchange(task)
 
-        def create_asset(self, *args):
-            return None
+        def create_asset(self, name, folder, cls, factory):
+            return add(cls(f"{folder}/{name}.{name}"))
 
     class AssetToolsHelpers:
         @staticmethod
@@ -1655,6 +1781,10 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         def get_all_level_actors(self):
             return [a for a in live if a.alive]
 
+    class UnrealEditorSubsystem:
+        def get_editor_world(self):
+            return None
+
     class LevelEditorSubsystem:
         def load_level(self, path):
             return True
@@ -1676,22 +1806,24 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     for value in (Vector, Rotator, Name, LinearColor, Paths, StaticMesh, Texture2D, MaterialInterface, MaterialInstanceConstant,
                   LevelSequence, LevelSequenceFactoryNew, EditorAssetLibrary, AssetImportTask, AssetToolsHelpers,
                   ProceduralMeshLibrary, StaticMeshEditorSubsystem, LightComponent, AudioComponent, StaticMeshActor, SpotLight,
-                  PointLight, RectLight, AmbientSound, CineCameraActor, EditorActorSubsystem, LevelEditorSubsystem):
+                  PointLight, RectLight, AmbientSound, CineCameraActor, EditorActorSubsystem, LevelEditorSubsystem, UnrealEditorSubsystem,
+                  FrameNumber, FrameTime, FrameRate, MovieScene3DTransformTrack, MovieSceneFloatTrack, MovieSceneCameraCutTrack,
+                  MovieSceneSequencePlaybackSettings, MovieSceneSequencePlaybackParams, LevelSequencePlayer):
         setattr(u, value.__name__, value)
-    for name in ("AttachmentRule", "ComponentMobility", "LightUnits", "CameraFocusMethod"):
+    for name in ("AttachmentRule", "ComponentMobility", "LightUnits", "CameraFocusMethod", "MovieSceneKeyInterpolation",
+                 "MovieSceneObjectBindingSpace", "MovieScenePositionType", "UpdatePositionMethod"):
         setattr(u, name, _Enum(name))
     u.get_editor_subsystem = get_editor_subsystem
     u.log_warning = u.LOG.append
     return u
 
 
-def load_importer_in(fake):
-    """A second copy of import_setview whose `import unreal` finds `fake` (IN_UNREAL True); the copy
-    every other test uses (m, IN_UNREAL False) is untouched."""
+def load_in(fake, *path):
+    """Runs a file of the repository whose `import unreal` finds `fake`."""
     saved = sys.modules.get("unreal")
     sys.modules["unreal"] = fake
     try:
-        spec = importlib.util.spec_from_file_location("import_setview_in_fake_unreal", os.path.join(REPO_ROOT, "Content", "Python", "import_setview.py"))
+        spec = importlib.util.spec_from_file_location("in_fake_unreal", os.path.join(REPO_ROOT, *path))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
     finally:
@@ -1699,6 +1831,12 @@ def load_importer_in(fake):
             sys.modules.pop("unreal", None)
         else:
             sys.modules["unreal"] = saved
+    return mod
+
+
+def load_importer_in(fake):
+    """A second copy of import_setview with IN_UNREAL True; the copy every other test uses (m) is untouched."""
+    mod = load_in(fake, "Content", "Python", "import_setview.py")
     assert mod.IN_UNREAL and mod.unreal is fake and not m.IN_UNREAL
     return mod
 
@@ -1731,6 +1869,7 @@ def run_real_import_tests(tmp, pkgs, sample_json):
             os.remove(report_path)
         with contextlib.redirect_stdout(io.StringIO()):
             assert ue.import_scene_to_unreal_from_file(path, verbose=False) is True, path
+        load_in(ue.unreal, "test", "unreal-play.py").add_played()
         with open(report_path, encoding="utf-8") as fh:
             report = json.load(fh)
         left = [os.path.join(d, f) for d, _s, fs in os.walk(os.path.join(saved, "SetViewTemp")) for f in fs if f != "import_report.json"]
@@ -1757,6 +1896,32 @@ def run_real_import_tests(tmp, pkgs, sample_json):
     assert all(i["existed"] for i in fake.IMPORTS) and not any(os.path.exists(i["file"]) for i in fake.IMPORTS), "temp files written, then removed"
     print(f"  [ok] the real importer in a fake Unreal: the JSON scene and both packages pass check() ({nj}, {ng} and {np_} values); "
           "models imported once and reused; each import replaced the last; temp files removed")
+
+    # The sequence: what moves has tracks, what stays has none, and each way of playing it wrong is caught.
+    json_scene = m.load_scene_file(sample_json)
+    assert {k: v > 0 for k, v in rj["sequenceKeyCounts"].items()} == {
+        "CAM A": False, "CAM B": True, "CAM C": True, "CAM D": True,  # B: only its focus goes with Actor 1
+        "Actor 1 (Director)": True, "Actor 2 (Lead)": False, "Actor 3 (On the floor)": False}, rj["sequenceKeyCounts"]
+    keys, frames = rj["sequenceKeyCounts"]["Actor 1 (Director)"], rj["endFrame"] + 1
+    assert keys < frames, f"a walk in a straight line takes few keys, not one a frame: {keys} for {frames} frames"
+
+    def halfway(r, i):
+        return r["played"][len(r["played"]) // 2]["spawned"][i]
+
+    for edit, needle in (
+        (lambda r: halfway(r, 4).update(scale=[1.0, 1.0, 1.0]), "actor Actor 1 (Director) at frame 70: size"),
+        (lambda r: halfway(r, 4)["loc"].__setitem__(1, 0.0), "actor Actor 1 (Director) at frame 70: location"),
+        (lambda r: halfway(r, 2).update(focalLengthMm=35.0), "camera CAM C at frame 70: focal length"),
+        (lambda r: halfway(r, 1).update(focusCm=110.0), "camera CAM B at frame 70: focus"),
+        (lambda r: halfway(r, 3)["rot"].update(yaw=0.0), "camera CAM D at frame 70 forward"),
+        (lambda r: r.update(endFrame=100), "last frame of the sequence"),
+    ):
+        r = copy.deepcopy(rj)
+        edit(r)
+        fails = chk.check(json_scene, r).fails
+        assert any(needle in f for f in fails), f"{needle!r} not caught: {fails}"
+    print(f"  [ok] the sequence played: walk, zoom, focus pull and pan as SetView has them; a straight walk takes {keys} keys for {frames} frames; "
+          "a lost size, place, zoom, focus, aim or length is caught")
 
     # The steps' import fails and their catalog size is not the kit's: the box takes the catalog's.
     scene = m.load_scene_file(sample_json)
@@ -2556,7 +2721,7 @@ def base_report(chk, scene):
                         "filmbackMm": [fb["sensorWidthMm"], fb["sensorHeightMm"]], "focalLengthMm": float(c["lensFocalLength"]),
                         "focusCm": m.camera_focus_cm(c, scene["actors"])})
     for a in scene["actors"]:
-        loc, r = m.actor_placeholder_transform(a["position"], a.get("rotationY", 0.0), a.get("stance", "standing"), m.actor_height_m(a))
+        loc, r = m.actor_placeholder_transform(a)
         spawned.append({"label": a["name"], "class": "StaticMeshActor", "loc": list(loc), "rot": rot_d(r)})
     lights = []
     for l in scene["lights"]:
@@ -2590,6 +2755,7 @@ def base_report(chk, scene):
         "scan": {"imported": True, "bounds": {"min": slo, "max": shi}, "facing": {"vectorArea": [0, 0, 0], "normalSum": list(m.sv_direction_to_ue(tuple(sv_area)))}, "visible": True},
         "furniture": m.furniture_ground_truth(moved, placements),
         "warnings": [],
+        "endFrame": len(m.scene_frames(scene, m.SEQUENCE_FPS)) - 1,
     }
 
 
@@ -2697,6 +2863,30 @@ class IdealImport:
         stats, bounds = self.sim.placed(self.meshes["photo"], transform)
         actors = actor_entries(f"Photo_{self.safe}", [pth for pth, _mesh in self.meshes["photo"]], transform)
         return {"actors": actors, "stats": stats, "actorBounds": bounds}
+
+
+def run_track_tests():
+    """What the sequence's tracks are made of: nine channels a frame, and a key only where a straight line will not do."""
+    print("\n--- The channels and keys of a sequence ---")
+    turning = [((0.0, 0.0, 0.0), (0.0, 170.0, 0.0)), ((10.0, 0.0, 0.0), (0.0, -175.0, 0.0)), ((20.0, 0.0, 0.0), (0.0, -160.0, 0.0))]
+    x, y, z, roll, pitch, yaw, sx, sy, sz = m.transform_channels(turning, (0.35, 0.35, 1.8))
+    assert close(yaw, [170.0, 185.0, 200.0], 1e-9), f"on past 180, not back round the long way: {yaw}"
+    assert (x, y, z, roll, pitch) == ([0.0, 10.0, 20.0], [0.0] * 3, [0.0] * 3, [0.0] * 3, [0.0] * 3), (x, y, z, roll, pitch)
+    assert (sx, sy, sz) == ([0.35] * 3, [0.35] * 3, [1.8] * 3), "the size, which Unreal plays as 1 where it has no key"
+    assert m.transform_channels(turning)[6] == [1.0] * 3
+
+    values = [0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 4.0, 6.0]
+    keys = list(m.key_frames(values))
+    assert keys == [0, 3, 5, 6, 7], keys
+    wave = [math.sin(f / 9.0) * 40.0 for f in range(200)]
+    keys = list(m.key_frames(wave))
+    for f, v in enumerate(wave):
+        a = max(k for k in keys if k <= f)
+        b = min(k for k in keys if k >= f)
+        played = wave[a] if a == b else wave[a] + (wave[b] - wave[a]) * (f - a) / (b - a)
+        assert abs(played - v) < 1e-3, (f, played, v)
+    assert list(m.key_frames([5.0] * 50))[0] == 0 and len(list(m.key_frames([5.0] * 50))) <= 2
+    print("  [ok] angles go on past 180 degrees, the size has keys of its own, and straight stretches need none in between")
 
 
 def run_report_checker_tests(sample_json, pkgs, tmp):
@@ -2979,8 +3169,9 @@ def run_derived_package_checker_tests(chk, sim, sample_json, pkgs, tmp):
     res = chk.check(cscene, ideal.report, closed)
     assert not res.fails, res.fails
     # Its faces cancel out (a closed shape has no overall direction): that comparison alone is a note.
-    assert [n for n in res.notes if n.startswith("photo:")] == [n for n in res.notes if "(a closed shape): their overall direction not compared" in n] \
-        and len(res.notes) == 1, f"the winding and normal terms compared for a closed original: {res.notes}"
+    photo_notes = [n for n in res.notes if n.startswith("photo:")]
+    assert len(photo_notes) == 1 and "(a closed shape): their overall direction not compared" in photo_notes[0], \
+        f"the winding and normal terms compared for a closed original: {res.notes}"
     outward, _abs = chk.expected_outward(chk.photo_source(closed, ideal.photo_plan))
     assert outward > 0, outward
 
@@ -3299,6 +3490,7 @@ def run_all_tests():
         run_simulation_tests(tmp)
 
         print("\n--- The Unreal report checker, without Unreal ---")
+        run_track_tests()
         run_report_checker_tests(sample_json, pkgs, tmp)
         run_photo_switch_tests(pkgs, tmp)
 

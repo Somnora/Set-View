@@ -17,10 +17,11 @@ import { createScreenplayConfig } from '../screenplayConfig.ts';
 import { createVRProfilerConfig } from '../profilerConfig.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
 import { createSetDressingConfig, type SettledPropItem } from '../setDressingConfig.ts';
-import type { SceneData } from '../model.ts';
+import { CAMERA_SPEEDS_MS, DEFAULT_DOLLY_SPEED_MS, type SceneData } from '../model.ts';
 import type { CollabScenePatch } from '../collab.ts';
 import type { ActorManager } from '../actors.ts';
 import type { CameraSystem } from '../cameraView.ts';
+import type { KeyframeSystem } from '../keyframes.ts';
 import type { PropsManager } from '../propsManager.ts';
 import type { StudioModalController } from './studioModalController.ts';
 import type { LayerKind } from './studioLayers.ts';
@@ -53,8 +54,9 @@ export interface ContextActionHost {
   refreshLayer(kind: LayerKind): void;
   /** The explicit request to see the sun over passthrough. */
   showSolarInPassthrough(show: boolean): void;
-  readonly cams: Pick<CameraSystem, 'stepActiveFocal'>;
-  readonly actors: Pick<ActorManager, 'all' | 'get' | 'setStance' | 'spawn' | 'refreshLook' | 'flashLabel'>;
+  readonly cams: Pick<CameraSystem, 'get' | 'stepActiveFocal'>;
+  readonly keyframes: Pick<KeyframeSystem, 'refreshCamera'>;
+  readonly actors: Pick<ActorManager, 'all' | 'get' | 'setStance' | 'refreshLook' | 'flashLabel'>;
   readonly props: Pick<PropsManager, 'get' | 'duplicateProp' | 'removeProp' | 'updateProp'>;
   broadcast(patch: CollabScenePatch): void;
   markDirty(): void;
@@ -63,9 +65,11 @@ export interface ContextActionHost {
   bumpContentVersion(): void;
   /** The wall radial's actions (P2.4), by action type. */
   wallAction(actionType: string, wallId: string): void;
+  duplicateActor(id: string): void;
   duplicateCamera(id: string): void;
+  /** A mark where the actor or camera is now. */
+  dropMark(id: string): void;
   toggleRecording(): void;
-  selectActor(id: string): void;
   selectProp(id: string | null): void;
   /** Ends any carry (grip-held piece) without writing it. */
   cancelActiveManipulation(): void;
@@ -231,31 +235,34 @@ export const CONTEXT_ACTIONS: Readonly<Record<string, ContextAction>> = {
     h.actors.flashLabel(actor, personInfo(actor.data.person).label);
     h.markDirty();
   },
-  actor_add_mark: (h, entityId) => {
-    const actor = h.actors.all().find((a) => a.data.id === entityId);
-    if (actor) {
-      actor.data.keyframes.push({
-        position: { ...actor.data.position },
-        rotationY: actor.data.rotationY,
-        stance: actor.data.stance,
-      });
-      h.debug.log(`Mark placed for ${actor.data.name}`);
-      h.markDirty();
-    }
-  },
-  actor_duplicate: (h, entityId) => {
-    const actor = h.actors.all().find((a) => a.data.id === entityId);
-    if (actor) {
-      const p = actor.data.position;
-      const copy = h.actors.spawn({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 }, actor.data.rotationY);
-      h.selectActor(copy.data.id);
-      h.markDirty();
-    }
-  },
+  actor_add_mark: (h, entityId) => h.dropMark(entityId),
+  actor_duplicate: (h, entityId) => h.duplicateActor(entityId),
 
   camera_step_focal: (h) => {
     h.cams.stepActiveFocal(1);
     h.refreshWristState();
+  },
+  camera_follow: (h, entityId) => {
+    const cam = h.cams.get(entityId)?.data;
+    if (!cam) return;
+    // Round the cast, and nobody after the last.
+    const cast = h.sceneData.actors;
+    const next = cast[cast.findIndex((a) => a.id === cam.lookAtTargetActorId) + 1];
+    if (next) cam.lookAtTargetActorId = next.id;
+    else delete cam.lookAtTargetActorId;
+    h.keyframes.refreshCamera(cam);
+    h.debug.log(`${cam.name} follows ${next?.name ?? 'nobody'}`);
+    h.markDirty();
+  },
+  camera_add_mark: (h, entityId) => h.dropMark(entityId),
+  camera_move_speed: (h, entityId) => {
+    const cam = h.cams.get(entityId)?.data;
+    if (!cam) return;
+    const now = cam.moveSpeedMs ?? DEFAULT_DOLLY_SPEED_MS;
+    cam.moveSpeedMs = CAMERA_SPEEDS_MS.find((s) => s > now) ?? CAMERA_SPEEDS_MS[0];
+    h.keyframes.refreshCamera(cam);
+    h.debug.log(`${cam.name} moves at ${cam.moveSpeedMs} m/s`);
+    h.markDirty();
   },
   camera_duplicate: (h, entityId) => h.duplicateCamera(entityId),
   record_take: (h) => h.toggleRecording(),

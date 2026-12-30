@@ -10,7 +10,7 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { createActor, createCameraSetup, createLight, createScene, type Quat, type SceneData, type Vec3 } from '../../src/model.ts';
+import { createActor, createCameraSetup, createLight, createScene, type Quat, type CameraSetupData, type SceneData, type Vec3 } from '../../src/model.ts';
 import { createPropData } from '../../src/props.ts';
 import { createArchitecturalSet, createWallData, type WallData } from '../../src/architecture.ts';
 import { createSyntheticLocationScan } from '../../src/scanExporters.ts';
@@ -31,7 +31,7 @@ import { LOCK_TOUCH_EVERY_MS, PreviewEditor } from '../../src/previewEditor.ts';
 import { onSet, usePeople } from '../helpers/people.ts';
 import { PreviewInspector, type PreviewInspectorActions, type PreviewInspectorView } from '../../src/ui/previewInspector.ts';
 import type {
-  CameraLensPatch,
+  CameraEditPatch,
   LightEditPatch,
   PreviewDragHandle,
   PreviewEditHost,
@@ -79,7 +79,7 @@ interface Calls {
   stance: [string, string][];
   scale: { id: string; scale: number; commit: boolean }[];
   marks: string[];
-  lens: [string, CameraLensPatch][];
+  lens: [string, CameraEditPatch][];
   light: { id: string; patch: LightEditPatch; commit: boolean }[];
   wall: { id: string; action: WallEditAction; at: { x: number; z: number } | null }[];
   propScale: [string, number][];
@@ -343,8 +343,16 @@ function rig(opts: RigOpts = {}): Rig {
       calls.marks.push(id);
       return ok();
     },
-    setCameraLens: (id, patch) => {
+    setCamera: (id, patch) => {
       calls.lens.push([id, patch]);
+      return ok();
+    },
+    addCameraMark: (id) => {
+      calls.marks.push(id);
+      return ok();
+    },
+    clearCameraMarks: (id) => {
+      calls.marks.push(`clear ${id}`);
       return ok();
     },
     setLight: (id, patch, commit) => {
@@ -979,7 +987,7 @@ test('PreviewEditor: in a lens view cameras are not picked and the camera looked
   assert.match(last(r.messages), /looking through/);
   assert.equal(r.calls.beginDrag.length, 0);
   // Its lens edits still work, and Delete goes back to the orbit view first.
-  r.editor.actions.cameraLens(cam.id, { focalMm: 50 });
+  r.editor.actions.camera(cam.id, { focalMm: 50 });
   assert.deepEqual(r.calls.lens, [[cam.id, { focalMm: 50 }]]);
   r.key('Delete');
   assert.deepEqual(r.calls.setLens, [null]);
@@ -1711,6 +1719,9 @@ class FakeEl {
   all(): FakeEl[] {
     return [this, ...this.children.flatMap((c) => c.all())];
   }
+  has(attr: 'data-field' | 'data-action', v: string): boolean {
+    return this.all().some((e) => e.getAttribute(attr) === v);
+  }
   /** The first descendant with this data-field or data-action. */
   find(attr: 'data-field' | 'data-action', v: string): FakeEl {
     const found = this.all().find((e) => e.getAttribute(attr) === v);
@@ -1734,7 +1745,9 @@ test('PreviewInspector: the DOM contract (fields, actions, live ranges, blur aft
       stance: rec('stance'),
       actorScale: rec('actorScale'),
       addMark: rec('addMark'),
-      cameraLens: rec('cameraLens'),
+      camera: rec('camera'),
+      addCameraMark: rec('addCameraMark'),
+      clearCameraMarks: rec('clearCameraMarks'),
       lookThrough: rec('lookThrough'),
       light: rec('light'),
       wall: rec('wall'),
@@ -1784,7 +1797,8 @@ test('PreviewInspector: the DOM contract (fields, actions, live ranges, blur aft
     assert.deepEqual(last(log), ['remove', 'actor', 'A']);
 
     // Camera: number fields ignore an empty value; the format select; Look Through.
-    insp.show({ kind: 'camera', id: 'C', title: 'CAM A', focalMm: 35, tStop: 2.8, formatId: 'super35', lookingThrough: true, marks: 0 });
+    const cam = { kind: 'camera', id: 'C', title: 'CAM A', focalMm: 35, tStop: 2.8, formatId: 'super35', lookingThrough: true, marks: 0, maxMarks: 8, cast: [], follows: '', speedMs: 1, speedOptions: [0.5, 1, 2] } as const;
+    insp.show(cam);
     assert.equal(body.children.length, 1, 'one pill, re-rendered');
     const focal = root.find('data-field', 'focal');
     assert.deepEqual([focal.type, focal.min, focal.max, focal.step, focal.value], ['number', '8', '400', '1', '35']);
@@ -1795,19 +1809,42 @@ test('PreviewInspector: the DOM contract (fields, actions, live ranges, blur aft
     assert.equal(focal.value, '35', 'and shows the lens again');
     focal.value = '50';
     focal.fire('change');
-    assert.deepEqual(last(log), ['cameraLens', 'C', { focalMm: 50 }]);
+    assert.deepEqual(last(log), ['camera', 'C', { focalMm: 50 }]);
     const t = root.find('data-field', 'tstop');
     t.value = '40';
     t.fire('change');
-    assert.deepEqual(last(log), ['cameraLens', 'C', { tStop: 32 }], 'clamped');
+    assert.deepEqual(last(log), ['camera', 'C', { tStop: 32 }], 'clamped');
     const format = root.find('data-field', 'format');
     assert.ok(format.children.length >= 4);
     format.value = 'fullframe';
     format.fire('change');
-    assert.deepEqual(last(log), ['cameraLens', 'C', { formatId: 'fullframe' }]);
+    assert.deepEqual(last(log), ['camera', 'C', { formatId: 'fullframe' }]);
     const look = root.find('data-action', 'look');
     assert.equal(look.textContent, '👁 Back to Orbit');
     assert.ok(look.classList.contains('pi-on'));
+
+    // Its move: only what it can use yet. No marks, no cast: a first mark is all there is to add.
+    const shows = () => [root.has('data-action', 'mark'), root.has('data-action', 'clear-marks'), root.has('data-field', 'speed'), root.has('data-field', 'follow')];
+    assert.deepEqual(shows(), [true, false, false, false]);
+    root.find('data-action', 'mark').fire('click');
+    assert.deepEqual(last(log), ['addCameraMark', 'C']);
+    insp.show({ ...cam, marks: 1 });
+    assert.deepEqual(shows(), [true, true, false, false]);
+    insp.show({ ...cam, marks: 2, cast: [{ value: 'A', label: 'Ann' }], follows: 'A' });
+    assert.deepEqual(shows(), [true, true, true, true]);
+    assert.equal(root.find('data-action', 'mark').textContent, '📍 Add Mark (2/8)');
+    root.find('data-action', 'clear-marks').fire('click');
+    assert.deepEqual(last(log), ['clearCameraMarks', 'C']);
+    const speed = root.find('data-field', 'speed');
+    assert.deepEqual([speed.value, ...speed.children.map((o) => o.textContent)], ['1', '0.5 m/s', '1 m/s', '2 m/s']);
+    speed.value = '2';
+    speed.fire('change');
+    assert.deepEqual(last(log), ['camera', 'C', { speedMs: 2 }]);
+    const follow = root.find('data-field', 'follow');
+    assert.deepEqual([follow.value, ...follow.children.map((o) => o.textContent)], ['A', 'Follow nobody', 'Follow Ann']);
+    follow.value = '';
+    follow.fire('change');
+    assert.deepEqual(last(log), ['camera', 'C', { followActorId: null }]);
 
     // Light: Kelvin with an off-preset value, the level in half stops, the cone off for a point light.
     insp.show({
@@ -1953,7 +1990,9 @@ test('PreviewInspector: a render waits while one of its fields has focus, runs w
       stance: noop,
       actorScale: noop,
       addMark: noop,
-      cameraLens: noop,
+      camera: noop,
+      addCameraMark: noop,
+      clearCameraMarks: noop,
       lookThrough: noop,
       light: noop,
       wall: noop,
@@ -1970,6 +2009,11 @@ test('PreviewInspector: a render waits while one of its fields has focus, runs w
       formatId: 'super35',
       lookingThrough: false,
       marks: 0,
+      maxMarks: 8,
+      cast: [],
+      follows: '',
+      speedMs: 1,
+      speedOptions: [1],
     });
     const insp = new PreviewInspector(actions);
     insp.show(camModel(35));
@@ -2037,7 +2081,7 @@ test('DesktopPreview: the View label follows an undo or redo in a single lens vi
     let live: SceneData = scene;
     const canvas = { clientWidth: W, clientHeight: H, style: {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: W, height: H }) };
     const renderer = { domElement: canvas, info: { reset() {}, render: { triangles: 0, calls: 0 } }, render() {} };
-    const kf = { tick() {}, t: 0, playing: false, stop() {}, stepFrames() {} };
+    const kf = { tick() {}, t: 0, playing: false, stop() {}, stepFrames() {}, shotNow: (c: CameraSetupData) => c, framingNow: () => ({ shotSize: 'MCU' }) };
     const preview = new DesktopPreview(renderer as never, new THREE.Scene(), new THREE.Group(), kf as never, []);
     const p = preview as unknown as {
       hooks: object;

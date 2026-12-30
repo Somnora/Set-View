@@ -12,7 +12,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createArchitecturalSet, createDoorData, createWallData, createWindowData } from '../src/architecture.ts';
-import { createAudioCueForScene, createActor, createCameraSetup, createLight, createScene, addKeyframe, isSceneData, type SceneData } from '../src/model.ts';
+import { addCameraKeyframe, addKeyframe, createAudioCueForScene, createActor, createCameraSetup, createLight, createScene, isSceneData, type SceneData } from '../src/model.ts';
 import { buildSceneFile } from '../src/persistence.ts';
 import { createLensProfile } from '../src/cameraGripConfig.ts';
 import { createPropData } from '../src/props.ts';
@@ -53,6 +53,17 @@ export function buildSampleScene(): { scene: SceneData; scan: LocationScan } {
   const camB = createCameraSetup(scene, { x: 2.5, y: 1.1, z: 2 }, { x: 0, y: 0.7071068, z: 0, w: 0.7071068 }, 50, '2.39:1', 2, 'anamorphic35');
   camB.id = 'cam-b';
   camB.focusTargetActorId = 'act-1';
+  // CAM C has a move to make: in, with a zoom, half a second on its second mark, and past it to the right with the focus pulled.
+  const camC = createCameraSetup(scene, { x: -3, y: 1.5, z: -3 }, { x: 0, y: 1, z: 0, w: 0 }, 35, '16:9');
+  camC.id = 'cam-c';
+  camC.moveSpeedMs = 1.5;
+  addCameraKeyframe(camC, { x: -2, y: 1.5, z: -2 }, { x: 0, y: 1, z: 0, w: 0 }, 35, 5);
+  addCameraKeyframe(camC, { x: -1, y: 1.4, z: -0.5 }, { x: 0, y: 0.9848078, z: 0, w: 0.1736482 }, 50, undefined, 'act-2', 0.5);
+  addCameraKeyframe(camC, { x: 1, y: 1.8, z: -0.5 }, { x: 0.0151344, y: 0.9810603, z: 0.0858317, w: -0.1729874 }, 85, 3);
+  // CAM D stays where it is and pans after Actor 1.
+  const camD = createCameraSetup(scene, { x: 3.5, y: 1.6, z: -1 }, { x: 0, y: 0.908508, z: 0, w: 0.417867 }, 50, '16:9');
+  camD.id = 'cam-d';
+  camD.lookAtTargetActorId = 'act-1';
 
   const key = createLight(scene, [2, 2.8, 0], 0.6, -0.5, 'spot', 3200, 1.5, 40);
   key.id = 'light-1';

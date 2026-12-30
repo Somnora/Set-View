@@ -325,7 +325,7 @@ function fakeApp(idb: IDBFactory | null, openTimeoutMs?: number) {
     requestPersistentStorage: () => persistAsked++,
     refreshWristState: () => {},
     recorder: new MonitorRecorder(),
-    cams: { recordingBaseName: () => 'kitchen-cam-b', feedSize: () => ({ w: 64, h: 32 }), active: cam },
+    cams: { recordingBaseName: () => 'kitchen-cam-b', feedSize: () => ({ w: 64, h: 32 }), active: cam, shotNow: () => cam.data },
     renderer: { domElement: { width: 1, height: 1, captureStream: () => ({}) } },
     session: { session: {} },
     micWaitShown: false,

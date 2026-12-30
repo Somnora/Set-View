@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   aspectValue,
+  type CameraSetupData,
   type Quat,
   type SceneData,
   type Vec3,
@@ -18,8 +19,6 @@ import {
 import { computeVillageLayout } from './villageLayout.ts';
 import type { LocationDisplayMode } from './model.ts';
 import { cameraFormat, vFovDeg } from './lens.ts';
-import { shotFraming } from './cameraSubject.ts';
-import { buildCameraTimeline, buildTimeline, sampleCameraTimeline, sampleTimeline } from './timeline.ts';
 import type { KeyframeSystem } from './keyframes.ts';
 import { generateDawStemManifest } from './audioCues.ts';
 import { STUDIO_MODAL_ROOT_CLASSES } from './ui/modalRoots.ts';
@@ -549,37 +548,9 @@ export class DesktopPreview {
         const d = s.cameras.find((c) => c.id === slot.cameraId);
         if (!d) continue;
 
-        let pos = d.position;
-        let rot = d.rotation;
-        let focal = d.lensFocalLength;
-        if (d.keyframes && d.keyframes.length >= 2) {
-          const tl = buildCameraTimeline(d.keyframes);
-          let lookPos: { x: number; y: number; z: number } | undefined;
-          if (d.lookAtTargetActorId) {
-            const target = s.actors.find((a) => a.id === d.lookAtTargetActorId);
-            if (target) {
-              if (target.keyframes && target.keyframes.length >= 2) {
-                const atl = buildTimeline(target.keyframes, s.walkSpeed);
-                const asamp = sampleTimeline(target.keyframes, atl, this.keyframes.t);
-                if (asamp) lookPos = { x: asamp.position.x, y: asamp.position.y + 1.4, z: asamp.position.z };
-              } else {
-                lookPos = { x: target.position.x, y: target.position.y + 1.4, z: target.position.z };
-              }
-            }
-          }
-          const sample = sampleCameraTimeline(d.keyframes, tl, this.keyframes.t, lookPos);
-          if (sample) {
-            pos = sample.position;
-            rot = sample.rotation;
-            focal = sample.lensFocalLength;
-          }
-        }
-
-        this.camera.fov = vFovDeg(focal, d.aspect, cameraFormat(d));
+        this.lookThrough(d);
         this.camera.aspect = aspectValue(d.aspect);
         this.camera.updateProjectionMatrix();
-        this.camera.position.set(pos.x, pos.y, pos.z);
-        this.camera.quaternion.set(rot.x, rot.y, rot.z, rot.w);
 
         const vx = Math.round(slot.frameRect.x * w);
         const vy = Math.round((1 - slot.frameRect.y - slot.frameRect.height) * h);
@@ -609,38 +580,18 @@ export class DesktopPreview {
     if (this.lensIndex === null || this.lensIndex < 0 || !s || !s.cameras.length) return false;
     const d = s.cameras[Math.min(this.lensIndex, s.cameras.length - 1)];
 
-    let pos = d.position;
-    let rot = d.rotation;
-    let focal = d.lensFocalLength;
-    if (d.keyframes && d.keyframes.length >= 2) {
-      const tl = buildCameraTimeline(d.keyframes);
-      let lookPos: { x: number; y: number; z: number } | undefined;
-      if (d.lookAtTargetActorId) {
-        const target = s.actors.find((a) => a.id === d.lookAtTargetActorId);
-        if (target) {
-          if (target.keyframes && target.keyframes.length >= 2) {
-            const atl = buildTimeline(target.keyframes, s.walkSpeed);
-            const asamp = sampleTimeline(target.keyframes, atl, this.keyframes.t);
-            if (asamp) lookPos = { x: asamp.position.x, y: asamp.position.y + 1.4, z: asamp.position.z };
-          } else {
-            lookPos = { x: target.position.x, y: target.position.y + 1.4, z: target.position.z };
-          }
-        }
-      }
-      const sample = sampleCameraTimeline(d.keyframes, tl, this.keyframes.t, lookPos);
-      if (sample) {
-        pos = sample.position;
-        rot = sample.rotation;
-        focal = sample.lensFocalLength;
-      }
-    }
-
-    this.camera.fov = vFovDeg(focal, d.aspect, cameraFormat(d));
+    this.lookThrough(d);
     this.camera.aspect = this.fitLetterbox(aspectValue(d.aspect));
     this.camera.updateProjectionMatrix();
-    this.camera.position.set(pos.x, pos.y, pos.z);
-    this.camera.quaternion.set(rot.x, rot.y, rot.z, rot.w);
     return true;
+  }
+
+  /** Puts the preview camera where a camera setup is now, on its lens. */
+  private lookThrough(d: CameraSetupData): void {
+    const now = this.keyframes.shotNow(d);
+    this.camera.fov = vFovDeg(now.lensFocalLength, d.aspect, cameraFormat(d));
+    this.camera.position.copy(now.position);
+    this.camera.quaternion.copy(now.rotation);
   }
 
   /** Sizes the black bars to crop the canvas to `want` (w/h) and returns it. */
@@ -1078,6 +1029,7 @@ export class DesktopPreview {
     if (this.clock) {
       this.clock.textContent = `${this.keyframes.smpteTimecode} / ${this.keyframes.smpteDuration}`;
     }
+    this.syncLensLabel();
     if ((this.lensIndex === null || this.lensIndex === -1) && this.letterbox) {
       this.letterbox[0].style.display = 'none';
       this.letterbox[1].style.display = 'none';
@@ -1122,17 +1074,16 @@ export class DesktopPreview {
   /** The View button's label: Orbit, Video Village, or the camera looked through with its lens, shot size and aspect. */
   private syncLensLabel(): void {
     if (!this.lensBtn) return;
-    const s = this.sceneData;
-    const n = s?.cameras.length ?? 0;
-    const d = s && this.lensIndex !== null && this.lensIndex >= 0 ? s.cameras[this.lensIndex] : undefined;
+    const cams = this.sceneData?.cameras ?? [];
+    const d = this.lensIndex !== null && this.lensIndex >= 0 ? cams[this.lensIndex] : undefined;
+    let text = 'View: Orbit';
     if (this.lensIndex === -1) {
-      this.lensBtn.textContent = `View: 🎬 Video Village (${n} Cams)`;
-    } else if (s && d) {
-      const shot = shotFraming(d, s.actors);
-      this.lensBtn.textContent = `View: ${d.name} · ${Math.round(d.lensFocalLength)}mm [${shot.shotSize}] · ${d.aspect}`;
-    } else {
-      this.lensBtn.textContent = 'View: Orbit';
+      text = `View: 🎬 Video Village (${cams.length} Cams)`;
+    } else if (d) {
+      const lensMm = Math.round(this.keyframes.shotNow(d).lensFocalLength);
+      text = `View: ${d.name} · ${lensMm}mm [${this.keyframes.framingNow(d).shotSize}] · ${d.aspect}`;
     }
+    if (this.lensBtn.textContent !== text) this.lensBtn.textContent = text;
   }
 
   /**

@@ -77,6 +77,8 @@ export const PURE_MODULES = [
   // Scanned room to editable walls (P3.3)
   'planeConvert',
   // Whom a camera is about, and its focus
+  'cameraMove',
+  'sceneFrames',
   'cameraSubject',
   // Set blockout solver and offline grammar (P4.7)
   'layoutSolver',

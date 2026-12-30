@@ -16,12 +16,8 @@ import type { ActorData, CameraSetupData, SceneData } from './model.ts';
 import { cameraFormat, depthOfFieldFor, type ShotSize } from './lens.ts';
 import { cameraYaw } from './plan.ts';
 import { cameraSubject, shotFraming, subjectDistance } from './cameraSubject.ts';
-import {
-  buildCameraTimeline,
-  classifyCameraMove,
-  moveStats,
-  type CameraMoveClassification,
-} from './timeline.ts';
+import { cameraTimeline, classifyCameraMove, type CameraMoveClassification } from './cameraMove.ts';
+import { moveStats } from './timeline.ts';
 import { escapeCsvField, escapeXml } from './escape.ts';
 
 export type NleExportFormat =
@@ -191,8 +187,8 @@ export function calculateSceneShotSegments(
 
     // Determine shot duration
     let shotDurationS = defaultDurationS;
-    if (cam.keyframes && cam.keyframes.length >= 2) {
-      const camTl = buildCameraTimeline(cam.keyframes);
+    const camTl = cameraTimeline(cam);
+    if (camTl) {
       shotDurationS = Math.max(1.0, camTl.duration);
     } else if (maxActorDurationS > 0 && cameras.length === 1) {
       shotDurationS = maxActorDurationS;
@@ -209,18 +205,7 @@ export function calculateSceneShotSegments(
     const dof = dist !== null ? depthOfFieldFor(cam, dist) : null;
     const fmt = cameraFormat(cam);
     const framing = shotFraming(cam, scene.actors);
-    const move = cam.keyframes ? classifyCameraMove(cam.keyframes) : {
-      moveType: 'static' as const,
-      description: 'Static Lock-off Tripod',
-      totalDistanceM: 0,
-      durationS: shotDurationS,
-      avgSpeedMs: 0,
-      peakSpeedMs: 0,
-      hasFocalPull: false,
-      focalMinMm: cam.lensFocalLength,
-      focalMaxMm: cam.lensFocalLength,
-      isPureRotation: false,
-    };
+    const move = classifyCameraMove(cam);
 
     const targetActor = cameraSubject(cam, scene.actors) ?? undefined;
 
@@ -238,6 +223,8 @@ export function calculateSceneShotSegments(
     if (targetActor) {
       descParts.push(`Subject: ${targetActor.name}`);
     }
+    const followed = scene.actors.find((a) => a.id === cam.lookAtTargetActorId);
+    if (followed) descParts.push(`Follows: ${followed.name}`);
 
     const noteParts = [
       `Aspect: ${cam.aspect}`,

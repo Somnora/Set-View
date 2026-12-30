@@ -10,7 +10,6 @@ import * as THREE from 'three';
 import {
   armPing,
   cancelPing,
-  captureTargetId,
   deleteTargetId,
   editBlocked,
   firePing,
@@ -21,6 +20,7 @@ import {
   resetArCollab,
   tickArCollab,
 } from '../../src/controllers/arCollab.ts';
+import { markTargetId } from '../../src/controllers/selection.ts';
 import { beginLightAim, endLightAim, lightAimActive } from '../../src/controllers/arLights.ts';
 import { onSqueezeDown } from '../../src/controllers/xrRuntime.ts';
 import { createLight, createScene, type LightData } from '../../src/model.ts';
@@ -453,7 +453,7 @@ test('arCollab deleteTargetId (I8): exactly what Delete and Duplicate act on', (
   assert.equal(deleteTargetId(app), 'A', 'no hover, no selected prop: the selected actor');
 });
 
-test('arCollab captureTargetId (I7) and lensRingBlocked: the Mark and the lens ring check what they edit', () => {
+test('markTargetId (I7) and lensRingBlocked: the Mark and the lens ring check what they edit', () => {
   const ctl = fakeController();
   const { app, raw, actors, cams } = fakeApp(ctl);
   const c = obj('C', 0, 1.6, 2);
@@ -461,18 +461,18 @@ test('arCollab captureTargetId (I7) and lensRingBlocked: the Mark and the lens r
   actors.set('A', obj('A', 0, 0, -2));
   raw.selectedActorId = 'A';
   raw.cams.active = c;
-  assert.equal(captureTargetId(app), 'A', 'the selected actor');
+  assert.equal(markTargetId(app), 'A', 'the selected actor');
   raw.selectedActorId = 'gone';
-  assert.equal(captureTargetId(app), 'C', 'a selected id with no actor: the active camera');
+  assert.equal(markTargetId(app), 'C', 'a selected id with no actor: the active camera');
   raw.selectedActorId = null;
-  assert.equal(captureTargetId(app), 'C');
+  assert.equal(markTargetId(app), 'C');
   raw.cams.active = null;
-  assert.equal(captureTargetId(app), null);
+  assert.equal(markTargetId(app), null);
 
   // The B button's path: the active camera held by Jane, no selected actor.
   raw.cams.active = c;
   ctl.holders.set('C', 'Jane');
-  assert.equal(editBlocked(app, captureTargetId(app)), true);
+  assert.equal(editBlocked(app, markTargetId(app)), true);
   assert.equal(lensRingBlocked(app, 'focal-up'), true);
   assert.equal(lensRingBlocked(app, 'focal-down'), true);
   assert.equal(lensRingBlocked(app, 'undo'), false, 'only the focal sectors');

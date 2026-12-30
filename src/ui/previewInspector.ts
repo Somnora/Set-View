@@ -13,7 +13,7 @@
 // its styles are the .preview-inspector rules in src/style.css.
 // ---------------------------------------------------------------------------
 
-import type { CameraLensPatch, LightEditPatch, WallEditAction } from '../previewEditTypes.ts';
+import type { CameraEditPatch, LightEditPatch, WallEditAction } from '../previewEditTypes.ts';
 import {
   clampFocalMm,
   clampTStop,
@@ -30,7 +30,9 @@ export interface PreviewInspectorActions {
   stance(id: string, stance: StanceId): void;
   actorScale(id: string, scale: number, commit: boolean): void;
   addMark(id: string): void;
-  cameraLens(id: string, patch: CameraLensPatch): void;
+  camera(id: string, patch: CameraEditPatch): void;
+  addCameraMark(id: string): void;
+  clearCameraMarks(id: string): void;
   lookThrough(id: string): void;
   light(id: string, patch: LightEditPatch, commit: boolean): void;
   wall(id: string, action: WallEditAction): void;
@@ -243,20 +245,31 @@ export class PreviewInspector implements PreviewInspectorView {
       this.numberField('Lens mm', 'focal', { min: 8, max: 400, step: 1, value: m.focalMm }, (n, input) => {
         const focalMm = clampFocalMm(n);
         if (focalMm === null) input.value = String(m.focalMm);
-        else this.actions.cameraLens(m.id, { focalMm });
+        else this.actions.camera(m.id, { focalMm });
       }),
     );
     row.append(
       this.numberField('T', 'tstop', { min: 0.7, max: 32, step: 0.1, value: m.tStop }, (n, input) => {
         const tStop = clampTStop(n);
         if (tStop === null) input.value = String(m.tStop);
-        else this.actions.cameraLens(m.id, { tStop });
+        else this.actions.camera(m.id, { tStop });
       }),
     );
-    row.append(this.select('format', FORMAT_OPTIONS, m.formatId, (formatId) => this.actions.cameraLens(m.id, { formatId })));
+    row.append(this.select('format', FORMAT_OPTIONS, m.formatId, (formatId) => this.actions.camera(m.id, { formatId })));
     const look = this.button(m.lookingThrough ? '👁 Back to Orbit' : '👁 Look Through', 'look', () => this.actions.lookThrough(m.id));
     if (m.lookingThrough) look.classList.add('pi-on');
     row.append(look);
+    // Its move: marks, how fast between them, and who it keeps in the frame meanwhile.
+    row.append(this.button(`📍 Add Mark (${m.marks}/${m.maxMarks})`, 'mark', () => this.actions.addCameraMark(m.id)));
+    if (m.marks > 0) row.append(this.button('Clear Marks', 'clear-marks', () => this.actions.clearCameraMarks(m.id)));
+    if (m.marks > 1) {
+      const speeds = m.speedOptions.map((v) => ({ value: v, label: `${v} m/s` }));
+      row.append(this.select('speed', speeds, m.speedMs, (v) => this.actions.camera(m.id, { speedMs: Number(v) })));
+    }
+    if (m.cast.length > 0) {
+      const cast = [{ value: '', label: 'Follow nobody' }, ...m.cast.map((a) => ({ value: a.value, label: `Follow ${a.label}` }))];
+      row.append(this.select('follow', cast, m.follows, (v) => this.actions.camera(m.id, { followActorId: v || null })));
+    }
   }
 
   private lightControls(row: HTMLElement, m: Extract<InspectorModel, { kind: 'light' }>): void {

@@ -2,7 +2,7 @@
 
 Everything below is built and checked on the desktop (unit and allocation tests, browser smoke pages, headless Unreal imports) and none of it has run on a Quest. Work top to bottom. When a step fails, write down its number and what you saw, then go on unless the next steps depend on it. Fuller per-feature checks are in [TESTING.md](../TESTING.md); controls are in [controls.md](controls.md).
 
-**Rehearsed on an emulated Quest 3** (2026-12-29, `npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?scenes' 'ar-emulator?hands' 'ar-emulator?errors'`), with controller rays, triggers, grips and sticks in a captured room: 1.1, 1.4 to 1.7 (with emulated hands), 2.1, 3.1, 3.2, 4.1, 5.1 to 5.6 (labels by their size only), 6.1, 6.2, 7.1 (the blockout made by a test hook), 8.6 (without the sending), 9.1 (two-point Align only), 12.1 to 12.6 with controllers, and from 3.3 and 8.1 only what is drawn, not how fast. Still do them here: the emulator cannot judge frame rate, tracking, passthrough, readability, reach or comfort, and it is not Meta's browser.
+**Rehearsed on an emulated Quest 3** (2026-12-30, `npm run smoke:headless -- 'ar-emulator?place' 'ar-emulator?build' 'ar-emulator?lights' 'ar-emulator?moves' 'ar-emulator?scenes' 'ar-emulator?hands' 'ar-emulator?errors'`), with controller rays, triggers, grips and sticks in a captured room: 1.1, 1.4 to 1.7 (with emulated hands), 2.1, 3.1, 3.2, 4.1, 5.1 to 5.6 (labels by their size only), 6.1, 6.2, 7.1 (the blockout made by a test hook), 8.6 (without the sending), 9.1 (two-point Align only), 12.1 to 12.6 with controllers, 15.1, 15.2 and 15.5, and from 3.3 and 8.1 only what is drawn, not how fast. Still do them here: the emulator cannot judge frame rate, tracking, passthrough, readability, reach or comfort, and it is not Meta's browser.
 
 **Before:** on the Quest run Space Setup (walls, doors, windows, a table). On the Mac run `npm run dev:lan` (the dev server plus the bridge that section 13 needs) and allow `node` through the firewall. In Quest Browser open the Network URL, accept the certificate, Enter AR. You need not write down frame rates or errors: every AR session keeps its own report (step 8.6). If the wrist says "Error in ...", AR goes on; note the step you were on and go on too.
 
@@ -89,6 +89,13 @@ Everything below is built and checked on the desktop (unit and allocation tests,
 - [ ] **14.3** An actor with three marks across the room, Play: it walks without skating, turns, and settles at the last mark.
 - [ ] **14.4** The 3-Wall Interview Set: both sit on their chairs, talk, and look at each other from every side.
 - [ ] **14.5** Six people in view, Camera View open, a take rolling: the session report shows the frame rate of that stretch.
+
+**15. Camera moves**
+- [ ] **15.1** Trigger on a camera, press Drop Mark in its pop-up, carry it 2 m toward an actor, change its lens (Step Lens) and press Drop Mark again: the path and both numbered marks show. Camera View, then Play: the picture pushes in and zooms, starts and stops softly, and the camera model moves with it. Speed changes how long it takes.
+- [ ] **15.2** Another camera's pop-up: Follow, until it names an actor who walks. Play in its Camera View: the actor stays in the frame, and the picture turns without jerks.
+- [ ] **15.3** Rec, then Play: the take shows the same move. Play it on the 2D page afterwards.
+- [ ] **15.4** Camera View open, carry that camera by the grip: the picture follows your hand as you move. Let go: it stays there.
+- [ ] **15.5** Clear marks with that camera active and no actor selected: its path goes, the actors' marks stay. One Undo brings it back.
 
 **After:** on the Quest's 2D page, under Headset sessions, press Send to computer on every session of the day: each report has the frame rates, late frames, errors and presses with their times. File each failure with a screenshot or a video. To show a scene that misbehaves, send it with Send to computer (step 10.4). On the Mac, `npm run verify:unreal` checks that the importer still places the sample scene and two packages of it where SetView puts them; to take a scene from the session into Unreal, follow [UNREAL-HANDOFF.md](../UNREAL-HANDOFF.md).
 

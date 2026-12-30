@@ -11,7 +11,8 @@
 import { framesToTimecode, timecodeToFrames } from './timecode.ts';
 import type { CameraSetupData, SceneData } from './model.ts';
 import type { AudioCueData } from './audioCues.ts';
-import { buildCameraTimeline, moveStats } from './timeline.ts';
+import { cameraTimeline } from './cameraMove.ts';
+import { moveStats } from './timeline.ts';
 
 export type DailiesLayoutMode =
   | 'single_cut'
@@ -298,8 +299,7 @@ export function calculateAnimaticSequencePlan(
     let shotDurS = defaultDurationS;
 
     if (cam.keyframes && cam.keyframes.length >= 2) {
-      const tl = buildCameraTimeline(cam.keyframes);
-      shotDurS = Math.max(1.0, tl.duration);
+      shotDurS = Math.max(1.0, cameraTimeline(cam)?.duration ?? 0);
     } else if (maxActorDurationS > 0 && cameras.length === 1) {
       shotDurS = maxActorDurationS;
     }

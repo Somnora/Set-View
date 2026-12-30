@@ -74,7 +74,7 @@ export class ContextualRadialView {
   private buttonMeshes: THREE.Mesh[] = [];
   /** Reused raycast result array (handlePointer runs every frame while the ring shows). */
   private readonly hits: THREE.Intersection[] = [];
-  private activeEntityType: string | null = null;
+  private activeEntityType: RadialEntityType | null = null;
   private activeEntityId: string | null = null;
   private hoveredButton: RadialButtonEntry | null = null;
   private onActionCallback: RadialActionCallback | null = null;
@@ -107,7 +107,7 @@ export class ContextualRadialView {
     this.activeEntityType = entityType;
     this.activeEntityId = entityId;
 
-    const actions = generateEntityContextActions(entityType, entityId, { ...metadata, pageDialogs: this.pageDialogs });
+    const actions = this.actionsNow(metadata);
     if (actions.length === 0) {
       this.hide();
       return;
@@ -128,12 +128,24 @@ export class ContextualRadialView {
     globalSpatialFeedback.triggerHaptic('both', 'tick');
   }
 
+  /** After an action: the same pop-up, its buttons redrawn when what they say has changed. */
+  public refresh(metadata: Record<string, unknown>): void {
+    const actions = this.actionsNow(metadata);
+    if (actions.length === this.buttons.length && actions.every((a, i) => a.label === this.buttons[i].action.label)) return;
+    this.clearButtons();
+    this.buildActionButtons(actions);
+  }
+
+  private actionsNow(metadata?: Record<string, unknown>): ContextQuickAction[] {
+    if (!this.activeEntityType || !this.activeEntityId) return [];
+    return generateEntityContextActions(this.activeEntityType, this.activeEntityId, { ...metadata, pageDialogs: this.pageDialogs });
+  }
+
   /** Hides the contextual radial menu. */
   public hide(): void {
     this.group.visible = false;
     this.activeEntityId = null;
     this.activeEntityType = null;
-    this.hoveredButton = null;
     this.clearButtons();
   }
 
@@ -148,7 +160,7 @@ export class ContextualRadialView {
   }
 
   /** Returns the active entity type ('camera', 'actor', 'prop', ...), or null when hidden. */
-  public getActiveEntityType(): string | null {
+  public getActiveEntityType(): RadialEntityType | null {
     return this.activeEntityType;
   }
 
@@ -172,6 +184,7 @@ export class ContextualRadialView {
     }
     this.buttons = [];
     this.buttonMeshes = [];
+    this.hoveredButton = null;
   }
 
   private buildActionButtons(actions: ContextQuickAction[]): void {

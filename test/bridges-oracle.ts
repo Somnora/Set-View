@@ -20,7 +20,8 @@ import { DMX_FIXTURE_PROFILES, type DmxPatchEntry } from '../src/dmxConfig.ts';
 import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
 import { generateNDisplayConfigXml } from '../src/icvfxExports.ts';
 import { STANCES } from '../src/pose.ts';
-import { ASPECT_NAMES, aspectValue, createActor, createCameraSetup, createScene, SENSOR_FORMATS } from '../src/model.ts';
+import { ASPECT_NAMES, aspectValue, createActor, createCameraSetup, createScene, SENSOR_FORMATS, type Vec3 } from '../src/model.ts';
+import { sceneFrames } from '../src/sceneFrames.ts';
 import { cameraSubject, computeFocusDistance } from '../src/cameraSubject.ts';
 import { cameraFormat } from '../src/lens.ts';
 import { createMulberry32 } from '../src/setDressingEngine.ts';
@@ -170,6 +171,53 @@ function shots() {
     if (i % 9 === 0) cam.lookAtTargetActorId = some;
     if (i % 13 === 0) cam.focusDistanceM = between(0.5, 9);
     return { cam, actors: scene.actors, subject: cameraSubject(cam, scene.actors)?.id ?? null, focusM: computeFocusDistance(cam, scene.actors) };
+  });
+}
+
+// --- Who is where at every frame of a sequence: 36 scenes of walks, moves, zooms, holds, focus pulls and follows ---
+
+function moves() {
+  const rnd = createMulberry32(20261231);
+  const between = (a: number, b: number) => a + rnd() * (b - a);
+  const some = <T>(...of: T[]): T => of[Math.floor(rnd() * of.length)];
+  const stances = STANCES.map((s) => s.id);
+  return Array.from({ length: 36 }, (_, i) => {
+    const scene = createScene('x');
+    scene.walkSpeed = between(0.6, 2.5);
+    for (let k = 0; k < 1 + (i % 3); k++) {
+      const actor = createActor(scene, { x: between(-3, 3), y: 0, z: between(-3, 3) }, between(-4, 4));
+      actor.stance = some(...stances);
+      let at = actor.position;
+      for (let n = some(0, 1, 2, 4); n > 0; n--) {
+        const far = rnd();
+        if (far < 0.6) at = { x: between(-3, 3), y: between(0, 0.5), z: between(-3, 3) };
+        else if (far < 0.8) at = { ...at, x: at.x + some(0.03, 0.2) }; // on the spot, and a small step
+        actor.keyframes.push({ position: at, rotationY: between(-7, 7), ...(rnd() < 0.7 ? { stance: some(...stances) } : {}) });
+      }
+    }
+    const aimed = (at: Vec3) => svEulerToQuat(between(-0.4, 0.3), Math.atan2(at.x, at.z) + between(-0.7, 0.7), between(-0.2, 0.2), 'YXZ');
+    for (let k = 0; k < 2; k++) {
+      let at = { x: between(-5, 5), y: between(0.3, 2.4), z: between(-5, 5) };
+      const cam = createCameraSetup(scene, at, aimed(at), some(18, 35, 85), some(...ASPECT_NAMES));
+      cam.moveSpeedMs = some(undefined, 0.4, 2.5);
+      const who = () => some(...scene.actors).id;
+      if (rnd() < 0.4) cam.lookAtTargetActorId = who();
+      if (rnd() < 0.3) cam.focusTargetActorId = who();
+      if (rnd() < 0.2) cam.focusDistanceM = between(1, 5);
+      cam.keyframes = [];
+      for (let n = some(0, 1, 2, 3, 5); n > 0; n--) {
+        if (rnd() < 0.8) at = { x: between(-5, 5), y: between(0.3, 2.4), z: between(-5, 5) };
+        cam.keyframes.push({
+          position: at,
+          rotation: aimed(at),
+          lensFocalLength: some(cam.lensFocalLength, 24, 50, 100),
+          ...(rnd() < 0.3 ? { holdDurationS: between(0, 2) } : {}),
+          ...(rnd() < 0.3 ? { focusDistanceM: between(1, 5) } : rnd() < 0.3 ? { focusTargetActorId: who() } : {}),
+        });
+      }
+    }
+    const fps = some(24, 30);
+    return { scene: { walkSpeed: scene.walkSpeed, actors: scene.actors, cameras: scene.cameras }, fps, frames: sceneFrames(scene, fps) };
   });
 }
 
@@ -491,6 +539,7 @@ process.stdout.write(
       return { cam, width: frameWidthMm, height: frameWidthMm / aspectValue(aspect), squeeze: used };
     }))),
     shots: shots(),
+    moves: moves(),
     propRotators: props.map((p) => ({ prop: p, rot: svBodyQuatToUeRotator(svPropQuat(p)) })),
     wall,
     wallPieces: wallPieces(wall),

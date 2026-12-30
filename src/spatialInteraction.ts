@@ -688,8 +688,10 @@ export function calculateTrackTangentAlignment(
  * Target, Look-At IK and Lock were removed until they do something: they used
  * to fall through to a log line that claimed the action had run.
  *
- * `pageDialogs: false` in the metadata leaves out what opens a studio, and
- * `boomMics: 0` leaves out aiming a boom the scene does not have.
+ * The metadata says how things stand: `pageDialogs: false` leaves out what
+ * opens a studio, `boomMics: 0` aiming a boom the scene does not have,
+ * `actors: 0` following one, `marks` under 2 the speed of a camera that does
+ * not move; `follows` and `speedMs` go into a camera's labels, `wild` a wall's.
  */
 export function generateEntityContextActions(
   entityType:
@@ -713,9 +715,13 @@ export function generateEntityContextActions(
   entityId: string,
   metadata?: Record<string, unknown>,
 ): ContextQuickAction[] {
-  return allContextActions(entityType, entityId, metadata).filter(
-    (a) => !(a.page && metadata?.pageDialogs === false) && !(a.actionType === 'actor_boom_target' && metadata?.boomMics === 0),
-  );
+  return allContextActions(entityType, entityId, metadata).filter((a) => {
+    if (a.page) return metadata?.pageDialogs !== false;
+    if (a.actionType === 'actor_boom_target') return metadata?.boomMics !== 0;
+    if (a.actionType === 'camera_follow') return metadata?.actors !== 0;
+    if (a.actionType === 'camera_move_speed') return Number(metadata?.marks ?? 2) >= 2;
+    return true;
+  });
 }
 
 function allContextActions(
@@ -734,19 +740,32 @@ function allContextActions(
           actionType: 'camera_step_focal',
         },
         {
+          id: `${entityId}_follow`,
+          label: `Follow: ${String(metadata?.follows ?? 'Nobody')}`,
+          icon: '👀',
+          category: 'blocking',
+          actionType: 'camera_follow',
+        },
+        {
+          id: `${entityId}_add_mark`,
+          label: 'Drop Mark',
+          icon: '📍',
+          category: 'blocking',
+          actionType: 'camera_add_mark',
+        },
+        {
+          id: `${entityId}_speed`,
+          label: `Speed ${Number(metadata?.speedMs ?? 1)} m/s`,
+          icon: '⏱️',
+          category: 'blocking',
+          actionType: 'camera_move_speed',
+        },
+        {
           id: `${entityId}_audit_180`,
           label: '180° Axis Audit',
           icon: '📐',
           category: 'continuity',
           actionType: 'cam_audit_180_line',
-          page: true,
-        },
-        {
-          id: `${entityId}_apply_coverage`,
-          label: 'AI Coverage',
-          icon: '🎬',
-          category: 'script',
-          actionType: 'script_apply_coverage',
           page: true,
         },
         {

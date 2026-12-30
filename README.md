@@ -98,6 +98,7 @@ The first device in a room hosts it. A device that joins gets the host's scene a
 
 ### 3. Focus Pull, Rack Focus & Simulated Optics
 - **Rack Focus Control:** Interactive focus pulling in Camera View, tap/select target actors or adjust focus distance smoothly to transition focus between foreground and background subjects.
+- **Planned camera moves:** up to 8 marks, each with its own lens and focus, a speed, eased starts and stops, and an actor to keep in the frame. Camera View, takes, the 3D preview, animatics, edit lists, the Shot Book, USD and Unreal all play the same move.
 - **Format & Aperture Realism:** Real sensor formats (Super 35, Full-Frame, Super 16, Anamorphic 2×) with adjustable T-stops (T1.4–T8) driving physical circle of confusion depth-of-field shaders.
 
 ### 4. Audio-Enabled Video Takes with Mic Passthrough
@@ -121,7 +122,7 @@ The first device in a room hosts it. A device that joins gets the host's scene a
 - **Send to computer sends packages:** on the dev server's LAN drop box, **Send to computer** posts a scene's `.setview.json`, or a `.setviewpkg` when the scene holds files the JSON cannot carry (a scan, splat clouds, uploaded prop models, a floor-plan image, a Photo original, recorded cue takes); the other device opens it with **Open package**. A package over 1 GB is refused before uploading: use **Package** on the scene row to download it instead.
 
 ### 8. Unreal Engine 5.8 Handoff Importer
-- **Seamless Studio Handoff:** Python-based importer (`import_setview.py`) for Unreal Engine 5.8 reads `.setview.json` exports and `.setviewpkg` packages and automatically sets up CineCameraActors (with matching filmback & focal lengths), stance-aware placeholder actors (cylinders sized to each actor's height, not MetaHumans), virtual lights (matching Kelvin & intensity), and LevelSequences. See [UNREAL-HANDOFF.md](UNREAL-HANDOFF.md) for full documentation and workflow details.
+- **Seamless Studio Handoff:** Python-based importer (`import_setview.py`) for Unreal Engine 5.8 reads `.setview.json` exports and `.setviewpkg` packages and automatically sets up CineCameraActors (with matching filmback & focal lengths), stance-aware placeholder actors (cylinders sized to each actor's height, not MetaHumans), virtual lights (matching Kelvin & intensity), and a LevelSequence that plays what SetView plays, frame for frame: walks, camera moves, zooms, focus pulls and cameras that follow an actor. See [UNREAL-HANDOFF.md](UNREAL-HANDOFF.md) for full documentation and workflow details.
 
 ---
 
@@ -242,6 +243,6 @@ UNREAL-HANDOFF.md      Complete Unreal Engine 5.8 handoff guide & coordinate spe
 
 SetView's pure domain model (`model.ts`, `lens.ts`, `timeline.ts`) provides clean export pipelines for both Unity and Unreal Engine 5.8:
 
-- **Unreal Engine 5.8 Handoff:** Run `import_setview.py` (or `Content/Python/import_setview.py`) inside UE 5.8 to read `.setview.json` exports. It maps CineCameraActors (filmback, sensor gate, focal length, T-stop), stance-aware placeholder actors (cylinders sized to each actor's height, keyframed Sequencer tracks), Rect/Point/Spot Lights (matching Kelvin & intensity), and Scanned Room geometry automatically. It also builds walls with their door and window openings, kit flats, catalog props and kit boxes as sized proxies, steps as stepped geometry, uploaded models from a `.setviewpkg` as their own meshes (GLB and glTF models with their textures), a textured location's original (GLB, or PLY converted to GLB) beside the scan, and the scan with moved furniture, and writes `import_report.json` with what Unreal built; `npm run verify:unreal` checks that report against SetView (verified headless on UE 5.8, 2026-12-10). For complete instructions, see [UNREAL-HANDOFF.md](UNREAL-HANDOFF.md).
+- **Unreal Engine 5.8 Handoff:** Run `import_setview.py` (or `Content/Python/import_setview.py`) inside UE 5.8 to read `.setview.json` exports. It maps CineCameraActors (filmback, sensor gate, focal length, T-stop), stance-aware placeholder actors (cylinders sized to each actor's height), a Sequencer track for whatever moves, Rect/Point/Spot Lights (matching Kelvin & intensity), and Scanned Room geometry automatically. It also builds walls with their door and window openings, kit flats, catalog props and kit boxes as sized proxies, steps as stepped geometry, uploaded models from a `.setviewpkg` as their own meshes (GLB and glTF models with their textures), a textured location's original (GLB, or PLY converted to GLB) beside the scan, and the scan with moved furniture, and writes `import_report.json` with what Unreal built; `npm run verify:unreal` checks that report against SetView (verified headless on UE 5.8, 2026-12-10). For complete instructions, see [UNREAL-HANDOFF.md](UNREAL-HANDOFF.md).
 - **Unity Port:** Port pure TypeScript domain modules directly to C# structs and classes. Sensor formats map to physical `Camera` properties, and keyframes map into `AnimationClip` keying.
 

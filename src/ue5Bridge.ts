@@ -9,16 +9,12 @@
 //   - Universal packaging dispatcher and coordinate conversion utilities
 // ---------------------------------------------------------------------------
 
-import {
-  aspectValue,
-  type ActorData,
-  type CameraSetupData,
-  type SceneData,
-  type Vec3,
-} from './model.ts';
+import { aspectValue, type SceneData, type Vec3 } from './model.ts';
 import { cameraFormat } from './lens.ts';
 import { computeFocusDistance } from './cameraSubject.ts';
-import { poseFor, type StanceId } from './pose.ts';
+import { actorHeightM } from './people.ts';
+import { poseFor } from './pose.ts';
+import { sceneFrames, type ActorFrame, type CameraFrame, type SceneFrames } from './sceneFrames.ts';
 import { BUILTIN_PROPS, getBuiltinPropDefinition } from './props.ts';
 import { IMPORT_SETVIEW_PY } from './generated/importSetviewPy.ts';
 import {
@@ -229,201 +225,32 @@ export function resolveUe5ExportOptions(options?: Ue5ExportOptions): Required<Ue
   };
 }
 
-// --- Keyframe Timing Helpers -------------------------------------------------
+// --- Moves, frame by frame -----------------------------------------------------
 
-export interface KeyframeTimeSample<T> {
-  timeS: number;
-  frame: number;
-  value: T;
+/** How long the exported sequence runs, whole seconds: its longest move or cue, and at least 5. */
+function sequenceSeconds(scene: SceneData, frames: SceneFrames): number {
+  const cues = (scene.audioCues ?? []).map((c) => c.timestampS + (c.durationS ?? 2));
+  return Math.ceil(Math.max(5, frames.durationS, ...cues));
 }
 
-/** One actor sample: Unreal location/rotator, plus the SetView pose it came from. */
-export interface ActorSampleValue {
-  location: Vec3;
-  /** Heading only (degrees); `rotation` is the full body rotator including the stance. */
-  yaw: number;
-  stance?: StanceId;
-  rotation: UeRotator;
-  svPosition: Vec3;
-  svRotationY: number;
+/** Whether a frame is like the ones beside it, so a reader works it out from them. */
+function idle(values: readonly string[], f: number): boolean {
+  return values[f] === values[f - 1] && values[f] === (values[f + 1] ?? values[f]);
 }
 
-/** One camera sample: Unreal location/rotator and lens, plus the SetView pose it came from. */
-export interface CameraSampleValue {
-  location: Vec3;
-  rotation: UeRotator;
-  focalLength: number;
-  focusDistanceCm: number;
-  svPosition: Vec3;
-  svRotation: UeQuat;
+/** A USD attribute: one value, or one a frame while it changes. */
+function usdAnimated(attribute: string, values: readonly string[]): string[] {
+  const indent = '            ';
+  if (values.every((v) => v === values[0])) return [`${indent}${attribute} = ${values[0]}`];
+  const changing = values.flatMap((v, f) => (idle(values, f) ? [] : [`${indent}    ${f}: ${v},`]));
+  return [`${indent}${attribute}.timeSamples = {`, ...changing, `${indent}}`];
 }
 
-export function computeActorKeyframeSamples(
-  actor: ActorData,
-  walkSpeed: number,
-  fps: number,
-  scaleFactor: number,
-): KeyframeTimeSample<ActorSampleValue>[] {
-  const samples: KeyframeTimeSample<ActorSampleValue>[] = [];
-  const speed = walkSpeed > 0 ? walkSpeed : 1.4;
-
-  let currentTimeS = 0.0;
-  let lastPos = actor.position;
-
-  // Mark 0: Base rest position at t = 0
-  const baseLoc = svToUeLocation(actor.position, scaleFactor);
-  const baseYaw = svHeadingToUeYaw(actor.rotationY);
-  samples.push({
-    timeS: 0,
-    frame: 0,
-    value: {
-      location: baseLoc,
-      yaw: baseYaw,
-      stance: actor.stance,
-      rotation: svActorToUeRotator(actor.rotationY, poseFor(actor.stance).bodyRot),
-      svPosition: { ...actor.position },
-      svRotationY: actor.rotationY,
-    },
-  });
-
-  for (const kf of actor.keyframes) {
-    const kfPos = kf.position;
-    const dx = kfPos.x - lastPos.x;
-    const dy = kfPos.y - lastPos.y;
-    const dz = kfPos.z - lastPos.z;
-    const distM = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const moveDurS = Math.max(distM / speed, 0.5);
-
-    currentTimeS += moveDurS;
-    const kfLoc = svToUeLocation(kfPos, scaleFactor);
-    const kfYaw = svHeadingToUeYaw(kf.rotationY);
-
-    const kfStance = kf.stance ?? actor.stance;
-    samples.push({
-      timeS: currentTimeS,
-      frame: Math.round(currentTimeS * fps),
-      value: {
-        location: kfLoc,
-        yaw: kfYaw,
-        stance: kfStance,
-        rotation: svActorToUeRotator(kf.rotationY, poseFor(kfStance).bodyRot),
-        svPosition: { ...kfPos },
-        svRotationY: kf.rotationY,
-      },
-    });
-
-    lastPos = kfPos;
-  }
-
-  return samples;
-}
-
-export function computeCameraKeyframeSamples(
-  cam: CameraSetupData,
-  fps: number,
-  scaleFactor: number,
-): KeyframeTimeSample<CameraSampleValue>[] {
-  const samples: KeyframeTimeSample<CameraSampleValue>[] = [];
-
-  const baseLoc = svToUeLocation(cam.position, scaleFactor);
-  const baseRot = svQuatToUeRotator(cam.rotation);
-  const baseFocal = cam.lensFocalLength > 0 ? cam.lensFocalLength : 35.0;
-  const baseFocusCm = (cam.focusDistanceM && cam.focusDistanceM > 0 ? cam.focusDistanceM : 3.0) * scaleFactor;
-
-  samples.push({
-    timeS: 0,
-    frame: 0,
-    value: {
-      location: baseLoc,
-      rotation: baseRot,
-      focalLength: baseFocal,
-      focusDistanceCm: baseFocusCm,
-      svPosition: { ...cam.position },
-      svRotation: { ...cam.rotation },
-    },
-  });
-
-  const kfs = cam.keyframes ?? [];
-  let currentTimeS = 0.0;
-  let lastPos = cam.position;
-
-  for (let i = 0; i < kfs.length; i++) {
-    const kf = kfs[i];
-    const dx = kf.position.x - lastPos.x;
-    const dy = kf.position.y - lastPos.y;
-    const dz = kf.position.z - lastPos.z;
-    const distM = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const moveDurS = distM > 0.001 ? distM / 1.0 : 0.5; // 1.0 m/s default dolly speed
-    const holdDurS = kf.holdDurationS && kf.holdDurationS > 0 ? kf.holdDurationS : 0.0;
-
-    currentTimeS += moveDurS;
-    const kfLoc = svToUeLocation(kf.position, scaleFactor);
-    const kfRot = svQuatToUeRotator(kf.rotation);
-    const kfFocal = kf.lensFocalLength > 0 ? kf.lensFocalLength : baseFocal;
-    const kfFocusCm = (kf.focusDistanceM && kf.focusDistanceM > 0 ? kf.focusDistanceM : cam.focusDistanceM ?? 3.0) * scaleFactor;
-
-    samples.push({
-      timeS: currentTimeS,
-      frame: Math.round(currentTimeS * fps),
-      value: {
-        location: kfLoc,
-        rotation: kfRot,
-        focalLength: kfFocal,
-        focusDistanceCm: kfFocusCm,
-        svPosition: { ...kf.position },
-        svRotation: { ...kf.rotation },
-      },
-    });
-
-    if (holdDurS > 0) {
-      currentTimeS += holdDurS;
-      samples.push({
-        timeS: currentTimeS,
-        frame: Math.round(currentTimeS * fps),
-        value: {
-          location: kfLoc,
-          rotation: kfRot,
-          focalLength: kfFocal,
-          focusDistanceCm: kfFocusCm,
-          svPosition: { ...kf.position },
-          svRotation: { ...kf.rotation },
-        },
-      });
-    }
-
-    lastPos = kf.position;
-  }
-
-  return samples;
-}
-
-export function computeTotalSceneDurationS(scene: SceneData, options: Required<Ue5ExportOptions>): number {
-  let maxDuration = 5.0; // Default 5 seconds if static
-
-  for (const a of scene.actors) {
-    const samples = computeActorKeyframeSamples(a, scene.walkSpeed, options.fps, options.scaleFactor);
-    if (samples.length > 0) {
-      const last = samples[samples.length - 1];
-      if (last.timeS > maxDuration) maxDuration = last.timeS;
-    }
-  }
-
-  for (const c of scene.cameras) {
-    const samples = computeCameraKeyframeSamples(c, options.fps, options.scaleFactor);
-    if (samples.length > 0) {
-      const last = samples[samples.length - 1];
-      if (last.timeS > maxDuration) maxDuration = last.timeS;
-    }
-  }
-
-  if (scene.audioCues) {
-    for (const cue of scene.audioCues) {
-      const cueEnd = cue.timestampS + (cue.durationS ?? 2.0);
-      if (cueEnd > maxDuration) maxDuration = cueEnd;
-    }
-  }
-
-  return Math.ceil(maxDuration);
+/** The manifest's samples of a move, one a frame while it changes; none for somebody who stays put. */
+function changingFrames<T extends object>(frames: readonly T[], fps: number): (T & { frame: number; timeS: number })[] {
+  const keys = frames.map((f) => JSON.stringify(f));
+  if (keys.every((k) => k === keys[0])) return [];
+  return frames.map((f, i) => ({ frame: i, timeS: i / fps, ...f })).filter((_, i) => !idle(keys, i));
 }
 
 // ---------------------------------------------------------------------------
@@ -436,8 +263,8 @@ export function computeTotalSceneDurationS(scene: SceneData, options: Required<U
  */
 export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions): string {
   const options = resolveUe5ExportOptions(opts);
-  const totalDurationS = computeTotalSceneDurationS(scene, options);
-  const totalFrames = Math.round(totalDurationS * options.fps);
+  const frames = sceneFrames(scene, options.fps);
+  const totalFrames = Math.round(sequenceSeconds(scene, frames) * options.fps);
   const sceneRootName = sanitizePrimName(`SetView_${scene.name}`);
   const lines: string[] = [];
 
@@ -491,7 +318,7 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
   // --- Scope: Cine Cameras ---
   lines.push('    def Scope "Cameras"');
   lines.push('    {');
-  for (const cam of scene.cameras) {
+  for (const [i, cam] of scene.cameras.entries()) {
     const camPrimName = sanitizePrimName(cam.name);
     // The desqueezed frame, as the importer's filmback (import_setview.py camera_filmback).
     const fmt = cameraFormat(cam);
@@ -499,13 +326,9 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
     const frameHeightMm = frameWidthMm / aspectValue(cam.aspect);
     const focalLengthMm = cam.lensFocalLength > 0 ? cam.lensFocalLength : 35.0;
     const fStop = cam.tStop > 0 ? cam.tStop : 2.8;
-    const focusDistM = computeFocusDistance(cam, scene.actors);
-    const focusDistCm = focusDistM * options.scaleFactor;
-
-    const keyframeSamples =
-      options.generateSequencerTracks && cam.keyframes && cam.keyframes.length > 0
-        ? computeCameraKeyframeSamples(cam, options.fps, options.scaleFactor)
-        : null;
+    const film: CameraFrame[] = options.generateSequencerTracks
+      ? frames.cameras[i]
+      : [{ position: cam.position, rotation: cam.rotation, focalMm: focalLengthMm, focusM: computeFocusDistance(cam, scene.actors) }];
 
     lines.push(`        def Camera "${camPrimName}" (`);
     lines.push(`            doc = "SetView CineCamera: ${escapeUsdString(cam.name)} (${focalLengthMm}mm, T${fStop}, ${fmt.name}) "`);
@@ -526,41 +349,13 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
       lines.push(`            custom string setview:lookAtTargetActorId = "${cam.lookAtTargetActorId}"`);
     }
 
-    if (keyframeSamples && keyframeSamples.length > 1) {
-      // Animated Camera Properties with timeSamples
-      lines.push('            float focalLength.timeSamples = {');
-      for (const s of keyframeSamples) {
-        lines.push(`                ${s.frame}: ${s.value.focalLength.toFixed(2)},`);
-      }
-      lines.push('            }');
-
-      lines.push('            float focusDistance.timeSamples = {');
-      for (const s of keyframeSamples) {
-        lines.push(`                ${s.frame}: ${s.value.focusDistanceCm.toFixed(2)},`);
-      }
-      lines.push('            }');
-
-      // USD cameras look down local -Z with +Y up, like SetView's: the
-      // orientation is the SetView quaternion carried into the stage frame.
-      lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]');
-      lines.push('            double3 xformOp:translate.timeSamples = {');
-      for (const s of keyframeSamples) {
-        lines.push(`                ${s.frame}: ${usdPoint(svToUsdLocation(s.value.svPosition, options.scaleFactor))},`);
-      }
-      lines.push('            }');
-
-      lines.push('            quatf xformOp:orient.timeSamples = {');
-      for (const s of keyframeSamples) {
-        lines.push(`                ${s.frame}: ${usdQuatLiteral(svQuatToUsdQuat(s.value.svRotation))},`);
-      }
-      lines.push('            }');
-    } else {
-      lines.push(`            float focalLength = ${focalLengthMm.toFixed(2)}`);
-      lines.push(`            float focusDistance = ${focusDistCm.toFixed(2)}`);
-      lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]');
-      lines.push(`            double3 xformOp:translate = ${usdPoint(svToUsdLocation(cam.position, options.scaleFactor))}`);
-      lines.push(`            quatf xformOp:orient = ${usdQuatLiteral(svQuatToUsdQuat(cam.rotation))}`);
-    }
+    // USD cameras look down local -Z with +Y up, like SetView's: the
+    // orientation is the SetView quaternion carried into the stage frame.
+    lines.push(...usdAnimated('float focalLength', film.map((f) => f.focalMm.toFixed(2))));
+    lines.push(...usdAnimated('float focusDistance', film.map((f) => (f.focusM * options.scaleFactor).toFixed(2))));
+    lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]');
+    lines.push(...usdAnimated('double3 xformOp:translate', film.map((f) => usdPoint(svToUsdLocation(f.position, options.scaleFactor)))));
+    lines.push(...usdAnimated('quatf xformOp:orient', film.map((f) => usdQuatLiteral(svQuatToUsdQuat(f.rotation)))));
 
     lines.push('        }');
   }
@@ -632,16 +427,13 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
   // --- Scope: Actors (Cast & Blocking) ---
   lines.push('    def Scope "Actors"');
   lines.push('    {');
-  for (const actor of scene.actors) {
+  for (const [i, actor] of scene.actors.entries()) {
     const actorPrimName = sanitizePrimName(actor.name);
     const colorRgb = hexToRgb(actor.color);
-    const heightCm = (actor.heightM && actor.heightM > 0 ? actor.heightM : 1.75) * options.scaleFactor;
     const scale = actor.scale && actor.scale > 0 ? actor.scale : 1.0;
+    const heightCm = (actorHeightM(actor) / scale) * options.scaleFactor;
     const stance = actor.stance ?? 'standing';
-    const keyframeSamples =
-      options.generateSequencerTracks && actor.keyframes && actor.keyframes.length > 0
-        ? computeActorKeyframeSamples(actor, scene.walkSpeed, options.fps, options.scaleFactor)
-        : null;
+    const walk: ActorFrame[] = options.generateSequencerTracks ? frames.actors[i] : [{ position: actor.position, rotationY: actor.rotationY, stance }];
 
     lines.push(`        def Xform "${actorPrimName}" (`);
     lines.push(`            doc = "SetView Actor: ${escapeUsdString(actor.name)} (Stance: ${stance})"`);
@@ -659,27 +451,10 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
 
     // Pivot at the feet (lifted by the stance), body turned by heading and
     // stance: the same pose svActorToUeRotator gives the Unreal import.
-    const actorOrient = (rotationY: number, st: StanceId | undefined) =>
-      usdQuatLiteral(svQuatToUsdQuat(svBodyQuat(rotationY, poseFor(st).bodyRot)));
-    const liftedUsd = (p: Vec3, st: StanceId | undefined) =>
-      usdPoint(svToUsdLocation({ x: p.x, y: p.y + (poseFor(st).bodyLift ?? 0), z: p.z }, options.scaleFactor));
-    if (keyframeSamples && keyframeSamples.length > 1) {
-      lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]');
-      lines.push('            double3 xformOp:translate.timeSamples = {');
-      for (const s of keyframeSamples) {
-        lines.push(`                ${s.frame}: ${liftedUsd(s.value.svPosition, s.value.stance)},`);
-      }
-      lines.push('            }');
-      lines.push('            quatf xformOp:orient.timeSamples = {');
-      for (const s of keyframeSamples) {
-        lines.push(`                ${s.frame}: ${actorOrient(s.value.svRotationY, s.value.stance)},`);
-      }
-      lines.push('            }');
-    } else {
-      lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]');
-      lines.push(`            double3 xformOp:translate = ${liftedUsd(actor.position, stance)}`);
-      lines.push(`            quatf xformOp:orient = ${actorOrient(actor.rotationY, stance)}`);
-    }
+    lines.push('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]');
+    const feet = (f: ActorFrame) => ({ x: f.position.x, y: f.position.y + (poseFor(f.stance).bodyLift ?? 0), z: f.position.z });
+    lines.push(...usdAnimated('double3 xformOp:translate', walk.map((f) => usdPoint(svToUsdLocation(feet(f), options.scaleFactor)))));
+    lines.push(...usdAnimated('quatf xformOp:orient', walk.map((f) => usdQuatLiteral(svQuatToUsdQuat(svBodyQuat(f.rotationY, poseFor(f.stance).bodyRot))))));
     lines.push(`            float3 xformOp:scale = (${scale.toFixed(3)}, ${scale.toFixed(3)}, ${scale.toFixed(3)})`);
 
     // Body proxy in the actor's SetView local axes (Y up, Z forward), at
@@ -923,7 +698,8 @@ export function ueBoundsCm(min: Vec3, max: Vec3, scale: number): { boundsMinCm: 
  */
 export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOptions): string {
   const options = resolveUe5ExportOptions(opts);
-  const totalDurationS = computeTotalSceneDurationS(scene, options);
+  const frames = sceneFrames(scene, options.fps);
+  const totalDurationS = sequenceSeconds(scene, frames);
   const totalFrames = Math.round(totalDurationS * options.fps);
   const sequenceName = options.sequenceName.trim() || `LS_${slug(scene.name)}`;
 
@@ -961,13 +737,12 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
           dustMotesCount: scene.atmosphere.dustMotesCount,
         }
       : null,
-    cameras: scene.cameras.map((c) => {
+    cameras: scene.cameras.map((c, i) => {
       const fmt = cameraFormat(c);
       const aspectVal = aspectValue(c.aspect);
       const focalLengthMm = c.lensFocalLength > 0 ? c.lensFocalLength : 35.0;
       const tStop = c.tStop > 0 ? c.tStop : 2.8;
       const focusDistM = computeFocusDistance(c, scene.actors);
-      const keyframes = c.keyframes ? computeCameraKeyframeSamples(c, options.fps, options.scaleFactor) : [];
 
       return {
         id: c.id,
@@ -995,31 +770,29 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
           rotatorDeg: svQuatToUeRotator(c.rotation),
           rawQuat: c.rotation,
         },
-        keyframeSamples: keyframes.map((k) => ({
-          frame: k.frame,
-          timeS: k.timeS,
-          locationCm: k.value.location,
-          rotatorDeg: k.value.rotation,
-          focalLengthMm: k.value.focalLength,
-          focusDistanceCm: k.value.focusDistanceCm,
-        })),
+        keyframeSamples: changingFrames(
+          frames.cameras[i].map((f) => ({
+            locationCm: svToUeLocation(f.position, options.scaleFactor),
+            rotatorDeg: svQuatToUeRotator(f.rotation),
+            focalLengthMm: f.focalMm,
+            focusDistanceCm: f.focusM * options.scaleFactor,
+          })),
+          options.fps,
+        ),
       };
     }),
-    actors: scene.actors.map((a) => {
+    actors: scene.actors.map((a, i) => {
       const stance = a.stance ?? 'standing';
       const stanceInfo = poseFor(stance);
-      const heightCm = (a.heightM && a.heightM > 0 ? a.heightM : 1.75) * options.scaleFactor;
-      const keyframes = a.keyframes
-        ? computeActorKeyframeSamples(a, scene.walkSpeed, options.fps, options.scaleFactor)
-        : [];
+      const scale = a.scale && a.scale > 0 ? a.scale : 1.0;
 
       return {
         id: a.id,
         name: a.name,
         colorHex: a.color,
         colorRgb: hexToRgb(a.color),
-        heightCm,
-        scale: a.scale && a.scale > 0 ? a.scale : 1.0,
+        heightCm: (actorHeightM(a) / scale) * options.scaleFactor,
+        scale,
         stance,
         stanceOffsets: {
           bodyLiftCm: stanceInfo.bodyLift * options.scaleFactor,
@@ -1033,14 +806,15 @@ export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOption
           rotatorDeg: svActorToUeRotator(a.rotationY, stanceInfo.bodyRot),
         },
         notes: a.notes ?? [],
-        keyframeSamples: keyframes.map((k) => ({
-          frame: k.frame,
-          timeS: k.timeS,
-          locationCm: k.value.location,
-          yawDeg: k.value.yaw,
-          rotatorDeg: k.value.rotation,
-          stance: k.value.stance,
-        })),
+        keyframeSamples: changingFrames(
+          frames.actors[i].map((f) => ({
+            locationCm: svToUeLocation(f.position, options.scaleFactor),
+            yawDeg: svHeadingToUeYaw(f.rotationY),
+            rotatorDeg: svActorToUeRotator(f.rotationY, poseFor(f.stance).bodyRot),
+            stance: f.stance,
+          })),
+          options.fps,
+        ),
       };
     }),
     lights: (scene.lights ?? []).map((l) => ({

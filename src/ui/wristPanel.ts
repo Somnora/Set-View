@@ -385,7 +385,7 @@ const WRIST_ROWS: PanelItem[][] = [
   [
     { id: 'play', label: '▶ Play' },
     { id: 'stop', label: '⏹ Stop' },
-    { id: 'clearkf', label: 'Clear KF' },
+    { id: 'clearkf', label: 'Clear marks' },
   ],
   [{ id: 'scrub', label: '', slider: true }],
   [

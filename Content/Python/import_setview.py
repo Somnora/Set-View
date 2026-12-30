@@ -10,7 +10,9 @@ Features:
     T-stop, aspect ratio, focus distance (or focus-target actor), and transform
     (SetView m -> Unreal cm).
   - Placeholder actors at their marks, facings, heights and all 16 stances of
-    src/pose.ts, plus a LevelSequence driving their keyframes and a camera cut.
+    src/pose.ts.
+  - A LevelSequence that plays what SetView plays, frame for frame: walks, camera
+    moves, zooms, focus pulls, cameras that follow an actor, and a camera cut.
   - Spot / Point / Rect lights from SetView lights ([x, y, z] position,
     rotationY / rotationX aim, intensity, colour temperature, cone angle).
   - Set walls with their window and door openings; catalog props and kit
@@ -54,6 +56,7 @@ import math
 import json
 import copy
 import zlib
+import bisect
 import base64
 import shutil
 import struct
@@ -90,8 +93,6 @@ SEQUENCE_FPS = 30
 GENERATE_LEVEL_SEQUENCE = True
 INCLUDE_PROPS = True
 INCLUDE_AUDIO_CUES = True
-MIN_SEGMENT_S = 0.4   # matches src/timeline.ts minimum per-segment duration
-CAMERA_MOVE_SPEED = 1.0  # m/s previz dolly pace between camera keyframes
 # The textured original of a location (Photo mode) is imported beside the scan
 # when a .setviewpkg carries it and the scene's source is textured. Set False,
 # or SETVIEW_IMPORT_PHOTO=0 in the environment, to import the scan only. The
@@ -528,6 +529,21 @@ def actor_eyes(a_data: Dict[str, Any]) -> Dict[str, float]:
     }
 
 
+def spot_in_frame(c_data: Dict[str, Any], point: Dict[str, float]) -> Optional[Tuple[float, float]]:
+    """Where a camera has a point of the scene, across and up in half frames; None outside its frame."""
+    fb = camera_filmback(c_data)
+    focal = float(c_data.get('lensFocalLength') or 35.0)
+    cam = sv_vec(c_data.get('position'))
+    q = c_data.get('rotation') or {}
+    inverse = {'x': -float(q.get('x', 0)), 'y': -float(q.get('y', 0)), 'z': -float(q.get('z', 0)), 'w': float(q.get('w', 1))}
+    right, up, back = _quat_rotate(inverse, (point['x'] - cam['x'], point['y'] - cam['y'], point['z'] - cam['z']))
+    if -back < 0.05:
+        return None
+    across = right / -back * 2 * focal / fb['sensorWidthMm']
+    high = up / -back * 2 * focal / fb['sensorHeightMm']
+    return (across, high) if abs(across) <= 1 and abs(high) <= 1 else None
+
+
 def camera_subject(c_data: Dict[str, Any], actors: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """
     The actor a camera is about, by the rule of chooseSubject in
@@ -541,12 +557,7 @@ def camera_subject(c_data: Dict[str, Any], actors: List[Dict[str, Any]]) -> Opti
             return named
     if len(actors) < 2:
         return actors[0] if actors else None
-    fb = camera_filmback(c_data)
-    focal = float(c_data.get('lensFocalLength') or 35.0)
-    half_w, half_h = fb['sensorWidthMm'] / (2 * focal), fb['sensorHeightMm'] / (2 * focal)
     cam = sv_vec(c_data.get('position'))
-    q = c_data.get('rotation') or {}
-    inverse = {'x': -float(q.get('x', 0)), 'y': -float(q.get('y', 0)), 'z': -float(q.get('z', 0)), 'w': float(q.get('w', 1))}
     best, best_score = None, 1e9
     near, near_d = None, 1e9
     for a in actors:
@@ -555,18 +566,21 @@ def camera_subject(c_data: Dict[str, Any], actors: List[Dict[str, Any]]) -> Opti
         dist = math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2)
         if dist < near_d:
             near, near_d = a, dist
-        right, up, back = _quat_rotate(inverse, d)
-        if -back < 0.05:
-            continue
-        across, high = right / (-back * half_w), up / (-back * half_h)
-        if abs(across) > 1 or abs(high) > 1:
+        spot = spot_in_frame(c_data, eyes)
+        if spot is None:
             continue
         turn = float(a.get('rotationY') or 0.0)
         facing = -(math.sin(turn) * d[0] + math.cos(turn) * d[2]) / math.sqrt(d[0] ** 2 + d[2] ** 2 + 1e-9)
-        score = across ** 2 + high ** 2 * 0.25 + (2 if facing < -0.17 else 0)
+        score = spot[0] ** 2 + spot[1] ** 2 * 0.25 + (2 if facing < -0.17 else 0)
         if score < best_score:
             best, best_score = a, score
     return best or near
+
+
+def _eyes_cm(c_data: Dict[str, Any], a_data: Dict[str, Any]) -> float:
+    """From a camera to an actor's eyes (cm)."""
+    cam, eyes = sv_vec(c_data.get('position')), actor_eyes(a_data)
+    return math.sqrt(sum((eyes[k] - cam[k]) ** 2 for k in 'xyz')) * SCALE_M_TO_CM
 
 
 def camera_focus_cm(c_data: Dict[str, Any], actors: List[Dict[str, Any]]) -> float:
@@ -575,10 +589,260 @@ def camera_focus_cm(c_data: Dict[str, Any], actors: List[Dict[str, Any]]) -> flo
     if isinstance(fd, (int, float)) and math.isfinite(fd) and fd > 0:
         return float(fd) * SCALE_M_TO_CM
     subject = camera_subject(c_data, actors)
-    if subject is None:
-        return 3.0 * SCALE_M_TO_CM
-    cam, eyes = sv_vec(c_data.get('position')), actor_eyes(subject)
-    return math.sqrt(sum((eyes[k] - cam[k]) ** 2 for k in 'xyz')) * SCALE_M_TO_CM
+    return _eyes_cm(c_data, subject) if subject else 3.0 * SCALE_M_TO_CM
+
+
+# --- Moves in time --------------------------------------------------------------
+# Who is where at any moment: actors walk from mark to mark as in
+# src/timeline.ts, and cameras move as in src/cameraMove.ts, with their pace,
+# holds, zooms, focus pulls and whoever they follow. The sequence is then what
+# SetView plays; test/bridges-test.py compares the two frame by frame.
+
+WALK_BEAT_S = 0.4  # an actor's turn, and the shortest time between two of their marks
+STEP_M = 0.05      # an actor who gets no farther turns or settles on the spot
+CAMERA_SPEED_DEFAULT = 1.0   # m/s, and at that speed:
+CAMERA_TURN_DEG_S = 30.0     # the fastest turn
+CAMERA_ZOOM_OCTAVES_S = 0.5  # the fastest zoom
+CAMERA_BEAT_S = 0.5          # the shortest change
+CAMERA_EASE_S = 0.8          # to get up to speed, and to come to rest
+FOLLOW_S = 0.8               # a camera's aim evens out this much of an actor's path,
+FOLLOW_STEPS = 8             # in so many steps
+
+
+def _marks(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [k for k in data.get('keyframes') or [] if isinstance(k, dict)]
+
+
+def _short_turn(a: float, b: float) -> float:
+    """The short way round from heading a to heading b, radians; exactly half a turn goes left."""
+    d = math.fmod(b - a, 2 * math.pi)
+    if d > math.pi + 1e-9:
+        return d - 2 * math.pi
+    return d + 2 * math.pi if d < 1e-9 - math.pi else d
+
+
+def _smooth(u: float) -> float:
+    u = min(1.0, max(0.0, u))
+    return u * u * (3 - 2 * u)
+
+
+class ActorWalk:
+    """An actor on their marks."""
+
+    def __init__(self, a_data: Dict[str, Any], walk_speed: float):
+        self.data = a_data
+        self.marks = _marks(a_data)
+        self.reached = [0.0]  # when, for each mark
+        self.turns: List[Tuple[float, float, float]] = []  # the heading at a mark, the turn on leaving it, the turn on reaching the next
+        heading = float(self.marks[0].get('rotationY') or 0.0) if self.marks else 0.0
+        for a, b in zip(self.marks, self.marks[1:]):
+            p, q = sv_vec(a.get('position')), sv_vec(b.get('position'))
+            dx, dy, dz = q['x'] - p['x'], q['y'] - p['y'], q['z'] - p['z']
+            leaving = _short_turn(heading, math.atan2(dx, dz)) if math.hypot(dx, dz) > STEP_M else 0.0
+            arriving = _short_turn(heading + leaving, float(b.get('rotationY') or 0.0))
+            self.turns.append((heading, leaving, arriving))
+            heading += leaving + arriving
+            self.reached.append(self.reached[-1] + max(math.sqrt(dx * dx + dy * dy + dz * dz) / walk_speed, WALK_BEAT_S))
+        self.turns.append((heading, 0.0, 0.0))
+        self.duration = self.reached[-1]
+
+    def at(self, t: float) -> Dict[str, Any]:
+        """The actor t seconds in: a copy that stands, or walks upright, where they are then."""
+        if not self.marks:
+            return self.data
+        i = max(0, bisect.bisect_right(self.reached, t) - 1)
+        heading, leaving, arriving = self.turns[i]
+        a = self.marks[i]
+        p = sv_vec(a.get('position'))
+        rest = self.data.get('stance') or 'standing'
+        if i == len(self.marks) - 1:
+            return dict(self.data, position=p, rotationY=heading, stance=a.get('stance') or rest)
+        b = self.marks[i + 1]
+        q = sv_vec(b.get('position'))
+        s, length = max(0.0, t) - self.reached[i], self.reached[i + 1] - self.reached[i]
+        stance = 'standing' if math.hypot(q['x'] - p['x'], q['z'] - p['z']) > STEP_M else b.get('stance') or rest
+        return dict(
+            self.data,
+            position={k: p[k] + (q[k] - p[k]) * s / length for k in 'xyz'},
+            rotationY=heading + leaving * _smooth(s / WALK_BEAT_S) + arriving * _smooth(1 - (length - s) / WALK_BEAT_S),
+            stance=stance if t > 0 else a.get('stance') or rest)
+
+
+class CameraMove:
+    """A camera's planned move, and whoever it follows."""
+
+    def __init__(self, c_data: Dict[str, Any], walks: List[ActorWalk]):
+        self.data = c_data
+        marks = _marks(c_data)
+        self.marks = marks = marks if len(marks) > 1 else []
+        follows = c_data.get('lookAtTargetActorId')
+        self.reached, self.leaves = [0.0], [0.0]
+        # What moves, at each mark: x y z, the rotation (of it and its negative, the nearer to the last), and the focal length's logarithm.
+        self.values: List[List[float]] = []
+        for k in marks:
+            p, q = sv_vec(k.get('position')), k.get('rotation') or {}
+            turn = [float(q.get('x', 0)), float(q.get('y', 0)), float(q.get('z', 0)), float(q.get('w', 1))]
+            if self.values and sum(a * b for a, b in zip(turn, self.values[-1][3:7])) < 0:
+                turn = [-a for a in turn]
+            self.values.append([p['x'], p['y'], p['z'], *turn, math.log2(float(k.get('lensFocalLength') or 35.0))])
+        pace = float(c_data.get('moveSpeedMs') or CAMERA_SPEED_DEFAULT) / CAMERA_SPEED_DEFAULT
+        self.cruise = [self._cruise_s(a, b, follows is not None) / pace for a, b in zip(self.values, self.values[1:])]
+        self.slopes = self._slopes()
+        self.ramps: List[Tuple[float, float]] = []
+        holds = [max(0.0, float(k.get('holdDurationS') or 0.0)) for k in marks]
+        if marks:
+            self.leaves = [holds[0]]
+        for i, s in enumerate(self.cruise):
+            ramp = min(CAMERA_EASE_S, s)
+            up = ramp if i == 0 or holds[i] > 0 else 0.0
+            down = ramp if i == len(self.cruise) - 1 or holds[i + 1] > 0 else 0.0
+            self.ramps.append((up, down))
+            self.reached.append(self.leaves[-1] + s + (up + down) / 2)
+            self.leaves.append(self.reached[-1] + holds[i + 1])
+        self.duration = self.leaves[-1]
+        self.follow = next((w for w in walks if follows and w.data.get('id') == follows), None)
+        # Where each mark has the followed actor's eyes: across, up, and how far the camera is tilted.
+        self.frames = [self._frame_of(t, k) for t, k in zip(self.reached, marks or [c_data])] if self.follow else []
+
+    @staticmethod
+    def _cruise_s(a: List[float], b: List[float], follows: bool) -> float:
+        dot = abs(sum(p * q for p, q in zip(a[3:7], b[3:7])))
+        turn = 0.0 if follows else math.degrees(2 * math.acos(min(1.0, dot)))
+        way = math.sqrt(sum((q - p) ** 2 for p, q in zip(a[:3], b[:3])))
+        return max(way / CAMERA_SPEED_DEFAULT, turn / CAMERA_TURN_DEG_S, abs(b[7] - a[7]) / CAMERA_ZOOM_OCTAVES_S, CAMERA_BEAT_S)
+
+    def _slopes(self) -> List[List[float]]:
+        """How fast everything changes at each mark, per second: no corner where the camera glides through."""
+        rise = [[(b - a) / s for a, b in zip(v, w)] for v, w, s in zip(self.values, self.values[1:], self.cruise)]
+        if len(rise) < 2:
+            return rise * 2
+        inner = []
+        for a, b, s, r in zip(rise, rise[1:], self.cruise, self.cruise[1:]):
+            mid = [(p * r + q * s) / (s + r) for p, q in zip(a, b)]
+            most = 2 * min(math.hypot(*a[:3]), math.hypot(*b[:3]))
+            through = math.hypot(*mid[:3])
+            near = most / through if through > most else 1.0
+            inner.append([m * near for m in mid[:3]] + [
+                math.copysign(min(abs(m), 2 * abs(p), 2 * abs(q)), m) if p * q > 0 else 0.0
+                for m, p, q in zip(mid[3:], a[3:], b[3:])])
+        return ([[(3 * r - m) / 2 for r, m in zip(rise[0], inner[0])]] + inner
+                + [[(3 * r - m) / 2 for r, m in zip(rise[-1], inner[-1])]])
+
+    def _eyes(self, t: float) -> Dict[str, float]:
+        """Those it follows, evened out over the paces before and after."""
+        seen = [actor_eyes(self.follow.at(t + ((i + 0.5) / FOLLOW_STEPS - 0.5) * FOLLOW_S)) for i in range(FOLLOW_STEPS)]
+        return {k: sum(e[k] for e in seen) / FOLLOW_STEPS for k in 'xyz'}
+
+    def _frame_of(self, t: float, mark: Dict[str, Any]) -> Tuple[float, float, float]:
+        q = mark.get('rotation') or {}
+        x, y, z, w = (float(q.get(k, d)) for k, d in (('x', 0), ('y', 0), ('z', 0), ('w', 1)))
+        roll = math.atan2(2 * (x * y + w * z), 1 - 2 * (x * x + z * z))
+        spot = spot_in_frame(dict(self.data, position=mark.get('position'), rotation=q, lensFocalLength=mark.get('lensFocalLength')), self._eyes(t))
+        # Not in this mark's frame, or right at its side: in the middle, the eyes on the upper third.
+        return (spot[0], spot[1], roll) if spot and abs(spot[0]) < 0.9 else (0.0, 1 / 3, roll)
+
+    def _aim(self, view: Dict[str, Any], t: float, across: float, up: float, roll: float) -> Dict[str, float]:
+        """The rotation that has the followed eyes there in the frame."""
+        fb = camera_filmback(view)
+        across *= fb['sensorWidthMm'] / (2 * view['lensFocalLength'])
+        up *= fb['sensorHeightMm'] / (2 * view['lensFocalLength'])
+        x = across * math.cos(roll) - up * math.sin(roll)
+        y = across * math.sin(roll) + up * math.cos(roll)
+        at, eyes = sv_vec(view.get('position')), self._eyes(t)
+        dx, dy, dz = (eyes[k] - at[k] for k in 'xyz')
+        d = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if d < 1e-3:
+            return view['rotation']
+        high = dy / d * math.sqrt((x * x + y * y + 1) / (y * y + 1))
+        pitch = math.asin(max(-1.0, min(1.0, high))) - math.atan(y)
+        yaw = math.atan2(dx, dz) - math.atan2(x, y * math.sin(pitch) - math.cos(pitch))
+        return _quat_from_euler_yxz(pitch, yaw, roll)
+
+    def _mark_focus_cm(self, i: int, view: Dict[str, Any], cast: List[Dict[str, Any]], own: float) -> float:
+        mark = self.marks[i]
+        fd = mark.get('focusDistanceM')
+        if isinstance(fd, (int, float)) and math.isfinite(fd) and fd > 0:
+            return float(fd) * SCALE_M_TO_CM
+        who = mark.get('focusTargetActorId')
+        target = next((a for a in cast if who and a.get('id') == who), None)
+        return _eyes_cm(view, target) if target else own
+
+    def at(self, t: float, cast: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], float]:
+        """The camera t seconds in (a copy), among the actors as they are then, and how far away it focuses (cm)."""
+        view, leg, u = self.data, 0, 0.0
+        if self.marks:
+            leg = max(0, bisect.bisect_right(self.leaves, t, 0, len(self.leaves) - 1) - 1)
+            cruise, (up, down) = self.cruise[leg], self.ramps[leg]
+            s = t - self.leaves[leg]
+            left = cruise + (up + down) / 2 - s
+            gone = s - up / 2
+            if left <= 0:
+                gone = cruise
+            elif s <= 0:
+                gone = 0.0
+            elif s < up:
+                gone = s * s / (2 * up)
+            elif left < down:
+                gone = cruise - left * left / (2 * down)
+            u = gone / cruise
+            to, out, into = _smooth(u), (u ** 3 - 2 * u * u + u) * cruise, (u ** 3 - u * u) * cruise
+            v = [a * (1 - to) + m * out + b * to + n * into for a, m, b, n in
+                 zip(self.values[leg], self.slopes[leg], self.values[leg + 1], self.slopes[leg + 1])]
+            one = math.sqrt(sum(a * a for a in v[3:7]))
+            view = dict(self.data, position=dict(zip('xyz', v)), rotation=dict(zip('xyzw', (a / one for a in v[3:7]))),
+                        lensFocalLength=math.floor(2 ** v[7] * 100 + 0.5) / 100)
+        if self.follow:
+            there = self.frames[leg + 1] if self.marks else self.frames[0]
+            view = dict(view, rotation=self._aim(view, t, *(a + (b - a) * u for a, b in zip(self.frames[leg], there))))
+        focus = camera_focus_cm(view, cast)
+        if self.marks:
+            here, there = (self._mark_focus_cm(i, view, cast, focus) for i in (leg, leg + 1))
+            focus = here + (there - here) * u
+        return view, focus
+
+
+def actor_walks(scene: Dict[str, Any]) -> List[ActorWalk]:
+    speed = float(scene.get('walkSpeed') or 0.0)
+    return [ActorWalk(a, speed if speed > 0 else WALK_SPEED_DEFAULT) for a in scene.get('actors') or [] if isinstance(a, dict)]
+
+
+def scene_frames(scene: Dict[str, Any], fps: int) -> List[Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], float]]]]:
+    """The actors, and the cameras with their focus (cm), at every frame until the last of them is done."""
+    walks = actor_walks(scene)
+    moves = [CameraMove(c, walks) for c in scene.get('cameras') or [] if isinstance(c, dict)]
+    last = math.ceil(max([m.duration for m in [*walks, *moves]], default=0.0) * fps - 1e-6)
+    frames = []
+    for f in range(last + 1):
+        cast = [w.at(f / fps) for w in walks]
+        frames.append((cast, [m.at(f / fps, cast) for m in moves]))
+    return frames
+
+
+def transform_channels(places: List[Tuple[Tuple[float, float, float], Tuple[float, float, float]]],
+                       scale: Tuple[float, float, float] = (1.0, 1.0, 1.0)) -> List[List[float]]:
+    """
+    (location, (pitch, yaw, roll)) a frame, as the nine channels of a 3D transform
+    section: X Y Z, roll pitch yaw without jumps, and the scale, which Unreal plays
+    as 1 where it has no key.
+    """
+    rows: List[List[float]] = []
+    for loc, (pitch, yaw, roll) in places:
+        turn = [roll, pitch, yaw]
+        if rows:
+            # A rotation can be written in two ways: the one nearer to the last frame's.
+            was = rows[-1][3:6]
+            ways = [[unwrap_deg(w, a) for w, a in zip(was, way)] for way in (turn, [roll + 180, 180 - pitch, yaw + 180])]
+            turn = min(ways, key=lambda way: sum(abs(a - w) for w, a in zip(was, way)))
+        rows.append([*loc, *turn, *scale])
+    return [list(c) for c in zip(*rows)]
+
+
+def key_frames(values: List[float]) -> List[int]:
+    """The frames a channel with straight lines between its keys needs for one value a frame: its ends, and where it bends."""
+    last = len(values) - 1
+    if all(abs(v - values[0]) < 1e-9 for v in values):
+        return [0]
+    return [f for f in range(last + 1) if f in (0, last) or abs(values[f - 1] - 2 * values[f] + values[f + 1]) > 1e-9]
 
 
 def wall_pieces(wall: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -823,25 +1087,26 @@ def ue_up_vector(pitch_deg: float, yaw_deg: float, roll_deg: float) -> Tuple[flo
     return (-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp)
 
 
-def actor_placeholder_transform(
-    position: Dict[str, float],
-    rotation_y_rad: float,
-    stance: str,
-    height_m: float = ACTOR_HEIGHT_M_DEFAULT,
-) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+def camera_transform(c_data: Dict[str, Any]) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    """A camera's Unreal location (cm) and rotator (deg)."""
+    return sv_to_ue_location(c_data.get('position', {})), sv_quat_to_ue_rotator(c_data.get('rotation', {}))
+
+
+def actor_placeholder_transform(a_data: Dict[str, Any]) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
     """
-    Feet-origin SetView mark -> center-pivot placeholder cylinder (loc cm, rotator deg).
+    Feet-origin SetView actor -> center-pivot placeholder cylinder (loc cm, rotator deg).
 
     The engine cylinder's pivot is its center, so the center sits half the body
     height along the body's LOCAL up axis from the feet: upright stances rise
     +Z by half the height, lying stances shift horizontally so the feet stay
     on the mark. bodyLift (seated stances) applies along world up.
     """
+    stance = a_data.get('stance') or 'standing'
     info = STANCES.get(stance, STANCES['standing'])
-    rot = sv_actor_rotator(rotation_y_rad, stance)
+    rot = sv_actor_rotator(float(a_data.get('rotationY') or 0.0), stance)
     up = ue_up_vector(*rot)
-    half_cm = float(height_m) * SCALE_M_TO_CM / 2.0
-    base = sv_to_ue_location(position)
+    half_cm = actor_height_m(a_data) * SCALE_M_TO_CM / 2.0
+    base = sv_to_ue_location(a_data.get('position', {}))
     lift_cm = info['bodyLift'] * SCALE_M_TO_CM
     loc = (
         base[0] + up[0] * half_cm,
@@ -849,6 +1114,11 @@ def actor_placeholder_transform(
         base[2] + lift_cm + up[2] * half_cm,
     )
     return loc, rot
+
+
+def actor_placeholder_scale(a_data: Dict[str, Any]) -> Tuple[float, float, float]:
+    """The scale that makes the engine's 1 m cylinder as tall as the actor."""
+    return ACTOR_WIDTH_SCALE, ACTOR_WIDTH_SCALE, actor_height_m(a_data)
 
 
 # --- Scene files: .setview.json and .setviewpkg -----------------------------
@@ -4086,8 +4356,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     spawned_cameras: Dict[str, Any] = {}
     for c_data in cameras_data:
         cam_name = c_data.get('name', 'CAM')
-        pos_ue = sv_to_ue_location(c_data.get('position', {}))
-        rot_ue = sv_quat_to_ue_rotator(c_data.get('rotation', {}))
+        pos_ue, rot_ue = camera_transform(c_data)
 
         # unreal.Rotator's positional order is (roll, pitch, yaw); our tuples are
         # (pitch, yaw, roll) from ue_basis_to_rotator. Always use keywords.
@@ -4133,12 +4402,8 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     spawned_actors: Dict[str, Any] = {}
     for a_data in actors_data:
         actor_name = a_data.get('name', 'Actor')
-        rotation_y = a_data.get('rotationY', 0.0)
         stance = a_data.get('stance', 'standing')
-        height_m = actor_height_m(a_data)
-
-        loc, rot = actor_placeholder_transform(
-            a_data.get('position', {}), rotation_y, stance, height_m)
+        loc, rot = actor_placeholder_transform(a_data)
 
         act = editor_actor_subsystem.spawn_actor_from_class(
             unreal.StaticMeshActor,
@@ -4148,10 +4413,8 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         _place(act, actor_name)
         if cylinder_mesh:
             act.static_mesh_component.set_static_mesh(cylinder_mesh)
-        # The engine cylinder is 100 cm tall; sequences can only move MOVABLE actors.
-        act.set_actor_scale3d(unreal.Vector(
-            ACTOR_WIDTH_SCALE, ACTOR_WIDTH_SCALE, height_m * SCALE_M_TO_CM / 100.0))
-        act.static_mesh_component.set_mobility(unreal.ComponentMobility.MOVABLE)
+        act.set_actor_scale3d(unreal.Vector(*actor_placeholder_scale(a_data)))
+        act.static_mesh_component.set_mobility(unreal.ComponentMobility.MOVABLE)  # a sequence moves nothing else
         mid = act.static_mesh_component.create_dynamic_material_instance(0)
         if mid:
             r, g, b = hex_to_rgb(a_data.get('color', '#888888'))
@@ -4333,83 +4596,6 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
                 print(f"[SetView] Placed Spatial AmbientSound '{cue_name}' at {pos_ue}")
 
     # 7. Create LevelSequence Driving Timeline
-    def _dist_m(a: Dict[str, float], b: Dict[str, float]) -> float:
-        return math.sqrt(
-            (float(b.get('x', 0.0)) - float(a.get('x', 0.0))) ** 2
-            + (float(b.get('y', 0.0)) - float(a.get('y', 0.0))) ** 2
-            + (float(b.get('z', 0.0)) - float(a.get('z', 0.0))) ** 2)
-
-    def _actor_samples(a_data: Dict[str, Any]) -> List[Tuple[float, Tuple, Tuple]]:
-        """(time_s, loc_cm, rotator_deg) per keyframe, SetView playback timing:
-        distance / walkSpeed with the same minimum segment as src/timeline.ts."""
-        keyframes = a_data.get('keyframes', [])
-        if len(keyframes) < 2:
-            return []
-        stance0 = a_data.get('stance', 'standing')
-        height_m = actor_height_m(a_data)
-        speed = walk_speed if walk_speed > 0 else WALK_SPEED_DEFAULT
-        samples: List[Tuple[float, Tuple, Tuple]] = []
-        t = 0.0
-        prev = None
-        for kf in keyframes:
-            pos = kf.get('position', a_data.get('position', {}))
-            if prev is not None:
-                t += max(_dist_m(prev, pos) / speed, MIN_SEGMENT_S)
-            loc, rot = actor_placeholder_transform(
-                pos, kf.get('rotationY', a_data.get('rotationY', 0.0)),
-                kf.get('stance', stance0), height_m)
-            samples.append((t, loc, rot))
-            hold = float(kf.get('holdDurationS', 0.0))
-            if hold > 0.0:
-                t += hold
-                samples.append((t, loc, rot))
-            prev = pos
-        return samples
-
-    def _camera_samples(c_data: Dict[str, Any]) -> List[Tuple[float, Tuple, Tuple]]:
-        cam_kfs = c_data.get('keyframes', [])
-        if len(cam_kfs) < 2:
-            return []
-        samples: List[Tuple[float, Tuple, Tuple]] = []
-        t = 0.0
-        prev = None
-        for kf in cam_kfs:
-            pos = kf.get('position', c_data.get('position', {'x': 0, 'y': 1.6, 'z': 0}))
-            if prev is not None:
-                t += max(_dist_m(prev, pos) / CAMERA_MOVE_SPEED, MIN_SEGMENT_S)
-            rot = sv_quat_to_ue_rotator(kf.get('rotation', c_data.get('rotation', {})))
-            samples.append((t, sv_to_ue_location(pos), rot))
-            hold = float(kf.get('holdDurationS', 0.0))
-            if hold > 0.0:
-                t += hold
-                samples.append((t, sv_to_ue_location(pos), rot))
-            prev = pos
-        return samples
-
-    def _write_transform_keys(section: Any, samples: List[Tuple[float, Tuple, Tuple]]) -> int:
-        """Channel order on a 3D transform section: Loc XYZ 0-2,
-        Rot XYZ = (roll, pitch, yaw) 3-5, Scale XYZ 6-8."""
-        channels = section.get_all_channels()
-        linear = unreal.MovieSceneKeyInterpolation.LINEAR
-        keys = 0
-        prev_yaw = None
-        for t, loc, rot in samples:
-            frame = unreal.FrameNumber(round(t * SEQUENCE_FPS))
-            channels[0].add_key(frame, loc[0], interpolation=linear)
-            channels[1].add_key(frame, loc[1], interpolation=linear)
-            channels[2].add_key(frame, loc[2], interpolation=linear)
-            keys += 3
-            if rot is not None:
-                pitch, yaw, roll = rot
-                if prev_yaw is not None:
-                    yaw = unwrap_deg(prev_yaw, yaw)
-                prev_yaw = yaw
-                channels[3].add_key(frame, roll, interpolation=linear)
-                channels[4].add_key(frame, pitch, interpolation=linear)
-                channels[5].add_key(frame, yaw, interpolation=linear)
-                keys += 3
-        return keys
-
     seq_name = f"LS_{safe_name}"
     seq_path = f"{package_path}/Sequences/{seq_name}"
     # The sequence is generated data derived from the JSON: a re-import replaces
@@ -4423,34 +4609,55 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     sequence_key_counts: Dict[str, int] = {}
     end_frame = 0
     if sequence:
-        sequence.set_display_rate(unreal.FrameRate(SEQUENCE_FPS, 1))
-
-        binding_plan: List[Tuple[str, Any, List]] = []
-        for cam_id, (cam_actor, _cine_comp) in spawned_cameras.items():
-            c_data = next((c for c in cameras_data if c.get('id') == cam_id), None)
-            binding_plan.append((
-                cam_actor.get_actor_label(), cam_actor,
-                _camera_samples(c_data) if c_data else []))
-        for _act_id, (act_actor, a_data) in spawned_actors.items():
-            binding_plan.append((act_actor.get_actor_label(), act_actor, _actor_samples(a_data)))
-
-        end_seconds = max((s[-1][0] for _, _, s in binding_plan if s), default=0.0)
-        end_frame = max(int(round(end_seconds * SEQUENCE_FPS)), SEQUENCE_FPS)
+        rate = unreal.FrameRate(SEQUENCE_FPS, 1)
+        sequence.set_display_rate(rate)
+        frames = scene_frames(scene_data, SEQUENCE_FPS)
+        end_frame = max(len(frames) - 1, SEQUENCE_FPS)
         sequence.set_playback_start(0)
         sequence.set_playback_end(end_frame + 1)
+        walks = dict(zip((a.get('id') for a in cast), zip(*(people for people, _cams in frames))))
+        films = dict(zip((c.get('id') for c in cameras_data), zip(*(cams for _people, cams in frames))))
 
-        first_cam_binding = None
-        for label, actor, samples in binding_plan:
-            possessable = sequence.add_possessable(actor)
-            if first_cam_binding is None and isinstance(actor, unreal.CineCameraActor):
-                first_cam_binding = possessable
-            if not samples:
-                sequence_key_counts[label] = 0
-                continue
-            track = possessable.add_track(unreal.MovieScene3DTransformTrack)
+        def _track(binding: Any, track_class: Any, channels: List[List[float]], prop: str = '') -> int:
+            """A track through one value a frame for each of its channels; returns how many keys that took."""
+            track = binding.add_track(track_class)
+            if prop:
+                track.set_property_name_and_path(prop.split('.')[-1], prop)
             section = track.add_section()
             section.set_range(0, end_frame + 1)
-            sequence_key_counts[label] = _write_transform_keys(section, samples)
+            keys = 0
+            for channel, values in zip(section.get_all_channels(), channels):
+                for f in key_frames(values):
+                    channel.add_key(unreal.FrameNumber(f), values[f], interpolation=unreal.MovieSceneKeyInterpolation.LINEAR)
+                    keys += 1
+            return keys
+
+        # Everything as the level has it, then frame by frame: whatever stays that way gets no track.
+        first_cam_binding = None
+        for c_data in cameras_data:
+            cam_actor, cine_comp = spawned_cameras[c_data['id']]
+            binding = sequence.add_possessable(cam_actor)
+            if first_cam_binding is None:
+                first_cam_binding = binding
+            film = [(c_data, camera_focus_cm(c_data, cast)), *films[c_data['id']]]
+            keys = 0
+            places = [camera_transform(view) for view, _focus in film]
+            if any(p != places[0] for p in places):
+                keys += _track(binding, unreal.MovieScene3DTransformTrack, transform_channels(places[1:]))
+            on_lens = None
+            for prop, values in (('CurrentFocalLength', [float(view.get('lensFocalLength', 35.0)) for view, _focus in film]),
+                                 ('FocusSettings.ManualFocusDistance', [focus for _view, focus in film])):
+                if any(v != values[0] for v in values):
+                    on_lens = on_lens or sequence.add_possessable(cine_comp)
+                    keys += _track(on_lens, unreal.MovieSceneFloatTrack, [values[1:]], prop)
+            sequence_key_counts[cam_actor.get_actor_label()] = keys
+        for act_id, (act_actor, a_data) in spawned_actors.items():
+            binding = sequence.add_possessable(act_actor)
+            places = [actor_placeholder_transform(a) for a in (a_data, *walks[act_id])]
+            moves = any(p != places[0] for p in places)
+            sequence_key_counts[act_actor.get_actor_label()] = (
+                _track(binding, unreal.MovieScene3DTransformTrack, transform_channels(places[1:], actor_placeholder_scale(a_data)))
+                if moves else 0)
 
         # Camera cut: bind the full range to the hero (first) camera so opening
         # the sequence looks through it. Per-cut data would come from the dailies
@@ -4730,6 +4937,7 @@ def verify_scene_data(data: Dict[str, Any], verbose: bool = True) -> bool:
     print("-" * 70)
 
     # Test Camera conversions
+    walks = actor_walks(data)
     for idx, c in enumerate(cameras):
         cam_name = c.get('name', f"CAM_{idx+1}")
         fmt_id = c.get('formatId', 'super35')
@@ -4741,8 +4949,7 @@ def verify_scene_data(data: Dict[str, Any], verbose: bool = True) -> bool:
         pos_ue = sv_to_ue_location(c.get('position', {}))
         rot_ue = sv_quat_to_ue_rotator(c.get('rotation', {}))
 
-        cam_kfs = c.get('keyframes', [])
-        look_target = c.get('lookAtTargetActorId')
+        move = CameraMove(c, walks)
 
         fb = camera_filmback(c)
         focus_cm = camera_focus_cm(c, [a for a in actors if isinstance(a, dict)])
@@ -4753,10 +4960,10 @@ def verify_scene_data(data: Dict[str, Any], verbose: bool = True) -> bool:
             print(f"  Optics: {focal}mm, T{tstop}")
             print(f"  Unreal Location (cm): ({pos_ue[0]:.2f}, {pos_ue[1]:.2f}, {pos_ue[2]:.2f})")
             print(f"  Unreal Rotator (deg): Pitch={rot_ue[0]:.2f}, Yaw={rot_ue[1]:.2f}, Roll={rot_ue[2]:.2f}")
-            if cam_kfs:
-                print(f"  Motion Path Marks: {len(cam_kfs)} keyframes")
-            if look_target:
-                print(f"  Look-At Target Actor ID: {look_target}")
+            if move.marks:
+                print(f"  Move: {len(move.marks)} marks, {move.duration:.2f} s")
+            if move.follow:
+                print(f"  Follows: {move.follow.data.get('name')}")
 
     # Test Actor conversions
     for idx, a in enumerate(actors):
@@ -4764,25 +4971,14 @@ def verify_scene_data(data: Dict[str, Any], verbose: bool = True) -> bool:
         stance = a.get('stance', 'standing')
         pos_ue = sv_to_ue_location(a.get('position', {}))
         rot_ue = sv_actor_rotator(a.get('rotationY', 0.0), stance)
-        kfs = a.get('keyframes', [])
+        walk = walks[idx]
 
         if verbose:
             print(f"[Actor {act_name}]")
             print(f"  Stance: {stance}")
             print(f"  Unreal Location (cm): ({pos_ue[0]:.2f}, {pos_ue[1]:.2f}, {pos_ue[2]:.2f})")
             print(f"  Unreal Rotator (deg): Pitch={rot_ue[0]:.2f}, Yaw={rot_ue[1]:.2f}, Roll={rot_ue[2]:.2f}")
-            print(f"  Keyframe Marks: {len(kfs)}")
-
-            total_dist_m = 0.0
-            last_p = sv_vec(a.get('position'))
-            for k_idx, kf in enumerate(kfs):
-                kp = sv_vec(kf.get('position'), (last_p['x'], last_p['y'], last_p['z']))
-                dx, dy, dz = kp['x'] - last_p['x'], kp['y'] - last_p['y'], kp['z'] - last_p['z']
-                dist_m = math.sqrt(dx*dx + dy*dy + dz*dz)
-                total_dist_m += dist_m
-                last_p = kp
-            dur_sec = total_dist_m / walk_speed if walk_speed > 0 else 0.0
-            print(f"  Total Walk Distance: {total_dist_m:.2f}m (~{dur_sec:.2f}s at {walk_speed}m/s)")
+            print(f"  Walk: {len(walk.marks)} marks, {walk.duration:.2f} s at {walk_speed} m/s")
 
     # Lights
     for idx, l in enumerate(lights):

@@ -185,8 +185,8 @@
       const squeeze = async (on) => { xr.controllers.right.updateButtonValue('squeeze', on ? 1 : 0); await settle(); };
       const scanPiece = (re) => { const l = []; app.location.group.traverse((o) => { if (o.isMesh && re.test(o.name)) l.push(o); }); return l; };
 
-      // Six parts, so each stays well under a minute on a busy machine (scripts/smoke-headless.mjs runs them all); ?only=5,9 runs chosen sections.
-      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], scenes: ['7b', '8', '12b', '4'], hands: ['H'], errors: ['E'] };
+      // Seven parts, so each stays well under a minute on a busy machine (scripts/smoke-headless.mjs runs them all); ?only=5,9 runs chosen sections.
+      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], moves: ['15'], scenes: ['7b', '8', '12b', '4'], hands: ['H'], errors: ['E'] };
       const query = new URLSearchParams(location.search);
       const only = query.get('only')?.split(',') ?? Object.entries(PARTS).find(([k]) => query.has(k))?.[1] ?? null;
       const run = async (name, fn, always = false) => {
@@ -572,6 +572,71 @@
           check(!app.keyframes.playing && labelOf('play') === 'Play', `at the end it says ${labelOf('play')} again`);
           await press('stop'); await home();
           for (let i = 0; i < 6 && scene().actors.length; i++) await undo();
+        });
+
+        await run('15 camera moves', async () => {
+          await mode('dress'); await roomTo('hidden');
+          await mode('block');
+          const popUp = app.contextualRadial, says = (type) => popUp.buttons.find((b) => b.action.actionType === type)?.action.label ?? null;
+          const open = async (p, id) => { popUp.hide(); await aim(p); await trigger(); return check(popUp.isVisible() && popUp.getActiveEntityId() === id, `the trigger opens the ring of ${popUp.getActiveEntityType()}`); };
+          // Somebody who walks across, marked from the pop-up.
+          await placeArm('actor'); await pick(at(-0.7, 0, -1.9)); await placeArm('none');
+          const actor = scene().actors.at(-1), chest = () => centerOf(app.actors.get(actor.id).root);
+          await open(chest(), actor.id); await radial('actor_add_mark');
+          await aim(chest()); await squeeze(true); await aim(world(at(0.7, 0.8, -1.9))); await settle(100); await squeeze(false);
+          await open(chest(), actor.id); await radial('actor_add_mark');
+          check(actor.keyframes.length === 2 && actor.keyframes[1].position.x - actor.keyframes[0].position.x > 0.9, `${actor.name} walks ${f2(actor.keyframes[1].position.x - actor.keyframes[0].position.x)} m`);
+          // A camera 1.3 m ahead of the head, which it is placed by.
+          await placeArm('camera');
+          xr.position.set(0, HEAD.y, 0.1); await settle(100); await pick(at(0, 0, -0.9));
+          xr.position.set(HEAD.x, HEAD.y, HEAD.z); await placeArm('none');
+          const cam = scene().cameras.at(-1), obj = () => app.cams.get(cam.id), body = () => obj().root.getWorldPosition(new THREE.Vector3());
+          check(Math.abs(cam.position.z - 0.1) < 0.02, `a camera stands at z ${f2(cam.position.z)}`);
+          await open(body(), cam.id);
+          check(says('camera_follow') === 'Follow: Nobody' && says('camera_move_speed') === null, 'it follows nobody, and without a move has no speed');
+          await radial('camera_add_mark');
+          const hand = HEAD.clone().add(RIGHT), grip = lookFrom(hand, body()).clone();
+          await aim(body()); await squeeze(true);
+          poseHand('right', hand.clone().add(at(0, 0, -0.5)), grip); await settle(150);
+          const held = app.cams.shotNow(obj()).position.z;
+          await squeeze(false);
+          check(Math.abs(cam.position.z + 0.4) < 0.03 && Math.abs(held - cam.position.z) < 0.01, `carried half a metre in, it stands at z ${f2(cam.position.z)}, as it filmed from the hand`);
+          await open(body(), cam.id);
+          const wide = cam.lensFocalLength;
+          await radial('camera_step_focal'); await radial('camera_add_mark');
+          check(cam.keyframes.length === 2 && cam.keyframes[0].lensFocalLength === wide && cam.keyframes[1].lensFocalLength > wide, `two marks, ${cam.keyframes.map((k) => `${k.lensFocalLength} mm`).join(' then ')}`);
+          const was = says('camera_move_speed');
+          await radial('camera_move_speed');
+          check(was === 'Speed 1 m/s' && says('camera_move_speed') === 'Speed 1.5 m/s' && cam.moveSpeedMs === 1.5, `the ring now has "${was}", and then "${says('camera_move_speed')}"`);
+          await radial('camera_follow');
+          check(says('camera_follow') === `Follow: ${actor.name}` && cam.lookAtTargetActorId === actor.id, `"${says('camera_follow')}"`);
+          checkRing('camera', app.session.features.domOverlay ? 9 : 6);
+          // Camera View while it plays: what the monitor's own camera films, frame by frame.
+          await home(); for (let i = 0; i < 3 && app.views.mode !== 'camera'; i++) await press('wheel-view');
+          check(app.cams.monitor.visible, 'View: Camera');
+          await home(); await press('sub-marks'); await press('play');
+          const films = [], film = app.cams.rtCamera, eyes = new THREE.Vector3();
+          while (app.keyframes.playing && films.length < 3000) {
+            await frames(1);
+            app.actors.get(actor.id).root.getObjectByName('Head').getWorldPosition(eyes);
+            film.updateWorldMatrix(true, false);
+            films.push({ z: film.position.z, fov: film.fov, model: Math.abs(film.position.z - obj().root.position.z), across: eyes.project(film).x });
+          }
+          const first = films[0], last = films.at(-1), back = films.filter((f, i) => i && (f.z > films[i - 1].z + 1e-6 || f.fov > films[i - 1].fov + 1e-6)).length;
+          check(films.length > 20 && first.z - last.z > 0.45 && back === 0, `Play: the picture goes in ${f2(first.z - last.z)} m without a step back (${films.length} frames)`);
+          check(first.fov / last.fov > 1.15, `and zooms, from ${first.fov.toFixed(1)} to ${last.fov.toFixed(1)} degrees`);
+          check(Math.max(...films.map((f) => f.model)) < 0.02, 'the camera in the room is where the picture is taken');
+          const span = Math.max(...films.map((f) => f.across)) - Math.min(...films.map((f) => f.across));
+          check(Math.max(...films.map((f) => Math.abs(f.across))) < 0.9, `whoever it follows stays in the frame (from ${f2(Math.min(...films.map((f) => f.across)))} to ${f2(Math.max(...films.map((f) => f.across)))} of its half, ${f2(span)} apart)`);
+          await press('stop'); await settle(100);
+          check(Math.abs(film.position.z - cam.position.z) < 0.01 && !app.keyframes.playing, 'Stop: back where it stands');
+          await home(); for (let i = 0; i < 3 && app.views.mode !== 'full'; i++) await press('wheel-view');
+          await mode('block'); await open(body(), cam.id); popUp.hide();
+          await press('sub-marks'); await press('clearkf');
+          check(cam.keyframes.length === 0 && actor.keyframes.length === 2, 'Clear marks takes the marks of the camera, not of the actor');
+          await undo();
+          check(scene().cameras.at(-1).keyframes.length === 2, 'and one Undo brings them back');
+          for (let i = 0; i < 24 && (scene().actors.length || scene().cameras.length); i++) await undo();
         });
 
         await run('6 lights and plan', async () => {
@@ -1101,7 +1166,7 @@
           await undo(); await undo();
           check(now().data.person === person && now().data.animationClip === animationClip && await waitFor(() => now().person?.id === person, 6000), 'two Undos bring both back');
           for (const c of app.cams.all()) await open(c, c.root.getWorldPosition(new THREE.Vector3()));
-          checkRing('camera', studios ? 7 : 3);
+          checkRing('camera', studios ? 8 : 5);
           ring.hide();
           await button('left', 'y-button');
           check(app.wheelInFront, 'the menu answers in the second session');

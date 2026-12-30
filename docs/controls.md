@@ -13,7 +13,7 @@ The right hand is the pointer by default (`InputManager.pointerHand()`). "Left" 
 | Right stick left or right | Spin what you hold; aim a held light (also up and down); focal length (Camera View, frame lines); snap-turn |
 | Right stick click | Teleport to the reticle (Full view) |
 | A | Commit camera (frame lines); capture PNG (Camera View) |
-| B (Block) | Mark a move for the selected actor, else a camera mark |
+| B (Block) | Mark a move for the selected actor, else for the active camera (see [Camera moves](#camera-moves)) |
 | B (Align) | One Align step back |
 | Left stick | Glide (Full view) |
 | X | Cycle Place: Off, Actor, Cam, Prop |
@@ -145,6 +145,22 @@ Every AR session writes a report on the device that ran it, while it runs. The 2
 - **Shot size** is how much of that person the frame holds, whatever is in focus: extreme close-up (part of the face), close-up (head and shoulders), medium close-up (to the chest), medium (to the waist), medium long or cowboy (to the thighs), wide (the whole body) and extreme wide (a person under a third of the frame's height).
 
 Camera View, the wrist, the watch, the scene card, the Shot Book, shot and edit lists, continuity checks, USD and the Unreal import all use these rules.
+
+## Camera moves
+
+A camera moves between marks, as an actor does. A mark keeps where the camera is, how it is panned and tilted, its focal length, and its focus if that is set. Playback starts at the first mark and there can be up to 8.
+
+| In AR, in the pop-up of a selected camera | What it does |
+|---|---|
+| Drop Mark | A mark where the camera is now, as B does |
+| Speed | 0.25 to 5 m/s between marks, next on each press; shown from the second mark on |
+| Follow | Turns the camera during playback to keep an actor where the marks have them in the frame; each press goes to the next actor, then to nobody. A camera without marks stays on its tripod and pans after them |
+
+**Clear marks** (Block ring, wrist) takes the marks of the selected actor, else of the active camera. On the desktop the preview's inspector has Add Mark, Clear Marks, Speed and Follow.
+
+- **How it moves.** It gets going and comes to rest in about a second (0.8 s at 1 m/s) and glides through the marks between; only a mark with a hold stops it. Where it turns, zooms or pulls focus more than it travels, it takes the time that needs.
+- **Who sees it.** Camera View, takes, the 3D preview, animatics, shot and edit lists, the Shot Book, USD and Unreal play the same move, zoom and focus pull. A camera in your hand films from your hand.
+- **Scenes from before December 2026.** Their cameras used to change speed at every mark and now ease in and out, so a move takes up to a second longer.
 
 ## Camera Grip & Lens
 
@@ -364,7 +380,7 @@ The inspector (bottom left, while something is selected):
 | Selection | Controls |
 |---|---|
 | Actor | Stance (all 16), Height slider (0.2 to 3 times, shown in your units), Add Mark (up to 5) |
-| Camera | Lens mm (8 to 400), T-stop (0.7 to 32), sensor format, Look Through (Back to Orbit while you look through it) |
+| Camera | Lens mm (8 to 400), T-stop (0.7 to 32), sensor format, Look Through (Back to Orbit while you look through it), Add Mark (up to 8), Clear Marks, Speed (from two marks on), Follow (see [Camera moves](#camera-moves)) |
 | Light | Type (Spot, Point, Area), Kelvin (3200, 4300, 5600 or 6500, plus its own value when it is none of those), Level in half stops, Cone 10 to 120 degrees (not for point lights) |
 | Wall | Finish (cycles), Wild for the active camera (for every camera when there is none; a wall made wild for every camera says so, and the button clears that), Add Door and Add Window (where you clicked the wall, else its middle) |
 | Prop | Scale - and Scale + (1.1 times a press, within the prop limits) |

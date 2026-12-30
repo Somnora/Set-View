@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addCameraKeyframe,
   addKeyframe,
   addNote,
   createActor,
@@ -13,6 +14,7 @@ import {
   DEFAULT_TSTOP,
   duplicateActor,
   duplicateCameraSetup,
+  forgetActor,
   isSceneData,
   MAX_KEYFRAMES,
   nextFormatId,
@@ -201,6 +203,36 @@ test('normalizeScene repairs a zero/negative focal length (editor/import guard)'
   c.lensFocalLength = -10;
   normalizeScene(s);
   assert.equal(c.lensFocalLength, 35);
+});
+
+test("a camera's marks from before it had a speed: the hold no playback ever kept goes, a chosen one stays", () => {
+  const LEVEL = { x: 0, y: 0, z: 0, w: 1 };
+  const cam = (holds: (number | undefined)[], moveSpeedMs?: number) => {
+    const s = createScene('S');
+    const c = createCameraSetup(s, { x: 0, y: 1.6, z: 0 }, LEVEL, 35, '2.39:1');
+    c.keyframes = holds.map((holdDurationS, i) => ({ position: { x: 0, y: 1.6, z: -i }, rotation: LEVEL, lensFocalLength: 35, holdDurationS }));
+    if (moveSpeedMs !== undefined) c.moveSpeedMs = moveSpeedMs;
+    normalizeScene(s);
+    return [c.moveSpeedMs, ...c.keyframes.map((k) => k.holdDurationS)];
+  };
+  assert.deepEqual(cam([1, 1, 1]), [1, undefined, undefined, undefined]);
+  assert.deepEqual(cam([1, 2.5, 1]), [1, 1, 2.5, 1]);
+  assert.deepEqual(cam([1, 1], 1.5), [1.5, 1, 1], 'a second at each mark, asked for');
+  assert.deepEqual(cam([undefined], 0.001), [0.05, undefined]);
+  assert.deepEqual(cam([], NaN), [undefined]);
+});
+
+test('an actor who leaves is nobody\'s focus and followed by nobody', () => {
+  const s = createScene('S');
+  const [ana, ben] = [0, 1].map((x) => createActor(s, { x, y: 0, z: 0 }, 0));
+  ben.lookAtTargetActorId = ana.id;
+  const c = createCameraSetup(s, { x: 0, y: 1.6, z: 4 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+  c.lookAtTargetActorId = c.focusTargetActorId = ana.id;
+  addCameraKeyframe(c, c.position, c.rotation, 35, undefined, ana.id);
+  addCameraKeyframe(c, c.position, c.rotation, 35, undefined, ben.id);
+  forgetActor(s, ana.id);
+  assert.ok(!JSON.stringify([ben, c]).includes(ana.id));
+  assert.equal(c.keyframes![1].focusTargetActorId, ben.id);
 });
 
 test('isSceneData rejects a non-positive focal length on import', () => {

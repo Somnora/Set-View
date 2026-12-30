@@ -26,7 +26,6 @@ import type { ScanController } from './scanController.ts';
 export interface MenuHost {
   readonly interactionMode: InteractionMode;
   readonly placeMode: PlaceArm;
-  readonly selectedActorId: string | null;
   notesVisible: boolean;
   guideSticky: boolean;
   guideAutoUntil: number;
@@ -44,7 +43,7 @@ export interface MenuHost {
   >;
   readonly alignment: Pick<AlignmentController, 'startNudge' | 'startTwoPoint' | 'apply' | 'back' | 'scope' | 'say' | 'exit'>;
   readonly build: Pick<BuildController, 'armWalls' | 'cycleRoom' | 'cycleHeight' | 'toggleSnap' | 'finish'>;
-  readonly keyframes: Pick<KeyframeSystem, 'playing' | 'play' | 'pause' | 'stop' | 'clear'>;
+  readonly keyframes: Pick<KeyframeSystem, 'playing' | 'play' | 'pause' | 'stop'>;
   readonly actors: Pick<ActorManager, 'setNotesVisible'>;
   readonly wrist: Pick<UIPanel, 'setLabel' | 'setToggle'>;
   readonly guide: Pick<GuideView, 'refresh' | 'show' | 'hide'>;
@@ -72,6 +71,7 @@ export interface MenuHost {
   cycleView(): void;
   setView(mode: 'full' | 'mini' | 'camera'): void;
   captureKeyframe(): void;
+  clearMarks(): void;
   refreshWristState(): void;
   guideCtx(): GuideContext;
   toggleMenuInFront(): void;
@@ -187,12 +187,7 @@ export const WRIST_ACTIONS: Readonly<Record<string, MenuAction>> = {
     h.keyframes.stop();
     h.refreshWristState();
   },
-  clearkf: (h) => {
-    if (h.selectedActorId) {
-      h.keyframes.clear(h.selectedActorId);
-      h.debug.log('keyframes cleared');
-    }
-  },
+  clearkf: (h) => h.clearMarks(),
   addnote: (h) => h.openNoteEditor(),
   notes: (h) => {
     h.notesVisible = !h.notesVisible;

@@ -2,7 +2,8 @@
 """
 Headless Unreal ground truth for the SetView importer: three imports with
 UnrealEditor-Cmd, each checked with test/check-import-report.py against the
-import_report.json it wrote:
+import_report.json it wrote, to which test/unreal-play.py adds what the cameras
+and actors do when Unreal plays the sequence:
   1. the sample scene (test/sample_scene.setview.json);
   2. a .setviewpkg of it whose location original is a textured GLB;
   3. a .setviewpkg of it whose original is a vertex-coloured PLY.
@@ -44,6 +45,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 DEFAULT_ENGINE = '/Volumes/Unreal/UE_5.8/Engine/Binaries/Mac/UnrealEditor-Cmd'
 DEFAULT_PROJECT = '/Volumes/Unreal/SetView/SetView/SetView.uproject'
 IMPORTER = os.path.join(REPO, 'Content', 'Python', 'import_setview.py')
+IMPORT_AND_PLAY = os.path.join(REPO, 'test', 'unreal-play.py')
 CHECKER = os.path.join(REPO, 'test', 'check-import-report.py')
 PHOTO_SWITCH = 'SETVIEW_IMPORT_PHOTO'
 # The fixture models' folders under the project's Content: MODEL_PROPS_ROOT
@@ -103,7 +105,7 @@ def delete_fixture_model_folders(project):
 def run_import(engine, project, scene_path, log_path, env):
     env = dict(env, SETVIEW_JSON=scene_path)
     # The -script path must be absolute: UE resolves relative ones against Engine/Binaries/Mac.
-    cmd = [engine, project, '-run=pythonscript', f'-script={IMPORTER}', '-nullrhi', '-unattended', '-nosplash', '-stdout']
+    cmd = [engine, project, '-run=pythonscript', f'-script={IMPORT_AND_PLAY}', '-nullrhi', '-unattended', '-nosplash', '-stdout']
     with open(log_path, 'w', encoding='utf-8') as log:
         res = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, cwd=os.path.dirname(log_path), timeout=900)
     summary = ''
@@ -139,7 +141,8 @@ def report_summary(report_path):
             photo_text += f" ({photo.get('problem') or photo.get('error')})"
     scan = r.get('scan') or {}
     return (f"props {len(props)} ({kinds.count('model')} models, {kinds.count('steps')} steps, {kinds.count('proxy')} proxies); "
-            f"models: {model_text}; photo: {photo_text}; scan visible: {scan.get('visible')}; warnings: {len(r.get('warnings') or [])}")
+            f"models: {model_text}; photo: {photo_text}; scan visible: {scan.get('visible')}; "
+            f"sequence played at {len(r.get('played') or [])} moments; warnings: {len(r.get('warnings') or [])}")
 
 
 def main():
@@ -183,7 +186,7 @@ def main():
             if check.stderr.strip():
                 print('  ' + check.stderr.strip().replace('\n', '\n  '))
             print('  report: ' + report_summary(report))
-            ok = ok and check.returncode == 0
+            ok = ok and check.returncode == 0 and 'the sequence was not played' not in check.stdout
     print('Unreal ground truth: PASS' if ok else 'Unreal ground truth: FAIL')
     sys.exit(0 if ok else 1)
 

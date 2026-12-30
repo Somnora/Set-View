@@ -293,6 +293,8 @@ export const TRIPOD_HEIGHTS: readonly TripodHeight[] = [
 
 export const MAX_CAMERA_KEYFRAMES = 8;
 export const DEFAULT_DOLLY_SPEED_MS = 1.0;
+/** The speeds on offer: a creep, an easy push, a walk, a run. */
+export const CAMERA_SPEEDS_MS = [0.25, 0.5, 1, 1.5, 2, 3, 5] as const;
 
 export type CameraMoveType =
   | 'static'
@@ -341,7 +343,9 @@ export interface CameraSetupData {
   focusDistanceM?: number;
   /** Optional keyframe motion path (empty or undefined = static camera). */
   keyframes?: CameraKeyframe[];
-  /** Optional look-at tracking target actor ID. */
+  /** How fast it travels between its marks, m/s; set with the first mark. */
+  moveSpeedMs?: number;
+  /** The actor it follows during playback, turning to keep them where its marks have them in the frame. */
   lookAtTargetActorId?: string;
   /** Optional physical camera grip rig configuration (tripod, dolly, technocrane, steadicam, etc.). */
   gripRig?: GripRigConfig;
@@ -1044,6 +1048,7 @@ export function addCameraKeyframe(
     ...(holdDurationS !== undefined && isFiniteNum(holdDurationS) && holdDurationS > 0 ? { holdDurationS } : {}),
   };
   cam.keyframes.push(kf);
+  cam.moveSpeedMs ??= DEFAULT_DOLLY_SPEED_MS;
   return true;
 }
 
@@ -1241,6 +1246,20 @@ export function isCameraData(v: unknown): boolean {
   );
 }
 
+/** A camera's travelling speed as a scene may have it, 0.05 to 10 m/s; undefined for anything else. */
+export function cameraSpeed(v: unknown): number | undefined {
+  return isFiniteNum(v) && v > 0 ? Math.min(10, Math.max(0.05, v)) : undefined;
+}
+
+/** Clears whatever refers to an actor who has left the scene. */
+export function forgetActor(scene: SceneData, id: string): void {
+  for (const a of scene.actors) if (a.lookAtTargetActorId === id) delete a.lookAtTargetActorId;
+  for (const c of scene.cameras) {
+    if (c.lookAtTargetActorId === id) delete c.lookAtTargetActorId;
+    for (const at of [c, ...(c.keyframes ?? [])]) if (at.focusTargetActorId === id) delete at.focusTargetActorId;
+  }
+}
+
 export function normalizeCameraData(c: CameraSetupData, validActorIds?: Set<string>): CameraSetupData {
   if (!isFiniteNum(c.lensFocalLength) || c.lensFocalLength <= 0) c.lensFocalLength = 35;
   if (!isFiniteNum(c.tStop) || c.tStop <= 0) c.tStop = DEFAULT_TSTOP;
@@ -1262,6 +1281,10 @@ export function normalizeCameraData(c: CameraSetupData, validActorIds?: Set<stri
       delete c.lookAtTargetActorId;
     }
   }
+  if (c.moveSpeedMs !== undefined) {
+    c.moveSpeedMs = cameraSpeed(c.moveSpeedMs);
+    if (c.moveSpeedMs === undefined) delete c.moveSpeedMs;
+  }
   if (c.gripRig !== undefined) {
     c.gripRig = normalizeGripRigConfig(c.gripRig);
   }
@@ -1273,6 +1296,11 @@ export function normalizeCameraData(c: CameraSetupData, validActorIds?: Set<stri
       c.keyframes = [];
     } else {
       c.keyframes = c.keyframes.filter(isCameraKeyframe);
+      if (c.moveSpeedMs === undefined && c.keyframes.length > 0) {
+        // From before cameras had a speed: every mark was saved with a hold of 1 s that playback left out.
+        if (c.keyframes.every((k) => k.holdDurationS === 1)) for (const k of c.keyframes) delete k.holdDurationS;
+        c.moveSpeedMs = DEFAULT_DOLLY_SPEED_MS;
+      }
       for (const kf of c.keyframes) {
         if (kf.focusTargetActorId !== undefined) {
           if (typeof kf.focusTargetActorId !== 'string' || (validActorIds && !validActorIds.has(kf.focusTargetActorId))) {

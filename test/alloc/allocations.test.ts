@@ -913,8 +913,8 @@ test('alloc: people (every frame, whatever they do) allocate nothing', async () 
   cam.id = 'cam';
   const talking = await onSet({ person: 'm-jacket', stance: 'seated-chair', animationClip: 'talk' });
   const walking = await onSet({ person: 'w-suit', animationClip: 'phone' });
-  const walk = { speed: 1.4, walkedM: 0.5 };
-  walking.actors.setWalk(walking.obj, true, walk.speed, walk.walkedM);
+  const walk = { moving: true, speed: 1.4, walkedM: 0.5 };
+  walking.actors.setWalk(walking.obj, walk);
   walking.run(0.1);
   await walking.actors.whenPeopleReady();
   const changing = await onSet({ person: 'm-jacket', stance: 'lying-up' });
@@ -926,7 +926,7 @@ test('alloc: people (every frame, whatever they do) allocate nothing', async () 
     ['talking on a chair', talking, () => {}],
     ['walking, on the phone', walking, () => {
       walk.walkedM += 0.02;
-      walking.actors.setWalk(walking.obj, true, walk.speed, walk.walkedM);
+      walking.actors.setWalk(walking.obj, walk);
     }],
     ['changing what they do all the time', changing, (i) => { changing.obj.state.stance = (i >> 3) & 1 ? 'lying-up' : 'seated-chair'; }],
     ['a motion capture of the user\'s own', captured, () => {}],
@@ -940,4 +940,54 @@ test('alloc: people (every frame, whatever they do) allocate nothing', async () 
     if (d >= HEAP_BUDGET) grew.push(`${name}: ${d} bytes over 10k frames`);
   }
   assert.deepEqual(grew, []);
+});
+
+test('alloc: playback (people walking, cameras moving, zooming, pulling focus and following) allocates nothing per frame', async () => {
+  usePeople();
+  const { ActorManager } = await import('../../src/actors.ts');
+  const { CameraSystem } = await import('../../src/cameraView.ts');
+  const { KeyframeSystem } = await import('../../src/keyframes.ts');
+  const { addCameraKeyframe, addKeyframe, createActor } = await import('../../src/model.ts');
+  const scene = createScene('Playback');
+  const at = (x: number, y: number, z: number) => ({ x, y, z });
+  const level = { x: 0, y: 0, z: 0, w: 1 };
+  const turned = { x: 0, y: 0.38, z: 0, w: 0.925 };
+  const walker = createActor(scene, at(-2, 0, 0), 0);
+  for (const [x, z] of [[-2, 0], [1, 1], [1, 1], [3, -1]]) addKeyframe(walker, at(x, 0, z), x, 'standing');
+  const waiting = createActor(scene, at(0, 0, -2), 0);
+  const crane = createCameraSetup(scene, at(0, 1.6, 6), level, 35, '16:9');
+  addCameraKeyframe(crane, at(0, 1.6, 6), level, 35, undefined, walker.id);
+  addCameraKeyframe(crane, at(2, 2.5, 4), turned, 60, 2.4, undefined, 0.7);
+  addCameraKeyframe(crane, at(3, 1.2, 2), level, 40);
+  const tripod = createCameraSetup(scene, at(-3, 1.5, 5), level, 50, '2.39:1');
+  tripod.lookAtTargetActorId = walker.id;
+  const dolly = createCameraSetup(scene, at(4, 1.5, 5), level, 85, '16:9');
+  addCameraKeyframe(dolly, at(4, 1.5, 5), level, 85);
+  addCameraKeyframe(dolly, at(-1, 1.5, 5), level, 50, undefined, waiting.id);
+  dolly.lookAtTargetActorId = walker.id;
+  createCameraSetup(scene, at(5, 1.5, 0), level, 24, '16:9');
+  const root = new THREE.Group();
+  const actors = new ActorManager({} as never, scene);
+  const cams = new CameraSystem(scene, {} as never, root);
+  cams.cast = () => actors.sitters();
+  const keys = new KeyframeSystem(scene, actors, cams);
+  root.add(actors.group, cams.gizmoGroup);
+  actors.setScene(scene);
+  cams.setScene(scene);
+  keys.setScene(scene);
+  await actors.whenPeopleReady();
+  keys.toggleLoop(true);
+  keys.play();
+  keys.tick(1); // asks for the walk
+  await actors.whenPeopleReady();
+  const head = new THREE.Vector3(0, 1.6, 8);
+  const look = new THREE.Quaternion();
+  const seen = new Set<number>();
+  const d = heapDelta((i) => {
+    keys.tick(1 / 72);
+    cams.update(1 / 72, i * 14, head, look);
+    if (i % 1000 === 0) for (const c of cams.all()) seen.add(cams.shotNow(c).lensFocalLength);
+  }, 10_000, 3);
+  assert.ok(keys.playing && seen.size > 10, 'they were on their way');
+  assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
 });

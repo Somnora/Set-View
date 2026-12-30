@@ -124,6 +124,7 @@ export function refreshForRemotePatch(app: App, patch: CollabScenePatch): void {
       // A peer moved the camera this device carries: back into the gizmo group, then onto the new data pose.
       if (app.draggedCamera?.data.id === id) app.cancelActiveManipulation();
       app.cams.refreshCamera(id);
+      if (patch.moveSpeedMs !== undefined || patch.lookAtTargetActorId !== undefined) app.keyframes.refreshCamera(obj.data);
       reanchorCamera(app, obj);
       return;
     }

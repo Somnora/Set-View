@@ -322,8 +322,8 @@ test('P1 host: every scene-changing op stops playback first (D17); undo with an 
   assert.equal(app.actors.get(A)!.root.position.x, actor.position.x, 'and the actor shows it');
 
   scrub();
-  host.setCameraLens(C, { focalMm: 85 });
-  stopped('setCameraLens');
+  host.setCamera(C, { focalMm: 85 });
+  stopped('setCamera');
   app.keyframes.stop();
   assert.equal(app.cams.get(C)!.data.lensFocalLength, 85, 'the new focal survives a later stop (stop() writes the first mark back while poses are applied)');
 
@@ -905,21 +905,60 @@ test('P1 host: the camera lens clamps, ignores an unknown format and is one step
   const { app, host } = h;
   const data = app.sceneData.cameras[0];
   let s0 = h.steps();
-  const r = host.setCameraLens(C, { focalMm: 2, tStop: 50, formatId: 'bogus' });
+  const r = host.setCamera(C, { focalMm: 2, tStop: 50, formatId: 'bogus' });
   assert.equal(data.lensFocalLength, 8, 'focal 2 clamps to 8');
   assert.equal(data.tStop, 32, 'T 50 clamps to 32');
   assert.equal(data.formatId, 'super35', 'an unknown format is ignored');
   assert.equal(r.message, 'CAM A: 8mm T32 S35.');
   assert.equal(h.steps(), s0 + 1);
   s0 = h.steps();
-  assert.deepEqual(host.setCameraLens(C, { focalMm: 8, formatId: 'bogus' }), { ok: true, message: null }, 'nothing changed');
+  assert.deepEqual(host.setCamera(C, { focalMm: 8, formatId: 'bogus' }), { ok: true, message: null }, 'nothing changed');
   assert.equal(h.steps(), s0);
-  assert.deepEqual(host.setCameraLens(C, { focalMm: Number.NaN }), { ok: true, message: null }, 'NaN ignored');
-  host.setCameraLens(C, { formatId: 'fullframe', focalMm: 50 });
+  assert.deepEqual(host.setCamera(C, { focalMm: Number.NaN }), { ok: true, message: null }, 'NaN ignored');
+  host.setCamera(C, { formatId: 'fullframe', focalMm: 50 });
   assert.equal(data.formatId, 'fullframe');
   assert.equal(data.lensFocalLength, 50);
   assert.equal(h.steps(), s0 + 1);
   assert.equal(app.cams.get(C)!.data, data);
+});
+
+test('desktop editor: a camera gets marks where it stands, a speed and somebody to follow, a step each', async () => {
+  let A = '';
+  let C = '';
+  const h = await harness((s) => {
+    A = createActor(s, { x: 0, y: 0, z: 0 }, 0).id;
+    C = createCameraSetup(s, { x: 0, y: 1.6, z: 4 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9').id;
+  });
+  const { app, host } = h;
+  const data = app.sceneData.cameras[0];
+  const name = data.name;
+  const s0 = h.steps();
+  assert.deepEqual(host.addCameraMark(C), { ok: true, message: `Mark 1 of 8 added to ${name}. Move it and add the next one.` });
+  assert.equal(app.keyframes.duration, 0);
+  const drag = host.beginDrag({ kind: 'camera', id: C })!;
+  drag.moveTo({ ...drag.start, x: 2 });
+  drag.commit();
+  assert.deepEqual(host.addCameraMark(C), { ok: true, message: `Mark 2 of 8 added to ${name}. Press Play to see the move.` });
+  assert.deepEqual(data.keyframes!.map((k) => k.position.x), [0, 2]);
+  assert.ok(app.keyframes.duration > 2);
+  const slow = app.keyframes.duration;
+
+  assert.equal(host.setCamera(C, { speedMs: 2 }).message, `${name} moves at 2 m/s.`);
+  assert.ok(app.keyframes.duration < slow, 'and playback knows');
+  const ann = app.sceneData.actors[0].name;
+  assert.equal(host.setCamera(C, { followActorId: A }).message, `${name} keeps ${ann} in its frame, wherever they walk.`);
+  assert.equal(data.lookAtTargetActorId, A);
+  assert.equal(h.steps(), s0 + 5);
+  for (const same of [{ followActorId: A }, { speedMs: 2 }, { speedMs: Number.NaN }, { followActorId: 'gone' }]) assert.deepEqual(host.setCamera(C, same), { ok: true, message: null });
+  assert.equal(h.steps(), s0 + 5, 'nothing changed, no step');
+  assert.equal(host.setCamera(C, { followActorId: null }).message, `${name} follows nobody.`);
+  assert.equal('lookAtTargetActorId' in data, false);
+
+  assert.deepEqual(host.clearCameraMarks(C), { ok: true, message: `${name} has no marks now.` });
+  assert.deepEqual([data.keyframes, app.keyframes.duration], [[], 0]);
+  for (let i = 0; i < 8; i++) host.addCameraMark(C);
+  assert.deepEqual(host.addCameraMark(C), { ok: false, message: `${name} already has 8 marks.` });
+  for (const gone of [host.addCameraMark('x'), host.clearCameraMarks('x'), host.setCamera('x', { speedMs: 2 })]) assert.equal(gone.ok, false);
 });
 
 test('P1 host: a light previews live (data only), commits one light_update, refuses an unknown type', async () => {

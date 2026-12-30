@@ -4,9 +4,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { ActorManager } from '../../src/actors.ts';
+import { cameraFormat, vFovDeg } from '../../src/lens.ts';
 import { addCameraKeyframe, addKeyframe, createActor, createCameraSetup, createScene } from '../../src/model.ts';
 import { framesToTimecode, timecodeToFrames } from '../../src/timecode.ts';
 import { usePeople } from '../helpers/people.ts';
+import { approx } from '../helpers/shared.ts';
 import {
   calculateAnimaticSequencePlan,
   calculateQuadSplitViewports,
@@ -394,7 +396,7 @@ function dailiesFakes() {
 }
 
 /** A borrowed WebGLRenderer stand-in: records renders and its size. */
-function fakeRenderer(domElement: unknown, presenting = false, seen: (scene: THREE.Scene) => void = () => {}) {
+function fakeRenderer(domElement: unknown, presenting = false, seen: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => void = () => {}) {
   const state = { w: 1280, h: 720, ratio: 2, renders: 0, setSizes: [] as number[][] };
   const r = {
     domElement,
@@ -418,9 +420,9 @@ function fakeRenderer(domElement: unknown, presenting = false, seen: (scene: THR
     setScissor: () => {},
     setScissorTest: () => {},
     clear: () => {},
-    render: (scene: THREE.Scene) => {
+    render: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => {
       state.renders++;
-      seen(scene);
+      seen(scene, camera);
     },
   };
   return { renderer: r as unknown as import('three').WebGLRenderer, state };
@@ -515,6 +517,40 @@ test('Dailies render: in the open set the video has a cast of its own that walks
     let n = 0;
     await assert.rejects(render(stop.signal, () => void (++n === 5 && stop.abort())), /cancelled/);
     same();
+  } finally {
+    fakes.restore();
+  }
+});
+
+test('Dailies render: a camera pushes in, zooms and follows whoever it follows, each from the start of its own shot', async () => {
+  const fakes = dailiesFakes();
+  usePeople();
+  try {
+    const { AnimaticVideoRenderer } = await import('../../src/animaticVideoRenderer.ts');
+    const LEVEL = { x: 0, y: 0, z: 0, w: 1 };
+    const scene = createScene('dailies');
+    const push = createCameraSetup(scene, { x: 0, y: 1.6, z: 6 }, LEVEL, 35, '16:9');
+    addCameraKeyframe(push, { x: 0, y: 1.6, z: 6 }, LEVEL, 35);
+    addCameraKeyframe(push, { x: 0, y: 1.6, z: 2 }, LEVEL, 70);
+    const still = createCameraSetup(scene, { x: 0, y: 1.5, z: 8 }, LEVEL, 35, '16:9');
+    const walker = createActor(scene, { x: -3, y: 0, z: 0 }, Math.PI / 2);
+    addKeyframe(walker, { x: -3, y: 0, z: 0 }, Math.PI / 2);
+    addKeyframe(walker, { x: 9, y: 0, z: 0 }, Math.PI / 2);
+    still.lookAtTargetActorId = walker.id;
+    const films: { z: number; fov: number; yaw: number }[] = [];
+    const { renderer } = fakeRenderer({ id: 'app-canvas' }, false, (_s, c) => films.push({ z: c.position.z, fov: c.fov, yaw: c.quaternion.y }));
+    const { plan } = await new AnimaticVideoRenderer().renderAnimaticVideo(scene, renderer, { audioEnabled: false, fps: 24 });
+    assert.deepEqual(plan.cuts.map((c) => c.cameraId), [push.id, still.id]);
+    const cut = plan.cuts[1].frameIndex;
+    const [first, second] = [films.slice(0, cut), films.slice(cut)];
+    const fmt = cameraFormat(push);
+    approx(first[0].z, 6);
+    approx(first[0].fov, vFovDeg(35, '16:9', fmt));
+    assert.ok(first.every((f, i) => i === 0 || (f.z <= first[i - 1].z && f.fov <= first[i - 1].fov)), 'in all the way, and tighter');
+    approx(first[cut - 1].z, 2, 0.01);
+    approx(first[cut - 1].fov, vFovDeg(70, '16:9', fmt), 0.05);
+    assert.ok(second.every((f) => f.z === 8 && f.fov === second[0].fov), 'the other one stays on its tripod');
+    assert.ok(second[second.length - 1].yaw - second[0].yaw < -0.02, 'and turns right after the walker, already under way');
   } finally {
     fakes.restore();
   }

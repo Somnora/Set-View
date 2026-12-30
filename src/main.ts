@@ -411,6 +411,7 @@ export class App {
     this.keyframes = new KeyframeSystem(this.sceneData, this.actors);
     this.contentRoot.add(this.keyframes.vizGroup);
     this.cams = new CameraSystem(this.sceneData, this.anchors, this.contentRoot);
+    this.cams.cast = () => this.actors.sitters();
     this.keyframes.setCameras(this.cams);
     this.scene3.add(this.cams.monitor);
     this.camera.add(this.cams.frameLines);

@@ -42,10 +42,10 @@ test('Shot Book: shot cards on the sample scene', () => {
   const cards = buildShotCards(scene);
   assert.deepEqual(
     cards.map((c) => c.cameraId),
-    ['cam-a', 'cam-b'],
+    ['cam-a', 'cam-b', 'cam-c', 'cam-d'],
     'one card per camera, in scene order',
   );
-  const [a, b] = cards;
+  const [a, b, c, d] = cards;
   near(a.focusM, 3.2, 1e-9, 'CAM A focus');
   assert.equal(a.focusSource, 'set');
   near(a.dofNearM, 2.71, 0.005, 'CAM A DOF near');
@@ -71,16 +71,22 @@ test('Shot Book: shot cards on the sample scene', () => {
   assert.equal(b.squeeze, 2);
   assert.equal(b.subjectName, 'Actor 1 (Director)', 'the focus target');
 
-  for (const c of cards) {
-    assert.equal(c.move.type, 'static');
-    assert.equal(c.move.marks, 0);
-    assert.equal(c.move.focalPull, null);
-    assert.deepEqual(c.notes, ['Action: Walks to chair and sits.'], 'the subject actor\'s notes');
+  for (const still of [a, b]) {
+    assert.equal(still.move.type, 'static');
+    assert.equal(still.move.marks, 0);
+    assert.equal(still.move.focalPull, null);
+    assert.deepEqual(still.notes, ['Action: Walks to chair and sits.'], 'the subject actor\'s notes');
   }
+  assert.equal(c.move.marks, 3);
+  assert.equal(c.move.focalPull, '35 to 85 mm');
+  assert.deepEqual([c.move.follows, d.move.follows, d.move.type], [null, 'Actor 1 (Director)', 'pan-tilt']);
 
   // The printed card says 50 mm for CAM B, never 35.
   const html = buildShotBookHtml(scene, { exportedAt: AT });
-  const [cardA, cardB] = cardsOf(html);
+  const [cardA, cardB, cardC, cardD] = cardsOf(html);
+  assert.match(cardB, /<dt>Move<\/dt><dd>Static Lock-off Tripod</);
+  assert.match(cardC, /<dt>Move<\/dt><dd>[^<]*: 3 marks, [^<]*, zoom 35 to 85 mm</);
+  assert.match(cardD, /<dt>Move<\/dt><dd>Pan \/ Tilt on Tripod, following Actor 1 \(Director\)</);
   assert.match(cardB, /<dt>Lens<\/dt><dd>50 mm at T2</);
   assert.ok(!cardB.includes('35 mm'));
   assert.match(cardA, /<dt>Lens<\/dt><dd>35 mm at T2\.8</);
@@ -89,6 +95,7 @@ test('Shot Book: shot cards on the sample scene', () => {
 
 test('Shot Book: continuity score on the cover and the 180 crossing on CAM A\'s card', () => {
   const scene = sample();
+  scene.cameras.length = 2;
   const [a] = buildShotCards(scene);
   assert.equal(a.warnings[0].severity, 'critical');
   assert.match(a.warnings[0].title, /180-Degree Axis Crossing/);
@@ -308,11 +315,11 @@ test('Shot Book: running time, sun and audio sections and their gates', () => {
   assert.equal(section(buildShotBookHtml(scene, { exportedAt: AT }), 'audio'), '', 'no cues: no audio section');
   assert.ok(section(buildShotBookHtml(scene, { exportedAt: AT, include: { audio: true } }), 'audio').includes('No audio cues'));
 
-  // A camera move counts toward the running time like playback (1 m/s dolly).
+  // A camera move counts toward the running time like playback (1 m/s dolly, 0.4 s each to get going and to stop).
   const cam = scene.cameras[0];
   addCameraKeyframe(cam, { x: 0, y: 1.6, z: -1 }, cam.rotation, 35);
   addCameraKeyframe(cam, { x: 0, y: 1.6, z: -13 }, cam.rotation, 50);
-  near(sceneDurationS(scene), 12, 1e-9, 'a 12 m dolly at 1 m/s');
+  near(sceneDurationS(scene), 12.8, 1e-9, 'a 12 m dolly at 1 m/s');
   const [card] = buildShotCards(scene);
   assert.equal(card.move.type, 'dolly-push');
   assert.equal(card.move.marks, 2);

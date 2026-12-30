@@ -32,7 +32,9 @@ import { commitPlan, endPlanPick } from './arPlan.ts';
 import { appRoomConversion } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
 import { LET_GO_FIRST, lightAimActive } from './arLights.ts';
-import { armPing, cancelPing, captureTargetId, deleteTargetId, editBlocked } from './arCollab.ts';
+import { armPing, cancelPing, deleteTargetId, editBlocked } from './arCollab.ts';
+import { clearMarks, dropMark, duplicateActor, markTargetId } from './selection.ts';
+import { wallPopUpFacts } from './walls.ts';
 import { onWhat, pressed } from './sessionWatch.ts';
 
 /**
@@ -135,7 +137,7 @@ export function wireXrInput(app: XrApp): void {
     else if (button === 'b' && lightAimActive()) app.noteStatus(LET_GO_FIRST);
     // The Mark goes on the selected actor or the active camera: not while someone else in the room holds it (P2).
     else if (button === 'b' && app.interactionMode === 'block') {
-      if (!editBlocked(app, captureTargetId(app))) app.captureKeyframe();
+      if (!editBlocked(app, markTargetId(app))) app.captureKeyframe();
     }
     else if (button === 'a') app.onButtonA();
     else if (button === 'thumbclick' && hand === app.input.pointerHand()) app.tryTeleport();
@@ -152,6 +154,18 @@ export function wireXrInput(app: XrApp): void {
   };
 }
 
+/** What a camera's pop-up says of it. */
+export function cameraPopUpFacts(app: XrApp, id: string): Record<string, unknown> {
+  const cam = app.cams.get(id)?.data;
+  const cast = app.sceneData.actors;
+  return {
+    actors: cast.length,
+    follows: cast.find((a) => a.id === cam?.lookAtTargetActorId)?.name,
+    marks: cam?.keyframes?.length ?? 0,
+    speedMs: cam?.moveSpeedMs,
+  };
+}
+
 /** A radial button: its action, on the entity the radial was opened for. */
 export function handleContextQuickAction(app: XrApp, action: ContextQuickAction, entityId: string): void {
   // P2: nothing on the radial of something another person in the room is moving
@@ -164,6 +178,11 @@ export function handleContextQuickAction(app: XrApp, action: ContextQuickAction,
   // foreign action list.
   if (run) run(app.contextHost, entityId, actionType);
   else app.debug.log(`${action.label}: no handler for "${actionType}"`);
+  // The labels that say how things stand, now that they stand otherwise.
+  const { contextualRadial: popUp } = app;
+  if (popUp.getActiveEntityId() !== entityId) return;
+  if (popUp.getActiveEntityType() === 'camera') popUp.refresh(cameraPopUpFacts(app, entityId));
+  else if (popUp.getActiveEntityType() === 'wall') popUp.refresh(wallPopUpFacts(app, entityId));
 }
 
 // --- hosts (moved from appHosts.ts: only the AR tools use them) ----------------
@@ -173,7 +192,6 @@ export function createMenuHost(app: XrApp): MenuHost {
   return {
     get interactionMode() { return app.interactionMode; },
     get placeMode() { return app.placeMode; },
-    get selectedActorId() { return app.selectedActorId; },
     get notesVisible() { return app.notesVisible; },
     set notesVisible(v: boolean) { app.notesVisible = v; },
     get guideSticky() { return app.guideSticky; },
@@ -200,7 +218,10 @@ export function createMenuHost(app: XrApp): MenuHost {
     // P2: the edits below are refused (told, with an error haptic) while another
     // person in the room holds what they act on.
     captureKeyframe: () => {
-      if (!editBlocked(app, captureTargetId(app))) app.captureKeyframe();
+      if (!editBlocked(app, markTargetId(app))) app.captureKeyframe();
+    },
+    clearMarks: () => {
+      if (!editBlocked(app, markTargetId(app))) clearMarks(app);
     },
     refreshWristState: () => app.refreshWristState(),
     guideCtx: () => app.guideCtx(),
@@ -402,6 +423,7 @@ export function createContextHost(app: XrApp): ContextActionHost {
     get debug() { return app.debug; },
     get studios() { return app.studios; },
     get cams() { return app.cams; },
+    get keyframes() { return app.keyframes; },
     get actors() { return app.actors; },
     get props() { return app.props; },
     refreshLayer: (kind) => app.layers.refresh(kind),
@@ -413,9 +435,11 @@ export function createContextHost(app: XrApp): ContextActionHost {
       app.contentVersion++;
     },
     wallAction: (actionType, wallId) => app.wallAction(actionType, wallId),
+    duplicateActor: (id) => duplicateActor(app, id),
     duplicateCamera: (id) => app.duplicateCamera(id),
+    // Not during a light aim hold: its release is the one undo step.
+    dropMark: (id) => (lightAimActive() ? app.noteStatus(LET_GO_FIRST) : dropMark(app, id)),
     toggleRecording: () => void app.toggleRecording(),
-    selectActor: (id) => app.selectActor(id),
     selectProp: (id) => app.selectProp(id),
     cancelActiveManipulation: () => app.cancelActiveManipulation(),
     startPropNudge: (propId) => app.startPropNudge(propId),

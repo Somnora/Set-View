@@ -11,10 +11,9 @@
  * instances through the getters (null until loaded).
  */
 import * as THREE from 'three';
-import type { SceneData } from '../model.ts';
+import type { CameraSetupData, SceneData } from '../model.ts';
 import { aspectValue, sensorFormat } from '../model.ts';
 import { cameraFormat, vFovDeg } from '../lens.ts';
-import type { CamObject } from '../cameraView.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
 import { createLedVolumeConfig } from '../icvfxConfig.ts';
 import { createAcousticsConfig } from '../acousticsConfig.ts';
@@ -305,21 +304,21 @@ export class StudioLayers {
    * Per frame, for the loaded layers only. No allocation: the ICVFX camera is
    * reused and the comfort reach targets are built only while that overlay shows.
    */
-  update(dt: number, timeMs: number, camera: THREE.Camera, activeCam: CamObject | undefined, stick: StickTravel): void {
+  update(dt: number, timeMs: number, camera: THREE.Camera, activeCam: CameraSetupData | undefined, stick: StickTravel): void {
     const scene = this.host.sceneData;
     const splat = this.inst.splat;
     if (splat) splat.update(camera);
     const icvfx = this.inst.icvfx;
     if (icvfx && activeCam && icvfx.getConfig().enabled) {
       const cam = this.icvfxCam;
-      cam.position.copy(activeCam.root.position);
-      cam.quaternion.copy(activeCam.root.quaternion);
-      cam.fov = vFovDeg(activeCam.data.lensFocalLength, activeCam.data.aspect, cameraFormat(activeCam.data));
-      cam.aspect = aspectValue(activeCam.data.aspect);
-      icvfx.update(cam, Number(activeCam.data.lensFocalLength) || 35, sensorFormat(activeCam.data.formatId).gateWidthMm, 4096);
+      cam.position.copy(activeCam.position);
+      cam.quaternion.copy(activeCam.rotation);
+      cam.fov = vFovDeg(activeCam.lensFocalLength, activeCam.aspect, cameraFormat(activeCam));
+      cam.aspect = aspectValue(activeCam.aspect);
+      icvfx.update(cam, Number(activeCam.lensFocalLength) || 35, sensorFormat(activeCam.formatId).gateWidthMm, 4096);
     }
     // update() returns at once (no allocation) while acoustics are disabled.
-    this.inst.acoustics?.update(scene.actors, activeCam?.data, timeMs * 0.001);
+    this.inst.acoustics?.update(scene.actors, activeCam, timeMs * 0.001);
     this.inst.solar?.update(dt);
     this.inst.screenplay?.update(scene.actors, scene.cameras);
     const comfort = this.inst.comfort;

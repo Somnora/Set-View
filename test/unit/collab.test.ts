@@ -1214,6 +1214,40 @@ test('P2 fix (protocol-1): the D31 merge keeps a refused change wherever the hol
   assert.equal(p4Collab.baseFieldsOf('actor', undefined), null, 'an entity the baseline did not have');
 });
 
+test("a camera's speed, whom it follows and its focus travel; whoever leaves takes both along on each side", () => {
+  const a = populatedScene();
+  const b = JSON.parse(JSON.stringify(a)) as typeof a;
+  const [cam] = a.cameras;
+  const [actor] = a.actors;
+  const there = () => b.cameras[0];
+  let base = p4Collab.blockingBaseline(a);
+  const send = () => {
+    const d = p4Collab.diffBlocking(base, a);
+    base = d.next;
+    for (const p of d.patches) assert.equal(applyScenePatch(b, p), true);
+    return d.patches.map((p) => p.type);
+  };
+  cam.moveSpeedMs = 2;
+  cam.lookAtTargetActorId = cam.focusTargetActorId = actor.id;
+  cam.focusDistanceM = 3;
+  assert.deepEqual(send(), ['camera_move']);
+  assert.deepEqual([there().moveSpeedMs, there().lookAtTargetActorId, there().focusTargetActorId, there().focusDistanceM], [2, actor.id, actor.id, 3]);
+  delete cam.focusDistanceM; // back to focusing by itself
+  delete cam.lookAtTargetActorId;
+  assert.deepEqual(send(), ['camera_move']);
+  assert.deepEqual([there().focusDistanceM, there().lookAtTargetActorId, there().moveSpeedMs], [undefined, undefined, 2]);
+
+  const move = { type: 'camera_move', cameraId: cam.id, position: cam.position, rotation: cam.rotation };
+  const got = (more: object) => applyScenePatch(b, { ...move, ...more } as unknown as CollabScenePatch);
+  for (const bad of [{ moveSpeedMs: 0 }, { moveSpeedMs: 'fast' }, { lookAtTargetActorId: 7 }, { focusDistanceM: -1 }]) assert.equal(got(bad), false, JSON.stringify(bad));
+  assert.equal(got({ moveSpeedMs: 900 }), true);
+  assert.equal(there().moveSpeedMs, 10, 'as fast as a scene file may have it');
+
+  assert.equal(got({ lookAtTargetActorId: actor.id, focusTargetActorId: actor.id }), true);
+  assert.equal(applyScenePatch(b, { type: 'actor_remove', actorId: actor.id }), true);
+  assert.deepEqual([there().lookAtTargetActorId, there().focusTargetActorId], [undefined, undefined]);
+});
+
 test("a camera's lens and support travel: only when they change, null when cleared, checked before they are used", () => {
   const a = populatedScene();
   const b = JSON.parse(JSON.stringify(a)) as typeof a;

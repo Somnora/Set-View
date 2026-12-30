@@ -9,7 +9,7 @@ import { propNudgeDeltaInto, propNudgeStepM } from '../props.ts';
 import * as THREE from 'three';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
 import { PROP_SPAWN_AHEAD_M, _radialPos } from '../appShared.ts';
-import { addNote, applyMarkOp, duplicateActor, duplicateCameraSetup, normalizeScene, type ActorData, type MarkOp, type Vec3 } from '../model.ts';
+import { addNote, applyMarkOp, duplicateActor as cloneActor, duplicateCameraSetup, normalizeScene, type ActorData, type MarkOp, type Vec3 } from '../model.ts';
 import { actorHeightM } from '../people.ts';
 import { propSpawnHitUsable } from '../props.ts';
 import { cycleStance, isLying, poseFor, type StanceId } from '../pose.ts';
@@ -212,6 +212,7 @@ export function deleteTarget(app: App): void {
   if (app.hover?.kind === 'camera') {
     app.debug.log(`deleted camera`);
     app.cams.remove(app.hover.id);
+    app.keyframes.removeCamera(app.hover.id);
     app.collab.broadcast({
       type: 'camera_remove',
       cameraId: app.hover.id,
@@ -228,8 +229,8 @@ export function deleteTarget(app: App): void {
   }
   const obj = app.actors.get(id);
   app.debug.log(`deleted ${obj?.data.name ?? 'actor'}`);
-  app.keyframes.removeActor(id);
   app.actors.remove(id);
+  app.keyframes.removeActor(id);
   app.collab.broadcast({
     type: 'actor_remove',
     actorId: id,
@@ -269,11 +270,13 @@ export function duplicateTarget(app: App): void {
     return;
   }
   const id = app.hover?.kind === 'actor' ? app.hover.id : app.selectedActorId;
-  if (!id) {
-    app.debug.log('Dup: point at (or select) an actor, prop, or camera first');
-    return;
-  }
-  const data = duplicateActor(app.sceneData, id);
+  if (id) duplicateActor(app, id);
+  else app.debug.log('Dup: point at (or select) an actor, prop, or camera first');
+}
+
+/** Clones an actor, marks and all, a short step away (Dup, or its pop-up). */
+export function duplicateActor(app: App, id: string): void {
+  const data = cloneActor(app.sceneData, id);
   if (!data) return;
   const obj = app.actors.adopt(data);
   app.keyframes.addActor(data);
@@ -293,6 +296,7 @@ export function duplicateCamera(app: App, id: string): void {
   const data = duplicateCameraSetup(app.sceneData, id);
   if (!data) return;
   const obj = app.cams.adopt(data);
+  app.keyframes.addCamera(data);
   app.contentVersion++;
   if (!app.views.isShifted) app.pendingReanchorCams.push(obj);
   app.collab.broadcast({
@@ -481,35 +485,45 @@ export function openNoteEditor(app: App): void {
   });
 }
 
+/** What marks go on: the selected actor when there is one, else the active camera. */
+export function markTargetId(app: App): string | null {
+  const id = app.selectedActorId;
+  return id && app.actors.get(id) ? id : (app.cams.active?.data.id ?? null);
+}
+
 export function captureKeyframe(app: App): void {
-  if (app.selectedActorId) {
-    const obj = app.actors.get(app.selectedActorId);
-    if (obj) {
-      const result = app.keyframes.capture(obj);
-      if (result === 'full') {
-        app.actors.flashLabel(obj, `MAX ${app.keyframes.maxKeyframes} KFs`);
-      } else {
-        app.actors.flashLabel(obj, `KF ${obj.data.keyframes.length} ✓`);
-      }
-      app.history.record(app.sceneData);
-      app.markDirty();
-      return;
-    }
-  }
-  const camObj = app.cams.active;
-  if (camObj) {
-    const result = app.keyframes.captureCamera(camObj);
-    if (result === 'full') {
-      app.debug.log(`⚠️ MAX ${app.keyframes.maxCameraKeyframes} Camera Marks`);
-    } else {
-      const count = camObj.data.keyframes?.length ?? 1;
-      app.debug.log(`📍 Camera Mark #${count} ✓ (${camObj.data.name})`);
-    }
-    app.history.record(app.sceneData);
-    app.markDirty();
-    return;
-  }
-  app.debug.log('B: select an actor or camera first');
+  const id = markTargetId(app);
+  if (id) dropMark(app, id);
+  else app.debug.log('B: select an actor or camera first');
+}
+
+/** A mark where the actor or camera is now; its label says which number, or that there is no room for more. */
+export function dropMark(app: App, id: string): void {
+  const actor = app.actors.get(id);
+  const cam = app.cams.get(id);
+  if (actor) {
+    const full = app.keyframes.capture(actor) === 'full';
+    app.actors.flashLabel(actor, full ? `Only ${app.keyframes.maxKeyframes} marks` : `Mark ${actor.data.keyframes.length} ✓`);
+  } else if (cam) {
+    const full = app.keyframes.captureCamera(cam) === 'full';
+    app.cams.flashLabel(cam, full ? `Only ${app.keyframes.maxCameraKeyframes} marks` : `Mark ${cam.data.keyframes!.length} ✓`);
+  } else return;
+  app.history.record(app.sceneData);
+  app.markDirty();
+}
+
+/** Takes every mark off the selected actor, or else the active camera. */
+export function clearMarks(app: App): void {
+  const id = markTargetId(app);
+  const actor = id ? app.actors.get(id) : undefined;
+  const cam = id ? app.cams.get(id) : undefined;
+  if (actor) {
+    app.keyframes.clear(actor.data.id);
+    app.actors.flashLabel(actor, 'Marks cleared');
+  } else if (cam) {
+    app.keyframes.clearCamera(cam.data.id);
+    app.cams.flashLabel(cam, 'Marks cleared');
+  } else app.debug.log('Clear marks: select an actor or camera first');
 }
 
 /** Reused by nudgeProp (once per stick push, not per frame). */

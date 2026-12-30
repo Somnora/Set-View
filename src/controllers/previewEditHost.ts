@@ -30,7 +30,7 @@ import type { App } from '../main.ts';
 import type { ActorObject } from '../actors.ts';
 import type { WallData } from '../architecture.ts';
 import { cameraFormat } from '../lens.ts';
-import { createLight, MAX_KEYFRAMES, sensorFormat, type LightData, type LightType, type SceneData } from '../model.ts';
+import { cameraSpeed, createLight, MAX_CAMERA_KEYFRAMES, MAX_KEYFRAMES, sensorFormat, type LightData, type LightType, type SceneData } from '../model.ts';
 import { poseFor } from '../pose.ts';
 import { getBuiltinPropDefinition, stepPropScaleInto } from '../props.ts';
 import { quatYaw } from '../scan.ts';
@@ -574,8 +574,8 @@ export function previewEditHost(app: App): PreviewEditHost {
           const obj = app.actors.get(id);
           if (!obj) return GONE;
           const name = obj.data.name;
-          app.keyframes.removeActor(id);
           app.actors.remove(id);
+          app.keyframes.removeActor(id);
           app.collab.broadcast({ type: 'actor_remove', actorId: id });
           app.contentVersion++;
           if (app.selectedActorId === id) app.selectedActorId = null;
@@ -586,8 +586,8 @@ export function previewEditHost(app: App): PreviewEditHost {
           const obj = app.cams.get(id);
           if (!obj) return GONE;
           const name = obj.data.name;
-          app.keyframes.removeCamera(id); // its rail too (AR's delete leaves it)
           app.cams.remove(id);
+          app.keyframes.removeCamera(id);
           app.collab.broadcast({ type: 'camera_remove', cameraId: id });
           app.contentVersion++;
           app.markDirty();
@@ -671,7 +671,7 @@ export function previewEditHost(app: App): PreviewEditHost {
       return { ok: true, message: `Mark ${obj.data.keyframes.length} of ${MAX_KEYFRAMES} added to ${name}.` };
     },
 
-    setCameraLens: (id, patch) => {
+    setCamera: (id, patch) => {
       stop(); // before the edit: stop() writes a keyframed camera's first-mark focal back
       const obj = app.cams.get(id);
       if (!obj) return GONE;
@@ -696,10 +696,48 @@ export function previewEditHost(app: App): PreviewEditHost {
         d.formatId = patch.formatId;
         changed = true;
       }
-      if (!changed) return DONE;
-      app.cams.refreshCamera(id);
-      app.markDirty(); // camera_move with the lens through diffBlocking
-      return { ok: true, message: `${d.name}: ${num(d.lensFocalLength)}mm T${num(d.tStop)} ${cameraFormat(d).short}.` };
+      if (changed) {
+        app.cams.refreshCamera(id);
+        app.markDirty(); // camera_move with the lens through diffBlocking
+        return { ok: true, message: `${d.name}: ${num(d.lensFocalLength)}mm T${num(d.tStop)} ${cameraFormat(d).short}.` };
+      }
+      const speed = cameraSpeed(patch.speedMs);
+      const follow = patch.followActorId;
+      const actor = follow ? app.sceneData.actors.find((a) => a.id === follow) : undefined;
+      let message: string | null = null;
+      if (speed !== undefined && speed !== d.moveSpeedMs) {
+        d.moveSpeedMs = speed;
+        message = `${d.name} moves at ${speed} m/s.`;
+      } else if (actor && follow !== d.lookAtTargetActorId) {
+        d.lookAtTargetActorId = actor.id;
+        message = `${d.name} keeps ${actor.name} in its frame, wherever they walk.`;
+      } else if (follow === null && d.lookAtTargetActorId !== undefined) {
+        delete d.lookAtTargetActorId;
+        message = `${d.name} follows nobody.`;
+      }
+      if (message === null) return DONE;
+      app.keyframes.refreshCamera(d);
+      app.markDirty();
+      return { ok: true, message };
+    },
+
+    addCameraMark: (id) => {
+      stop();
+      const obj = app.cams.get(id);
+      if (!obj) return GONE;
+      const { name } = obj.data;
+      if (app.keyframes.captureCamera(obj) === 'full') return { ok: false, message: `${name} already has ${MAX_CAMERA_KEYFRAMES} marks.` };
+      const n = obj.data.keyframes!.length;
+      const next = n === 1 ? ' Move it and add the next one.' : ' Press Play to see the move.';
+      return { ok: true, message: `Mark ${n} of ${MAX_CAMERA_KEYFRAMES} added to ${name}.${next}` };
+    },
+
+    clearCameraMarks: (id) => {
+      stop();
+      const obj = app.cams.get(id);
+      if (!obj) return GONE;
+      app.keyframes.clearCamera(id);
+      return { ok: true, message: `${obj.data.name} has no marks now.` };
     },
 
     setLight: (id, patch, commit) => {

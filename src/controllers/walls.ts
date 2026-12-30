@@ -48,12 +48,14 @@ export function commitWallEdit(app: App, next: WallData, what: string): void {
 export function selectWall(app: App, id: string): void {
   const local = app.contentRoot.worldToLocal(_pt.copy(app.wallHoverPoint));
   app.selectedWall = { id, x: local.x, y: local.y, z: local.z };
-  const wall = app.sceneData.architecture?.walls.find((w) => w.id === id);
   globalSpatialFeedback.triggerHaptic('both', 'grab');
-  app.contextualRadial?.show('wall', id, app.wallHoverPoint, {
-    name: wall?.name,
-    wild: wall ? isWallHiddenForCamera(wall, app.cams.active?.data.id ?? null) : false,
-  });
+  app.contextualRadial?.show('wall', id, app.wallHoverPoint, wallPopUpFacts(app, id));
+}
+
+/** What a wall's pop-up says of it. */
+export function wallPopUpFacts(app: App, id: string): Record<string, unknown> {
+  const wall = app.sceneData.architecture?.walls.find((w) => w.id === id);
+  return { wild: !!wall && isWallHiddenForCamera(wall, app.cams.active?.data.id ?? null) };
 }
 
 /** The wall radial's actions (P2.4). */

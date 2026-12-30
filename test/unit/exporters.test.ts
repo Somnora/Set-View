@@ -242,10 +242,10 @@ test('calculateSceneShotSegments: animated camera keyframes derive duration and 
   const segments = calculateSceneShotSegments(scene, { fps: 24 });
   assert.equal(segments.length, 1);
   const seg = segments[0];
-  assert.equal(seg.durationS, 4.0);
-  assert.equal(seg.durationFrames, 96);
+  approx(seg.durationS, 4.8); // 4 m at 1 m/s, and 0.4 s each to get going and to stop
+  assert.equal(seg.durationFrames, 115);
   assert.equal(seg.recordInTc, '01:00:00:00');
-  assert.equal(seg.recordOutTc, '01:00:04:00');
+  assert.equal(seg.recordOutTc, '01:00:04:19');
   assert.equal(seg.moveClassification.moveType, 'dolly-push');
 });
 
@@ -767,6 +767,7 @@ test('generateOpenUsdScene: generates valid USDA ASCII stage with cameras, light
   const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: -3.5 }, identityRot, 40, '2.39:1', 2.0, 'super35');
   cam.name = 'Cine A';
   cam.focusDistanceM = 4.2;
+  addCameraKeyframe(cam, { x: 0, y: 1.6, z: -3.5 }, identityRot, 40);
   addCameraKeyframe(cam, { x: 1.5, y: 1.6, z: -1.0 }, identityRot, 65, 3.2, undefined, 0.5);
 
   const light = createLight(scene, [0, 3.0, 0], 0, 0, 'spot');
@@ -809,6 +810,66 @@ test('generateOpenUsdScene: generates valid USDA ASCII stage with cameras, light
 
   assert.ok(usda.includes('def Scope "Atmosphere"'), 'Must define Atmosphere scope');
   assert.ok(usda.includes('custom string preset = "cinematic_fog"'), 'Must preserve preset');
+});
+
+test('USD and the manifest carry a planned move as it plays: path, zoom, focus and whoever it follows', () => {
+  const scene = createScene('Moves');
+  const ann = createActor(scene, { x: 0, y: 0, z: 0 }, Math.PI / 2);
+  ann.name = 'Ann';
+  addKeyframe(ann, { x: 0, y: 0, z: 0 }, Math.PI / 2, 'standing');
+  addKeyframe(ann, { x: 2.8, y: 0, z: 0 }, Math.PI / 2, 'standing');
+  const level: Quat = { x: 0, y: 0, z: 0, w: 1 };
+  const push = createCameraSetup(scene, { x: 9, y: 1.6, z: 9 }, level, 28, '16:9'); // not where its move begins
+  push.name = 'Push';
+  addCameraKeyframe(push, { x: 0, y: 1.6, z: 4 }, level, 35);
+  addCameraKeyframe(push, { x: 0, y: 1.6, z: 2 }, level, 70, 2);
+  const pan = createCameraSetup(scene, { x: 1.4, y: 1.6, z: 5 }, level, 50, '16:9');
+  pan.name = 'Pan';
+  pan.lookAtTargetActorId = ann.id;
+  createCameraSetup(scene, { x: 0, y: 1.6, z: 6 }, level, 35, '16:9').name = 'Still';
+  scene.cameras[2].focusDistanceM = 6;
+
+  const usda = generateOpenUsdScene(scene);
+  const prim = (name: string) => usda.slice(usda.indexOf(`"${name}" (`)).split('\n        }')[0];
+  /** [frame, value] pairs, or the one value. */
+  const attr = (name: string, what: string) => {
+    const text = prim(name);
+    const block = new RegExp(`${what}\\.timeSamples = \\{([^}]*)\\}`).exec(text);
+    if (!block) return new RegExp(`${what} = (.*)`).exec(text)![1];
+    return [...block[1].matchAll(/(\d+): (.*),/g)].map((m) => [Number(m[1]), m[2]] as const);
+  };
+  assert.ok(usda.includes('endTimeCode = 120'), 'at least 5 s');
+
+  // The push: 2 m at 1 m/s with 0.4 s to get going and 0.4 s to stop, so 2.8 s; from its first mark, not from where it is parked.
+  const path = attr('Push', 'xformOp:translate') as (readonly [number, string])[];
+  assert.deepEqual([path[0], path.at(-1)], [[0, '(-400.00, 0.00, 160.00)'], [67, '(-200.00, 0.00, 160.00)']]);
+  const zoom = attr('Push', 'focalLength') as (readonly [number, string])[];
+  assert.deepEqual([zoom[0][1], zoom.at(-1)![1]], ['35.00', '70.00']);
+  assert.ok(zoom.length > 60 && zoom.every(([, v], i) => i === 0 || Number(v) >= Number(zoom[i - 1][1])), 'a key a frame, always closer');
+  const focus = attr('Push', 'focusDistance') as (readonly [number, string])[];
+  approx(Number(focus.at(-1)![1]), 200, 0.01);
+  assert.equal(typeof attr('Push', 'xformOp:orient'), 'string', 'it does not turn');
+
+  // The pan stays and turns after Ann, 2 s; the still one has nothing to do.
+  assert.equal(typeof attr('Pan', 'xformOp:translate'), 'string');
+  assert.ok((attr('Pan', 'xformOp:orient') as unknown[]).length > 40);
+  assert.ok((attr('Pan', 'focusDistance') as unknown[]).length > 40, 'and her eyes stay sharp');
+  for (const what of ['focalLength', 'focusDistance', 'xformOp:translate', 'xformOp:orient']) assert.equal(typeof attr('Still', what), 'string', what);
+  const steps = attr('Ann', 'xformOp:translate') as (readonly [number, string])[];
+  assert.deepEqual([steps[0][0], steps.length, steps.at(-1)![0]], [0, 49, 48]);
+  assert.equal(typeof attr('Ann', 'xformOp:orient'), 'string', 'she walks the way she faces');
+
+  // Without tracks: how the scene is saved.
+  const still = generateOpenUsdScene(scene, { generateSequencerTracks: false });
+  assert.ok(!still.includes('timeSamples') && still.includes('focalLength = 28.00'));
+
+  // The manifest has the same frames, in Unreal's axes.
+  const manifest = JSON.parse(generateUe5JsonManifest(scene));
+  const [a, b, c] = manifest.cameras.map((x: { keyframeSamples: Record<string, unknown>[] }) => x.keyframeSamples);
+  assert.deepEqual([a[0].frame, a[0].locationCm, a[0].focalLengthMm, a.at(-1).locationCm, a.at(-1).focalLengthMm], [0, svToUeLocation({ x: 0, y: 1.6, z: 4 }, 100), 35, svToUeLocation({ x: 0, y: 1.6, z: 2 }, 100), 70]);
+  assert.ok(b.length > 40);
+  assert.deepEqual(c, []);
+  assert.deepEqual([manifest.actors[0].keyframeSamples.length, manifest.scene.totalFrames], [49, 120]);
 });
 
 /** Pulls the `quatf xformOp:orient` written for a named prim out of a USDA stage. */
@@ -947,7 +1008,7 @@ test('generateOpenUsdScene: Unreal\'s USD import lands every prim on the SetView
   scene.lights = [{ ...createLight(scene, [0.5, 2.5, -1.0], 'spot'), name: 'AimProbe', rotationX: -0.6, rotationY: 0.9 }];
   // A camera looking off-axis, pitched and rolled.
   const camQ = svEulerToQuat(-0.3, 2.1, 0.25, 'YXZ');
-  scene.cameras = [{ ...scene.cameras[0], name: 'CamProbe', position: { x: 2, y: 1.6, z: -3 }, rotation: camQ, keyframes: [] }];
+  createCameraSetup(scene, { x: 2, y: 1.6, z: -3 }, camQ, 35, '16:9').name = 'CamProbe';
 
   const usda = generateOpenUsdScene(scene, { fps: 24, scaleFactor: 100.0 });
   assert.ok(usda.includes('upAxis = "Z"'), 'the stage is Z-up');
@@ -1304,7 +1365,7 @@ test('a 2x lens frames the same in every export: USD, manifest, Live Link, shot 
     let sent: Record<string, number> = {};
     const app = {
       sceneData: Object.assign(scene, { livelink: { enabled: true } }),
-      cams: { active: { data: cam, root: { position: cam.position, quaternion: cam.rotation } } },
+      cams: { active: { data: cam }, shotNow: () => cam, focusNow: () => 4 },
       actors: { sitters: () => sittersOf(scene.actors) },
       layers: { liveLink: { sendFrame: (_p: unknown, _r: unknown, lens: Record<string, number>) => (sent = lens) }, updateHudOptics: () => {} },
     } as unknown as XrApp;

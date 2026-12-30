@@ -44,7 +44,7 @@ const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'stora
   // The site's real people in WebGL: everybody, every stance and every action.
   'people',
   // The real app in an AR session on an emulated Quest 3 (IWER): rays, triggers, grips and sticks, tracked hands, and errors in the session, in six parts.
-  'ar-emulator?place', 'ar-emulator?build', 'ar-emulator?lights', 'ar-emulator?scenes', 'ar-emulator?hands', 'ar-emulator?errors'];
+  'ar-emulator?place', 'ar-emulator?build', 'ar-emulator?lights', 'ar-emulator?moves', 'ar-emulator?scenes', 'ar-emulator?hands', 'ar-emulator?errors'];
 /** Pages that need the LAN bridge behind the dev server's proxy (started here, on a free port). */
 const BRIDGE_PAGES = new Set(['collab-lan']);
 /** Need a visible window (rAF verdicts, layout, IndexedDB). */

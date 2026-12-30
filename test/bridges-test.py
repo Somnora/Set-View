@@ -308,6 +308,32 @@ def importer_shots_match_ts():
         close(imp.camera_focus_cm(row["cam"], row["actors"]), row["focusM"] * 100, 1e-6, f"shot {i} focus")
 
 
+def importer_moves_match_ts():
+    rows, frames = T["moves"], 0
+    for i, row in enumerate(rows):
+        got, want = imp.scene_frames(row["scene"], row["fps"]), row["frames"]
+        frames += len(got)
+        assert len(got) == max(len(one) for one in want["actors"] + want["cameras"]), f"move {i}: {len(got)} frames"
+        for f, (cast, films) in enumerate(got):
+            where = f"move {i} frame {f}"
+            for a, w in zip(cast, want["actors"]):
+                w = w[min(f, len(w) - 1)]
+                for k in "xyz":
+                    close(a["position"][k], w["position"][k], 1e-9, f"{where} actor {k}")
+                close(a["rotationY"], w["rotationY"], 1e-9, f"{where} heading")
+                assert (a.get("stance") or "standing") == w["stance"], (where, a.get("stance"), w["stance"])
+            for (view, focus), w in zip(films, want["cameras"]):
+                w = w[f]
+                for k in "xyz":
+                    close(view["position"][k], w["position"][k], 1e-9, f"{where} camera {k}")
+                q, r = view["rotation"], w["rotation"]
+                close(abs(sum(q[k] * r[k] for k in "xyzw")), 1, 1e-9, f"{where} rotation")
+                close(view["lensFocalLength"], w["focalMm"], 1e-9, f"{where} lens")
+                close(focus, w["focusM"] * 100, 1e-6, f"{where} focus")
+    follows = sum(1 for r in rows for c in r["scene"]["cameras"] if c.get("lookAtTargetActorId") and len(c["keyframes"]) > 1)
+    assert frames > 5000 and follows > 10, (frames, follows)
+
+
 def importer_walls_and_furniture_match_ts():
     got = imp.wall_pieces(T["wall"])
     want = T["wallPieces"]
@@ -658,6 +684,7 @@ if __name__ == "__main__":
         ("importer rotators equal ueCoords (16 stances, lights, cameras, tilted props)", importer_rotators_match_ts),
         ("importer filmbacks equal cameraFormat (4 formats, 3 aspects, with and without a lens)", importer_filmbacks_match_ts),
         ("importer subject and focus of a camera equal cameraSubject.ts (160 shots, 16 stances)", importer_shots_match_ts),
+        ("importer walks, camera moves, zooms, focus pulls and follows equal sceneFrames.ts, frame by frame (36 scenes)", importer_moves_match_ts),
         ("importer wall pieces and furniture equal architecture.ts / scan.ts", importer_walls_and_furniture_match_ts),
         ("set-dressing rotator equals the importer basis solver", setdressing_rotator_matches_importer),
         ("package paths equal bundle.ts", package_paths_match_bundle),

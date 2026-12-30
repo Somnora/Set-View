@@ -82,10 +82,13 @@ export interface PreviewEditResult {
   readonly select?: PreviewSelection | null;
 }
 
-export interface CameraLensPatch {
+export interface CameraEditPatch {
   readonly focalMm?: number;
   readonly tStop?: number;
   readonly formatId?: string;
+  /** The actor it follows on its moves; null for nobody. */
+  readonly followActorId?: string | null;
+  readonly speedMs?: number;
 }
 
 export interface LightEditPatch {
@@ -170,7 +173,10 @@ export interface PreviewEditHost {
   /** commit false: live preview (no history, no patch); true: one undo step. */
   setActorScale(id: string, scale: number, commit: boolean): PreviewEditResult;
   addActorMark(id: string): PreviewEditResult;
-  setCameraLens(id: string, patch: CameraLensPatch): PreviewEditResult;
+  setCamera(id: string, patch: CameraEditPatch): PreviewEditResult;
+  /** Its place, lens and focus now, as the next mark of its move. */
+  addCameraMark(id: string): PreviewEditResult;
+  clearCameraMarks(id: string): PreviewEditResult;
   /** commit false: live preview of intensity or cone (data only, the beam follows); true: one undo step and light_update. */
   setLight(id: string, patch: LightEditPatch, commit: boolean): PreviewEditResult;
   /** Door and window go at `at` (where the wall was clicked), else the wall's middle. */

@@ -26,7 +26,7 @@ import type { Hand } from '../input.ts';
 import { getBuiltinPropDefinition, settlePropY } from '../props.ts';
 import { findActorId } from '../actors.ts';
 import { check180LineOfAction } from '../continuityCore.ts';
-import { classifyCameraMove } from '../timeline.ts';
+import { classifyCameraMove } from '../cameraMove.ts';
 import { check30DegreeRule, checkEyelineMatch } from '../continuity.ts';
 import { secondsToSmpte } from '../timecode.ts';
 import { sampleActiveAudioCues } from '../audioCues.ts';
@@ -48,7 +48,9 @@ import { appRoomGhost, cancelAppRoomConversion, pendingRoomWalls } from './roomC
 import { peekBlockoutSession } from './blockout.ts';
 import { endPlanPick, onPlanPress, planPickTrigger, syncPlanMarker } from './arPlan.ts';
 import { GRIP_WHEEL_POS, layoutWrist, PALM_WHEEL_POS, placePanelOnHand } from './wristLayout.ts';
-import { firePing, grabBlocked, lensRingBlocked, noteDragStart, pingArmed, resetArCollab, tickArCollab } from './arCollab.ts';
+import { editBlocked, firePing, grabBlocked, lensRingBlocked, noteDragStart, pingArmed, resetArCollab, tickArCollab } from './arCollab.ts';
+import { dropMark } from './selection.ts';
+import { cameraPopUpFacts } from './xrTools.ts';
 import { attempt, beginWatch, endWatch, failed, frameBegins, frameEnds, pressed } from './sessionWatch.ts';
 export { openDimensionCard } from './dimensionCard.ts';
 import { armedPropId, pickCatalogProp } from './propPick.ts';
@@ -462,9 +464,12 @@ function glide(app: XrApp, _frame: XRFrame, _time: number, dt: number, { paused 
 }
 
 function followAnchors(app: XrApp, frame: XRFrame, time: number): void {
-  // Drift resistance: snap anchored content to tracked anchor positions.
-  if (!app.keyframes.active) app.actors.updateFromAnchors(frame);
-  app.cams.updateFromAnchors(frame, app.draggedCamera?.data.id ?? null);
+  // Drift resistance: snap anchored content to tracked anchor positions, but
+  // not while playback has people and cameras elsewhere, paused or not.
+  if (!app.keyframes.active) {
+    app.actors.updateFromAnchors(frame);
+    app.cams.updateFromAnchors(frame, app.draggedCamera?.data.id ?? null);
+  }
   // After a reset: survivors have just reported their new pose; re-anchor the rest.
   if (app.anchorRecheck) app.recheckAnchors(frame, time);
 }
@@ -506,13 +511,12 @@ export function streamLiveLink(app: XrApp, _frame: XRFrame, _time: number, dt: n
     let fov = 54.0;
 
     if (activeCam) {
-      const p = activeCam.root.position;
-      const q = activeCam.root.quaternion;
-      streamPos = { x: p.x, y: p.y, z: p.z };
-      streamRot = { x: q.x, y: q.y, z: q.z, w: q.w };
-      focalMm = activeCam.data.lensFocalLength;
-      tStop = activeCam.data.tStop;
-      focusDist = focusOn(activeCam.data, app.actors.sitters());
+      const now = app.cams.shotNow(activeCam);
+      streamPos = now.position;
+      streamRot = now.rotation;
+      focalMm = now.lensFocalLength;
+      tStop = now.tStop;
+      focusDist = app.cams.focusNow(activeCam);
       // The desqueezed frame, as the importer's filmback: Unreal then has this camera's angle of view.
       const sFmt = cameraFormat(activeCam.data);
       sensorW = sFmt.frameWidthMm;
@@ -638,7 +642,8 @@ function showReadouts(app: XrApp, _frame: XRFrame, time: number): void {
 function updateLayers(app: XrApp, _frame: XRFrame, time: number, dt: number): void {
   // The loaded studio layers (splats, ICVFX frustum, acoustics, solar
   // timelapse, screenplay overlay, comfort): controllers/studioLayers.ts.
-  app.layers.update(dt, time, app.camera, app.cams.active ?? app.cams.list()[0], app.views.stickTravel);
+  const cam = app.cams.active ?? app.cams.list()[0];
+  app.layers.update(dt, time, app.camera, cam && app.cams.shotNow(cam), app.views.stickTravel);
   app.views.stickTravel.glideM = 0;
 }
 
@@ -906,10 +911,7 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
         y: camObj.root.position.y,
         z: camObj.root.position.z,
       });
-      app.contextualRadial.show('camera', camObj.data.id, camObj.root.getWorldPosition(_radialPos), {
-        name: camObj.data.name,
-        focalLength: camObj.data.lensFocalLength,
-      });
+      app.contextualRadial.show('camera', camObj.data.id, camObj.root.getWorldPosition(_radialPos), cameraPopUpFacts(app, camObj.data.id));
     }
     app.refreshWristState();
     return;
@@ -1308,9 +1310,9 @@ export function updateHover(app: XrApp, rc: THREE.Raycaster | null): void {
  */
 export function refreshSmartwatchState(app: XrApp, time: number): void {
   const activeCam = app.cams.active;
-  const sitters = app.actors.sitters();
-  const focusDist = activeCam ? focusOn(activeCam.data, sitters) : 2.5;
-  const framing = activeCam ? framingOf(activeCam.data, sitters) : undefined;
+  const now = activeCam && app.cams.shotNow(activeCam);
+  const focusDist = activeCam ? app.cams.focusNow(activeCam) : 2.5;
+  const framing = now ? framingOf(now, app.actors.sitters()) : undefined;
 
   let lineOfActionCrossing = false;
   if (app.sceneData.actors.length >= 2) {
@@ -1333,7 +1335,7 @@ export function refreshSmartwatchState(app: XrApp, time: number): void {
   }
 
   const cameraMove = activeCam?.data.keyframes && activeCam.data.keyframes.length >= 2
-    ? classifyCameraMove(activeCam.data.keyframes)
+    ? classifyCameraMove(activeCam.data)
     : undefined;
 
   let jumpCutWarning = false;
@@ -1366,7 +1368,7 @@ export function refreshSmartwatchState(app: XrApp, time: number): void {
   app.smartwatch?.setState({
     sceneName: app.sceneData.name || 'Untitled Scene',
     activeCamName: activeCam?.data.name || 'CAM A',
-    focalLengthMm: activeCam?.data.lensFocalLength || 35,
+    focalLengthMm: now?.lensFocalLength || 35,
     tStop: activeCam?.data.tStop || 2.8,
     formatShort: activeCam ? cameraFormat(activeCam.data).short : 'S35',
     focusDistanceM: focusDist,
@@ -1527,7 +1529,7 @@ export function refreshWristState(app: XrApp): void {
         convertPending: pendingRoomWalls(app),
         blockout: blockoutContext(app),
         scanLabel: scanSectorLabel(app.scanner.pending),
-        lensFocal: activeCam?.data.lensFocalLength ?? 35,
+        lensFocal: activeCam ? app.cams.shotNow(activeCam).lensFocalLength : 35,
         tStop: activeCam?.data.tStop ?? app.cams.currentTStop,
         formatShort: sensorFormat(activeCam?.data.formatId ?? app.cams.currentFormat).short,
         aspect: activeCam?.data.aspect ?? app.cams.currentAspect,
@@ -1598,7 +1600,7 @@ export function refreshWristState(app: XrApp): void {
     return;
   }
   app.statusNote = null;
-  app.wrist.setStatus(`${sel}${cam ? ` · ${cam.data.name} ${Math.round(cam.data.lensFocalLength)}mm` : ''}`);
+  app.wrist.setStatus(`${sel}${cam ? ` · ${cam.data.name} ${Math.round(app.cams.shotNow(cam).lensFocalLength)}mm` : ''}`);
 }
 
 /** Everything that must not appear in the virtual camera's frame. Cached and
@@ -1691,18 +1693,8 @@ export function installWristHud(app: XrApp): void {
         app.debug.log(`🎥 Smartwatch: Selected ${nextCam.name}`);
       }
     } else if (id === 'mark') {
-      const activeCam = app.cams.active;
-      if (activeCam) {
-        const res = app.keyframes.captureCamera(activeCam);
-        if (res === 'ok') {
-          const count = activeCam.data.keyframes?.length ?? 1;
-          app.debug.log(`📍 Smartwatch: Camera Mark #${count} recorded for ${activeCam.data.name}`);
-          app.history.record(app.sceneData);
-          app.markDirty();
-        } else {
-          app.debug.log(`⚠️ Max marks (${app.keyframes.maxCameraKeyframes}) reached for camera`);
-        }
-      }
+      const cam = app.cams.active?.data.id;
+      if (cam && !editBlocked(app, cam)) dropMark(app, cam);
     } else if (id === 'village') {
       const mode = app.cams.cycleVillageMode();
       app.debug.log(`🎛️ Video Village Mode: ${mode.toUpperCase()}`);
@@ -1740,7 +1732,7 @@ export function installWristHud(app: XrApp): void {
     } else if (id === 'focus') {
       const activeCam = app.cams.active;
       if (activeCam && app.sceneData.actors.length > 0) {
-        const focusM = focusOn({ ...activeCam.data, focusDistanceM: undefined }, app.actors.sitters());
+        const focusM = focusOn({ ...activeCam.data, ...app.cams.shotNow(activeCam), focusDistanceM: undefined }, app.actors.sitters());
         activeCam.data.focusDistanceM = focusM;
         app.debug.log(`🎯 Smartwatch: Rack focus set to ${focusM.toFixed(2)}m`);
       }

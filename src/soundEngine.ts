@@ -398,10 +398,11 @@ export class SpatialSoundEngine {
 
   /** Stops all actively playing sound voices, the preview included. */
   public stopAll(): void {
-    for (const voice of this.activeVoices.values()) {
-      this.stopVoice(voice);
+    // Every frame of a playback without cues comes here: an empty Map's iterator would be garbage.
+    if (this.activeVoices.size > 0) {
+      for (const voice of this.activeVoices.values()) this.stopVoice(voice);
+      this.activeVoices.clear();
     }
-    this.activeVoices.clear();
     this.stopPreview();
   }
 

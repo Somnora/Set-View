@@ -24,6 +24,8 @@ import {
   type CameraKeyframe,
   type CameraSetupData,
   type FloorPlanData,
+  cameraSpeed,
+  forgetActor,
   isCameraData,
   isCameraKeyframe,
   isLightData,
@@ -260,11 +262,14 @@ export type CollabScenePatch =
       tStop?: number;
       formatId?: string;
       aspect?: AspectName;
-      focusDistanceM?: number;
+      // From here on null clears a field.
+      focusDistanceM?: number | null;
       focusTargetActorId?: string | null;
-      /** The Camera Grip & Lens page's two choices; null clears one. */
+      /** The Camera Grip & Lens page's two choices. */
       lensProfile?: LensOpticalProfile | null;
       gripRig?: GripRigConfig | null;
+      moveSpeedMs?: number | null;
+      lookAtTargetActorId?: string | null;
     }
   | {
       type: 'camera_add';
@@ -788,29 +793,30 @@ function actorSetPatch(a: ActorData, keys: readonly (typeof ACTOR_LOOK_KEYS)[num
   return { type: 'actor_set', actorId: a.id, fields: Object.fromEntries(keys.map((k) => [k, safeClone(a[k] ?? null)])) };
 }
 
-/** camera_move's optional lens fields, in the order cameraSig stores them. */
-const CAMERA_LENS_KEYS = ['lensFocalLength', 'tStop', 'formatId', 'aspect', 'focusDistanceM', 'focusTargetActorId', 'lensProfile', 'gripRig'] as const;
+/** camera_move's optional fields, in the order cameraSig stores them; null clears those from the fifth on. */
+const CAMERA_LENS_KEYS = [
+  'lensFocalLength', 'tStop', 'formatId', 'aspect',
+  'focusDistanceM', 'focusTargetActorId', 'lensProfile', 'gripRig', 'moveSpeedMs', 'lookAtTargetActorId',
+] as const;
+type CameraMoveFields = Partial<Extract<CollabScenePatch, { type: 'camera_move' }>>;
 
 const cameraSig = (c: CameraSetupData): CameraSig => ({
   pose: JSON.stringify([c.position, c.rotation]),
-  lens: stableStringify([
-    c.lensFocalLength,
-    c.tStop ?? null,
-    c.formatId ?? null,
-    c.aspect,
-    c.focusDistanceM ?? null,
-    c.focusTargetActorId ?? null,
-    c.lensProfile ?? null,
-    c.gripRig ?? null,
-  ]),
+  lens: stableStringify(CAMERA_LENS_KEYS.map((k) => c[k] ?? null)),
   keyframes: JSON.stringify(c.keyframes ?? []),
 });
 
-/**
- * camera_move's lens fields whose value changed between two CameraSig.lens strings. A field that became undefined
- * cannot be sent (a patch cannot delete it) and is skipped, except the ones null clears: focus target, lens and rig.
- */
-function changedLensFields(wasLens: string, nowLens: string, c: CameraSetupData): Partial<Extract<CollabScenePatch, { type: 'camera_move' }>> {
+/** A camera's optional fields for a camera_move: all, or the ones asked for. */
+function cameraMoveFields(c: CameraSetupData, wanted: (i: number) => boolean = () => true): CameraMoveFields {
+  const out: Record<string, unknown> = {};
+  CAMERA_LENS_KEYS.forEach((key, i) => {
+    if (wanted(i) && (i >= 4 || c[key] !== undefined)) out[key] = safeClone(c[key] ?? null);
+  });
+  return out as CameraMoveFields;
+}
+
+/** camera_move's fields whose value changed between two CameraSig.lens strings. */
+function changedLensFields(wasLens: string, nowLens: string, c: CameraSetupData): CameraMoveFields {
   if (wasLens === nowLens) return {};
   let was: unknown[] = [];
   try {
@@ -820,17 +826,7 @@ function changedLensFields(wasLens: string, nowLens: string, c: CameraSetupData)
     // an unreadable baseline: every field goes out
   }
   const now: unknown[] = JSON.parse(nowLens) as unknown[];
-  const out: Partial<Extract<CollabScenePatch, { type: 'camera_move' }>> = {};
-  CAMERA_LENS_KEYS.forEach((key, i) => {
-    if (JSON.stringify(was[i] ?? null) === JSON.stringify(now[i] ?? null)) return;
-    if (key === 'lensFocalLength') out.lensFocalLength = c.lensFocalLength;
-    else if (key === 'aspect') out.aspect = c.aspect;
-    else if (key === 'focusTargetActorId') out.focusTargetActorId = c.focusTargetActorId ?? null;
-    else if (key === 'lensProfile') out.lensProfile = c.lensProfile ? safeClone(c.lensProfile) : null;
-    else if (key === 'gripRig') out.gripRig = c.gripRig ? safeClone(c.gripRig) : null;
-    else if (c[key] !== undefined) (out as Record<string, unknown>)[key] = c[key];
-  });
-  return out;
+  return cameraMoveFields(c, (i) => JSON.stringify(was[i] ?? null) !== JSON.stringify(now[i] ?? null));
 }
 
 /** The baseline of a scene as it is now. Pure. */
@@ -1361,14 +1357,7 @@ export function entityStatePatches(scene: SceneData, kind: EntityLock['entityTyp
           cameraId: id,
           position: { x: c.position.x, y: c.position.y, z: c.position.z },
           rotation: { x: c.rotation.x, y: c.rotation.y, z: c.rotation.z, w: c.rotation.w },
-          lensFocalLength: c.lensFocalLength,
-          ...(c.tStop !== undefined ? { tStop: c.tStop } : {}),
-          ...(c.formatId !== undefined ? { formatId: c.formatId } : {}),
-          aspect: c.aspect,
-          ...(c.focusDistanceM !== undefined ? { focusDistanceM: c.focusDistanceM } : {}),
-          focusTargetActorId: c.focusTargetActorId ?? null,
-          lensProfile: c.lensProfile ? safeClone(c.lensProfile) : null,
-          gripRig: c.gripRig ? safeClone(c.gripRig) : null,
+          ...cameraMoveFields(c),
         },
         { type: 'camera_keyframes_set', cameraId: id, keyframes: safeClone(c.keyframes ?? []) },
       ];
@@ -1672,6 +1661,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       const idx = scene.actors.findIndex((a) => a.id === patch.actorId);
       if (idx === -1) return false;
       scene.actors.splice(idx, 1);
+      forgetActor(scene, patch.actorId);
       return true;
     }
     case 'actor_stance': {
@@ -1736,8 +1726,8 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (patch.tStop !== undefined && !isFinitePositive(patch.tStop)) return false;
       if (patch.formatId !== undefined && (typeof patch.formatId !== 'string' || !patch.formatId || patch.formatId.length > 64)) return false;
       if (patch.aspect !== undefined && !(ASPECT_NAMES as readonly string[]).includes(patch.aspect)) return false;
-      if (patch.focusDistanceM !== undefined && !isFinitePositive(patch.focusDistanceM)) return false;
-      if (patch.focusTargetActorId !== undefined && patch.focusTargetActorId !== null && typeof patch.focusTargetActorId !== 'string') return false;
+      for (const n of [patch.focusDistanceM, patch.moveSpeedMs]) if (n !== undefined && n !== null && !isFinitePositive(n)) return false;
+      for (const id of [patch.focusTargetActorId, patch.lookAtTargetActorId]) if (id !== undefined && id !== null && typeof id !== 'string') return false;
       if (patch.lensProfile !== undefined && patch.lensProfile !== null && !isLensProfile(patch.lensProfile)) return false;
       if (patch.gripRig !== undefined && patch.gripRig !== null && !isGripRigConfig(patch.gripRig)) return false;
       cam.position = { x: patch.position.x, y: patch.position.y, z: patch.position.z };
@@ -1746,8 +1736,10 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
       if (patch.tStop !== undefined) cam.tStop = patch.tStop;
       if (patch.formatId !== undefined) cam.formatId = patch.formatId;
       if (patch.aspect !== undefined) cam.aspect = patch.aspect;
-      if (patch.focusDistanceM !== undefined) cam.focusDistanceM = patch.focusDistanceM;
+      if (patch.focusDistanceM !== undefined) cam.focusDistanceM = patch.focusDistanceM ?? undefined;
       if (patch.focusTargetActorId !== undefined) cam.focusTargetActorId = patch.focusTargetActorId || undefined;
+      if (patch.moveSpeedMs !== undefined) cam.moveSpeedMs = cameraSpeed(patch.moveSpeedMs);
+      if (patch.lookAtTargetActorId !== undefined) cam.lookAtTargetActorId = patch.lookAtTargetActorId || undefined;
       if (patch.lensProfile !== undefined) cam.lensProfile = patch.lensProfile ? normalizeLensProfile(patch.lensProfile) : undefined;
       if (patch.gripRig !== undefined) cam.gripRig = patch.gripRig ? normalizeGripRigConfig(patch.gripRig) : undefined;
       return true;

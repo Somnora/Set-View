@@ -381,13 +381,6 @@ export function deleteTargetId(app: XrApp): string | null {
   return app.selectedActorId;
 }
 
-/** What captureKeyframe marks (selection.ts): the selected actor when it exists, else the active camera. */
-export function captureTargetId(app: XrApp): string | null {
-  const sel = app.selectedActorId;
-  if (sel && app.actors.get(sel)) return sel;
-  return app.cams.active?.data.id ?? null;
-}
-
 /** The lens ring (focal-down, focal-up) edits the active camera: true (and told) when another peer holds it. */
 export function lensRingBlocked(app: XrApp, sectorId: string): boolean {
   if (sectorId !== 'focal-down' && sectorId !== 'focal-up') return false;

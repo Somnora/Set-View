@@ -27,7 +27,8 @@ import { cameraFormat, depthOfFieldFor, hFovDeg, vFovDeg } from './lens.ts';
 import type { ShotSize } from './lens.ts';
 import { cameraWedgePx, planLightAim, planPropFootprint, planWallRuns } from './plan.ts';
 import type { PlanLayout } from './plan.ts';
-import { buildCameraTimeline, buildTimeline, classifyCameraMove } from './timeline.ts';
+import { cameraTimeline, classifyCameraMove, pathPoints } from './cameraMove.ts';
+import { buildTimeline } from './timeline.ts';
 import { auditSceneContinuity } from './continuityReports.ts';
 import type { ContinuityAuditReport, ContinuitySeverity } from './continuity.ts';
 import { findKitPiece, isPropKitPiece } from './setKit.ts';
@@ -149,16 +150,15 @@ function isResized(prop: PropData): boolean {
 // --- running time ---------------------------------------------------------------
 
 /** Playback length in seconds, as KeyframeSystem.recomputeDuration computes it: the longest of every actor's
- *  buildTimeline(kfs, scene.walkSpeed), every camera with >= 2 marks' buildCameraTimeline(kfs, 1.0)
- *  (DEFAULT_DOLLY_SPEED_MS), and every cue's timestampS + durationS. 0 for an empty scene. */
+ *  buildTimeline(kfs, scene.walkSpeed), every camera's cameraTimeline, and every cue's timestampS + durationS.
+ *  0 for an empty scene. */
 export function sceneDurationS(scene: SceneData): number {
   let d = 0;
   const take = (v: number) => {
     if (isNum(v) && v > d) d = v;
   };
   for (const a of scene.actors ?? []) take(buildTimeline(a.keyframes ?? [], scene.walkSpeed).duration);
-  // buildCameraTimeline's default speed is DEFAULT_DOLLY_SPEED_MS (1.0 m/s), what playback uses.
-  for (const c of scene.cameras ?? []) if (c.keyframes && c.keyframes.length >= 2) take(buildCameraTimeline(c.keyframes).duration);
+  for (const c of scene.cameras ?? []) take(cameraTimeline(c)?.duration ?? 0);
   for (const cue of scene.audioCues ?? []) take(cue.timestampS + cue.durationS);
   return d;
 }
@@ -179,7 +179,6 @@ export interface ShotCard {
   formatShort: string;
   gateWidthMm: number;
   squeeze: number;
-  /** cam.lensFocalLength (never classifyCameraMove's 35 mm default). */
   focalMm: number;
   tStop: number;
   aspect: AspectName;
@@ -205,7 +204,7 @@ export interface ShotCard {
   shotSizeLabel: string;
   /** cameraSubject(cam, scene.actors) */
   subjectName: string | null;
-  move: { type: CameraMoveType; description: string; marks: number; distanceM: number; durationS: number; focalPull: string | null };
+  move: { type: CameraMoveType; description: string; marks: number; distanceM: number; durationS: number; focalPull: string | null; follows: string | null };
   /** Humanized GripRigType, or null. */
   gripRig: string | null;
   warnings: ShotCardWarning[];
@@ -299,7 +298,7 @@ export function buildShotCards(scene: SceneData, audit?: ContinuityAuditReport):
     const dof = depthOfFieldFor(cam, focusM);
     const framing = shotFraming(cam, actors);
     const kfs = cam.keyframes ?? [];
-    const move = classifyCameraMove(kfs);
+    const move = classifyCameraMove(cam);
     return {
       cameraId: cam.id,
       name: cam.name,
@@ -333,6 +332,7 @@ export function buildShotCards(scene: SceneData, audit?: ContinuityAuditReport):
         distanceM: move.totalDistanceM,
         durationS: move.durationS,
         focalPull: move.hasFocalPull ? `${short(move.focalMinMm, 1)} to ${short(move.focalMaxMm, 1)} mm` : null,
+        follows: actors.find((a) => a.id === cam.lookAtTargetActorId)?.name ?? null,
       },
       gripRig: label(GRIP_RIG_LABELS, cam.gripRig?.type),
       warnings: warningsFor(cam, report),
@@ -879,12 +879,14 @@ function camerasSvg(out: string[], scene: SceneData, L: PlanLayout, greyed: bool
       if (!wedge.svgPath.includes('NaN')) {
         out.push(`<path d="${wedge.svgPath}" fill="${CAMERA_INK}" fill-opacity="0.07" stroke="${CAMERA_INK}" stroke-opacity="0.55" stroke-width="1.5"/>`);
       }
-      const path = (cam.keyframes ?? []).map((k) => L.toPx(k.position.x, k.position.z));
-      if (path.length >= 2 && path.every(okPt)) {
+      const marks = (cam.keyframes ?? []).map((k) => L.toPx(k.position.x, k.position.z));
+      const move = marks.every(okPt) ? cameraTimeline(cam) : null;
+      if (move) {
+        const path = pathPoints(move, 12).map((q) => L.toPx(q.x, q.z));
         out.push(
           `<polyline points="${path.map((q) => `${n1(q.x)},${n1(q.y)}`).join(' ')}" fill="none" stroke="${CAMERA_INK}" stroke-width="2" stroke-dasharray="6 4"/>`,
         );
-        for (const q of path) out.push(`<rect x="${n1(q.x - 4)}" y="${n1(q.y - 4)}" width="8" height="8" fill="#ffffff" stroke="${CAMERA_INK}" stroke-width="1.5"/>`);
+        for (const q of marks) out.push(`<rect x="${n1(q.x - 4)}" y="${n1(q.y - 4)}" width="8" height="8" fill="#ffffff" stroke="${CAMERA_INK}" stroke-width="1.5"/>`);
       }
     }
     out.push(`<rect x="${n1(p.x - 8)}" y="${n1(p.y - 8)}" width="16" height="16" rx="2" fill="${ink}" stroke="#ffffff" stroke-width="1.5"/>`);
@@ -1233,10 +1235,11 @@ function cardHtml(card: ShotCard, units: UnitSystem): string {
   const who = card.subjectName ? h(card.subjectName) : '3 m';
   const frame = `${h(lengthBoth(card.fieldWidthM, units))} wide, ${h(lengthBoth(card.fieldHeightM, units))} tall at ${who}`;
   const m = card.move;
-  const move =
-    m.marks >= 2 && isNum(m.distanceM) && isNum(m.durationS)
-      ? `${h(m.description)}: ${h(plural(m.marks, 'mark'))}, ${h(lengthBoth(m.distanceM, units))} in ${h(fixed(m.durationS, 1))} s${m.focalPull ? `, zoom ${h(m.focalPull)}` : ''}`
-      : h(m.description);
+  let move = h(m.description);
+  if (m.marks >= 2 && isNum(m.distanceM) && isNum(m.durationS)) {
+    move += `: ${h(plural(m.marks, 'mark'))}, ${h(lengthBoth(m.distanceM, units))} in ${h(fixed(m.durationS, 1))} s${m.focalPull ? `, zoom ${h(m.focalPull)}` : ''}`;
+  }
+  if (m.follows) move += `, following ${h(m.follows)}`;
   const specs = [
     row('Format', `${h(card.formatName)} (${h(card.formatShort)}), gate ${h(short(card.gateWidthMm, 2))} mm`),
     row('Lens', lens),

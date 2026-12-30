@@ -13,8 +13,9 @@
 
 import * as THREE from 'three';
 import type { ActorData, SceneData, Vec3 } from './model.ts';
-import { createActor } from './model.ts';
+import { createActor, forgetActor } from './model.ts';
 import { DEFAULT_STANCE, isStanceId, type StanceId } from './pose.ts';
+import type { TimelineSample } from './timeline.ts';
 import {
   createJointAngles,
   stanceJointAngles,
@@ -199,6 +200,7 @@ export class ActorManager {
     this.objects.delete(id);
     this.listCache = null;
     this.scene.actors = this.scene.actors.filter((a) => a.id !== id);
+    forgetActor(this.scene, id);
   }
 
   private disposeObject(obj: ActorObject): void {
@@ -343,7 +345,7 @@ export class ActorManager {
     obj.noteGroup.visible = this.notesVisible;
   }
 
-  /** Briefly flashes a message on the name label (e.g. "KF 3 ✓"). */
+  /** Briefly flashes a message on the name label (e.g. "Mark 3 ✓"). */
   flashLabel(obj: ActorObject, msg: string): void {
     obj.label.setText(msg, { fontPx: 44, bg: 'rgba(46, 91, 215, 0.95)' });
     obj.labelFlashUntil = performance.now() + 900;
@@ -360,22 +362,22 @@ export class ActorManager {
   }
 
   /**
-   * Walks while moving; a stance while at rest (`holdStance` from the held
-   * keyframe, else the actor's rest stance). A walking actor always stands
-   * upright (the walk overrides any lean/seat/lie). `walkedM` is how far along
-   * its path the actor is: the legs follow the ground covered, so they are
-   * where they should be however the playhead got there.
+   * Walks while moving; a stance while at rest (that of the held keyframe,
+   * else the actor's rest stance). A walking actor always stands upright (the
+   * walk overrides any lean/seat/lie). `walkedM` is how far along its path the
+   * actor is: the legs follow the ground covered, so they are where they
+   * should be however the playhead got there.
    */
-  setWalk(obj: ActorObject, moving: boolean, speed: number, walkedM: number, holdStance?: StanceId): void {
-    if (moving) {
+  setWalk(obj: ActorObject, at: Pick<TimelineSample, 'moving' | 'speed' | 'walkedM' | 'stance'>): void {
+    if (at.moving) {
       obj.state.walking = true;
-      obj.state.speed = speed;
-      obj.state.walkedM = walkedM;
-      obj.joints.phase = walkedM * WALK_STEP_RATE;
+      obj.state.speed = at.speed;
+      obj.state.walkedM = at.walkedM;
+      obj.joints.phase = at.walkedM * WALK_STEP_RATE;
       walkJointAngles(obj.joints);
       this.applyJoints(obj);
     } else {
-      this.applyStance(obj, holdStance);
+      this.applyStance(obj, at.stance);
     }
   }
 

@@ -66,7 +66,7 @@ export function eyesPlace(out: Vec3, at: Vec3, rotationY: number, heightM: numbe
 }
 
 /** The actors of a scene as they stand at rest. */
-export function sittersOf(actors: readonly ActorData[]): (Sitter & { actor: ActorData })[] {
+export function sittersOf(actors: readonly ActorData[]): (Sitter & { actor: ActorData; rotationY: number })[] {
   return actors.map((actor) => {
     const eyes = { x: 0, y: 0, z: 0 };
     const heightM = actorHeightM(actor);
@@ -74,6 +74,33 @@ export function sittersOf(actors: readonly ActorData[]): (Sitter & { actor: Acto
     return { id: actor.id, eyes, rotationY: actor.rotationY, heightM, actor };
   });
 }
+
+/** A point as a camera sees it: meters ahead, and across and up in half frames (1 is the frame's edge). */
+export interface FrameSpot {
+  ahead: number;
+  across: number;
+  up: number;
+}
+
+/** Writes where a camera sees a point; true when that is in its frame. Allocates nothing. */
+export function spotInFrame(out: FrameSpot, cam: CameraSetupData, at: Vec3): boolean {
+  const q = cam.rotation;
+  const dx = at.x - cam.position.x;
+  const dy = at.y - cam.position.y;
+  const dz = at.z - cam.position.z;
+  // Into the camera's axes: right, up, and ahead (it looks down its -Z).
+  const tx = 2 * (q.y * -dz + q.z * dy);
+  const ty = 2 * (q.x * dz - q.z * dx);
+  const tz = 2 * (q.y * dx - q.x * dy);
+  out.ahead = -(dz + q.w * tz - (q.x * ty - q.y * tx));
+  if (out.ahead < 0.05) return false;
+  const halfW = cameraFormat(cam).frameWidthMm / (2 * cam.lensFocalLength);
+  out.across = (dx + q.w * tx - (q.y * tz - q.z * ty)) / (out.ahead * halfW);
+  out.up = ((dy + q.w * ty - (q.z * tx - q.x * tz)) * aspectValue(cam.aspect)) / (out.ahead * halfW);
+  return out.across <= 1 && out.across >= -1 && out.up <= 1 && out.up >= -1;
+}
+
+const spot: FrameSpot = { ahead: 0, across: 0, up: 0 };
 
 function byId<T extends Sitter>(sitters: readonly T[], id: string | undefined): T | null {
   if (id) for (let i = 0; i < sitters.length; i++) if (sitters[i].id === id) return sitters[i];
@@ -89,10 +116,7 @@ function byId<T extends Sitter>(sitters: readonly T[], id: string | undefined): 
 export function chooseSubject<T extends Sitter>(cam: CameraSetupData, sitters: readonly T[]): T | null {
   const named = byId(sitters, cam.focusTargetActorId) ?? byId(sitters, cam.lookAtTargetActorId);
   if (named || sitters.length < 2) return named ?? (sitters.length ? sitters[0] : null);
-  const q = cam.rotation;
   const p = cam.position;
-  const halfW = cameraFormat(cam).frameWidthMm / (2 * cam.lensFocalLength);
-  const halfH = halfW / aspectValue(cam.aspect);
   let best: T | null = null;
   let bestScore = 1e9;
   let near: T | null = null;
@@ -107,17 +131,9 @@ export function chooseSubject<T extends Sitter>(cam: CameraSetupData, sitters: r
       nearSq = dSq;
       near = s;
     }
-    // Into the camera's axes: right, up, and ahead (it looks down its -Z).
-    const tx = 2 * (q.y * -dz + q.z * dy);
-    const ty = 2 * (q.x * dz - q.z * dx);
-    const tz = 2 * (q.y * dx - q.x * dy);
-    const ahead = -(dz + q.w * tz - (q.x * ty - q.y * tx));
-    if (ahead < 0.05) continue;
-    const across = (dx + q.w * tx - (q.y * tz - q.z * ty)) / (ahead * halfW);
-    const up = (dy + q.w * ty - (q.z * tx - q.x * tz)) / (ahead * halfH);
-    if (across > 1 || across < -1 || up > 1 || up < -1) continue;
+    if (!spotInFrame(spot, cam, s.eyes)) continue;
     const facing = -(Math.sin(s.rotationY) * dx + Math.cos(s.rotationY) * dz) / Math.sqrt(dx * dx + dz * dz + 1e-9);
-    const score = across * across + up * up * 0.25 + (facing < FROM_BEHIND ? 2 : 0);
+    const score = spot.across * spot.across + spot.up * spot.up * 0.25 + (facing < FROM_BEHIND ? 2 : 0);
     if (score < bestScore) {
       bestScore = score;
       best = s;
@@ -126,12 +142,25 @@ export function chooseSubject<T extends Sitter>(cam: CameraSetupData, sitters: r
   return best ?? near;
 }
 
-/** How far away the camera focuses, meters: the distance set on it, else its subject's eyes, else 3 m. Allocates nothing. */
-export function focusOn(cam: CameraSetupData, sitters: readonly Sitter[]): number {
+/**
+ * How far away the camera focuses, meters: the distance set on it, else its
+ * subject's eyes, else 3 m. Written to out[0], for frames: V8 allocates a
+ * number that a function this size returns.
+ */
+export function focusInto(out: Float64Array, cam: CameraSetupData, sitters: readonly Sitter[]): void {
   const set = cam.focusDistanceM;
-  if (set !== undefined && Number.isFinite(set) && set > 0) return set;
+  if (set !== undefined && Number.isFinite(set) && set > 0) {
+    out[0] = set;
+    return;
+  }
   const subject = chooseSubject(cam, sitters);
-  return subject ? vecDistance(cam.position, subject.eyes) : NOBODY_M;
+  out[0] = subject ? vecDistance(cam.position, subject.eyes) : NOBODY_M;
+}
+
+export function focusOn(cam: CameraSetupData, sitters: readonly Sitter[]): number {
+  const out = new Float64Array(1);
+  focusInto(out, cam, sitters);
+  return out[0];
 }
 
 /** Which shot size the camera has on its subject, whatever it is focused on. */

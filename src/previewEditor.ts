@@ -325,7 +325,9 @@ export class PreviewEditor implements PreviewEditController {
       stance: (id, stance) => this.oneShot({ kind: 'actor', id }, () => this.host.setActorStance(id, stance)),
       actorScale: (id, scale, commit) => this.liveEdit({ kind: 'actor', id }, 'scale', scale, commit),
       addMark: (id) => this.oneShot({ kind: 'actor', id }, () => this.host.addActorMark(id)),
-      cameraLens: (id, patch) => this.oneShot({ kind: 'camera', id }, () => this.host.setCameraLens(id, patch)),
+      camera: (id, patch) => this.oneShot({ kind: 'camera', id }, () => this.host.setCamera(id, patch)),
+      addCameraMark: (id) => this.oneShot({ kind: 'camera', id }, () => this.host.addCameraMark(id)),
+      clearCameraMarks: (id) => this.oneShot({ kind: 'camera', id }, () => this.host.clearCameraMarks(id)),
       lookThrough: (id) => this.lookThrough(id),
       light: (id, patch, commit) => {
         const sel: PreviewSelection = { kind: 'light', id };

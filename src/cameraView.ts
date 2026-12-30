@@ -12,7 +12,6 @@
 
 import * as THREE from 'three';
 import {
-  addCameraKeyframe,
   aspectValue,
   createCameraSetup,
   cycleTStop,
@@ -24,8 +23,10 @@ import {
   type AspectName,
   type CameraSetupData,
   type FocalLength,
+  type Quat,
   type SceneData,
   type SensorFormat,
+  type Vec3,
 } from './model.ts';
 import { check180LineOfAction } from './continuityCore.ts';
 import { computeVillageLayout, type VideoVillageLayoutMode } from './villageLayout.ts';
@@ -38,8 +39,8 @@ import {
   hFovDeg,
   vFovDeg,
 } from './lens.ts';
-import { focusOn, framingOf, sittersOf, type Sitter } from './cameraSubject.ts';
-import { classifyCameraMove } from './timeline.ts';
+import { focusInto, framingOf, sittersOf, type Sitter } from './cameraSubject.ts';
+import { cameraNow, classifyCameraMove, focusOnWay, type CameraPlace } from './cameraMove.ts';
 import { secondsToSmpte } from './timecode.ts';
 import { TakeLibrary, type TakeRecord } from './dailies.ts';
 import { DofPass } from './dof.ts';
@@ -52,6 +53,11 @@ function m(v: number): string {
   return v === Infinity ? '∞' : `${v.toFixed(v < 10 ? 1 : 0)}m`;
 }
 
+/** The lens in a file name: 35mm, or 42.7mm in the middle of a zoom. */
+function lensText(cam: CameraSetupData): string {
+  return `${Math.round(cam.lensFocalLength * 10) / 10}mm`;
+}
+
 export function cameraGizmoLabelText(data: CameraSetupData): string {
   const fmt = cameraFormat(data);
   const tStr = `T${data.tStop.toFixed(1).replace(/\.0$/, '')}`;
@@ -62,6 +68,8 @@ export function cameraGizmoLabelText(data: CameraSetupData): string {
 const _scratchAnchor = new THREE.Vector3();
 const _ws = new THREE.Vector3();
 const _wp = new THREE.Vector3();
+const _wq = new THREE.Quaternion();
+const _held = new THREE.Matrix4();
 
 const FRAME_LINE_DIST = 1.4; // meters from the eye
 const MONITOR_IMG_W = 0.6; // meters
@@ -84,7 +92,14 @@ export interface CamObject {
   anchor: XRAnchor | null;
   /** Bumped by each reanchor; a createAnchor resolving for an older one is stale. */
   anchorGen?: number;
-  currentFocusDistanceM?: number;
+  /** Where its planned move has it, while playback does; null at rest. KeyframeSystem's. */
+  move: CameraPlace | null;
+  /** The camera as it is now; shotNow brings it up to date. */
+  now: CameraSetupData;
+  /** How far away it focuses, eased; 0 before the first frame. */
+  focusM: number;
+  /** When a message on its label gives way to its name again; 0 without one. */
+  flashUntil: number;
 }
 
 export class CameraSystem {
@@ -140,6 +155,9 @@ export class CameraSystem {
   private frameRect = new THREE.Group();
   private frameLabel: Label;
   private frameLabelFlashUntil = 0;
+  /** When the readout was last drawn for a camera on the move. */
+  private infoAt = 0;
+  private readonly wanted = new Float64Array(1);
   private readonly visRestore: [THREE.Object3D, boolean][] = [];
   private readonly prevColor = new THREE.Color();
   /** Viewport / scissor saved around the Video Village pass (restored exactly). */
@@ -383,11 +401,60 @@ export class CameraSystem {
   stepActiveFocal(dir: 1 | -1): void {
     const obj = this.active;
     if (!obj) return;
-    obj.data.lensFocalLength = stepFocal(obj.data.lensFocalLength, dir);
+    // From the lens on show; paused in a zoom, the step then shows until the move goes on.
+    obj.data.lensFocalLength = stepFocal(this.shotNow(obj).lensFocalLength, dir);
+    if (obj.move) obj.move.view.lensFocalLength = obj.data.lensFocalLength;
     this.rebuildFrustum(obj);
     obj.label.setText(cameraGizmoLabelText(obj.data));
     this.refreshMonitorInfo();
     this.onChange();
+  }
+
+  // --- the camera as it is now ---------------------------------------------------
+
+  /**
+   * The camera as it is at this moment: where its model is (on its planned
+   * move, in somebody's hand, or where it stands) and on the lens it has
+   * there. All that shows, films, streams or reads out a camera asks here; the
+   * saved setup is `obj.data`. The same object on every call.
+   */
+  shotNow(obj: CamObject): CameraSetupData {
+    const { now, root } = obj;
+    let p: Vec3 = root.position;
+    let q: Quat = root.quaternion;
+    if (this.inHand(obj)) {
+      root.updateWorldMatrix(true, false);
+      _held.copy(this.contentRoot.matrixWorld).invert().multiply(root.matrixWorld).decompose(_wp, _wq, _ws);
+      p = _wp;
+      q = _wq;
+    }
+    now.position.x = p.x;
+    now.position.y = p.y;
+    now.position.z = p.z;
+    now.rotation.x = q.x;
+    now.rotation.y = q.y;
+    now.rotation.z = q.z;
+    now.rotation.w = q.w;
+    now.lensFocalLength = obj.move ? obj.move.view.lensFocalLength : obj.data.lensFocalLength;
+    return now;
+  }
+
+  inHand(obj: CamObject): boolean {
+    return obj.root.parent !== this.gizmoGroup;
+  }
+
+  /** How far away the camera focuses now, meters; eased while the frame loop runs. */
+  focusNow(obj: CamObject): number {
+    if (obj.focusM > 0) return obj.focusM;
+    this.wantFocus(obj);
+    return this.wanted[0];
+  }
+
+  /** What it should focus on now, into wanted[0]. */
+  private wantFocus(obj: CamObject): void {
+    const now = this.shotNow(obj);
+    if (obj.move) focusOnWay(this.wanted, obj.move, now, this.sitters());
+    else focusInto(this.wanted, now, this.sitters());
   }
 
   stepEyesFocal(dir: 1 | -1): void {
@@ -463,50 +530,6 @@ export class CameraSystem {
     this.eyesMode = on;
     this.frameLines.visible = on;
     if (on) this.rebuildFrameLines();
-  }
-
-  /** Captures the active or specified camera pose and optical settings as a keyframe. */
-  addKeyframe(id?: string): boolean {
-    const targetId = id ?? this.activeId;
-    if (!targetId) return false;
-    const obj = this.objects.get(targetId);
-    if (!obj) return false;
-    const ok = addCameraKeyframe(
-      obj.data,
-      obj.data.position,
-      obj.data.rotation,
-      obj.data.lensFocalLength,
-      obj.data.focusDistanceM,
-      obj.data.focusTargetActorId,
-      1.0,
-    );
-    if (ok) {
-      this.refreshMonitorInfo();
-      this.onChange();
-    }
-    return ok;
-  }
-
-  /** Clears all keyframe marks for a camera. */
-  clearKeyframes(id?: string): void {
-    const targetId = id ?? this.activeId;
-    if (!targetId) return;
-    const obj = this.objects.get(targetId);
-    if (!obj) return;
-    obj.data.keyframes = [];
-    this.refreshMonitorInfo();
-    this.onChange();
-  }
-
-  /** Sets or clears dynamic look-at target actor for camera motion tracking. */
-  setLookAtTarget(targetActorId?: string, cameraId?: string): void {
-    const targetCamId = cameraId ?? this.activeId;
-    if (!targetCamId) return;
-    const obj = this.objects.get(targetCamId);
-    if (!obj) return;
-    obj.data.lookAtTargetActorId = targetActorId;
-    this.refreshMonitorInfo();
-    this.onChange();
   }
 
   // --- Dailies Take Review ---------------------------------------------------
@@ -719,24 +742,32 @@ export class CameraSystem {
       }
     }
 
-    // Smooth rack focus animation across cameras
-    let focusAnimating = false;
-    const sitters = this.sitters();
-    for (const o of this.objects.values()) {
-      const targetFocus = focusOn(o.data, sitters);
-      if (o.currentFocusDistanceM === undefined) {
-        o.currentFocusDistanceM = targetFocus;
+    // Focus follows smoothly: quicker on a planned move, which is smooth itself.
+    let changing = false;
+    const cams = this.list();
+    for (let i = 0; i < cams.length; i++) {
+      const o = cams[i];
+      this.wantFocus(o);
+      const wanted = this.wanted[0];
+      if (o.focusM === 0) {
+        o.focusM = wanted;
       } else if (dt > 0) {
-        const diff = targetFocus - o.currentFocusDistanceM;
-        if (Math.abs(diff) > 1e-4) {
-          o.currentFocusDistanceM += diff * (1 - Math.exp(-10 * dt));
-          if (this.activeId === o.data.id) focusAnimating = true;
-        } else {
-          o.currentFocusDistanceM = targetFocus;
-        }
+        const diff = wanted - o.focusM;
+        const far = Math.abs(diff) > 1e-4;
+        o.focusM = far ? o.focusM + diff * (1 - Math.exp((o.move ? -40 : -10) * dt)) : wanted;
+        if (this.activeId === o.data.id && (far || o.move || this.inHand(o))) changing = true;
+      }
+      // The view lines open and close with a zoom.
+      const zoom = o.data.lensFocalLength / o.now.lensFocalLength;
+      if (o.frustum.scale.x !== zoom) o.frustum.scale.set(zoom, zoom, 1);
+      if (o.flashUntil && time > o.flashUntil) {
+        o.flashUntil = 0;
+        o.label.setText(cameraGizmoLabelText(o.data), {});
       }
     }
-    if (focusAnimating) {
+    // The readout is drawn text: a few times a second is enough, and only while it is on show.
+    if (changing && this.monitor.visible && time - this.infoAt > 250) {
+      this.infoAt = time;
       this.refreshMonitorInfo();
     }
 
@@ -759,6 +790,12 @@ export class CameraSystem {
       this.frameLabelFlashUntil = 0;
       this.rebuildFrameLines();
     }
+  }
+
+  /** Shows a message on the camera's label for a moment, as actors do ("Mark 3 ✓"). */
+  flashLabel(obj: CamObject, msg: string): void {
+    obj.label.setText(msg, { fontPx: 44, bg: 'rgba(46, 91, 215, 0.95)' });
+    obj.flashUntil = performance.now() + 900;
   }
 
   flashFrameLabel(msg: string): void {
@@ -820,12 +857,12 @@ export class CameraSystem {
   recordingBaseName(sceneName: string): string | null {
     const obj = this.active;
     if (!obj) return null;
-    return `${slug(sceneName)}-${slug(obj.data.name)}-${obj.data.lensFocalLength}mm-${timestamp(new Date())}`;
+    return `${slug(sceneName)}-${slug(obj.data.name)}-${lensText(this.shotNow(obj))}-${timestamp(new Date())}`;
   }
 
   /**
    * Runs the depth-of-field pass for `obj` from `src` (color+depth) into `out`.
-   * Returns false (leaving `out` untouched) when there's no subject to focus on.
+   * Returns false (leaving `out` untouched) without a depth texture.
    */
   private runDof(
     renderer: THREE.WebGLRenderer,
@@ -833,12 +870,11 @@ export class CameraSystem {
     src: THREE.WebGLRenderTarget,
     out: THREE.WebGLRenderTarget,
   ): boolean {
-    const focus = obj.currentFocusDistanceM ?? focusOn(obj.data, this.sitters());
     if (!src.depthTexture) return false;
     if (!this.dofPass) this.dofPass = new DofPass();
     this.dofPass.render(renderer, src.texture, src.depthTexture, out, {
-      focusDistM: focus,
-      focalMm: obj.data.lensFocalLength,
+      focusDistM: this.focusNow(obj),
+      focalMm: this.shotNow(obj).lensFocalLength,
       fNumber: obj.data.tStop,
       frameWidthMm: cameraFormat(obj.data).frameWidthMm,
       near: this.rtCamera.near,
@@ -894,12 +930,13 @@ export class CameraSystem {
     ctx.putImageData(img, 0, 0);
 
     const stamp = new Date();
-    const fmt = cameraFormat(obj.data);
-    const hd = hFovDeg(obj.data.lensFocalLength, fmt);
-    const focus = obj.currentFocusDistanceM ?? focusOn(obj.data, this.sitters());
-    const dof = depthOfFieldFor(obj.data, focus);
+    const now = this.shotNow(obj);
+    const fmt = cameraFormat(now);
+    const hd = hFovDeg(now.lensFocalLength, fmt);
+    const focus = this.focusNow(obj);
+    const dof = depthOfFieldFor(now, focus);
     const optics =
-      `${Math.round(obj.data.lensFocalLength)}mm ${fmt.short} · T${obj.data.tStop} · ${obj.data.aspect} · H${hd.toFixed(1)}°` +
+      `${Math.round(now.lensFocalLength)}mm ${fmt.short} · T${now.tStop} · ${now.aspect} · H${hd.toFixed(1)}°` +
       ` · focus ${m(focus)} · DOF ${m(dof.nearM)}–${m(dof.farM)}`;
     const slate = `${sceneName}  ·  ${obj.data.name}  ·  ${optics}  ·  ${stamp.toLocaleString()}`;
     const barH = 56;
@@ -910,9 +947,9 @@ export class CameraSystem {
     ctx.textBaseline = 'middle';
     ctx.fillText(slate, 24, h - barH / 2);
 
-    const filename = `${slug(sceneName)}-${slug(obj.data.name)}-${obj.data.lensFocalLength}mm-${timestamp(stamp)}.png`;
+    const filename = `${slug(sceneName)}-${slug(obj.data.name)}-${lensText(now)}-${timestamp(stamp)}.png`;
     const cameraName = obj.data.name;
-    const focalLengthMm = obj.data.lensFocalLength;
+    const focalLengthMm = now.lensFocalLength;
     canvas.toBlob((blob) => this.onStill({ blob, filename, sceneName, cameraName, focalLengthMm }), 'image/png');
     return filename;
   }
@@ -920,7 +957,7 @@ export class CameraSystem {
   // --- internals -----------------------------------------------------------------
 
   private poseRtCamera(obj: CamObject): void {
-    const d = obj.data;
+    const d = this.shotNow(obj);
     this.rtCamera.position.set(d.position.x, d.position.y, d.position.z);
     this.rtCamera.quaternion.set(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w);
     this.rtCamera.fov = vFovDeg(d.lensFocalLength, d.aspect, cameraFormat(d));
@@ -936,14 +973,13 @@ export class CameraSystem {
    * Full cinematographer readout for a camera: lens, format, aspect, angle of
    * view, shot scale classification, guardrail telemetry, and depth of field.
    */
-  private cameraReadout(cam: CameraSetupData): string {
+  private cameraReadout(obj: CamObject): string {
+    const cam = this.shotNow(obj);
     const fmt = cameraFormat(cam);
     const h = hFovDeg(cam.lensFocalLength, fmt);
     const dia = dFovDeg(cam.lensFocalLength, cam.aspect, fmt);
-    const activeObj = this.objects.get(cam.id);
-    const sitters = this.sitters();
-    const focusDist = activeObj?.currentFocusDistanceM ?? focusOn(cam, sitters);
-    const framing = framingOf(cam, sitters);
+    const focusDist = this.focusNow(obj);
+    const framing = framingOf(cam, this.sitters());
     let s = `${cam.name} · ${Math.round(cam.lensFocalLength)}mm ${fmt.short} · ${cam.aspect} · T${cam.tStop} · [${framing.shotSize}]`;
     s += `\nAoV H${h.toFixed(1)}° Ø${dia.toFixed(1)}°`;
     const dof = depthOfFieldFor(cam, focusDist);
@@ -956,12 +992,12 @@ export class CameraSystem {
     s += ` · focus ${m(focusDist)}${targetTag}\nDOF ${m(dof.nearM)}–${m(dof.farM)} · frame ${fw.toFixed(1)}m wide`;
 
     if (cam.keyframes && cam.keyframes.length >= 2) {
-      const move = classifyCameraMove(cam.keyframes);
+      const move = classifyCameraMove(cam);
       s += `\nMove: [${move.moveType.toUpperCase()}] · ${cam.keyframes.length} marks · ${move.totalDistanceM.toFixed(1)}m · ${move.durationS.toFixed(1)}s`;
     }
     if (cam.lookAtTargetActorId) {
       const targetActor = this.scene.actors.find((a) => a.id === cam.lookAtTargetActorId);
-      if (targetActor) s += `\nTarget Lock: 🎯 ${targetActor.name}`;
+      if (targetActor) s += `\nFollows ${targetActor.name}`;
     }
 
     if (this.scene.actors.length >= 2) {
@@ -1114,7 +1150,8 @@ export class CameraSystem {
     if (this.villageMode !== 'single' && this.scene.cameras.length > 1) {
       const modeLabel = this.villageMode.toUpperCase();
       const sitters = this.sitters();
-      const camSummaries = this.scene.cameras.map((c) => {
+      const camSummaries = this.list().map((o) => {
+        const c = this.shotNow(o);
         const shot = framingOf(c, sitters);
         const activeMarker = c.id === this.activeId ? '▶ ' : '';
         return `${activeMarker}${c.name} (${Math.round(c.lensFocalLength)}mm ${shot.shotSize})`;
@@ -1124,7 +1161,7 @@ export class CameraSystem {
     }
     const obj = this.active;
     this.monitorInfo.setText(
-      obj ? this.cameraReadout(obj.data) : 'NO CAMERA — turn on Frame Lines, walk, press A',
+      obj ? this.cameraReadout(obj) : 'NO CAMERA — turn on Frame Lines, walk, press A',
       { fontPx: 28, mono: true },
     );
   }
@@ -1158,7 +1195,7 @@ export class CameraSystem {
     root.quaternion.set(data.rotation.x, data.rotation.y, data.rotation.z, data.rotation.w);
     this.gizmoGroup.add(root);
 
-    const obj: CamObject = { data, root, label, frustum, anchor: null };
+    const obj: CamObject = { data, root, label, frustum, anchor: null, move: null, now: cameraNow(data), focusM: 0, flashUntil: 0 };
     this.objects.set(data.id, obj);
     this.listCache = null;
     this.rebuildFrustum(obj);

@@ -4,7 +4,8 @@ Checks an Unreal import against what SetView expects: reads the scene that
 was imported (a .setview.json or a .setviewpkg) and the import_report.json a
 headless UnrealEditor-Cmd run wrote, and compares every spawned camera, actor,
 light, wall, prop (cube proxies, stepped steps and uploaded models), the scan
-mesh and its moved furniture, and the Photo-mode original, within tolerance.
+mesh and its moved furniture, the Photo-mode original, and what the cameras and
+actors do when Unreal plays the sequence (test/unreal-play.py), within tolerance.
 
   python3 test/check-import-report.py <scene.setview.json|.setviewpkg> <import_report.json>
 
@@ -729,11 +730,31 @@ def check(scene, report, package_path=None):
         if not got:
             c.fails.append(f'actor {a.get("name")} missing from the report')
             continue
-        loc, rot = m.actor_placeholder_transform(
-            a.get('position', {}), a.get('rotationY', 0.0), a.get('stance', 'standing'),
-            m.actor_height_m(a))
+        loc, rot = m.actor_placeholder_transform(a)
         c.vec(got['loc'], loc, LOC_TOL_CM, f'actor {a.get("name")} location')
         c.orient(got['rot'], as_rot(rot), f'actor {a.get("name")} ({a.get("stance", "standing")})')
+
+    # The sequence as Unreal's own player plays it (test/unreal-play.py adds that to the report).
+    frames = m.scene_frames(scene, m.SEQUENCE_FPS)
+    c.eq(report.get('endFrame'), max(len(frames) - 1, m.SEQUENCE_FPS), 'last frame of the sequence')
+    if not report.get('played'):
+        c.note('the sequence was not played: nothing compared but its length')
+    for moment in report.get('played') or []:
+        f = moment['frame']
+        people, films = frames[min(f, len(frames) - 1)]
+        for got, (view, focus) in zip(moment['spawned'], films):
+            what = f'camera {view.get("name")} at frame {f}'
+            loc, rot = m.camera_transform(view)
+            c.vec(got['loc'], loc, LOC_TOL_CM, f'{what}: location')
+            c.orient(got['rot'], as_rot(rot), what)
+            c.near(got.get('focalLengthMm'), float(view.get('lensFocalLength', 35.0)), 1e-3, f'{what}: focal length')
+            c.near(got.get('focusCm'), focus, 1e-2, f'{what}: focus')
+        for got, a in zip(moment['spawned'][len(cams):], people):
+            what = f'actor {a.get("name")} at frame {f}'
+            loc, rot = m.actor_placeholder_transform(a)
+            c.vec(got['loc'], loc, LOC_TOL_CM, f'{what}: location')
+            c.orient(got['rot'], as_rot(rot), what)
+            c.vec(got['scale'], m.actor_placeholder_scale(a), SCALE_TOL, f'{what}: size')
 
     got_lights = report.get('lights', [])
     c.eq(len(got_lights), len(lights), 'lights reported')

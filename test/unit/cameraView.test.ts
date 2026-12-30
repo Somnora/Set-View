@@ -16,11 +16,8 @@ import {
   isCameraKeyframe,
   MAX_CAMERA_KEYFRAMES,
   normalizeScene,
-  vecDistance,
   type CameraKeyframe,
   type CameraSetupData,
-  type Quat,
-  type Vec3,
 } from '../../src/model.ts';
 import { check180LineOfAction } from '../../src/continuityCore.ts';
 import {
@@ -31,17 +28,6 @@ import {
   quatRotateVector,
   shotSizeDescription,
 } from '../../src/lens.ts';
-import {
-  buildCameraTimeline,
-  catmullRomVec3,
-  classifyCameraMove,
-  generateDollyRail,
-  quatDot,
-  quatLookAt,
-  quatNormalize,
-  quatSlerp,
-  sampleCameraTimeline,
-} from '../../src/timeline.ts';
 import {
   advanceTransport,
   clearTransportLoop,
@@ -482,217 +468,6 @@ test('normalizeScene camera keyframe sanitization and target actor dangling clea
   assert.equal(clonedCam.keyframes?.[0].position.x, 1.4);
 });
 
-test('quatNormalize, quatDot, and quatSlerp shortest-arc interpolation', () => {
-  // 1. quatNormalize
-  const qZero = quatNormalize({ x: 0, y: 0, z: 0, w: 0 });
-  assert.deepEqual(qZero, { x: 0, y: 0, z: 0, w: 1 });
-
-  const qScaled = quatNormalize({ x: 0, y: 2, z: 0, w: 0 });
-  assert.equal(qScaled.y, 1);
-
-  // 2. quatDot
-  const qA: Quat = { x: 0, y: 0, z: 0, w: 1 };
-  const qB: Quat = { x: 0, y: 1, z: 0, w: 0 };
-  assert.equal(quatDot(qA, qB), 0);
-  assert.equal(quatDot(qA, qA), 1);
-
-  // 3. quatSlerp
-  const qSlerp0 = quatSlerp(qA, qB, 0);
-  approx(qSlerp0.w, 1, 1e-4);
-  approx(qSlerp0.y, 0, 1e-4);
-
-  const qSlerp1 = quatSlerp(qA, qB, 1);
-  approx(qSlerp1.w, 0, 1e-4);
-  approx(qSlerp1.y, 1, 1e-4);
-
-  const qSlerpHalf = quatSlerp(qA, qB, 0.5);
-  approx(qSlerpHalf.w, Math.SQRT1_2, 1e-4);
-  approx(qSlerpHalf.y, Math.SQRT1_2, 1e-4);
-
-  // Shortest arc test: anti-podal representation of 90-degree rotation
-  const q90: Quat = { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 };
-  const q90Neg: Quat = { x: 0, y: -Math.SQRT1_2, z: 0, w: -Math.SQRT1_2 };
-  const qSlerpPosHalf = quatSlerp(qA, q90, 0.5);
-  const qSlerpNegHalf = quatSlerp(qA, q90Neg, 0.5);
-  approx(qSlerpPosHalf.w, Math.cos(Math.PI / 8), 1e-4);
-  approx(qSlerpPosHalf.y, Math.sin(Math.PI / 8), 1e-4);
-  approx(qSlerpNegHalf.w, Math.cos(Math.PI / 8), 1e-4);
-  approx(qSlerpNegHalf.y, Math.sin(Math.PI / 8), 1e-4);
-});
-
-test('quatLookAt computes orientation pointing camera -Z axis towards target', () => {
-  // Case 1: Eye at (0, 1.6, 5), Target at (0, 1.6, 0) -> target is along -Z
-  const eye1: Vec3 = { x: 0, y: 1.6, z: 5 };
-  const target1: Vec3 = { x: 0, y: 1.6, z: 0 };
-  const q1 = quatLookAt(eye1, target1);
-  // Rotated forward vector (0, 0, -1) should remain (0, 0, -1)
-  const forward1 = quatRotateVector(q1, { x: 0, y: 0, z: -1 });
-  approx(forward1.x, 0, 1e-4);
-  approx(forward1.y, 0, 1e-4);
-  approx(forward1.z, -1, 1e-4);
-
-  // Case 2: Eye at (0, 1.6, 0), Target at (5, 1.6, 0) -> target is along +X
-  const eye2: Vec3 = { x: 0, y: 1.6, z: 0 };
-  const target2: Vec3 = { x: 5, y: 1.6, z: 0 };
-  const q2 = quatLookAt(eye2, target2);
-  const forward2 = quatRotateVector(q2, { x: 0, y: 0, z: -1 });
-  approx(forward2.x, 1, 1e-4);
-  approx(forward2.y, 0, 1e-4);
-  approx(forward2.z, 0, 1e-4);
-
-  // Case 3: Eye at (0, 0, 0), Target at (0, 5, 0) -> looking straight up (gimbal test)
-  const eye3: Vec3 = { x: 0, y: 0, z: 0 };
-  const target3: Vec3 = { x: 0, y: 5, z: 0 };
-  const q3 = quatLookAt(eye3, target3);
-  const forward3 = quatRotateVector(q3, { x: 0, y: 0, z: -1 });
-  approx(forward3.x, 0, 1e-4);
-  approx(forward3.y, 1, 1e-4);
-  approx(forward3.z, 0, 1e-4);
-});
-
-test('catmullRomVec3 and generateDollyRail smooth 3D spline trajectory', () => {
-  const p0: Vec3 = { x: 0, y: 1.6, z: 6 };
-  const p1: Vec3 = { x: 0, y: 1.6, z: 4 };
-  const p2: Vec3 = { x: 2, y: 1.6, z: 2 };
-  const p3: Vec3 = { x: 4, y: 1.6, z: 2 };
-
-  const startPt = catmullRomVec3(p0, p1, p2, p3, 0);
-  approx(startPt.x, p1.x, 1e-4);
-  approx(startPt.y, p1.y, 1e-4);
-  approx(startPt.z, p1.z, 1e-4);
-
-  const endPt = catmullRomVec3(p0, p1, p2, p3, 1);
-  approx(endPt.x, p2.x, 1e-4);
-  approx(endPt.y, p2.y, 1e-4);
-  approx(endPt.z, p2.z, 1e-4);
-
-  const kfs: CameraKeyframe[] = [
-    { position: p0, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-    { position: p1, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-    { position: p2, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 50 },
-    { position: p3, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 85 },
-  ];
-
-  const rail = generateDollyRail(kfs, 8);
-  assert.ok(rail.points.length > 20);
-  assert.ok(rail.totalLengthM > 5.0);
-  approx(rail.boundsMin.x, -0.15, 0.05);
-  approx(rail.boundsMax.x, 4, 1e-2);
-  approx(rail.boundsMin.z, 1.85, 0.05);
-  approx(rail.boundsMax.z, 6, 1e-2);
-});
-
-test('buildCameraTimeline and sampleCameraTimeline spline, focal zoom, and look-at lock', () => {
-  const kfs: CameraKeyframe[] = [
-    {
-      position: { x: 0, y: 1.6, z: 6 },
-      rotation: { x: 0, y: 0, z: 0, w: 1 },
-      lensFocalLength: 24,
-      focusDistanceM: 6.0,
-      holdDurationS: 1.0,
-    },
-    {
-      position: { x: 0, y: 1.6, z: 2 },
-      rotation: { x: 0, y: 0, z: 0, w: 1 },
-      lensFocalLength: 50,
-      focusDistanceM: 2.0,
-      holdDurationS: 0.5,
-    },
-  ];
-
-  // Distance = 4.0m, speed = 1.0 m/s -> move takes 4.0s + hold 1.0s + hold 0.5s = 5.5s
-  const tl = buildCameraTimeline(kfs, 1.0);
-  approx(tl.duration, 5.5, 0.1);
-
-  // Sample at t = 0 (start)
-  const s0 = sampleCameraTimeline(kfs, tl, 0);
-  assert.ok(s0);
-  approx(s0.position.z, 6.0, 0.05);
-  approx(s0.lensFocalLength, 24, 0.05);
-
-  // Sample at t = 5.5 (end)
-  const sEnd = sampleCameraTimeline(kfs, tl, 5.5);
-  assert.ok(sEnd);
-  approx(sEnd.position.z, 2.0, 0.05);
-  approx(sEnd.lensFocalLength, 50, 0.05);
-
-  // Sample with look-at tracking constraint targeting actor at (2, 1.6, 0)
-  const actorPos: Vec3 = { x: 2, y: 1.6, z: 0 };
-  const sTrack = sampleCameraTimeline(kfs, tl, 2.5, actorPos);
-  assert.ok(sTrack);
-  // Focus distance should equal distance from camera sample position to actor
-  const expectedDist = vecDistance(sTrack.position, actorPos);
-  approx(sTrack.focusDistanceM, expectedDist, 0.01);
-
-  // Duration override scaling
-  const tlScaled = buildCameraTimeline(kfs, 1.0, 10.0);
-  assert.equal(tlScaled.duration, 10.0);
-});
-
-test('classifyCameraMove identifies dolly-push, dolly-pull, truck, boom, pan-tilt, and zoom', () => {
-  // 1. Static
-  const staticCls = classifyCameraMove([]);
-  assert.equal(staticCls.moveType, 'static');
-
-  // 2. Pan / Tilt on Tripod (no position change, rotation only)
-  const panTiltKfs: CameraKeyframe[] = [
-    { position: { x: 0, y: 1.6, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-    {
-      position: { x: 0, y: 1.6, z: 0 },
-      rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
-      lensFocalLength: 35,
-    },
-  ];
-  const panTiltCls = classifyCameraMove(panTiltKfs);
-  assert.equal(panTiltCls.moveType, 'pan-tilt');
-  assert.ok(panTiltCls.isPureRotation);
-
-  // 3. Zoom on Tripod (no position change, focal change)
-  const zoomKfs: CameraKeyframe[] = [
-    { position: { x: 0, y: 1.6, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 24 },
-    { position: { x: 0, y: 1.6, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 85 },
-  ];
-  const zoomCls = classifyCameraMove(zoomKfs);
-  assert.equal(zoomCls.moveType, 'zoom');
-  assert.ok(zoomCls.hasFocalPull);
-
-  // 4. Dolly Push-In (camera moves along -Z forward)
-  const pushKfs: CameraKeyframe[] = [
-    { position: { x: 0, y: 1.6, z: 5 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-    { position: { x: 0, y: 1.6, z: 1 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-  ];
-  const pushCls = classifyCameraMove(pushKfs);
-  assert.equal(pushCls.moveType, 'dolly-push');
-  assert.ok(pushCls.description.includes('Dolly Push-In'));
-
-  // 5. Dolly Pull-Out (camera moves along +Z backward)
-  const pullKfs: CameraKeyframe[] = [
-    { position: { x: 0, y: 1.6, z: 1 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-    { position: { x: 0, y: 1.6, z: 5 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-  ];
-  const pullCls = classifyCameraMove(pullKfs);
-  assert.equal(pullCls.moveType, 'dolly-pull');
-  assert.ok(pullCls.description.includes('Dolly Pull-Out'));
-
-  // 6. Truck / Lateral Tracking (camera moves along +X)
-  const truckKfs: CameraKeyframe[] = [
-    { position: { x: 0, y: 1.6, z: 3 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-    { position: { x: 4, y: 1.6, z: 3 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-  ];
-  const truckCls = classifyCameraMove(truckKfs);
-  assert.equal(truckCls.moveType, 'truck');
-  assert.ok(truckCls.description.includes('Tracking / Truck Shot'));
-
-  // 7. Boom / Pedestal / Crane (camera moves along +Y)
-  const boomKfs: CameraKeyframe[] = [
-    { position: { x: 0, y: 0.5, z: 3 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-    { position: { x: 0, y: 2.5, z: 3 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35 },
-  ];
-  const boomCls = classifyCameraMove(boomKfs);
-  assert.equal(boomCls.moveType, 'boom');
-  assert.ok(boomCls.description.includes('Crane / Jib Pedestal'));
-});
-
 test('SMPTE 24fps timecode conversion and frame math', () => {
   // 1. Basic conversions
   assert.equal(secondsToSmpte(0).formatted, '00:00:00:00');
@@ -733,24 +508,31 @@ test('Transport state machine: advance, step, scrub, loop, and playback rates', 
     loopOutS: null,
   };
 
+  /** advanceTransport changes the state it is given (playback allocates nothing); here, a copy. */
+  const advance = (from: TransportState, dt: number) => {
+    const state = { ...from };
+    advanceTransport(state, dt);
+    return state;
+  };
+
   // 1. Advance linear
-  const s1 = advanceTransport(initial, 1.0);
+  const s1 = advance(initial, 1.0);
   assert.equal(s1.currentTimeS, 1.0);
   assert.equal(s1.isPlaying, true);
 
   // 2. Advance with playback rate (2x)
   const sRate = { ...initial, playbackRate: 2.0 };
-  const s2 = advanceTransport(sRate, 1.0);
+  const s2 = advance(sRate, 1.0);
   assert.equal(s2.currentTimeS, 2.0);
 
   // 3. Clamp at end when not looping
-  const sClamp = advanceTransport({ ...initial, currentTimeS: 9.5 }, 1.0);
+  const sClamp = advance({ ...initial, currentTimeS: 9.5 }, 1.0);
   assert.equal(sClamp.currentTimeS, 10);
   assert.equal(sClamp.isPlaying, false);
 
   // 4. Wrap around when looping
   const sLoop = { ...initial, isLooping: true, loopInS: 2.0, loopOutS: 6.0, currentTimeS: 5.5 };
-  const sLoopAdv = advanceTransport(sLoop, 1.0);
+  const sLoopAdv = advance(sLoop, 1.0);
   // 5.5 + 1.0 = 6.5 -> wrapped inside [2.0, 6.0] -> 2.0 + (6.5 - 6.0) = 2.5
   assert.equal(sLoopAdv.currentTimeS, 2.5);
   assert.equal(sLoopAdv.isPlaying, true);

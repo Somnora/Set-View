@@ -46,9 +46,10 @@ export async function toggleRecording(app: App): Promise<void> {
     return;
   }
   const activeCam = app.cams.active;
+  const now = activeCam && app.cams.shotNow(activeCam);
   const meta: TakeMetadata = {
     cameraName: activeCam?.data.name || 'CAM A',
-    focalLengthMm: activeCam?.data.lensFocalLength || 35,
+    focalLengthMm: now?.lensFocalLength || 35,
     tStop: activeCam?.data.tStop || 2.8,
     aspect: activeCam?.data.aspect || '16:9',
     formatShort: activeCam ? cameraFormat(activeCam.data).short : 'S35',

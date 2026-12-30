@@ -143,16 +143,12 @@ export function createTransportState(durationS = 0): TransportState {
 }
 
 /**
- * Advances transport state by delta time (dt in seconds), respecting playbackRate,
- * loop bounds, and end-of-timeline boundaries. Pure.
+ * Moves the playhead on by dt seconds: at the playback rate, around the loop,
+ * and to a stop at either end. Changes `state` itself, so that a frame of
+ * playback allocates nothing.
  */
-export function advanceTransport(
-  state: TransportState,
-  dt: number,
-): TransportState {
-  if (!state.isPlaying || dt === 0 || state.durationS <= 0) {
-    return state;
-  }
+export function advanceTransport(state: TransportState, dt: number): void {
+  if (!state.isPlaying || dt === 0 || state.durationS <= 0) return;
 
   const delta = dt * state.playbackRate;
   let nextTime = state.currentTimeS + delta;
@@ -169,31 +165,10 @@ export function advanceTransport(
     } else if (nextTime < effectiveIn) {
       nextTime = effectiveOut - ((effectiveIn - nextTime) % loopSpan);
     }
-  } else {
-    // Non-looping playback
-    if (nextTime >= state.durationS) {
-      nextTime = state.durationS;
-      return {
-        ...state,
-        currentTimeS: nextTime,
-        isPlaying: false,
-      };
-    } else if (nextTime <= 0) {
-      nextTime = 0;
-      if (state.playbackRate < 0) {
-        return {
-          ...state,
-          currentTimeS: 0,
-          isPlaying: false,
-        };
-      }
-    }
+  } else if (nextTime >= state.durationS || (nextTime <= 0 && state.playbackRate < 0)) {
+    state.isPlaying = false;
   }
-
-  return {
-    ...state,
-    currentTimeS: Math.max(0, Math.min(state.durationS, nextTime)),
-  };
+  state.currentTimeS = Math.max(0, Math.min(state.durationS, nextTime));
 }
 
 /**

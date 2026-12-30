@@ -22,15 +22,8 @@ import {
   type DailiesSlateData,
   type QuadSplitRect,
 } from './dailiesEngine.ts';
-import {
-  buildCameraTimeline,
-  buildTimeline,
-  lerpAngle,
-  sampleCameraTimeline,
-  sampleTimeline,
-  type CameraTimeline,
-  type Timeline,
-} from './timeline.ts';
+import { cameraAt, cameraPlace, planCamera, type CameraPlace } from './cameraMove.ts';
+import { actorOnPath, actorPlace, buildTimeline, type Timeline } from './timeline.ts';
 
 export type DailiesRenderProgressCallback = (
   progress: number,
@@ -51,6 +44,21 @@ export interface DailiesRenderResult {
   durationS: number;
 }
 
+/** The cameras of the video that move or follow somebody, and where they are. */
+type Moves = Map<string, CameraPlace>;
+
+/** Films a scene without cameras. */
+const FALLBACK_CAMERA: CameraSetupData = {
+  id: 'fallback',
+  name: 'CAM A',
+  position: { x: 0, y: 1.6, z: 4 },
+  rotation: { x: 0, y: 0, z: 0, w: 1 },
+  lensFocalLength: 35,
+  aspect: '2.39:1',
+  tStop: 2.8,
+  formatId: 'super35',
+};
+
 function hideLabels(cast: ActorManager): void {
   for (const obj of cast.all()) obj.label.sprite.visible = false;
 }
@@ -59,8 +67,7 @@ export class AnimaticVideoRenderer {
   private aborted = false;
 
   // Pre-allocated reusable structures for zero-allocation render loop
-  private readonly _camPos = new THREE.Vector3();
-  private readonly _camQuat = new THREE.Quaternion();
+  private readonly _walker = actorPlace();
   private readonly _clearColor = new THREE.Color(0x10131a);
   private readonly _prevClearColor = new THREE.Color();
   private readonly _topDownTarget = new THREE.Vector3();
@@ -127,13 +134,10 @@ export class AnimaticVideoRenderer {
       }
     }
 
-    const cameraTimelines = new Map<string, CameraTimeline>();
-    if (scene.cameras) {
-      for (const cam of scene.cameras) {
-        if (cam.keyframes && cam.keyframes.length >= 2) {
-          cameraTimelines.set(cam.id, buildCameraTimeline(cam.keyframes));
-        }
-      }
+    const moves: Moves = new Map();
+    for (const cam of scene.cameras ?? []) {
+      const move = planCamera(cam, scene.actors ?? [], scene.walkSpeed);
+      if (move) moves.set(cam.id, cameraPlace(move));
     }
 
     // The WebGL canvas for a renderer this call creates, the 2D overlay
@@ -222,7 +226,7 @@ export class AnimaticVideoRenderer {
       cast = this.castActors(scene);
       await cast.whenPeopleReady();
       // Once through without drawing asks for every movement the video needs; then from the top.
-      for (let t = 0; t <= totalFrames / fps; t += 0.1) this.poseCast(cast, actorTimelines, t, 0.1);
+      for (let t = 0; t <= totalFrames / fps; t += 0.1) this.poseCast(cast, actorTimelines, t);
       await cast.whenPeopleReady();
       cast.setScene(scene);
       hideLabels(cast);
@@ -297,7 +301,7 @@ export class AnimaticVideoRenderer {
         const t = frameIdx / fps;
 
         // 1. The actors at time t, in place of the open scene's own while this frame is drawn
-        this.poseCast(cast, actorTimelines, t, 1 / fps);
+        this.poseCast(cast, actorTimelines, t);
         if (liveActors) liveActors.visible = false;
         contentRoot.add(cast.group);
 
@@ -310,50 +314,36 @@ export class AnimaticVideoRenderer {
         renderer.clear(true, true, true);
 
         // 3. Render 3D scene based on layout mode
+        let cut = plan.cuts[0];
+        for (const c of plan.cuts) if (frameIdx >= c.frameIndex) cut = c;
+        const cams = scene.cameras?.length ? scene.cameras : [FALLBACK_CAMERA];
+        const shot = this.cameraOn(moves, cams.find((c) => c.id === cut.cameraId) ?? cams[0], t - cut.timestampS, t);
+        const slateData = generateDailiesSlateData(frameIdx, plan, scene, options.bitc);
+        slateData.focalLengthMm = Math.round(shot.lensFocalLength * 10) / 10;
         if (options.layout === 'quad_split') {
-          this.renderQuadSplitFrame(
-            scene,
-            scene3Live,
-            renderer,
-            quadViewports,
-            cameraTimelines,
-            plan,
-            frameIdx,
-            t,
-            height,
-          );
-        } else if (options.layout === 'picture_in_picture') {
-          this.renderPipFrame(
-            scene,
-            scene3Live,
-            renderer,
-            cameraTimelines,
-            plan,
-            frameIdx,
-            t,
-            width,
-            height,
-          );
+          renderer.setScissorTest(true);
+          this.renderView(scene3Live, renderer, quadViewports.director, height, shot);
+          this.renderView(scene3Live, renderer, quadViewports.camA, height, this.cameraOn(moves, cams[0], t, t));
+          this.renderView(scene3Live, renderer, quadViewports.camB, height, this.cameraOn(moves, cams[1] ?? cams[0], t, t));
+          this.renderView(scene3Live, renderer, quadViewports.topDown, height, null);
+          renderer.setScissorTest(false);
         } else {
-          // 'single_cut' or 'director_slate'
-          this.renderSingleCutFrame(
-            scene,
-            scene3Live,
-            renderer,
-            cameraTimelines,
-            plan,
-            frameIdx,
-            t,
-            width,
-            height,
-          );
+          // 'single_cut', 'director_slate', or the main view with the floor plan inset ('picture_in_picture')
+          this.renderView(scene3Live, renderer, { x: 0, y: 0, width, height }, height, shot);
+          if (options.layout === 'picture_in_picture') {
+            const w = Math.round(width * 0.28);
+            const h = Math.round(height * 0.28);
+            const inset = { x: width - w - Math.round(width * 0.03), y: Math.round(height * 0.05), width: w, height: h };
+            renderer.setScissorTest(true);
+            this.renderView(scene3Live, renderer, inset, height, null);
+            renderer.setScissorTest(false);
+          }
         }
 
         cast.group.removeFromParent();
         if (liveActors) liveActors.visible = true;
 
         // 4. Render 2D Burned-In Timecode (BITC) and Slate Overlays
-        const slateData = generateDailiesSlateData(frameIdx, plan, scene, options.bitc);
         this.renderBitcOverlay(
           overlayCtx,
           slateData,
@@ -450,238 +440,38 @@ export class AnimaticVideoRenderer {
     }
   }
 
-  /**
-   * Renders a Single Cut view from the active camera setup at time t.
-   */
-  private renderSingleCutFrame(
-    scene: SceneData,
-    scene3: THREE.Scene,
-    renderer: THREE.WebGLRenderer,
-    cameraTimelines: Map<string, CameraTimeline>,
-    plan: AnimaticSequencePlan,
-    frameIndex: number,
-    t: number,
-    width: number,
-    height: number,
-  ): void {
-    // Find active cut
-    let activeCut = plan.cuts[0];
-    for (let i = plan.cuts.length - 1; i >= 0; i--) {
-      if (frameIndex >= plan.cuts[i].frameIndex) {
-        activeCut = plan.cuts[i];
-        break;
-      }
-    }
-
-    const camData =
-      scene.cameras?.find((c) => c.id === activeCut.cameraId) ??
-      scene.cameras?.[0] ?? {
-        id: 'fallback',
-        name: 'CAM A',
-        position: { x: 0, y: 1.6, z: 4 },
-        rotation: { x: 0, y: 0, z: 0, w: 1 },
-        lensFocalLength: 35,
-        aspect: '2.39:1',
-        tStop: 2.8,
-        formatId: 'super35',
-      };
-
-    this.configureCameraFromSetup(
-      this._renderCam,
-      camData,
-      cameraTimelines.get(camData.id),
-      t - activeCut.timestampS,
-      width / height,
-    );
-
-    renderer.setViewport(0, 0, width, height);
-    renderer.setScissor(0, 0, width, height);
-    renderer.setScissorTest(false);
-    renderer.render(scene3, this._renderCam);
+  /** A camera `shotS` into its move, with the actors `castS` into theirs. */
+  private cameraOn(moves: Moves, cam: CameraSetupData, shotS: number, castS: number): CameraSetupData {
+    const move = moves.get(cam.id);
+    if (!move) return cam;
+    move.t = shotS;
+    move.castT = castS;
+    cameraAt(move);
+    return move.view;
   }
 
-  /**
-   * Renders 4-Up Quad Split viewports (Director, Cam A, Cam B, Top-Down Floorplan).
-   */
-  private renderQuadSplitFrame(
-    scene: SceneData,
+  /** Draws what a camera sees, or the floor plan from above without one, into a part of the picture (screen coordinates). */
+  private renderView(
     scene3: THREE.Scene,
     renderer: THREE.WebGLRenderer,
-    viewports: Record<'director' | 'camA' | 'camB' | 'topDown', QuadSplitRect>,
-    cameraTimelines: Map<string, CameraTimeline>,
-    plan: AnimaticSequencePlan,
-    frameIndex: number,
-    t: number,
-    height: number,
-  ): void {
-    renderer.setScissorTest(true);
-
-    // 1. Director Cut Viewport (Top-Left in visual coords: y is inverted in WebGL viewport)
-    let activeCut = plan.cuts[0];
-    for (let i = plan.cuts.length - 1; i >= 0; i--) {
-      if (frameIndex >= plan.cuts[i].frameIndex) {
-        activeCut = plan.cuts[i];
-        break;
-      }
-    }
-
-    const activeCam =
-      scene.cameras?.find((c) => c.id === activeCut.cameraId) ?? scene.cameras?.[0];
-    if (activeCam) {
-      this.configureCameraFromSetup(
-        this._renderCam,
-        activeCam,
-        cameraTimelines.get(activeCam.id),
-        t - activeCut.timestampS,
-        viewports.director.width / viewports.director.height,
-      );
-      this.applyScissorViewport(renderer, viewports.director, height);
-      renderer.render(scene3, this._renderCam);
-    }
-
-    // 2. Camera A Viewport (Top-Right)
-    const camA = scene.cameras?.[0] ?? activeCam;
-    if (camA) {
-      this.configureCameraFromSetup(
-        this._renderCam,
-        camA,
-        cameraTimelines.get(camA.id),
-        t,
-        viewports.camA.width / viewports.camA.height,
-      );
-      this.applyScissorViewport(renderer, viewports.camA, height);
-      renderer.render(scene3, this._renderCam);
-    }
-
-    // 3. Camera B Viewport (Bottom-Left)
-    const camB = scene.cameras?.[1] ?? scene.cameras?.[0] ?? activeCam;
-    if (camB) {
-      this.configureCameraFromSetup(
-        this._renderCam,
-        camB,
-        cameraTimelines.get(camB.id),
-        t,
-        viewports.camB.width / viewports.camB.height,
-      );
-      this.applyScissorViewport(renderer, viewports.camB, height);
-      renderer.render(scene3, this._renderCam);
-    }
-
-    // 4. Top-Down Orthographic Floorplan Viewport (Bottom-Right)
-    this.applyScissorViewport(renderer, viewports.topDown, height);
-    renderer.render(scene3, this._orthoCam);
-
-    renderer.setScissorTest(false);
-  }
-
-  /**
-   * Renders Picture-in-Picture layout (Main camera view with inset top-down floorplan).
-   */
-  private renderPipFrame(
-    scene: SceneData,
-    scene3: THREE.Scene,
-    renderer: THREE.WebGLRenderer,
-    cameraTimelines: Map<string, CameraTimeline>,
-    plan: AnimaticSequencePlan,
-    frameIndex: number,
-    t: number,
-    width: number,
-    height: number,
-  ): void {
-    // 1. Render main active camera full viewport
-    this.renderSingleCutFrame(
-      scene,
-      scene3,
-      renderer,
-      cameraTimelines,
-      plan,
-      frameIndex,
-      t,
-      width,
-      height,
-    );
-
-    // 2. Render PiP inset in bottom-right corner
-    renderer.setScissorTest(true);
-    const pipW = Math.round(width * 0.28);
-    const pipH = Math.round(height * 0.28);
-    const pipX = width - pipW - Math.round(width * 0.03);
-    const pipY = Math.round(height * 0.05);
-
-    const pipRect: QuadSplitRect = {
-      x: pipX,
-      y: pipY,
-      width: pipW,
-      height: pipH,
-      label: 'TOP-DOWN FLOORPLAN',
-    };
-
-    this.applyScissorViewport(renderer, pipRect, height);
-    renderer.render(scene3, this._orthoCam);
-    renderer.setScissorTest(false);
-  }
-
-  /**
-   * Helper to set WebGL viewport & scissor matching 2D screen coordinates.
-   */
-  private applyScissorViewport(
-    renderer: THREE.WebGLRenderer,
-    rect: QuadSplitRect,
+    rect: Pick<QuadSplitRect, 'x' | 'y' | 'width' | 'height'>,
     canvasHeight: number,
+    from: CameraSetupData | null,
   ): void {
     const glY = canvasHeight - rect.y - rect.height;
     renderer.setViewport(rect.x, glY, rect.width, rect.height);
     renderer.setScissor(rect.x, glY, rect.width, rect.height);
-  }
-
-  /**
-   * Configures camera position, rotation, and FOV from CameraSetupData and keyframes.
-   */
-  private configureCameraFromSetup(
-    cam: THREE.PerspectiveCamera,
-    setup: CameraSetupData,
-    timeline: CameraTimeline | undefined,
-    elapsedShotS: number,
-    aspect: number,
-  ): void {
-    if (timeline && setup.keyframes && setup.keyframes.length >= 2) {
-      const sample = sampleCameraTimeline(setup.keyframes, timeline, Math.max(0, elapsedShotS));
-      if (sample) {
-        this._camPos.set(sample.position.x, sample.position.y, sample.position.z);
-        this._camQuat.set(
-          sample.rotation.x,
-          sample.rotation.y,
-          sample.rotation.z,
-          sample.rotation.w,
-        );
-        cam.position.copy(this._camPos);
-        cam.quaternion.copy(this._camQuat);
-      } else {
-        cam.position.set(setup.position.x, setup.position.y, setup.position.z);
-        cam.quaternion.set(
-          setup.rotation.x,
-          setup.rotation.y,
-          setup.rotation.z,
-          setup.rotation.w,
-        );
-      }
-    } else {
-      cam.position.set(setup.position.x, setup.position.y, setup.position.z);
-      cam.quaternion.set(
-        setup.rotation.x,
-        setup.rotation.y,
-        setup.rotation.z,
-        setup.rotation.w,
-      );
+    if (!from) {
+      renderer.render(scene3, this._orthoCam);
+      return;
     }
-
-    cam.fov = vFovDeg(
-      setup.lensFocalLength || 35,
-      setup.aspect || '16:9',
-      cameraFormat(setup),
-    );
-    cam.aspect = aspect;
+    const cam = this._renderCam;
+    cam.position.copy(from.position);
+    cam.quaternion.copy(from.rotation);
+    cam.fov = vFovDeg(from.lensFocalLength || 35, from.aspect || '16:9', cameraFormat(from));
+    cam.aspect = rect.width / rect.height;
     cam.updateProjectionMatrix();
+    renderer.render(scene3, cam);
   }
 
   /** The actors of the video: its own, on the video's clock, so that an open scene goes on undisturbed. */
@@ -697,15 +487,15 @@ export class AnimaticVideoRenderer {
   }
 
   /** Walks the actors along their marks to time t, as playback does. */
-  private poseCast(cast: ActorManager, timelines: Map<string, Timeline>, t: number, dt: number): void {
+  private poseCast(cast: ActorManager, timelines: Map<string, Timeline>, t: number): void {
+    const at = this._walker;
+    at.t = t;
     for (const obj of cast.all()) {
       const tl = timelines.get(obj.data.id);
-      const sample = tl && sampleTimeline(obj.data.keyframes, tl, t);
-      if (!sample) continue;
-      obj.root.position.set(sample.position.x, sample.position.y, sample.position.z);
-      // Turns at a mark are eased, not snapped.
-      obj.root.rotation.y = t > 0 ? lerpAngle(obj.root.rotation.y, sample.rotationY, Math.min(1, dt * 8)) : sample.rotationY;
-      cast.setWalk(obj, sample.moving, sample.speed, sample.walkedM, sample.stance);
+      if (!tl || !actorOnPath(obj.data.keyframes, tl, at)) continue;
+      obj.root.position.copy(at.position);
+      obj.root.rotation.y = at.rotationY;
+      cast.setWalk(obj, at);
     }
     cast.updateAnimations(t * 1000);
   }

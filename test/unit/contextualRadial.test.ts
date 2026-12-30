@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import { ContextualRadialView, radialButtonPosition, radialLabelLines, radialScale } from '../../src/contextualRadialView.ts';
-import { createActor, createScene } from '../../src/model.ts';
+import { createActor, createCameraSetup, createScene } from '../../src/model.ts';
 import { generateEntityContextActions } from '../../src/spatialInteraction.ts';
 import { contextActionFor, RADIAL_ENTITY_TYPES, type ContextActionHost } from '../../src/controllers/contextActions.ts';
 import { recordingHost } from '../helpers/recordingHost.ts';
@@ -31,11 +31,11 @@ test('pop-up: no two buttons touch, even while one is enlarged under the pointer
 });
 
 test('pop-up: every size of arc is level, centred and starts at the same height', () => {
-  for (let n = 1; n <= 8; n++) {
+  for (let n = 1; n <= 9; n++) {
     const p = Array.from({ length: n }, (_, i) => radialButtonPosition(i, n, new THREE.Vector3()));
     assert.ok(Math.abs(p[0].x + p[n - 1].x) < 1e-9 && Math.abs(p[0].y - p[n - 1].y) < 1e-9, `${n}: symmetric`);
     assert.ok(Math.abs(Math.min(...p.map((q) => q.y)) - 0.13) < 1e-9, `${n}: lowest at 0.13 m`);
-    assert.ok(p.every((q) => Math.abs(q.x) <= 0.33 && q.y < 0.5), `${n}: within reach of the ray`);
+    assert.ok(p.every((q) => Math.abs(q.x) <= 0.33 && q.y < 0.56), `${n}: within reach of the ray`);
   }
 });
 
@@ -52,7 +52,63 @@ test('pop-up: without page dialogs (a Quest) no button is one that opens a studi
     v.show(type, 'x', new THREE.Vector3());
     assert.equal(discs(v).length, quest.length, `${type}: a view shows the Quest's list until the session says otherwise`);
   }
-  assert.deepEqual(types(generateEntityContextActions('camera', 'x', { pageDialogs: false })), ['camera_step_focal', 'record_take', 'camera_duplicate']);
+  const onQuest = (facts: object) => types(generateEntityContextActions('camera', 'x', { pageDialogs: false, ...facts }));
+  assert.deepEqual(onQuest({ actors: 0, marks: 0 }), ['camera_step_focal', 'camera_add_mark', 'record_take', 'camera_duplicate']);
+  assert.deepEqual(onQuest({ actors: 1, marks: 2 }), ['camera_step_focal', 'camera_follow', 'camera_add_mark', 'camera_move_speed', 'record_take', 'camera_duplicate']);
+});
+
+test('pop-up: a camera follows the cast in turn, then nobody; its speed goes up, then round', () => {
+  const scene = createScene('pop-up');
+  const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+  const [ann, ben] = [createActor(scene, { x: 0, y: 0, z: 0 }, 0), createActor(scene, { x: 1, y: 0, z: 0 }, 0)];
+  let refreshed = 0;
+  let saved = 0;
+  const host = {
+    sceneData: scene,
+    cams: { get: (id: string) => (id === cam.id ? { data: cam } : undefined) },
+    keyframes: { refreshCamera: () => refreshed++ },
+    debug: { log: () => {} },
+    markDirty: () => saved++,
+  } as unknown as ContextActionHost;
+  const press = (type: string, id = cam.id) => contextActionFor(type)!(host, id, type);
+  const follows: (string | undefined)[] = [];
+  for (let i = 0; i < 4; i++) {
+    press('camera_follow');
+    follows.push(cam.lookAtTargetActorId);
+  }
+  assert.deepEqual(follows, [ann.id, ben.id, undefined, ann.id]);
+  const speeds: (number | undefined)[] = [];
+  for (let i = 0; i < 8; i++) {
+    press('camera_move_speed');
+    speeds.push(cam.moveSpeedMs);
+  }
+  assert.deepEqual(speeds, [1.5, 2, 3, 5, 0.25, 0.5, 1, 1.5]);
+  cam.moveSpeedMs = 0.7;
+  press('camera_move_speed');
+  assert.equal(cam.moveSpeedMs, 1, 'from a speed that is none of them to the next one up');
+  assert.deepEqual([refreshed, saved], [13, 13]);
+  press('camera_follow', 'gone');
+  press('camera_move_speed', 'gone');
+  assert.equal(saved, 13);
+});
+
+test('pop-up: buttons that say how things stand are redrawn when that has changed, and only then', () => {
+  const v = new ContextualRadialView();
+  v.show('camera', 'c', new THREE.Vector3(1, 2, 3), { actors: 1, marks: 2, speedMs: 1 });
+  v.group.scale.setScalar(2);
+  const before = [...discs(v)];
+  v.refresh({ actors: 1, marks: 3, speedMs: 1 });
+  assert.deepEqual(discs(v), before, 'nothing it says has changed');
+  v.refresh({ actors: 1, marks: 3, speedMs: 1.5, follows: 'Ann' });
+  const after = discs(v);
+  assert.equal(after.length, before.length);
+  assert.ok(after.every((d, i) => d !== before[i] && d.position.equals(before[i].position)), 'the same places');
+  assert.deepEqual([v.group.position.y, v.group.scale.x, v.getActiveEntityId()], [2.35, 2, 'c'], 'where it was, as large as it was');
+  const labels = generateEntityContextActions('camera', 'c', { actors: 1, marks: 3, speedMs: 1.5, follows: 'Ann' }).map((a) => a.label);
+  assert.ok(labels.includes('Follow: Ann') && labels.includes('Speed 1.5 m/s'));
+  v.hide();
+  v.refresh({ actors: 1 });
+  assert.equal(discs(v).length, 0, 'a closed pop-up stays closed');
 });
 
 test('pop-up: Change Action and Change Person go round, show at once, and say what they changed to', () => {

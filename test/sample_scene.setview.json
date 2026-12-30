@@ -138,6 +138,94 @@
       "tStop": 2,
       "formatId": "anamorphic35",
       "focusTargetActorId": "act-1"
+    },
+    {
+      "id": "cam-c",
+      "name": "CAM C",
+      "position": {
+        "x": -3,
+        "y": 1.5,
+        "z": -3
+      },
+      "rotation": {
+        "x": 0,
+        "y": 1,
+        "z": 0,
+        "w": 0
+      },
+      "lensFocalLength": 35,
+      "aspect": "16:9",
+      "tStop": 2.8,
+      "formatId": "super35",
+      "moveSpeedMs": 1.5,
+      "keyframes": [
+        {
+          "position": {
+            "x": -2,
+            "y": 1.5,
+            "z": -2
+          },
+          "rotation": {
+            "x": 0,
+            "y": 1,
+            "z": 0,
+            "w": 0
+          },
+          "lensFocalLength": 35,
+          "focusDistanceM": 5
+        },
+        {
+          "position": {
+            "x": -1,
+            "y": 1.4,
+            "z": -0.5
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0.9848078,
+            "z": 0,
+            "w": 0.1736482
+          },
+          "lensFocalLength": 50,
+          "focusTargetActorId": "act-2",
+          "holdDurationS": 0.5
+        },
+        {
+          "position": {
+            "x": 1,
+            "y": 1.8,
+            "z": -0.5
+          },
+          "rotation": {
+            "x": 0.0151344,
+            "y": 0.9810603,
+            "z": 0.0858317,
+            "w": -0.1729874
+          },
+          "lensFocalLength": 85,
+          "focusDistanceM": 3
+        }
+      ]
+    },
+    {
+      "id": "cam-d",
+      "name": "CAM D",
+      "position": {
+        "x": 3.5,
+        "y": 1.6,
+        "z": -1
+      },
+      "rotation": {
+        "x": 0,
+        "y": 0.908508,
+        "z": 0,
+        "w": 0.417867
+      },
+      "lensFocalLength": 50,
+      "aspect": "16:9",
+      "tStop": 2.8,
+      "formatId": "super35",
+      "lookAtTargetActorId": "act-1"
     }
   ],
   "lights": [

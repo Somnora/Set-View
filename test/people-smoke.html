@@ -77,7 +77,7 @@
         for (let i = 0; i < list.length; i++) {
           const c = list[i];
           const one = await cast(c.change);
-          if (c.walk) one.actors.setWalk(one.obj, true, c.walk.speed, c.walk.m);
+          if (c.walk) one.actors.setWalk(one.obj, { moving: true, speed: c.walk.speed, walkedM: c.walk.m });
           await settle(one, at);
           one.obj.label.sprite.visible = false;
           scene3.add(one.actors.group);

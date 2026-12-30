@@ -20,7 +20,7 @@
 // (the createSnapContext trick), so their fields stay double fields.
 // ---------------------------------------------------------------------------
 
-import { KELVIN_PRESETS, MAX_KEYFRAMES, SENSOR_FORMATS, type LightType, type Quat, type SceneData, type Vec3 } from './model.ts';
+import { CAMERA_SPEEDS_MS, DEFAULT_DOLLY_SPEED_MS, KELVIN_PRESETS, MAX_CAMERA_KEYFRAMES, MAX_KEYFRAMES, SENSOR_FORMATS, type LightType, type Quat, type SceneData, type Vec3 } from './model.ts';
 import { actorHeightM } from './people.ts';
 import { STANCES, type StanceId } from './pose.ts';
 import { formatLength, type UnitSystem } from './units.ts';
@@ -1018,6 +1018,13 @@ export type InspectorModel =
       readonly formatId: string;
       readonly lookingThrough: boolean;
       readonly marks: number;
+      readonly maxMarks: number;
+      /** Who it can follow. */
+      readonly cast: readonly { readonly value: string; readonly label: string }[];
+      /** The actor it follows, or ''. */
+      readonly follows: string;
+      readonly speedMs: number;
+      readonly speedOptions: readonly number[];
     }
   | {
       readonly kind: 'light';
@@ -1057,11 +1064,10 @@ export interface InspectorContext {
   readonly units: UnitSystem;
 }
 
-/** The Kelvin presets, plus `kelvin` when it is off-preset, ascending. */
-function kelvinOptionsFor(kelvin: number): readonly number[] {
-  const presets = KELVIN_PRESETS as readonly number[];
-  if (!Number.isFinite(kelvin) || presets.includes(kelvin)) return presets;
-  return [...presets, kelvin].sort((a, b) => a - b);
+/** The presets, plus `value` when it is none of them, ascending. */
+function withPresets(presets: readonly number[], value: number): readonly number[] {
+  if (!Number.isFinite(value) || presets.includes(value)) return presets;
+  return [...presets, value].sort((a, b) => a - b);
 }
 
 /** null when the entity is gone. heightLabel = formatLength(actorHeightM(a), { system: units, fractionIn: 1, decimals: 2 });
@@ -1091,6 +1097,7 @@ export function describeSelection(scene: SceneData, sel: PreviewSelection, ctx: 
     case 'camera': {
       const c = scene.cameras.find((x) => x.id === id);
       if (!c) return null;
+      const speedMs = c.moveSpeedMs ?? DEFAULT_DOLLY_SPEED_MS;
       return {
         kind: 'camera',
         id,
@@ -1100,6 +1107,11 @@ export function describeSelection(scene: SceneData, sel: PreviewSelection, ctx: 
         formatId: c.formatId,
         lookingThrough: ctx.lensCameraId === id,
         marks: c.keyframes?.length ?? 0,
+        maxMarks: MAX_CAMERA_KEYFRAMES,
+        cast: scene.actors.map((a) => ({ value: a.id, label: a.name })),
+        follows: c.lookAtTargetActorId ?? '',
+        speedMs,
+        speedOptions: withPresets(CAMERA_SPEEDS_MS, speedMs),
       };
     }
     case 'light': {
@@ -1111,7 +1123,7 @@ export function describeSelection(scene: SceneData, sel: PreviewSelection, ctx: 
         title: l.name,
         type: l.type,
         kelvin: l.colorKelvin,
-        kelvinOptions: kelvinOptionsFor(l.colorKelvin),
+        kelvinOptions: withPresets(KELVIN_PRESETS, l.colorKelvin),
         intensity: l.intensity,
         intensityStop: intensityToStop(l.intensity),
         intensityLabel: `${l.intensity.toFixed(2)}x`,
