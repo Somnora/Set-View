@@ -75,6 +75,15 @@
         if (pressed.join(',') !== 'wheel-place,wheel-mode,wheel-place')
           throw new Error(`press routing: ${pressed.join(',')}`);
 
+        // New words in the very frame of a press (Pause becomes Play): it still counts. Another ring: not before it has been pointed at.
+        aim(-0.11, 0.05);
+        root.setMenu(wheelMenu({ ...ctx, placeMode: 'camera' }, 'root'));
+        if (!root.handleTriggerDown()) throw new Error('a press is lost when the ring changes its words');
+        aim(-0.11, 0.05);
+        root.setMenu(wheelMenu(ctx, 'lens'));
+        if (root.handleTriggerDown()) throw new Error('a press goes to a ring nobody has pointed at');
+        root.setMenu(wheelMenu(ctx, 'root'));
+
         // Sub-wheel navigation through the routing tables, by ray.
         const navCtx = { ...ctx, mode: 'block' };
         const nav = new WheelPanel();
