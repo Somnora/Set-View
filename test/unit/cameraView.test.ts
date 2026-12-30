@@ -235,40 +235,13 @@ test('check180LineOfAction: detects 180-degree axis crossings accurately', () =>
   assert.equal(degenResult.hasCrossing, false);
 });
 
-test('classifyShotSize: categorizes shot scale from ECU to EWS accurately', () => {
-  // 50mm on Super 35 (hFov ~28°, vFov ~16° at 16:9, gate factor ~0.28)
-  // At 1.0 meter -> field height ≈ 0.28m, 1.75m actor covers >150% -> ECU
-  const ecu = classifyShotSize(50, '16:9', 'super35', 1.0, 1.75);
-  assert.equal(ecu.shotSize, 'ECU');
-  assert.equal(ecu.shotSizeLabel, 'Extreme Close-Up (ECU)');
-  assert.ok(ecu.subjectFrameCoveragePct >= 150);
-
-  // At 6.0 meters -> field height ≈ 1.68m, coverage ≈ 104% -> CU
-  const cu = classifyShotSize(50, '16:9', 'super35', 6.0, 1.75);
-  assert.equal(cu.shotSize, 'CU');
-  assert.equal(cu.shotSizeLabel, 'Close-Up (CU)');
-
-  // At 10.0 meters -> field height ≈ 2.80m, coverage ≈ 62.5% -> MCU
-  const mcu = classifyShotSize(50, '16:9', 'super35', 10.0, 1.75);
-  assert.equal(mcu.shotSize, 'MCU');
-
-  // At 15.0 meters -> field height ≈ 4.20m, coverage ≈ 41.6% -> MS
-  const ms = classifyShotSize(50, '16:9', 'super35', 15.0, 1.75);
-  assert.equal(ms.shotSize, 'MS');
-
-  // At 22.0 meters -> field height ≈ 6.16m, coverage ≈ 28.4% -> MLS (Cowboy)
-  const mls = classifyShotSize(50, '16:9', 'super35', 22.0, 1.75);
-  assert.equal(mls.shotSize, 'MLS');
-
-  // At 40.0 meters -> field height ≈ 11.20m, coverage ≈ 15.6% -> WS
-  const ws = classifyShotSize(50, '16:9', 'super35', 40.0, 1.75);
-  assert.equal(ws.shotSize, 'WS');
-
-  // At 100.0 meters -> field height ≈ 28.0m, coverage ≈ 6.25% -> EWS
-  const ews = classifyShotSize(50, '16:9', 'super35', 100.0, 1.75);
-  assert.equal(ews.shotSize, 'EWS');
-  assert.equal(ews.shotSizeLabel, 'Extreme Wide Shot (EWS)');
-
+test('classifyShotSize: the words for how much of a person the frame holds', () => {
+  // 50 mm on Super 35 at 16:9: the frame is 0.28 m high for every meter away.
+  const at = (m: number) => classifyShotSize(50, '16:9', 'super35', m, 1.75);
+  const sizes = [0.9, 1.6, 2.6, 3.9, 5.4, 10, 30].map((m) => at(m).shotSize);
+  assert.deepEqual(sizes, ['ECU', 'CU', 'MCU', 'MS', 'MLS', 'WS', 'EWS']);
+  approx(at(1.6).subjectFrameCoveragePct, 390.6, 0.1); // the person is four times as tall as a close-up's frame
+  assert.equal(at(1.6).shotSizeLabel, 'Close-Up (CU)');
   assert.ok(shotSizeDescription('MLS').includes('Cowboy'));
 });
 

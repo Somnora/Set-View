@@ -299,6 +299,15 @@ def importer_filmbacks_match_ts():
         assert got["squeeze"] == row["squeeze"], row["cam"]
 
 
+def importer_shots_match_ts():
+    rows = T["shots"]
+    assert len(rows) == 160 and sum(1 for r in rows if len(r["actors"]) > 1 and r["cam"].get("focusTargetActorId") is None) > 60
+    for i, row in enumerate(rows):
+        who = imp.camera_subject(row["cam"], row["actors"])
+        assert (who["id"] if who else None) == row["subject"], f"shot {i}: another subject"
+        close(imp.camera_focus_cm(row["cam"], row["actors"]), row["focusM"] * 100, 1e-6, f"shot {i} focus")
+
+
 def importer_walls_and_furniture_match_ts():
     got = imp.wall_pieces(T["wall"])
     want = T["wallPieces"]
@@ -648,6 +657,7 @@ if __name__ == "__main__":
         ("LiveLink loopback: ping, packets, oversize line, stop closes clients", livelink_loopback),
         ("importer rotators equal ueCoords (16 stances, lights, cameras, tilted props)", importer_rotators_match_ts),
         ("importer filmbacks equal cameraFormat (4 formats, 3 aspects, with and without a lens)", importer_filmbacks_match_ts),
+        ("importer subject and focus of a camera equal cameraSubject.ts (160 shots, 16 stances)", importer_shots_match_ts),
         ("importer wall pieces and furniture equal architecture.ts / scan.ts", importer_walls_and_furniture_match_ts),
         ("set-dressing rotator equals the importer basis solver", setdressing_rotator_matches_importer),
         ("package paths equal bundle.ts", package_paths_match_bundle),

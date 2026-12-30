@@ -138,6 +138,14 @@ Every AR session writes a report on the device that ran it, while it runs. The 2
 - **The Quest 3 Profiler** (the scene card's Profiler Studio, or Profiler in the 3D preview) shows the newest session against the budgets set there. Before the first session it says nothing has been measured.
 - **Nothing is sent anywhere** unless you press Send to computer. The report names the scene and the things you pointed at.
 
+## Focus and shot size
+
+- **Whom a shot is about.** The actor the camera focuses on, if you chose one. Otherwise, of the actors whose eyes are in the frame, the one nearest its middle, a face before a back: over a shoulder it is the person facing the camera. With nobody in the frame, whoever is nearest.
+- **Focus** is on that person's eyes, sitting, lying or on the move, unless you set a distance.
+- **Shot size** is how much of that person the frame holds, whatever is in focus: extreme close-up (part of the face), close-up (head and shoulders), medium close-up (to the chest), medium (to the waist), medium long or cowboy (to the thighs), wide (the whole body) and extreme wide (a person under a third of the frame's height).
+
+Camera View, the wrist, the watch, the scene card, the Shot Book, shot and edit lists, continuity checks, USD and the Unreal import all use these rules.
+
 ## Camera Grip & Lens
 
 The Grip / Lens button on a camera's row, on the scene card, says what holds the camera and which lens it wears:

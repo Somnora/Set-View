@@ -11,13 +11,13 @@
 
 import {
   aspectValue,
-  computeFocusDistance,
   type ActorData,
   type CameraSetupData,
   type SceneData,
   type Vec3,
 } from './model.ts';
 import { cameraFormat } from './lens.ts';
+import { computeFocusDistance } from './cameraSubject.ts';
 import { poseFor, type StanceId } from './pose.ts';
 import { BUILTIN_PROPS, getBuiltinPropDefinition } from './props.ts';
 import { IMPORT_SETVIEW_PY } from './generated/importSetviewPy.ts';

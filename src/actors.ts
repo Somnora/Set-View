@@ -24,7 +24,8 @@ import {
 } from './actorPose.ts';
 import type { AnchorSource } from './session.ts';
 import { disposeSprite, disposeTree, makeLabel, type Label, type LabelStyle } from './ui/spatialPrimitives.ts';
-import { naturalHeightM, PLAIN_FIGURE, PLAIN_HEIGHT_M } from './people.ts';
+import { actorHeightM, naturalHeightM, PLAIN_FIGURE, PLAIN_HEIGHT_M } from './people.ts';
+import { eyesPlace, type Sitter } from './cameraSubject.ts';
 import type { LookTarget, Person, PersonState } from './personRenderer.ts';
 
 /** How long an actor may show only its ring and name while its person loads, before the plain figure stands in. */
@@ -41,6 +42,9 @@ const nameStyle = (data: ActorData): LabelStyle => ({ edge: data.color });
 
 /** Reused each frame by updateFromAnchors to avoid per-actor allocations. */
 const _scratchAnchor = new THREE.Vector3();
+/** Where a carried actor is, and which way it faces (sitters). */
+const _place = new THREE.Vector3();
+const _ahead = new THREE.Vector3();
 
 export interface ActorObject {
   data: ActorData;
@@ -84,6 +88,8 @@ export interface ActorObject {
   /** True while grabbed or driven by playback — anchor updates pause. */
   overridden: boolean;
   labelFlashUntil: number;
+  /** The actor as a camera sees them; sitters() brings it up to date. */
+  sitter: { id: string; eyes: Vec3; rotationY: number; heightM: number };
 }
 
 /** The name of an ActorManager's group. */
@@ -96,6 +102,7 @@ export class ActorManager {
   private objects = new Map<string, ActorObject>();
   /** Cached list() view; null after any add / remove. */
   private listCache: ActorObject[] | null = null;
+  private sitterCache: ActorObject['sitter'][] = [];
   private session: AnchorSource;
   private scene: SceneData;
   private notesVisible = true;
@@ -134,8 +141,35 @@ export class ActorManager {
    * fresh array on every call. Do not hold it across frames or mutate it.
    */
   list(): readonly ActorObject[] {
-    if (!this.listCache) this.listCache = Array.from(this.objects.values());
+    if (!this.listCache) {
+      this.listCache = Array.from(this.objects.values());
+      this.sitterCache = this.listCache.map((obj) => obj.sitter);
+    }
     return this.listCache;
+  }
+
+  /**
+   * Everybody as a camera sees them now: at their mark, on their way between
+   * two, or in somebody's hand. The same array and objects on every call, so a
+   * frame may ask; do not keep them.
+   */
+  sitters(): readonly Sitter[] {
+    const list = this.list();
+    for (let i = 0; i < list.length; i++) {
+      const { root, sitter, state, data } = list[i];
+      sitter.heightM = actorHeightM(data);
+      sitter.rotationY = root.rotation.y;
+      let at: Vec3 = root.position;
+      if (root.parent !== this.group) {
+        // Carried: the hand holds the actor, so its place has to come back through the world.
+        root.updateWorldMatrix(true, false);
+        at = this.group.worldToLocal(_place.setFromMatrixPosition(root.matrixWorld));
+        this.group.worldToLocal(_ahead.set(0, 0, 1).applyMatrix4(root.matrixWorld)).sub(_place);
+        sitter.rotationY = Math.atan2(_ahead.x, _ahead.z);
+      }
+      eyesPlace(sitter.eyes, at, sitter.rotationY, sitter.heightM, data.person, state.walking ? undefined : state.stance);
+    }
+    return this.sitterCache;
   }
 
   /** How many objects there are (no array copy). */
@@ -476,6 +510,7 @@ export class ActorManager {
       anchor: null,
       overridden: false,
       labelFlashUntil: 0,
+      sitter: { id: data.id, eyes: { x: 0, y: 0, z: 0 }, rotationY: 0, heightM: 0 },
     };
     this.objects.set(data.id, obj);
     this.listCache = null;

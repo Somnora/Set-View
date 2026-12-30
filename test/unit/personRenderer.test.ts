@@ -7,6 +7,7 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { ActorManager } from '../../src/actors.ts';
+import { sittersOf } from '../../src/cameraSubject.ts';
 import { ACTIONS, CUSTOM_MOCAP } from '../../src/movement.ts';
 import { createActor, createCameraSetup, createScene } from '../../src/model.ts';
 import { bodyOf, PEOPLE, PLAIN_FIGURE } from '../../src/people.ts';
@@ -19,11 +20,11 @@ usePeople();
 const BODIES = ['m-jacket', 'w-suit'] as const;
 const feet = (o: OnSet) => ['LeftToeBase', 'RightToeBase', 'LeftFoot', 'RightFoot'].map((b) => o.at(b));
 const lowest = (o: OnSet) => Math.min(...feet(o).map((f) => f.y));
+const eyes = (o: OnSet) => o.at('LeftEye').add(o.at('RightEye')).multiplyScalar(0.5);
 /** Between the eyes, out of the face. */
 const gaze = (o: OnSet) => {
   const across = o.at('LeftEye').sub(o.at('RightEye')).normalize();
-  const eyes = o.at('LeftEye').add(o.at('RightEye')).multiplyScalar(0.5);
-  const up = eyes.clone().sub(o.at('Head'));
+  const up = eyes(o).sub(o.at('Head'));
   up.addScaledVector(across, -up.dot(across));
   // The eyes are ahead of the joint as much as above it: 45 degrees back from that line is straight ahead.
   return up.normalize().applyAxisAngle(across, Math.PI / 4);
@@ -451,6 +452,55 @@ test('People: height, name, color and who plays the actor change in place', asyn
   o.run(2);
   const at = obj.label.sprite.position;
   assert.ok(at.z < -0.6 && at.y < 0.7 && at.y > 0.4, `the name of somebody lying down: ${at.toArray().map((v) => v.toFixed(2))}`);
+});
+
+test('People: cameras focus where the eyes are in every stance, as people sway around it', async () => {
+  for (const person of BODIES) {
+    for (const { id: stance } of STANCES) {
+      const o = await onSet({ person, stance });
+      const mean = new THREE.Vector3();
+      for (let i = 0; i < 16; i++) {
+        o.run(0.5);
+        mean.addScaledVector(eyes(o), 1 / 16);
+      }
+      const off = mean.distanceTo(new THREE.Vector3().copy(sittersOf([o.actor])[0].eyes)) * 100;
+      assert.ok(off < 5, `${person} ${stance}: ${off.toFixed(1)} cm`);
+    }
+  }
+});
+
+test('People: cameras see an actor where they are now: at rest, on the way, in a hand', async () => {
+  const o = await onSet({ person: 'm-jacket', stance: 'seated-chair' });
+  const seen = () => o.actors.sitters()[0];
+  const off = () => eyes(o).distanceTo(new THREE.Vector3().copy(seen().eyes));
+  o.run(1);
+  assert.ok(off() < 0.12);
+  assert.ok(Math.abs(seen().eyes.y - sittersOf([o.actor])[0].eyes.y) < 1e-9, 'at rest as the scene has them');
+  // Walking somewhere else than the scene says: upright, whatever they do when they stop.
+  o.obj.root.position.set(2, 0.3, -1);
+  o.obj.root.rotation.y = 2;
+  o.actors.setWalk(o.obj, true, 1.4, 1);
+  o.run(0.1);
+  await o.actors.whenPeopleReady();
+  o.run(1);
+  assert.ok(seen().eyes.y > 1.9 && off() < 0.15, `walking: ${off().toFixed(2)} m off`);
+  // Held in a hand that leans and turns, while the set itself has been turned.
+  o.actors.setWalk(o.obj, false, 0, 0);
+  const root = new THREE.Group();
+  root.rotation.y = 1;
+  root.position.set(3, 0, 0);
+  root.add(o.actors.group);
+  const hand = new THREE.Group();
+  hand.position.set(1, 1, 1);
+  hand.rotation.y = 0.7;
+  hand.add(o.obj.root);
+  o.run(1);
+  hand.updateMatrixWorld(true);
+  root.updateMatrixWorld(true);
+  const inSet = o.actors.group.worldToLocal(eyes(o));
+  assert.ok(inSet.distanceTo(new THREE.Vector3().copy(seen().eyes)) < 0.12, 'in the hand');
+  assert.ok(Math.abs(Math.sin(seen().rotationY - (2 + 0.7 - 1))) < 1e-6);
+  assert.equal(o.actors.sitters(), o.actors.sitters(), 'nothing new to hold it, frame after frame');
 });
 
 test('People: what a person needs from the GPU is made ready before they are shown, once', async () => {

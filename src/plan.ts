@@ -9,17 +9,17 @@
 // direction is (sin θ, cos θ) in (X, Z).
 // ---------------------------------------------------------------------------
 
-import {
-  vecDistance,
-  type CameraSetupData,
-  type LightData,
-  type Quat,
-  type SceneData,
+import type {
+  CameraSetupData,
+  LightData,
+  Quat,
+  SceneData,
 } from './model.ts';
 import type { WallData } from './architecture.ts';
 import { getBuiltinPropDefinition, type PropData } from './props.ts';
 import { cameraFormat, depthOfFieldFor, hFovDeg, hFovRad } from './lens.ts';
 import { poseFor } from './pose.ts';
+import { subjectDistance } from './cameraSubject.ts';
 import { moveStats } from './timeline.ts';
 
 export interface PlanBounds {
@@ -126,7 +126,7 @@ export function cameraWedgePx(cam: CameraSetupData, scene: SceneData, layout: Pl
   const apex = layout.toPx(cam.position.x, cam.position.z);
   const yaw = cameraYaw(cam.rotation);
   const half = cameraHalfFovRad(cam);
-  const dist = nearestActorDistance(cam, scene);
+  const dist = subjectDistance(cam, scene.actors);
   const reachPx = (dist !== null ? Math.max(dist, 1) : 3) * layout.scale;
   const at = (a: number) => {
     const q = layout.toPx(cam.position.x + Math.sin(a), cam.position.z + Math.cos(a));
@@ -240,16 +240,6 @@ function fmtM(v: number): string {
   return v === Infinity ? '∞' : `${v.toFixed(v < 10 ? 1 : 0)}m`;
 }
 
-/** Distance (m) from a camera to the nearest actor, or null if no actors. */
-export function nearestActorDistance(cam: CameraSetupData, scene: SceneData): number | null {
-  let best: number | null = null;
-  for (const a of scene.actors) {
-    const d = vecDistance(cam.position, a.position);
-    if (best === null || d < best) best = d;
-  }
-  return best;
-}
-
 /**
  * A readable Markdown shot list: a camera table (lens/format/aspect/stop, angle
  * of view, height, subject distance, DOF) and a blocking summary per actor
@@ -271,7 +261,7 @@ export function buildShotList(scene: SceneData, header = ''): string {
     for (const c of scene.cameras) {
       const fmt = cameraFormat(c);
       const h = hFovDeg(c.lensFocalLength, fmt).toFixed(1);
-      const dist = nearestActorDistance(c, scene);
+      const dist = subjectDistance(c, scene.actors);
       const dof = dist !== null ? depthOfFieldFor(c, dist) : null;
       lines.push(
         `| ${c.name} | ${Math.round(c.lensFocalLength)}mm | ${fmt.short} | ${c.aspect} | T${c.tStop} | ${h}° | ${c.position.y.toFixed(2)}m | ${dist !== null ? fmtM(dist) : '—'} | ${dof ? `${fmtM(dof.nearM)}–${fmtM(dof.farM)}` : '—'} |`,

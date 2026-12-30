@@ -20,8 +20,10 @@ import { DMX_FIXTURE_PROFILES, type DmxPatchEntry } from '../src/dmxConfig.ts';
 import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
 import { generateNDisplayConfigXml } from '../src/icvfxExports.ts';
 import { STANCES } from '../src/pose.ts';
-import { ASPECT_NAMES, aspectValue, SENSOR_FORMATS } from '../src/model.ts';
+import { ASPECT_NAMES, aspectValue, createActor, createCameraSetup, createScene, SENSOR_FORMATS } from '../src/model.ts';
+import { cameraSubject, computeFocusDistance } from '../src/cameraSubject.ts';
 import { cameraFormat } from '../src/lens.ts';
+import { createMulberry32 } from '../src/setDressingEngine.ts';
 import {
   svActorToUeRotator,
   svBodyQuatToUeRotator,
@@ -145,6 +147,31 @@ const props = [
   { rotationY: 1.1 },
   { rotationX: 0.3, rotationY: -0.8, rotationZ: 0.5 },
 ];
+
+// --- Whom a camera is about, and its focus: 160 cameras among casts of 0 to 4 in every stance ---------
+
+function shots() {
+  const rnd = createMulberry32(20261230);
+  const between = (a: number, b: number) => a + rnd() * (b - a);
+  const stances = STANCES.map((s) => s.id);
+  return Array.from({ length: 160 }, (_, i) => {
+    const scene = createScene('x');
+    for (let k = 0; k < i % 5; k++) {
+      const actor = createActor(scene, { x: between(-3, 3), y: between(0, 0.6), z: between(-3, 3) }, between(-4, 4));
+      actor.stance = stances[(i + 5 * k) % stances.length];
+      actor.scale = k === 1 ? 1.3 : 1;
+    }
+    const at = { x: between(-5, 5), y: between(0.3, 2.4), z: between(-5, 5) };
+    // Roughly at the middle of the set, sometimes away from it, with some roll.
+    const yaw = Math.atan2(at.x, at.z) + between(-0.5, 0.5) + (i % 11 === 0 ? Math.PI : 0);
+    const cam = createCameraSetup(scene, at, svEulerToQuat(between(-0.3, 0.2), yaw, between(-0.1, 0.1), 'YXZ'), [18, 35, 50, 85][i % 4] as 35, ASPECT_NAMES[i % 3]);
+    const some = scene.actors[i % Math.max(1, scene.actors.length)]?.id;
+    if (i % 7 === 0) cam.focusTargetActorId = some;
+    if (i % 9 === 0) cam.lookAtTargetActorId = some;
+    if (i % 13 === 0) cam.focusDistanceM = between(0.5, 9);
+    return { cam, actors: scene.actors, subject: cameraSubject(cam, scene.actors)?.id ?? null, focusM: computeFocusDistance(cam, scene.actors) };
+  });
+}
 
 // --- P4: package paths and prop source rules -------------------------------------------------------
 
@@ -463,6 +490,7 @@ process.stdout.write(
       const { frameWidthMm, squeeze: used } = cameraFormat(cam);
       return { cam, width: frameWidthMm, height: frameWidthMm / aspectValue(aspect), squeeze: used };
     }))),
+    shots: shots(),
     propRotators: props.map((p) => ({ prop: p, rot: svBodyQuatToUeRotator(svPropQuat(p)) })),
     wall,
     wallPieces: wallPieces(wall),

@@ -76,6 +76,8 @@ export const PURE_MODULES = [
   'snapContext',
   // Scanned room to editable walls (P3.3)
   'planeConvert',
+  // Whom a camera is about, and its focus
+  'cameraSubject',
   // Set blockout solver and offline grammar (P4.7)
   'layoutSolver',
   // What a headset session measured and logged

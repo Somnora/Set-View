@@ -290,12 +290,13 @@ def run_coordinate_tests():
     import setview_acoustics_bridge as acoustics
     vfov, aspect = acoustics.camera_vfov_and_aspect({"lensFocalLength": 50, "aspect": "2.39:1", "lensProfile": {"anamorphicSqueeze": 2}})
     assert abs(vfov - math.degrees(2 * math.atan(18.66 / 100))) < 1e-9 and abs(aspect - 2.39) < 1e-9, "the boom check frames as the importer does"
-    actors = {"a": {"id": "a", "position": {"x": 0, "y": 0, "z": -3}, "heightM": 1.7}}
+    # Focus: the set distance, else the eyes of whoever the shot is about (test/bridges-test.py holds the rule to the app's).
+    actors = [{"id": "a", "person": "m-tee", "position": {"x": 0, "y": 0, "z": -3}, "heightM": 1.7, "scale": 1.1}]
     assert m.camera_focus_cm({"focusDistanceM": 2.5}, actors) == 250.0
-    d = m.camera_focus_cm({"position": {"x": 0, "y": 1.581, "z": 0}, "focusTargetActorId": "a"}, actors)
-    assert abs(d - 300.0) < 0.01, f"focus on the target's eyes, got {d}"
-    assert m.camera_focus_cm({}, actors) == 300.0
-    print("  [ok] cameras: desqueezed anamorphic filmback (format and lens), focus distance and focus target")
+    d = m.camera_focus_cm({"position": {"x": 0, "y": 1.7 * 1.1 * 0.932, "z": 0}, "focusTargetActorId": "a"}, actors)
+    assert abs(d - math.hypot(3 - 0.035 * 1.87, 0.01 * 1.87) * 100) < 0.01, f"focus on the target's eyes, got {d}"
+    assert m.camera_focus_cm({}, []) == 300.0
+    print("  [ok] cameras: desqueezed anamorphic filmback (format and lens), focus on the subject's eyes")
 
     # --- Walls, props, furniture ---------------------------------------------------
     wall = {
@@ -2552,9 +2553,10 @@ def base_report(chk, scene):
     for c in scene["cameras"]:
         fb = m.camera_filmback(c)
         spawned.append({"label": c["name"], "class": "CineCameraActor", "loc": list(m.sv_to_ue_location(c["position"])), "rot": rot_d(m.sv_quat_to_ue_rotator(c["rotation"])),
-                        "filmbackMm": [fb["sensorWidthMm"], fb["sensorHeightMm"]], "focalLengthMm": float(c["lensFocalLength"])})
+                        "filmbackMm": [fb["sensorWidthMm"], fb["sensorHeightMm"]], "focalLengthMm": float(c["lensFocalLength"]),
+                        "focusCm": m.camera_focus_cm(c, scene["actors"])})
     for a in scene["actors"]:
-        loc, r = m.actor_placeholder_transform(a["position"], a.get("rotationY", 0.0), a.get("stance", "standing"), float(a.get("heightM") or m.ACTOR_HEIGHT_M_DEFAULT))
+        loc, r = m.actor_placeholder_transform(a["position"], a.get("rotationY", 0.0), a.get("stance", "standing"), m.actor_height_m(a))
         spawned.append({"label": a["name"], "class": "StaticMeshActor", "loc": list(loc), "rot": rot_d(r)})
     lights = []
     for l in scene["lights"]:

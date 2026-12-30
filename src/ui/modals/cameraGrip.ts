@@ -18,7 +18,8 @@ import {
 } from '../../cameraGripConfig.ts';
 import { escapeHtml } from '../../escape.ts';
 import { cameraFormat, frameSizeAtDistance, hFovDeg } from '../../lens.ts';
-import { computeFocusDistance, sensorFormat, type CameraSetupData, type SceneData, type SensorFormat } from '../../model.ts';
+import { computeFocusDistance } from '../../cameraSubject.ts';
+import { sensorFormat, type CameraSetupData, type SceneData, type SensorFormat } from '../../model.ts';
 import { formatLength, readUnitSystem, type UnitSystem } from '../../units.ts';
 import { deviceStorage } from '../deviceStorage.ts';
 import { createModalShell } from '../modalShell.ts';

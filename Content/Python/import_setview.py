@@ -486,23 +486,99 @@ def camera_filmback(cam: Dict[str, Any]) -> Dict[str, float]:
     return {'sensorWidthMm': width, 'sensorHeightMm': width / aspect, 'squeeze': squeeze, 'gateWidthMm': fmt['gateWidthMm']}
 
 
-def camera_focus_cm(c_data: Dict[str, Any], actors_by_id: Dict[str, Dict[str, Any]]) -> float:
+def actor_height_m(a_data: Dict[str, Any]) -> float:
+    """How tall an actor stands: the height set for it times its scale (actorHeightM in src/people.ts)."""
+    return float(a_data.get('heightM') or ACTOR_HEIGHT_M_DEFAULT) * float(a_data.get('scale') or 1.0)
+
+
+# Where the eyes are in each stance, in thousandths of the actor's height:
+# across (+X, the actor's left), up and ahead (+Z), for a man's body and then a
+# woman's. The table of src/cameraSubject.ts; test/bridges-test.py compares.
+EYES: Dict[str, Tuple[int, int, int, int, int, int]] = {
+    'standing': (10, 932, 35, 25, 934, 45),
+    'lean-left': (-142, 918, 20, -139, 923, -3),
+    'lean-right': (135, 916, 20, 136, 919, -3),
+    'standing_point': (14, 932, 35, 22, 934, 45),
+    'standing_reach': (-25, 950, -27, -7, 951, -15),
+    'standing_hands_hips': (10, 932, 35, 100, 925, 80),
+    'standing_crossed_arms': (-2, 936, 15, 0, 940, -8),
+    'seated-chair': (-2, 746, 25, -1, 746, 39),
+    'seated_arms_thighs': (-67, 726, 88, -7, 746, 28),
+    'seated_leaning_table': (0, 721, 133, -5, 752, 0),
+    'seated-lounge': (-2, 737, 92, 16, 732, 93),
+    'seated-cross': (-5, 448, 52, 8, 446, 30),
+    'lying-up': (-3, 134, -932, 9, 115, -934),
+    'lying-down': (52, 63, 938, 48, 75, 940),
+    'lying-left': (-897, 109, 131, -908, 137, 105),
+    'lying-right': (899, 114, 131, 904, 114, 105),
+}
+
+
+def actor_eyes(a_data: Dict[str, Any]) -> Dict[str, float]:
+    """Between an actor's eyes, in the scene (metres)."""
+    at = sv_vec(a_data.get('position'))
+    row = EYES.get(a_data.get('stance') or 'standing', EYES['standing'])
+    across, up, ahead = row[:3] if str(a_data.get('person') or '').startswith('m') else row[3:]
+    turn = float(a_data.get('rotationY') or 0.0)
+    h = actor_height_m(a_data) / 1000
+    return {
+        'x': at['x'] + (across * math.cos(turn) + ahead * math.sin(turn)) * h,
+        'y': at['y'] + up * h,
+        'z': at['z'] + (ahead * math.cos(turn) - across * math.sin(turn)) * h,
+    }
+
+
+def camera_subject(c_data: Dict[str, Any], actors: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """
-    Manual focus distance (cm): focusDistanceM when set, else the distance to the
-    focus-target actor's eyes (0.93 of their height), else 3 m.
+    The actor a camera is about, by the rule of chooseSubject in
+    src/cameraSubject.ts: the one it focuses on, else the one it follows, else
+    whoever in the frame is nearest its middle (a face before a back), else
+    whoever is nearest. None without actors.
     """
+    for key in ('focusTargetActorId', 'lookAtTargetActorId'):
+        named = next((a for a in actors if c_data.get(key) and a.get('id') == c_data[key]), None)
+        if named:
+            return named
+    if len(actors) < 2:
+        return actors[0] if actors else None
+    fb = camera_filmback(c_data)
+    focal = float(c_data.get('lensFocalLength') or 35.0)
+    half_w, half_h = fb['sensorWidthMm'] / (2 * focal), fb['sensorHeightMm'] / (2 * focal)
+    cam = sv_vec(c_data.get('position'))
+    q = c_data.get('rotation') or {}
+    inverse = {'x': -float(q.get('x', 0)), 'y': -float(q.get('y', 0)), 'z': -float(q.get('z', 0)), 'w': float(q.get('w', 1))}
+    best, best_score = None, 1e9
+    near, near_d = None, 1e9
+    for a in actors:
+        eyes = actor_eyes(a)
+        d = (eyes['x'] - cam['x'], eyes['y'] - cam['y'], eyes['z'] - cam['z'])
+        dist = math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2)
+        if dist < near_d:
+            near, near_d = a, dist
+        right, up, back = _quat_rotate(inverse, d)
+        if -back < 0.05:
+            continue
+        across, high = right / (-back * half_w), up / (-back * half_h)
+        if abs(across) > 1 or abs(high) > 1:
+            continue
+        turn = float(a.get('rotationY') or 0.0)
+        facing = -(math.sin(turn) * d[0] + math.cos(turn) * d[2]) / math.sqrt(d[0] ** 2 + d[2] ** 2 + 1e-9)
+        score = across ** 2 + high ** 2 * 0.25 + (2 if facing < -0.17 else 0)
+        if score < best_score:
+            best, best_score = a, score
+    return best or near
+
+
+def camera_focus_cm(c_data: Dict[str, Any], actors: List[Dict[str, Any]]) -> float:
+    """Manual focus distance (cm): focusDistanceM when set, else to the eyes of the camera's subject, else 3 m."""
     fd = c_data.get('focusDistanceM')
     if isinstance(fd, (int, float)) and math.isfinite(fd) and fd > 0:
         return float(fd) * SCALE_M_TO_CM
-    target = actors_by_id.get(c_data.get('focusTargetActorId') or '')
-    if target:
-        cam = sv_vec(c_data.get('position'))
-        pos = sv_vec(target.get('position'))
-        eye_y = pos['y'] + float(target.get('heightM') or ACTOR_HEIGHT_M_DEFAULT) * 0.93
-        d = math.sqrt((pos['x'] - cam['x']) ** 2 + (eye_y - cam['y']) ** 2 + (pos['z'] - cam['z']) ** 2)
-        if d > 0.01:
-            return d * SCALE_M_TO_CM
-    return 300.0
+    subject = camera_subject(c_data, actors)
+    if subject is None:
+        return 3.0 * SCALE_M_TO_CM
+    cam, eyes = sv_vec(c_data.get('position')), actor_eyes(subject)
+    return math.sqrt(sum((eyes[k] - cam[k]) ** 2 for k in 'xyz')) * SCALE_M_TO_CM
 
 
 def wall_pieces(wall: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -4006,7 +4082,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
               f"{'shown' if photo_report.get('visible') else 'hidden'} beside the scan.")
 
     # 3. Create CineCameraActors
-    actors_by_id = {a.get('id'): a for a in actors_data if isinstance(a, dict)}
+    cast = [a for a in actors_data if isinstance(a, dict)]
     spawned_cameras: Dict[str, Any] = {}
     for c_data in cameras_data:
         cam_name = c_data.get('name', 'CAM')
@@ -4045,7 +4121,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         # Focus settings
         focus_settings = cine_comp.focus_settings
         focus_settings.focus_method = unreal.CameraFocusMethod.MANUAL
-        focus_settings.manual_focus_distance = camera_focus_cm(c_data, actors_by_id)
+        focus_settings.manual_focus_distance = camera_focus_cm(c_data, cast)
         cine_comp.focus_settings = focus_settings
 
         spawned_cameras[c_data['id']] = (cam_actor, cine_comp)
@@ -4059,7 +4135,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         actor_name = a_data.get('name', 'Actor')
         rotation_y = a_data.get('rotationY', 0.0)
         stance = a_data.get('stance', 'standing')
-        height_m = float(a_data.get('heightM') or ACTOR_HEIGHT_M_DEFAULT)
+        height_m = actor_height_m(a_data)
 
         loc, rot = actor_placeholder_transform(
             a_data.get('position', {}), rotation_y, stance, height_m)
@@ -4270,7 +4346,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         if len(keyframes) < 2:
             return []
         stance0 = a_data.get('stance', 'standing')
-        height_m = float(a_data.get('heightM') or ACTOR_HEIGHT_M_DEFAULT)
+        height_m = actor_height_m(a_data)
         speed = walk_speed if walk_speed > 0 else WALK_SPEED_DEFAULT
         samples: List[Tuple[float, Tuple, Tuple]] = []
         t = 0.0
@@ -4410,6 +4486,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     for entry, (_cam_actor, cine) in zip(spawned_report, spawned_cameras.values()):
         entry['filmbackMm'] = [cine.filmback.sensor_width, cine.filmback.sensor_height]
         entry['focalLengthMm'] = cine.current_focal_length
+        entry['focusCm'] = cine.focus_settings.manual_focus_distance
 
     def _rot(r: Any) -> Dict[str, float]:
         return {'pitch': r.pitch, 'yaw': r.yaw, 'roll': r.roll}
@@ -4668,7 +4745,7 @@ def verify_scene_data(data: Dict[str, Any], verbose: bool = True) -> bool:
         look_target = c.get('lookAtTargetActorId')
 
         fb = camera_filmback(c)
-        focus_cm = camera_focus_cm(c, {a.get('id'): a for a in actors if isinstance(a, dict)})
+        focus_cm = camera_focus_cm(c, [a for a in actors if isinstance(a, dict)])
         if verbose:
             print(f"[Camera {cam_name}]")
             print(f"  Sensor: {fmt['name']} ({fmt['gateWidthMm']}mm gate, {aspect})")

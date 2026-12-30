@@ -51,23 +51,22 @@ test('Shot Book: shot cards on the sample scene', () => {
   near(a.dofNearM, 2.71, 0.005, 'CAM A DOF near');
   near(a.dofFarM, 3.907, 0.005, 'CAM A DOF far');
   near(a.hyperfocalM, 17.54, 0.05, 'CAM A hyperfocal');
-  // Its 1.33x lens: 24.89 * 1.33 = 33.1 mm wide, 18.6 mm high.
-  near(a.fieldWidthM, 3.027, 0.005, 'CAM A field width');
-  near(a.fieldHeightM, 1.702, 0.005, 'CAM A field height');
+  // Its 1.33x lens: 24.89 * 1.33 = 33.1 mm wide, 18.6 mm high; the subject's eyes are 3.06 m away.
+  near(a.fieldWidthM, 2.898, 0.005, 'CAM A field width');
+  near(a.fieldHeightM, 1.63, 0.005, 'CAM A field height');
   near(a.hFovDeg, 50.6, 0.1, 'CAM A hFOV');
   near(a.vFovDeg, 29.8, 0.1, 'CAM A vFOV');
-  assert.equal(a.shotSize, 'CU');
-  near(a.coveragePct, 105.7, 0.5, 'CAM A coverage');
+  assert.equal(a.shotSize, 'MLS', '1.6 m of a 1.8 m person');
   assert.equal(a.formatName, 'Super 35 1.33× anamorphic');
   assert.equal(a.tripodLabel, 'Eye');
-  assert.equal(a.subjectName, 'Actor 1 (Director)', 'CAM A has no target: the nearest actor');
+  assert.equal(a.subjectName, 'Actor 1 (Director)', 'CAM A has no target: whoever is in its frame');
   assert.equal(a.focalMm, 35);
 
-  near(b.focusM, 2.731, 0.005, 'CAM B focus');
+  near(b.focusM, 2.549, 0.005, 'CAM B focus');
   assert.equal(b.focusSource, 'target');
-  near(b.dofNearM, 2.592, 0.005, 'CAM B DOF near');
-  near(b.dofFarM, 2.886, 0.005, 'CAM B DOF far');
-  assert.equal(b.shotSize, 'ECU');
+  near(b.dofNearM, 2.428, 0.005, 'CAM B DOF near');
+  near(b.dofFarM, 2.683, 0.005, 'CAM B DOF far');
+  assert.equal(b.shotSize, 'MS');
   assert.equal(b.focalMm, 50, 'the lens, not classifyCameraMove\'s 35 mm default');
   assert.equal(b.squeeze, 2);
   assert.equal(b.subjectName, 'Actor 1 (Director)', 'the focus target');

@@ -226,8 +226,23 @@ export function shotSizeDescription(size: ShotSize): string {
 }
 
 /**
- * Classifies shot scale (ECU through EWS) based on lens optics, sensor gate,
- * distance, and subject height.
+ * What a shot is called, by how tall the subject would be next to the frame
+ * (percent): the frame of a close-up holds a head and shoulders, about a
+ * quarter of a person; to the waist is a medium shot, to the knees a cowboy,
+ * from there the whole body, and far away the person is under a third of it.
+ */
+const SHOT_SIZES: readonly (readonly [number, ShotSize])[] = [
+  [650, 'ECU'], // up to 27 cm of a 1.75 m person: brow to chin
+  [310, 'CU'], // up to 56 cm
+  [210, 'MCU'], // up to 83 cm
+  [145, 'MS'], // up to 1.2 m
+  [105, 'MLS'], // up to 1.67 m
+  [33, 'WS'], // up to 5.3 m
+];
+
+/**
+ * Names the shot size (ECU through EWS) from the lens, the sensor, the distance
+ * to the subject's face and the height the subject has standing up.
  */
 export function classifyShotSize(
   focalMm: number,
@@ -245,14 +260,7 @@ export function classifyShotSize(
   const fieldHeightM = 2 * dist * Math.tan(fovV / 2);
   const subjectFrameCoveragePct = fieldHeightM > 0 ? (height / fieldHeightM) * 100 : 0;
 
-  let shotSize: ShotSize = 'WS';
-  if (subjectFrameCoveragePct >= 150) shotSize = 'ECU';
-  else if (subjectFrameCoveragePct >= 80) shotSize = 'CU';
-  else if (subjectFrameCoveragePct >= 50) shotSize = 'MCU';
-  else if (subjectFrameCoveragePct >= 35) shotSize = 'MS';
-  else if (subjectFrameCoveragePct >= 25) shotSize = 'MLS';
-  else if (subjectFrameCoveragePct >= 14) shotSize = 'WS';
-  else shotSize = 'EWS';
+  const shotSize = SHOT_SIZES.find(([atLeast]) => subjectFrameCoveragePct >= atLeast)?.[1] ?? 'EWS';
 
   return {
     shotSize,

@@ -1285,30 +1285,6 @@ export function normalizeCameraData(c: CameraSetupData, validActorIds?: Set<stri
   return c;
 }
 
-/**
- * Calculates the active focus distance (meters) for a camera.
- * Precedence:
- * 1. Explicit `focusDistanceM` if valid and positive.
- * 2. Distance to `focusTargetActorId` if set and actor exists.
- * 3. Distance to the nearest actor in `actors`.
- * 4. Fallback default of 3.0 meters.
- */
-export function computeFocusDistance(cam: CameraSetupData, actors: ActorData[]): number {
-  if (cam.focusDistanceM !== undefined && isFiniteNum(cam.focusDistanceM) && cam.focusDistanceM > 0) {
-    return cam.focusDistanceM;
-  }
-  if (cam.focusTargetActorId) {
-    const target = actors.find((a) => a.id === cam.focusTargetActorId);
-    if (target) return vecDistance(cam.position, target.position);
-  }
-  let closest: number | null = null;
-  for (const actor of actors) {
-    const d = vecDistance(cam.position, actor.position);
-    if (closest === null || d < closest) closest = d;
-  }
-  return closest ?? 3.0;
-}
-
 export function isLightData(v: unknown): v is LightData {
   const l = v as LightData;
   return (

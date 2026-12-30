@@ -723,6 +723,7 @@ def check(scene, report, package_path=None):
         fb = m.camera_filmback(cam)
         c.vec(got.get('filmbackMm'), [fb['sensorWidthMm'], fb['sensorHeightMm']], 1e-3, f'camera {cam.get("name")} filmback')
         c.near(got.get('focalLengthMm'), float(cam.get('lensFocalLength', 35.0)), 1e-3, f'camera {cam.get("name")} focal length')
+        c.near(got.get('focusCm'), m.camera_focus_cm(cam, actors), 1e-2, f'camera {cam.get("name")} focus')
     for j, a in enumerate(actors):
         got = spawned[len(cams) + j] if len(cams) + j < len(spawned) else None
         if not got:
@@ -730,7 +731,7 @@ def check(scene, report, package_path=None):
             continue
         loc, rot = m.actor_placeholder_transform(
             a.get('position', {}), a.get('rotationY', 0.0), a.get('stance', 'standing'),
-            float(a.get('heightM') or m.ACTOR_HEIGHT_M_DEFAULT))
+            m.actor_height_m(a))
         c.vec(got['loc'], loc, LOC_TOL_CM, f'actor {a.get("name")} location')
         c.orient(got['rot'], as_rot(rot), f'actor {a.get("name")} ({a.get("stance", "standing")})')
 

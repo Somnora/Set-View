@@ -14,7 +14,6 @@ import * as THREE from 'three';
 import {
   addCameraKeyframe,
   aspectValue,
-  computeFocusDistance,
   createCameraSetup,
   cycleTStop,
   DEFAULT_FORMAT_ID,
@@ -22,7 +21,6 @@ import {
   nextFormatId,
   sensorFormat,
   stepFocal,
-  vecDistance,
   type AspectName,
   type CameraSetupData,
   type FocalLength,
@@ -33,7 +31,6 @@ import { check180LineOfAction } from './continuityCore.ts';
 import { computeVillageLayout, type VideoVillageLayoutMode } from './villageLayout.ts';
 import {
   cameraFormat,
-  classifyShotSize,
   depthOfFieldFor,
   dFovDeg,
   findCamerasInFrustums,
@@ -41,6 +38,7 @@ import {
   hFovDeg,
   vFovDeg,
 } from './lens.ts';
+import { focusOn, framingOf, sittersOf, type Sitter } from './cameraSubject.ts';
 import { classifyCameraMove } from './timeline.ts';
 import { secondsToSmpte } from './timecode.ts';
 import { TakeLibrary, type TakeRecord } from './dailies.ts';
@@ -122,6 +120,8 @@ export class CameraSystem {
   /** Video Village multi-camera split monitoring layout mode. */
   villageMode: VideoVillageLayoutMode = 'single';
   onChange: () => void = () => {};
+  /** The actors as they stand right now (ActorManager.sitters). Set by the app; without it, as the scene has them at rest. */
+  cast: (() => readonly Sitter[]) | null = null;
 
   private scene: SceneData;
   private session: AnchorSource;
@@ -721,8 +721,9 @@ export class CameraSystem {
 
     // Smooth rack focus animation across cameras
     let focusAnimating = false;
+    const sitters = this.sitters();
     for (const o of this.objects.values()) {
-      const targetFocus = computeFocusDistance(o.data, this.scene.actors);
+      const targetFocus = focusOn(o.data, sitters);
       if (o.currentFocusDistanceM === undefined) {
         o.currentFocusDistanceM = targetFocus;
       } else if (dt > 0) {
@@ -832,7 +833,7 @@ export class CameraSystem {
     src: THREE.WebGLRenderTarget,
     out: THREE.WebGLRenderTarget,
   ): boolean {
-    const focus = obj.currentFocusDistanceM ?? computeFocusDistance(obj.data, this.scene.actors);
+    const focus = obj.currentFocusDistanceM ?? focusOn(obj.data, this.sitters());
     if (!src.depthTexture) return false;
     if (!this.dofPass) this.dofPass = new DofPass();
     this.dofPass.render(renderer, src.texture, src.depthTexture, out, {
@@ -895,11 +896,11 @@ export class CameraSystem {
     const stamp = new Date();
     const fmt = cameraFormat(obj.data);
     const hd = hFovDeg(obj.data.lensFocalLength, fmt);
-    const dist = this.nearestActorDistance(obj.data);
-    const dof = dist !== null ? depthOfFieldFor(obj.data, dist) : null;
+    const focus = obj.currentFocusDistanceM ?? focusOn(obj.data, this.sitters());
+    const dof = depthOfFieldFor(obj.data, focus);
     const optics =
       `${Math.round(obj.data.lensFocalLength)}mm ${fmt.short} · T${obj.data.tStop} · ${obj.data.aspect} · H${hd.toFixed(1)}°` +
-      (dof ? ` · focus ${m(dist!)} · DOF ${m(dof.nearM)}–${m(dof.farM)}` : '');
+      ` · focus ${m(focus)} · DOF ${m(dof.nearM)}–${m(dof.farM)}`;
     const slate = `${sceneName}  ·  ${obj.data.name}  ·  ${optics}  ·  ${stamp.toLocaleString()}`;
     const barH = 56;
     ctx.fillStyle = 'rgba(0,0,0,0.72)';
@@ -927,14 +928,8 @@ export class CameraSystem {
     this.rtCamera.updateProjectionMatrix();
   }
 
-  /** Distance (m) from a camera to the nearest actor's feet, or null. */
-  private nearestActorDistance(cam: CameraSetupData): number | null {
-    let best: number | null = null;
-    for (const a of this.scene.actors) {
-      const d = vecDistance(cam.position, a.position);
-      if (best === null || d < best) best = d;
-    }
-    return best;
+  private sitters(): readonly Sitter[] {
+    return this.cast ? this.cast() : sittersOf(this.scene.actors);
   }
 
   /**
@@ -946,8 +941,9 @@ export class CameraSystem {
     const h = hFovDeg(cam.lensFocalLength, fmt);
     const dia = dFovDeg(cam.lensFocalLength, cam.aspect, fmt);
     const activeObj = this.objects.get(cam.id);
-    const focusDist = activeObj?.currentFocusDistanceM ?? computeFocusDistance(cam, this.scene.actors);
-    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, fmt, focusDist);
+    const sitters = this.sitters();
+    const focusDist = activeObj?.currentFocusDistanceM ?? focusOn(cam, sitters);
+    const framing = framingOf(cam, sitters);
     let s = `${cam.name} · ${Math.round(cam.lensFocalLength)}mm ${fmt.short} · ${cam.aspect} · T${cam.tStop} · [${framing.shotSize}]`;
     s += `\nAoV H${h.toFixed(1)}° Ø${dia.toFixed(1)}°`;
     const dof = depthOfFieldFor(cam, focusDist);
@@ -1117,9 +1113,9 @@ export class CameraSystem {
     }
     if (this.villageMode !== 'single' && this.scene.cameras.length > 1) {
       const modeLabel = this.villageMode.toUpperCase();
+      const sitters = this.sitters();
       const camSummaries = this.scene.cameras.map((c) => {
-        const focus = computeFocusDistance(c, this.scene.actors);
-        const shot = classifyShotSize(c.lensFocalLength, c.aspect, cameraFormat(c), focus);
+        const shot = framingOf(c, sitters);
         const activeMarker = c.id === this.activeId ? '▶ ' : '';
         return `${activeMarker}${c.name} (${Math.round(c.lensFocalLength)}mm ${shot.shotSize})`;
       }).join(' · ');

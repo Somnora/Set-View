@@ -13,8 +13,9 @@
 
 import { effectiveDropFrame, framesToTimecode, timecodeToFrames } from './timecode.ts';
 import type { ActorData, CameraSetupData, SceneData } from './model.ts';
-import { cameraFormat, classifyShotSize, depthOfFieldFor, type ShotSize } from './lens.ts';
-import { cameraYaw, nearestActorDistance } from './plan.ts';
+import { cameraFormat, depthOfFieldFor, type ShotSize } from './lens.ts';
+import { cameraYaw } from './plan.ts';
+import { cameraSubject, shotFraming, subjectDistance } from './cameraSubject.ts';
 import {
   buildCameraTimeline,
   classifyCameraMove,
@@ -204,10 +205,10 @@ export function calculateSceneShotSegments(
     const sourceStartFrame = startSrcFrames;
     const sourceEndFrame = startSrcFrames + durationFrames;
 
-    const dist = nearestActorDistance(cam, scene);
+    const dist = subjectDistance(cam, scene.actors);
     const dof = dist !== null ? depthOfFieldFor(cam, dist) : null;
     const fmt = cameraFormat(cam);
-    const shotFraming = classifyShotSize(cam.lensFocalLength, cam.aspect, fmt, dist ?? 3.0);
+    const framing = shotFraming(cam, scene.actors);
     const move = cam.keyframes ? classifyCameraMove(cam.keyframes) : {
       moveType: 'static' as const,
       description: 'Static Lock-off Tripod',
@@ -221,14 +222,7 @@ export function calculateSceneShotSegments(
       isPureRotation: false,
     };
 
-    let targetActor: ActorData | undefined = undefined;
-    if (cam.focusTargetActorId) {
-      targetActor = scene.actors?.find((a) => a.id === cam.focusTargetActorId);
-    } else if (cam.lookAtTargetActorId) {
-      targetActor = scene.actors?.find((a) => a.id === cam.lookAtTargetActorId);
-    } else if (scene.actors && scene.actors.length > 0) {
-      targetActor = scene.actors[0];
-    }
+    const targetActor = cameraSubject(cam, scene.actors) ?? undefined;
 
     const yawDeg = ((cameraYaw(cam.rotation) * 180) / Math.PI).toFixed(1);
     const heightStr = cam.position.y.toFixed(2);
@@ -238,7 +232,7 @@ export function calculateSceneShotSegments(
 
     const descParts = [
       `${cam.name} (${Math.round(cam.lensFocalLength)}mm ${fmt.short}, T${cam.tStop.toFixed(1)})`,
-      shotFraming.shotSizeLabel,
+      framing.shotSizeLabel,
       move.description,
     ];
     if (targetActor) {
@@ -270,8 +264,8 @@ export function calculateSceneShotSegments(
       recordOutTc: framesToTimecode(endFrame, fps, dropFrame),
       sourceInTc: framesToTimecode(sourceStartFrame, fps, dropFrame),
       sourceOutTc: framesToTimecode(sourceEndFrame, fps, dropFrame),
-      shotSize: shotFraming.shotSize,
-      shotSizeLabel: shotFraming.shotSizeLabel,
+      shotSize: framing.shotSize,
+      shotSizeLabel: framing.shotSizeLabel,
       targetActor,
       subjectDistanceM: dist !== null ? +dist.toFixed(2) : null,
       dofNearM: dofNear,

@@ -10,14 +10,15 @@ import { AR_MOVEMENT } from '../appShared.ts';
 import { vignetteAtFullGlide } from '../comfortAudit.ts';
 import { formatDims } from '../units.ts';
 import { check180LineOfAction } from '../continuityCore.ts';
-import { cameraFormat, classifyShotSize, findCamerasInFrustums } from '../lens.ts';
+import { cameraFormat, findCamerasInFrustums } from '../lens.ts';
+import { shotFraming } from '../cameraSubject.ts';
 import { escapeHtml } from '../escape.ts';
 import { createSolarEnvironmentConfig } from '../solarConfig.ts';
 import { calculateSolarEphemeris } from '../solarEngine.ts';
 import { createVRProfilerConfig } from '../profilerConfig.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
 import { createSetDressingConfig } from '../setDressingConfig.ts';
-import { ASPECT_NAMES, MAX_KEYFRAMES, SENSOR_FORMATS, TRIPOD_HEIGHTS, computeFocusDistance, createScene, type ActorData, type CameraSetupData, type LightData, type MarkOp, type SceneData } from '../model.ts';
+import { ASPECT_NAMES, MAX_KEYFRAMES, SENSOR_FORMATS, TRIPOD_HEIGHTS, createScene, type ActorData, type CameraSetupData, type LightData, type MarkOp, type SceneData } from '../model.ts';
 import { actorHeightM } from '../people.ts';
 import { STANCES, type StanceId } from '../pose.ts';
 import { studioModals } from './lazyModals.ts';
@@ -924,8 +925,7 @@ export function buildCameraEditor(app: Landing, sceneId: string, cam: CameraSetu
   row.appendChild(nameInput);
 
   if (scene) {
-    const focus = computeFocusDistance(cam, scene.actors);
-    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, cameraFormat(cam), focus);
+    const framing = shotFraming(cam, scene.actors);
     const badge = document.createElement('span');
     badge.style.cssText = 'background:#1e3a8a;color:#93c5fd;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;align-self:center;margin-right:6px;';
     badge.title = framing.shotSizeLabel;

@@ -12,7 +12,6 @@ import {
   cameraWedgePx,
   cameraYaw,
   floorplanLayout,
-  nearestActorDistance,
   planLightAim,
   planPropFootprint,
   planWallRuns,
@@ -20,6 +19,7 @@ import {
 } from './plan.ts';
 import { cameraFormat, depthOfFieldFor, frameSizeAtDistance, hFovDeg, vFovDeg } from './lens.ts';
 import { moveStats } from './timeline.ts';
+import { subjectDistance } from './cameraSubject.ts';
 import { escapeHtml, sanitizeCssColor } from './escape.ts';
 import { buildShotBookHtml, type ShotBookOptions } from './shotBook.ts';
 import { globalPropStore } from './propStore.ts';
@@ -232,7 +232,7 @@ export function buildAiShotAnalysisPrompt(scene: SceneData, floorplanSvg?: strin
   } else {
     for (const c of scene.cameras) {
       const fmt = cameraFormat(c);
-      const dist = nearestActorDistance(c, scene);
+      const dist = subjectDistance(c, scene.actors);
       const dof = dist !== null ? depthOfFieldFor(c, dist) : null;
       const hFov = hFovDeg(c.lensFocalLength, fmt);
       const vFov = vFovDeg(c.lensFocalLength, c.aspect, fmt);

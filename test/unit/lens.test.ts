@@ -5,14 +5,12 @@ import assert from 'node:assert/strict';
 import {
   ASPECT_NAMES,
   aspectValue,
-  computeFocusDistance,
   createActor,
   createCameraSetup,
   createScene,
   normalizeScene,
   SENSOR_FORMATS,
   sensorFormat,
-  vecDistance,
 } from '../../src/model.ts';
 import {
   cameraFormat,
@@ -151,7 +149,7 @@ test('what is read off a camera uses its lens: plan wedge, shot list, shot size,
   assert.deepEqual(seen(), [other.id]);
   approx(Math.tan(cameraHalfFovRad(cam)) / Math.tan(spherical), (18.66 * 2.39) / 24.89, 1e-9);
   assert.match(buildShotList(scene), /\| CAM A \| 50mm \| S35 2× \| 2\.39:1 \| T2\.8 \| 48\.1° \|/);
-  assert.equal(classifyShotSize(50, '2.39:1', cameraFormat(cam), 4).shotSize, 'CU');
+  assert.equal(classifyShotSize(50, '2.39:1', cameraFormat(cam), 4).shotSize, 'MLS');
 });
 
 test('no source file works out a frame from formatId alone', () => {
@@ -256,26 +254,6 @@ test('cocDiameterMm: degenerate inputs return 0, never NaN', () => {
   for (const v of [cocDiameterMm(50, 2.8, 3, 6), cocDiameterMm(1000, 2.8, 3, 6)]) {
     assert.ok(Number.isFinite(v));
   }
-});
-
-test('computeFocusDistance resolves explicit focusDistanceM, target actor, or nearest actor fallback', () => {
-  const scene = createScene('Focus Scene');
-  const actor1 = createActor(scene, { x: 0, y: 0, z: -3 }, 0);
-  actor1.name = 'Alice';
-  const actor2 = createActor(scene, { x: 0, y: 0, z: -5 }, 0);
-  actor2.name = 'Bob';
-  const cam = createCameraSetup(scene, { x: 0, y: 1.5, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '2.39:1');
-
-  // Fallback: nearest actor (Alice at 3.354m = sqrt(0^2 + 1.5^2 + (-3)^2))
-  approx(computeFocusDistance(cam, scene.actors), vecDistance(cam.position, actor1.position));
-
-  // Targeted actor: Bob (distance sqrt(0^2 + 1.5^2 + (-5)^2) = 5.22m)
-  cam.focusTargetActorId = actor2.id;
-  approx(computeFocusDistance(cam, scene.actors), vecDistance(cam.position, actor2.position));
-
-  // Explicit focus distance overrides target actor
-  cam.focusDistanceM = 2.4;
-  approx(computeFocusDistance(cam, scene.actors), 2.4);
 });
 
 test('normalizeScene validates focus fields and strips dangling target actor ids', () => {

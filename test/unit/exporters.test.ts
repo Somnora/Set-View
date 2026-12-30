@@ -21,6 +21,7 @@ import { getBuiltinPropDefinition } from '../../src/props.ts';
 import { createAtmosphereConfig } from '../../src/atmosphere.ts';
 import { cameraFormat, frameSizeAtDistance, hFovRad } from '../../src/lens.ts';
 import { createLensProfile } from '../../src/cameraGripConfig.ts';
+import { sittersOf } from '../../src/cameraSubject.ts';
 import { buildShotCards } from '../../src/shotBook.ts';
 import { streamLiveLink } from '../../src/controllers/xrRuntime.ts';
 import type { XrApp } from '../../src/xrRuntimeLoader.ts';
@@ -32,7 +33,6 @@ import {
   cameraWedgePx,
   cameraYaw,
   floorplanLayout,
-  nearestActorDistance,
   planBounds,
   planLightAim,
   planPropFootprint,
@@ -134,15 +134,6 @@ test('cameraYaw: identity faces -Z (up-page), +90° yaw faces -X', () => {
   approx(Math.abs(cameraYaw({ x: 0, y: 0, z: 0, w: 1 })), Math.PI, 1e-6); // ±π, same dir
   const q90 = { x: 0, y: Math.sin(Math.PI / 4), z: 0, w: Math.cos(Math.PI / 4) };
   approx(cameraYaw(q90), -Math.PI / 2, 1e-6);
-});
-
-test('nearestActorDistance picks the closest actor', () => {
-  const s = createScene('T');
-  createActor(s, { x: 0, y: 0, z: 0 }, 0);
-  createActor(s, { x: 10, y: 0, z: 0 }, 0);
-  const cam = createCameraSetup(s, { x: 3, y: 1.6, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '2.39:1');
-  approx(nearestActorDistance(cam, s)!, Math.hypot(3, 1.6), 0.01); // 3D lens→subject = 3.4m
-  assert.equal(nearestActorDistance(cam, createScene('empty')), null);
 });
 
 test('buildShotList emits camera + blocking details', () => {
@@ -1314,6 +1305,7 @@ test('a 2x lens frames the same in every export: USD, manifest, Live Link, shot 
     const app = {
       sceneData: Object.assign(scene, { livelink: { enabled: true } }),
       cams: { active: { data: cam, root: { position: cam.position, quaternion: cam.rotation } } },
+      actors: { sitters: () => sittersOf(scene.actors) },
       layers: { liveLink: { sendFrame: (_p: unknown, _r: unknown, lens: Record<string, number>) => (sent = lens) }, updateHudOptics: () => {} },
     } as unknown as XrApp;
     streamLiveLink(app, {} as XRFrame, 0, 0.014);
@@ -1340,7 +1332,7 @@ test('a 2x lens frames the same in every export: USD, manifest, Live Link, shot 
 
   assert.match(generateCsvShotList(scene), /,Super 35 2× anamorphic,/);
   assert.ok(generateFcpxml(scene).includes('(50mm S35 2×)'));
-  assert.equal(calculateSceneShotSegments(scene)[0].shotSize, 'CU', 'a 1.6 m tall frame; the same shot on a spherical lens is an ECU');
+  assert.equal(calculateSceneShotSegments(scene)[0].shotSize, 'MLS', 'the lens shows nearly twice as much of the actor');
   const [card] = buildShotCards(scene);
   approx(card.fieldWidthM, frameSizeAtDistance(50, '2.39:1', card.focusM, cameraFormat(cam)).width, 1e-9);
   assert.equal(card.formatName, 'Super 35 2× anamorphic');

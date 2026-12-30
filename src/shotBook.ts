@@ -20,9 +20,10 @@
 // heading n; a light shines along its local -Z.
 // ---------------------------------------------------------------------------
 
-import { computeFocusDistance, TRIPOD_HEIGHTS } from './model.ts';
+import { TRIPOD_HEIGHTS } from './model.ts';
+import { cameraSubject, computeFocusDistance, shotFraming } from './cameraSubject.ts';
 import type { ActorData, AspectName, CameraMoveType, CameraSetupData, LightData, LightType, SceneData } from './model.ts';
-import { cameraFormat, classifyShotSize, depthOfFieldFor, hFovDeg, vFovDeg } from './lens.ts';
+import { cameraFormat, depthOfFieldFor, hFovDeg, vFovDeg } from './lens.ts';
 import type { ShotSize } from './lens.ts';
 import { cameraWedgePx, planLightAim, planPropFootprint, planWallRuns } from './plan.ts';
 import type { PlanLayout } from './plan.ts';
@@ -43,7 +44,6 @@ import { CUE_TYPE_LABELS, generateDawStemManifest } from './audioCues.ts';
 import { secondsToSmpte } from './timecode.ts';
 import { DMX_FIXTURE_PROFILES } from './dmxConfig.ts';
 import { kelvinToRgb } from './color.ts';
-import { actorHeightM } from './people.ts';
 import { poseFor } from './pose.ts';
 import { GRIP_RIG_LABELS, LENS_SERIES_LABELS } from './cameraGripConfig.ts';
 
@@ -127,13 +127,6 @@ function utcStamp(ms: number): string {
   return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
 }
 
-function dist3(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const dz = b.z - a.z;
-  return Math.sqrt(dx * dx + dy * dy + dz * dz);
-}
-
 /** The caller-supplied size of an uploaded model, when it is a usable size. */
 function customDims(opts: ShotBookOptions, key: string | undefined): PropDimensions | null {
   const table = opts.customPropDims;
@@ -198,20 +191,19 @@ export interface ShotCard {
   tripodLabel: string | null;
   /** computeFocusDistance(cam, scene.actors) */
   focusM: number;
-  focusSource: 'set' | 'target' | 'nearest' | 'default';
+  focusSource: 'set' | 'target' | 'subject' | 'default';
   dofNearM: number;
   /** May be Infinity. */
   dofFarM: number;
   hyperfocalM: number;
   hFovDeg: number;
   vFovDeg: number;
-  /** classifyShotSize(...).fieldWidthM */
+  /** The frame where the subject is. */
   fieldWidthM: number;
   fieldHeightM: number;
   shotSize: ShotSize;
   shotSizeLabel: string;
-  coveragePct: number;
-  /** Focus target, look-at target, else nearest actor. */
+  /** cameraSubject(cam, scene.actors) */
   subjectName: string | null;
   move: { type: CameraMoveType; description: string; marks: number; distanceM: number; durationS: number; focalPull: string | null };
   /** Humanized GripRigType, or null. */
@@ -229,27 +221,10 @@ function label<K extends string>(table: Record<K, string>, id: unknown): string 
 const SEVERITY_RANK: Record<ContinuitySeverity, number> = { critical: 0, warning: 1, info: 2, clean: 3 };
 
 function focusSourceOf(cam: CameraSetupData, actors: readonly ActorData[]): ShotCard['focusSource'] {
-  // computeFocusDistance's precedence: explicit distance, live target, nearest actor, 3 m.
+  // computeFocusDistance's precedence: explicit distance, target, whoever the frame is about, 3 m.
   if (isNum(cam.focusDistanceM) && cam.focusDistanceM > 0) return 'set';
   if (cam.focusTargetActorId && actors.some((a) => a.id === cam.focusTargetActorId)) return 'target';
-  return actors.length > 0 ? 'nearest' : 'default';
-}
-
-/** The card's subject: the focus target, else the look-at target, else the nearest actor. */
-function subjectOf(cam: CameraSetupData, actors: readonly ActorData[]): ActorData | null {
-  const byId = (id: string | undefined) => (id ? (actors.find((a) => a.id === id) ?? null) : null);
-  const chosen = byId(cam.focusTargetActorId) ?? byId(cam.lookAtTargetActorId);
-  if (chosen) return chosen;
-  let best: ActorData | null = null;
-  let bestD = 0;
-  for (const a of actors) {
-    const d = dist3(cam.position, a.position);
-    if (best === null || d < bestD) {
-      best = a;
-      bestD = d;
-    }
-  }
-  return best;
+  return actors.length > 0 ? 'subject' : 'default';
 }
 
 function tripodLabelFor(y: number): string | null {
@@ -320,10 +295,9 @@ export function buildShotCards(scene: SceneData, audit?: ContinuityAuditReport):
   return (scene.cameras ?? []).map((cam): ShotCard => {
     const fmt = cameraFormat(cam);
     const focusM = computeFocusDistance(cam, actors);
-    const subject = subjectOf(cam, actors);
-    const subjectHeight = subject ? actorHeightM(subject) : 1.75;
+    const subject = cameraSubject(cam, actors);
     const dof = depthOfFieldFor(cam, focusM);
-    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, fmt, focusM, subjectHeight);
+    const framing = shotFraming(cam, actors);
     const kfs = cam.keyframes ?? [];
     const move = classifyCameraMove(kfs);
     return {
@@ -350,7 +324,6 @@ export function buildShotCards(scene: SceneData, audit?: ContinuityAuditReport):
       fieldHeightM: framing.fieldHeightM,
       shotSize: framing.shotSize,
       shotSizeLabel: framing.shotSizeLabel,
-      coveragePct: framing.subjectFrameCoveragePct,
       subjectName: subject ? subject.name : null,
       move: {
         type: move.moveType,
@@ -1247,7 +1220,7 @@ ${footer(ctx)}
 const FOCUS_SOURCE_TEXT: Record<ShotCard['focusSource'], string> = {
   set: 'set on the lens',
   target: 'pulled to the focus target',
-  nearest: 'on the nearest actor',
+  subject: "on the subject's eyes",
   default: 'default (no actors in the scene)',
 };
 
@@ -1257,8 +1230,8 @@ function cardHtml(card: ShotCard, units: UnitSystem): string {
   const height = `${h(lengthBoth(card.heightM, units))}${card.tripodLabel ? `, ${h(card.tripodLabel)} height` : ''}`;
   const focus = `${h(lengthBoth(card.focusM, units))}, ${h(FOCUS_SOURCE_TEXT[card.focusSource])}`;
   const dof = `${h(rangeBoth(card.dofNearM, card.dofFarM, units))}; hyperfocal ${h(lengthBoth(card.hyperfocalM, units))}`;
-  const who = card.subjectName ? h(card.subjectName) : 'a 1.75 m figure';
-  const size = `${h(card.shotSizeLabel)}: the frame is ${h(lengthBoth(card.fieldHeightM, units))} tall at the focus distance and ${who} fills ${h(fixed(card.coveragePct, 0))}% of it`;
+  const who = card.subjectName ? h(card.subjectName) : '3 m';
+  const frame = `${h(lengthBoth(card.fieldWidthM, units))} wide, ${h(lengthBoth(card.fieldHeightM, units))} tall at ${who}`;
   const m = card.move;
   const move =
     m.marks >= 2 && isNum(m.distanceM) && isNum(m.durationS)
@@ -1272,8 +1245,8 @@ function cardHtml(card: ShotCard, units: UnitSystem): string {
     row('Focus', focus),
     row('Depth of field', dof),
     row('Angle of view', `${h(fixed(card.hFovDeg, 1))}° H × ${h(fixed(card.vFovDeg, 1))}° V`),
-    row('Field at focus', `${h(lengthBoth(card.fieldWidthM, units))} wide, ${h(lengthBoth(card.fieldHeightM, units))} tall`),
-    row('Shot size', size),
+    row('Frame', frame),
+    row('Shot size', h(card.shotSizeLabel)),
     row('Move', move),
   ];
   if (card.gripRig) specs.push(row('Grip', h(card.gripRig)));

@@ -16,13 +16,13 @@ import {
 import { check180LineOfAction } from './continuityCore.ts';
 import {
   cameraFormat,
-  classifyShotSize,
   depthOfFieldFor,
   isPointInFrustum,
   quatInverseRotateVector,
   type ShotSize,
 } from './lens.ts';
-import { cameraYaw, nearestActorDistance } from './plan.ts';
+import { cameraYaw } from './plan.ts';
+import { shotFraming, subjectDistance } from './cameraSubject.ts';
 import { secondsToSmpte } from './timecode.ts';
 import { escapeXml } from './escape.ts';
 import {
@@ -422,10 +422,8 @@ export function auditSceneContinuity(scene: SceneData): ContinuityAuditReport {
       const pairIssues: ContinuityIssue[] = [];
 
       // Shot Size Classification
-      const dist1 = nearestActorDistance(cam1, scene) ?? 3.0;
-      const dist2 = nearestActorDistance(cam2, scene) ?? 3.0;
-      const shotSize1 = classifyShotSize(cam1.lensFocalLength, cam1.aspect, cameraFormat(cam1), dist1).shotSize;
-      const shotSize2 = classifyShotSize(cam2.lensFocalLength, cam2.aspect, cameraFormat(cam2), dist2).shotSize;
+      const shotSize1 = shotFraming(cam1, scene.actors).shotSize;
+      const shotSize2 = shotFraming(cam2, scene.actors).shotSize;
 
       // A. 30-Degree Jump Cut Check
       const jumpCutCheck = check30DegreeRule(cam1, cam2);
@@ -741,9 +739,9 @@ export function generateStoryboard(scene: SceneData, breakdown?: ScriptBreakdown
 
   for (let i = 0; i < cameras.length; i++) {
     const cam = cameras[i];
-    const dist = nearestActorDistance(cam, scene);
+    const dist = subjectDistance(cam, scene.actors);
     const dof = dist !== null ? depthOfFieldFor(cam, dist) : null;
-    const shotSize = classifyShotSize(cam.lensFocalLength, cam.aspect, cameraFormat(cam), dist ?? 3.0).shotSize;
+    const shotSize = shotFraming(cam, scene.actors).shotSize;
 
     const relatedBeats = script.beats.filter(
       (b) => b.targetCameraId === cam.id || b.type === 'dialogue' || b.type === 'action',
@@ -1035,9 +1033,9 @@ export function buildAiContinuityPromptPackage(scene: SceneData): string {
   lines.push('## Camera Setups & Optical Framing Telemetry');
   for (const c of scene.cameras) {
     const fmt = cameraFormat(c);
-    const dist = nearestActorDistance(c, scene);
+    const dist = subjectDistance(c, scene.actors);
     const dof = dist !== null ? depthOfFieldFor(c, dist) : null;
-    const shotSize = classifyShotSize(c.lensFocalLength, c.aspect, fmt, dist ?? 3.0).shotSize;
+    const shotSize = shotFraming(c, scene.actors).shotSize;
     const fwd = getCameraForwardVector(c.rotation);
 
     lines.push(`### ${c.name}`);
@@ -1104,8 +1102,7 @@ export function simulateAiContinuityBreakdown(scene: SceneData): string {
   } else {
     lines.push(`- Setup provides ${scene.cameras.length} camera angles: ${scene.cameras.map((c) => c.name).join(', ')}.`);
     for (const c of scene.cameras) {
-      const dist = nearestActorDistance(c, scene) ?? 3.0;
-      const size = classifyShotSize(c.lensFocalLength, c.aspect, cameraFormat(c), dist).shotSize;
+      const size = shotFraming(c, scene.actors).shotSize;
       lines.push(`  - **${c.name}**: ${SHOT_SCALE_LABELS[size]} (${Math.round(c.lensFocalLength)}mm T${c.tStop})`);
     }
   }

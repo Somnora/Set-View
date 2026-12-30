@@ -15,8 +15,9 @@ import { ANCHOR_RECHECK_GRACE_MS, LOCOMOTION_DEADZONE, LOCOMOTION_SPEED, NO_INPU
 import { floorCorrection, newFloorEstimate } from '../floor.ts';
 import { returnFurniture, spinAboutWorldUp } from '../carry.ts';
 import { locomotionAmount, locomotionSuppressed, snapTurnAngle } from '../locomotion.ts';
-import { aspectValue, computeFocusDistance, sensorFormat } from '../model.ts';
-import { cameraFormat, classifyShotSize, findCamerasInFrustums, hFovDeg } from '../lens.ts';
+import { aspectValue, sensorFormat } from '../model.ts';
+import { cameraFormat, findCamerasInFrustums, hFovDeg } from '../lens.ts';
+import { focusOn, framingOf } from '../cameraSubject.ts';
 import { recordingClock } from '../recording.ts';
 import { MIC_WAIT_TEXT, micWaiting } from './recording.ts';
 import { armPinch, endPinch, pinchActive, pinchCarrying, pinchHand, pinchTarget, stepPinch } from './pinchCarry.ts';
@@ -511,7 +512,7 @@ export function streamLiveLink(app: XrApp, _frame: XRFrame, _time: number, dt: n
       streamRot = { x: q.x, y: q.y, z: q.z, w: q.w };
       focalMm = activeCam.data.lensFocalLength;
       tStop = activeCam.data.tStop;
-      focusDist = computeFocusDistance(activeCam.data, app.sceneData.actors);
+      focusDist = focusOn(activeCam.data, app.actors.sitters());
       // The desqueezed frame, as the importer's filmback: Unreal then has this camera's angle of view.
       const sFmt = cameraFormat(activeCam.data);
       sensorW = sFmt.frameWidthMm;
@@ -1307,10 +1308,9 @@ export function updateHover(app: XrApp, rc: THREE.Raycaster | null): void {
  */
 export function refreshSmartwatchState(app: XrApp, time: number): void {
   const activeCam = app.cams.active;
-  const focusDist = activeCam ? computeFocusDistance(activeCam.data, app.sceneData.actors) : 2.5;
-  const framing = activeCam
-    ? classifyShotSize(activeCam.data.lensFocalLength, activeCam.data.aspect, cameraFormat(activeCam.data), focusDist)
-    : undefined;
+  const sitters = app.actors.sitters();
+  const focusDist = activeCam ? focusOn(activeCam.data, sitters) : 2.5;
+  const framing = activeCam ? framingOf(activeCam.data, sitters) : undefined;
 
   let lineOfActionCrossing = false;
   if (app.sceneData.actors.length >= 2) {
@@ -1740,9 +1740,9 @@ export function installWristHud(app: XrApp): void {
     } else if (id === 'focus') {
       const activeCam = app.cams.active;
       if (activeCam && app.sceneData.actors.length > 0) {
-        const nearestDist = computeFocusDistance(activeCam.data, app.sceneData.actors);
-        activeCam.data.focusDistanceM = nearestDist;
-        app.debug.log(`🎯 Smartwatch: Rack focus set to ${nearestDist.toFixed(2)}m`);
+        const focusM = focusOn({ ...activeCam.data, focusDistanceM: undefined }, app.actors.sitters());
+        activeCam.data.focusDistanceM = focusM;
+        app.debug.log(`🎯 Smartwatch: Rack focus set to ${focusM.toFixed(2)}m`);
       }
     } else if (id === 'wheel') {
       app.toggleMenuInFront();

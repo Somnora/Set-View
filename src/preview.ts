@@ -11,14 +11,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   aspectValue,
-  computeFocusDistance,
   type Quat,
   type SceneData,
   type Vec3,
 } from './model.ts';
 import { computeVillageLayout } from './villageLayout.ts';
 import type { LocationDisplayMode } from './model.ts';
-import { cameraFormat, classifyShotSize, vFovDeg } from './lens.ts';
+import { cameraFormat, vFovDeg } from './lens.ts';
+import { shotFraming } from './cameraSubject.ts';
 import { buildCameraTimeline, buildTimeline, sampleCameraTimeline, sampleTimeline } from './timeline.ts';
 import type { KeyframeSystem } from './keyframes.ts';
 import { generateDawStemManifest } from './audioCues.ts';
@@ -1128,8 +1128,7 @@ export class DesktopPreview {
     if (this.lensIndex === -1) {
       this.lensBtn.textContent = `View: 🎬 Video Village (${n} Cams)`;
     } else if (s && d) {
-      const focus = computeFocusDistance(d, s.actors);
-      const shot = classifyShotSize(d.lensFocalLength, d.aspect, cameraFormat(d), focus);
+      const shot = shotFraming(d, s.actors);
       this.lensBtn.textContent = `View: ${d.name} · ${Math.round(d.lensFocalLength)}mm [${shot.shotSize}] · ${d.aspect}`;
     } else {
       this.lensBtn.textContent = 'View: Orbit';
