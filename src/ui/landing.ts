@@ -31,7 +31,7 @@ export interface LandingCallbacks {
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
   onExport: (id: string) => void;
-  /** Downloads the scene as a .setviewpkg (with its scan, originals, splats and uploaded models). */
+  /** Downloads the scene as a .setviewpkg (with its scan, originals, splats and models). */
   onExportPackage?: (id: string) => void;
   /** A .setview.json or .setviewpkg picked or taken from the drop box. */
   onImport: (file: File) => void;
@@ -759,7 +759,7 @@ export class Landing {
         b.className = 'small';
         b.textContent = label;
         b.dataset.key = label;
-        if (label === 'Package') b.title = 'Download a .setviewpkg: the scene with its scan, original files, splats and uploaded models, for another device or Unreal';
+        if (label === 'Package') b.title = 'Download a .setviewpkg: the scene with its scan, original files, splats and uploaded models for another device, and its walls, furniture and acting people for Unreal';
         if (label === 'Plan') b.title = 'Add a floor plan (PNG or JPEG) to lie on the floor in AR, to trace walls over';
         b.onclick = () => fn(s.id);
         head.appendChild(b);

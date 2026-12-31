@@ -14,6 +14,10 @@
           floor-plan image and an uploaded prop model. Exported and imported as
           a copy, every one of those comes back equal: the scene data, the scan
           geometry, the plan image bytes and the model bytes.
+       5. The same package holds the set and every actor as models for Unreal:
+          three's own loader opens them, the actors with their performance, and
+          their pictures (the app's are WebP, which Unreal cannot read) are JPEG
+          and PNG that show the same.
      The stores run on throwaway databases (a wrapper renames them) and the
      page restores the setview.* localStorage keys it touched, so the app's own
      data is never changed.
@@ -34,6 +38,9 @@
       import { createPropData } from '../src/props.ts';
       import { summarizeScan } from '../src/scan.ts';
       import { generateSyntheticScoutSplatCloud } from '../src/gaussianSplatTools.ts';
+      import { readZip } from '../src/bundle.ts';
+      import { readGlb } from '../src/glb.ts';
+      import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
       const out = document.getElementById('out');
       const report = (ok, msg) => {
@@ -154,8 +161,10 @@
         const planBlob = await p.blobs.putBlob({ data: planBytes, format: 'png', name: 'plan.png' });
         fullScene.floorPlan = { ...createFloorPlanData({ blobId: planBlob.id, format: 'png', name: 'plan.png', widthPx: 64, heightPx: 32 }), metersPerPixel: 0.125, position: { x: 1, y: 0, z: -2 }, rotationY: 0.3, calibrated: true };
         p.saveNow(fullScene);
+        const tFull = performance.now();
         const pkgFull = await p.exportPackage(fullScene.id, fullScene);
-        if (!pkgFull || pkgFull.missing.length) throw new Error(`full package missing: ${pkgFull?.missing.join(', ')}`);
+        const fullMs = Math.round(performance.now() - tFull);
+        if (!pkgFull || pkgFull.missing.length || pkgFull.noModels.length) throw new Error(`full package missing: ${pkgFull?.missing.join(', ')} ${pkgFull?.noModels}`);
         const fileFull = new File([pkgFull.blob], pkgFull.fileName);
         const other = device();
         const copyFull = await other.importPackage(fileFull, { fileName: fileFull.name, choose: async () => 'copy' });
@@ -194,13 +203,58 @@
         const modelBack = await other.props.getAsset('custom-model-1');
         const modelBackBytes = modelBack ? new Uint8Array(modelBack.buffer) : new Uint8Array(0);
         same('uploaded model', [...modelBytes], [...modelBackBytes]);
+        // 5. The models for Unreal.
+        const zip = readZip(new Uint8Array(await pkgFull.blob.arrayBuffer()));
+        const models = JSON.parse(new TextDecoder().decode(zip.read('manifest.json'))).items.filter((i) => i.kind === 'model');
+        if (models.map((m) => m.role).join() !== 'set,actor,actor,actor,actor') throw new Error(`models: ${models.map((m) => m.role)}`);
+        const pixels = async (bytes, type) => {
+          const bmp = await createImageBitmap(new Blob([bytes], { type }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+          const c = new OffscreenCanvas(bmp.width, bmp.height);
+          const g = c.getContext('2d', { willReadFrequently: true });
+          g.drawImage(bmp, 0, 0);
+          return { w: bmp.width, h: bmp.height, px: g.getImageData(0, 0, bmp.width, bmp.height).data };
+        };
+        const pictureKinds = {};
+        let worst = 0;
+        for (const m of models) {
+          const bytes = zip.read(m.path);
+          const { doc, bin } = readGlb(bytes);
+          const gltf = await new GLTFLoader().parseAsync(new Uint8Array(bytes).buffer, '');
+          if (m.role === 'set') {
+            const lost = m.things.filter((t) => !gltf.scene.getObjectByName(t.mesh));
+            if (m.things.length < 7 || lost.length) throw new Error(`the set: ${m.things.length} things, lost ${lost.map((t) => t.mesh)}`);
+            continue;
+          }
+          const [clip] = gltf.animations;
+          if (!clip || Math.abs(clip.duration - (m.frames - 1) / m.fps) > 1e-3 || clip.tracks.length < 59) throw new Error(`${m.path}: ${clip?.duration} s, ${clip?.tracks.length} tracks`);
+          const app = readGlb(new Uint8Array(await (await fetch(`../people/${m.person}.glb`)).arrayBuffer()));
+          const file = (f, im) => f.bin.subarray(f.doc.bufferViews[im.bufferView].byteOffset, f.doc.bufferViews[im.bufferView].byteOffset + f.doc.bufferViews[im.bufferView].byteLength);
+          for (const [i, im] of doc.images.entries()) {
+            const here = await pixels(file({ doc, bin }, im), im.mimeType), there = await pixels(file(app, app.doc.images[i]), 'image/webp');
+            if (here.w !== there.w || here.h !== there.h) throw new Error(`${m.path}: picture ${i} is ${here.w} x ${here.h}`);
+            let off = 0, holes = 0;
+            for (let k = 0; k < here.px.length; k += 4) {
+              if (there.px[k + 3] < 255) holes++;
+              // What is see-through has no colour in a canvas.
+              if (there.px[k + 3]) off += Math.abs(here.px[k] - there.px[k]) + Math.abs(here.px[k + 1] - there.px[k + 1]) + Math.abs(here.px[k + 2] - there.px[k + 2]);
+              off += Math.abs(here.px[k + 3] - there.px[k + 3]);
+            }
+            worst = Math.max(worst, off / (here.px.length / 4) / 3);
+            const kind = `${im.mimeType.slice(6)}${holes ? ' with holes' : ''}`;
+            pictureKinds[kind] = (pictureKinds[kind] ?? 0) + 1;
+          }
+        }
+        if (worst > 3 || pictureKinds['jpeg with holes'] || !pictureKinds['png with holes'] || !pictureKinds.jpeg) throw new Error(`the people's pictures: ${JSON.stringify(pictureKinds)}, ${worst.toFixed(1)} of 255 off`);
+        const modelMb = models.reduce((n, m) => n + zip.read(m.path).length, 0) / 1e6;
+
         const kinds = { lights: cs.lights.map((l) => l.type).join('/'), stances: cs.actors.map((a) => a.stance).join('/'), walls: cs.architecture.walls.length, props: cs.props.length };
 
         report(
           true,
           `200000 splats stored (${(stored.cloud.splatCount * 32 / 1e6).toFixed(1)} MB blob, scene JSON ${json.length} chars) in ${Math.round(tStore - t0)} ms; ` +
             `read back after reload in ${Math.round(tReload - tStore)} ms; package ${(pkg.blob.size / 1e6).toFixed(1)} MB exported and imported (update, copy) in ${Math.round(tPkg - tReload)} ms; ` +
-            `full set round trip equal (${kinds.lights} lights, ${kinds.stances} actors, ${kinds.walls} walls, ${kinds.props} props, scan with a moved table, plan image, uploaded model)`,
+            `full set round trip equal (${kinds.lights} lights, ${kinds.stances} actors, ${kinds.walls} walls, ${kinds.props} props, scan with a moved table, plan image, uploaded model); ` +
+            `with ${models.length} models for Unreal, ${modelMb.toFixed(1)} MB, packed in ${fullMs} ms, pictures ${JSON.stringify(pictureKinds)} at most ${worst.toFixed(1)} of 255 off`,
         );
       } catch (e) {
         report(false, `${e.message}${errors.length ? ` | errors: ${errors.join('; ')}` : ''}`);

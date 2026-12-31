@@ -1,0 +1,237 @@
+// The models a package carries for Unreal (src/packageModels.ts), read back
+// from their bytes and put where the manifest says: the same walls, furniture
+// and dressing that SetView draws, in the same place and color, and people who
+// do, frame by frame, what they do in SetView.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { ArchitectureRenderer } from '../../src/architectureRenderer.ts';
+import { createWallData, type WallFinishType } from '../../src/architecture.ts';
+import type { PackageModel, PlacedModel } from '../../src/bundle.ts';
+import { addKeyframe, createActor, createScene, type SceneData } from '../../src/model.ts';
+import { MODEL_FPS, packageModels, type ModelFile } from '../../src/packageModels.ts';
+import { PLAIN_FIGURE } from '../../src/people.ts';
+import { createPropData } from '../../src/props.ts';
+import { PropsManager } from '../../src/propsManager.ts';
+import { sequenceSeconds } from '../../src/sceneFrames.ts';
+import { ScenePlay } from '../../src/scenePlay.ts';
+import { SetDressingRenderer } from '../../src/setDressingRenderer.ts';
+import type { SettledPropItem } from '../../src/setDressingEngine.ts';
+import { createSceneFromTemplate } from '../../src/templates.ts';
+import { GlbFile, decodePng, drawnTriangles, placed, surface, type Triangle } from '../helpers/glb.ts';
+import { usePeople } from '../helpers/people.ts';
+
+usePeople();
+
+const GLOW = 1 / 1000;
+
+/** Two surfaces that nobody could tell apart: 0.1 mm, and a color no eye sees. */
+function sameSurface(what: string, file: Triangle[], drawn: Triangle[]): void {
+  const a = surface(file), b = surface(drawn);
+  assert.equal(a.triangles, b.triangles, `${what}: triangles`);
+  for (const key of ['area', 'volume', 'facing'] as const) assert.ok(Math.abs(a[key] - b[key]) < 1e-3 * Math.max(1, b.area), `${what}: ${key} ${a[key]} is not ${b[key]}`);
+  for (const key of ['middle', 'min', 'max', 'color'] as const) {
+    a[key].forEach((v, i) => assert.ok(Math.abs(v - b[key][i]) < (key === 'color' ? 1e-3 : 1e-4), `${what}: ${key} ${a[key]} is not ${b[key]}`));
+  }
+  assert.ok(a.facing > 0.9 * a.area, `${what}: the normals look the way the triangles do`);
+}
+
+const matrixOf = (t: PlacedModel) => new THREE.Matrix4().compose(new THREE.Vector3(...t.position), new THREE.Quaternion(...t.rotation), new THREE.Vector3(...t.scale));
+
+type Item<Role> = Extract<PackageModel, { role: Role }>;
+
+const setOf = (files: ModelFile[]) => {
+  const file = files.find((f) => f.item.role === 'set')!, item = file.item as Item<'set'>, glb = new GlbFile(file.data);
+  return { item, glb, at: (things: PlacedModel[]) => things.flatMap((t) => placed(glb.triangles(t.mesh, GLOW), matrixOf(t))) };
+};
+
+/** A wall of its own finish, 3 m of it. */
+const wall = (id: string, z: number, finish: WallFinishType, extra: Partial<Parameters<typeof createWallData>[0]> = {}) =>
+  createWallData({ id, name: `Wall ${id}`, start: { x: -1.5, y: 0, z }, end: { x: 1.2, y: 0, z: z + 1 }, finish, ...extra } as Parameters<typeof createWallData>[0]);
+
+const dressing = (id: string, propType: string, color: string, y: number, rx = 0): SettledPropItem =>
+  ({ id, name: id, propType, color, category: 'x', position: { x: y, y, z: 1 }, rotation: { x: rx, y: 1.1, z: 0.2 }, scale: { x: 1.2, y: 1, z: 0.8 } }) as unknown as SettledPropItem;
+
+test('the set in a package is the one SetView draws: walls and doors, furniture, dressing, in place and in color', async () => {
+  const scene = createSceneFromTemplate('street-exterior', 'Street');
+  scene.architecture!.walls.push(wall('foam', 4, 'acoustic_foam'), wall('damask', 6, 'victorian_damask', { height: 2.4 } as never));
+  scene.architecture!.walls[0].doors![0].openAngleDeg = -50;
+  scene.props!.push(
+    createPropData('directors_chair', 'Tilted', { x: 1, y: 0.4, z: 2 }, { rotationY: 0.8, rotationX: 0.3, rotationZ: -0.2, scale: { x: 1.5, y: 0.7, z: 1.1 } }),
+    createPropData('directors_chair', 'Green', { x: 2, y: 0, z: 2 }, { colorHex: '#22aa44' }),
+    createPropData('directors_chair', 'Green too', { x: 3, y: 0, z: 2 }, { colorHex: '#22aa44' }),
+    createPropData('directors_chair', 'Hidden', { x: 4, y: 0, z: 2 }, { visible: false } as never),
+    createPropData('custom-1', 'Upload', { x: 5, y: 0, z: 2 }, { customModelKey: 'custom-1', sourceType: 'indexeddb' }),
+  );
+  scene.setDressing!.settledItems = [dressing('phone', 'phone_vintage', '#1e293b', 0.8), dressing('lamp', 'lamp_banker', '#15803d', 1, 0.4), dressing('lamp 2', 'lamp_banker', '#15803d', 1.4)];
+  const { item, glb, at } = setOf((await packageModels(scene)).files);
+
+  // Every wall with its doors.
+  const walls = new ArchitectureRenderer();
+  walls.setArchitecture(scene.architecture);
+  await walls.whenReady();
+  assert.equal(walls.group.children.length, 3);
+  for (const w of scene.architecture!.walls) {
+    const mine = item.things.filter((t) => (t.what === 'wall' && t.id === w.id) || (t.what === 'door' && !!w.doors?.some((d) => d.id === t.id)));
+    sameSurface(w.name, at(mine), drawnTriangles(walls.group.children.find((o) => o.userData.wallId === w.id)!));
+  }
+  // Each leaf turns about its hinge: at rest it reaches from there to one side only.
+  const leaves = item.things.filter((t) => t.what === 'door');
+  assert.ok(leaves.length >= 1);
+  for (const leaf of leaves) {
+    const { min, max } = surface(glb.triangles(leaf.mesh));
+    assert.ok(Math.min(Math.abs(min[0]), Math.abs(max[0])) < 0.06, `hinge of ${leaf.mesh}: ${min[0]} to ${max[0]}`);
+  }
+
+  // The furniture, one by one.
+  const props = new PropsManager({} as never, scene);
+  props.setScene(scene);
+  await props.whenReady();
+  props.group.updateMatrixWorld(true);
+  const shown = scene.props!.filter((p) => p.visible !== false && !p.customModelKey);
+  assert.deepEqual(item.things.filter((t) => t.what === 'prop').map((t) => t.id), shown.map((p) => p.id), 'hidden ones and uploads are not in it');
+  for (const p of shown) sameSurface(p.name, at(item.things.filter((t) => t.id === p.id)), drawnTriangles(props.get(p.id)!.contentGroup));
+  const meshOf = (name: string) => item.things.find((t) => t.name === name)!.mesh;
+  assert.equal(meshOf('Green'), meshOf('Green too'), 'two of a kind share a mesh');
+  assert.notEqual(meshOf('Green'), meshOf('Tilted'), 'another color is another mesh');
+
+  // The dressing, all of it.
+  const dressed = new SetDressingRenderer(scene.setDressing);
+  await dressed.settled();
+  sameSurface('dressing', at(item.things.filter((t) => t.what === 'dressing')), drawnTriangles(dressed.group));
+
+  // The file itself: names another program can use, every mesh placed, one material for each look.
+  const { doc } = glb, names = doc.meshes!.map((m) => m.name!), looks = doc.materials!.map((m) => m.name as string);
+  for (const list of [names, looks]) {
+    assert.equal(new Set(list.map((n) => n.toLowerCase())).size, list.length, `every name once: ${list}`);
+    assert.ok(list.every((n) => /^[A-Za-z0-9_]+$/.test(n)), `${list}`);
+  }
+  assert.deepEqual([...new Set(item.things.map((t) => t.mesh))].sort(), [...names].sort());
+  assert.ok(looks.includes('solid') && looks.includes('exposed_brick') && looks.includes('acoustic_foam'), `${looks}`);
+  assert.ok(looks.length < 12, `${looks}`);
+  assert.deepEqual(doc.extensionsUsed, ['KHR_materials_emissive_strength'], 'the street lamp glows');
+  const brick = doc.images!.findIndex((im) => im.name === 'exposed_brick');
+  const { width, height, rgba } = decodePng(glb.image(brick));
+  assert.ok(width >= 64 && height >= 64 && new Set(rgba).size > 20, 'the bricks are a picture');
+});
+
+test('wall pictures keep their size and place: a corner of the file shows the brick that SetView shows there', async () => {
+  const scene = createScene('Bricks');
+  scene.architecture = { ...createSceneFromTemplate('street-exterior', 'x').architecture!, walls: [wall('a', 0, 'exposed_brick')] };
+  const { glb } = setOf((await packageModels(scene)).files);
+  const walls = new ArchitectureRenderer();
+  walls.setArchitecture(scene.architecture);
+  await walls.whenReady();
+  const uvs: number[][] = [];
+  walls.group.traverse((o) => {
+    const m = o as THREE.Mesh, map = (m.material as THREE.MeshLambertMaterial | undefined)?.map;
+    if (!m.isMesh || !map) return;
+    const { uv, position } = m.geometry.attributes, { index } = m.geometry;
+    for (let i = 0; i < (index ?? position).count; i++) {
+      const c = index?.getX(i) ?? i, p = new THREE.Vector2(uv.getX(c), uv.getY(c));
+      map.updateMatrix();
+      uvs.push([...new THREE.Vector3().fromBufferAttribute(position, c).applyMatrix4(m.matrix).toArray(), ...p.applyMatrix3(map.matrix).toArray()]);
+    }
+  });
+  const part = glb.doc.meshes![0].primitives.find((p) => p.attributes.TEXCOORD_0 !== undefined)!;
+  const [at, uv, index] = [part.attributes.POSITION, part.attributes.TEXCOORD_0, part.indices!].map((a) => glb.numbers(a).values);
+  assert.equal(index.length, uvs.length);
+  index.forEach((c, i) => [...at.slice(c * 3, c * 3 + 3), ...uv.slice(c * 2, c * 2 + 2)].forEach((v, k) => assert.ok(Math.abs(v - uvs[i][k]) < 1e-3, `corner ${i}: ${v} is not ${uvs[i][k]}`)));
+});
+
+/** Somebody who walks and sits down, somebody taller who talks, and a plain figure. */
+function peopleScene(): SceneData {
+  const scene = createScene('People');
+  scene.props = [];
+  scene.architecture = null as never;
+  const walker = createActor(scene, { x: -2, y: 0, z: 1 }, 0.3);
+  addKeyframe(walker, walker.position, 0.3, 'standing');
+  addKeyframe(walker, { x: 1.5, y: 0, z: 2 }, 2, 'seated-chair');
+  const talker = createActor(scene, { x: 0.5, y: 0.3, z: -1 }, -1);
+  Object.assign(talker, { person: 'w-suit', heightM: 1.95, action: 'talk' });
+  const plain = createActor(scene, { x: 3, y: 0, z: 0 }, 0);
+  plain.person = PLAIN_FIGURE.id;
+  return scene;
+}
+
+test('the people in a package do what they do in SetView, frame by frame', async () => {
+  const scene = peopleScene();
+  const { files } = await packageModels(scene), frames = sequenceSeconds(scene) * MODEL_FPS + 1;
+  assert.equal(files.length, 2, 'nobody for the plain figure, and no set where there is none');
+  const play = new ScenePlay(scene);
+  await play.ready(frames / MODEL_FPS);
+  const acts = files.map((f) => ({ item: f.item as Item<'actor'>, glb: new GlbFile(f.data) }));
+  acts.forEach(({ item, glb }, i) => {
+    assert.deepEqual([item.path, item.actorId, item.fps, item.frames], [`models/actor-${i + 1}.glb`, scene.actors[i].id, 30, frames]);
+    const [anim] = glb.doc.animations!, times = glb.numbers(anim.samplers[0].input).values;
+    assert.equal(times.length, frames);
+    assert.ok(Math.abs(times.at(-1)! - (frames - 1) / 30) < 1e-5);
+    assert.ok(anim.samplers.every((s) => s.input === anim.samplers[0].input), 'one clock');
+  });
+  let most = 0, moved = 0;
+  const before = new Map<string, THREE.Vector3>(), at = new THREE.Vector3(), want = new THREE.Vector3();
+  for (let f = -MODEL_FPS; f < frames; f++) {
+    play.at(Math.max(0, f) / MODEL_FPS, 1 + f / MODEL_FPS);
+    if (f < 0 || f % 13) continue;
+    play.cast.group.updateMatrixWorld(true);
+    for (const { item, glb } of acts) {
+      const { root } = play.cast.get(item.actorId)!, pose = glb.pose(f);
+      // Where another program puts the figure: on the actor's path, as large as the manifest says.
+      const own = new THREE.Matrix4().compose(root.position, root.quaternion, new THREE.Vector3().setScalar(item.scale));
+      for (const bone of ['Hips', 'Head', 'LeftHand', 'RightHand', 'LeftFoot', 'RightToeBase', 'LeftEyeLidUpper']) {
+        if (!pose.has(bone)) continue;
+        at.setFromMatrixPosition(pose.get(bone)!).applyMatrix4(own);
+        want.setFromMatrixPosition(root.getObjectByName(bone)!.matrixWorld);
+        most = Math.max(most, at.distanceTo(want));
+        const key = `${item.actorId} ${bone}`;
+        moved = Math.max(moved, before.get(key)?.distanceTo(at) ?? 0);
+        before.set(key, at.clone());
+      }
+    }
+  }
+  assert.ok(most < 5e-4, `a bone is ${most} m away`);
+  assert.ok(moved > 0.1, 'and they do move');
+  play.dispose();
+});
+
+test('a person comes with pictures that others can read, or with none; nothing is asked for twice', async () => {
+  const scene = peopleScene();
+  scene.actors[0].person = 'w-suit';
+  const { readFile } = await import('node:fs/promises');
+  const whole = async (person: string) => new Uint8Array(await readFile(new URL(`../../public/people/${person}.glb`, import.meta.url))).slice().buffer;
+  const asked: string[] = [];
+  const file = async (person: string) => (asked.push(person), whole(person));
+  const dots = { mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) };
+  const cut: boolean[] = [];
+  const { files } = await packageModels(scene, { file, picture: async (webp, holes) => (assert.equal(String.fromCharCode(...webp.subarray(8, 12)), 'WEBP'), cut.push(holes), dots) });
+  assert.deepEqual(asked, ['w-suit'], 'one file for two who look the same');
+  const both = files.map((f) => new GlbFile(f.data));
+  assert.equal(both.length, 2);
+  for (const glb of both) {
+    assert.ok(glb.doc.images!.every((im, i) => im.mimeType === 'image/png' && glb.image(i).length === 3));
+    assert.ok(glb.doc.textures!.every((t) => t.source !== undefined && !t.extensions));
+    assert.ok(!glb.doc.extensionsUsed?.includes('EXT_texture_webp') && !glb.doc.extensionsRequired?.includes('EXT_texture_webp'));
+    const hair = glb.doc.materials!.find((m) => m.name === 'hair') as { alphaCutoff: number; doubleSided?: boolean };
+    assert.deepEqual([hair.alphaCutoff, hair.doubleSided], [0.4, undefined]);
+  }
+  assert.equal(cut.length, both[0].doc.images!.length);
+  assert.ok(cut.includes(true) && cut.includes(false), 'the hair is cut out, the clothes are not');
+  const bare = (await packageModels(scene, { file, picture: async () => null })).files.map((f) => new GlbFile(f.data));
+  for (const { doc } of bare) {
+    assert.ok(!doc.images && !doc.textures && !JSON.stringify(doc.materials).includes('Texture'), 'no pictures at all');
+    assert.equal(doc.meshes!.length, both[0].doc.meshes!.length);
+  }
+});
+
+test('what cannot be made is named and left out; the rest comes along', async () => {
+  const scene = createSceneFromTemplate('four-wall-room', 'Room');
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const { files, problems } = await packageModels(scene, { file: async () => Promise.reject(new Error('offline')), picture: async () => null });
+    assert.deepEqual([files.map((f) => f.item.role), problems], [['set'], ['the people (offline)']]);
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(await packageModels(createSceneFromTemplate('empty-stage', 'Empty')), { files: [], problems: [] });
+});

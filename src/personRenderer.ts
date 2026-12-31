@@ -59,6 +59,11 @@ export function siteUrl(path: string): string {
   return `${base.endsWith('/') ? base : `${base}/`}${path}`;
 }
 
+/** The file of a person's body, as it is. */
+export function personFile(id: string): Promise<ArrayBuffer> {
+  return files(`${id}.glb`);
+}
+
 export function setPeopleFiles(read: PeopleFiles): void {
   files = read;
   bodies.clear();
@@ -185,7 +190,7 @@ export async function performanceAsBvh(actor: ActorData): Promise<string | null>
 }
 
 async function readBody(id: string): Promise<BodyAssets> {
-  const gltf = await new GLTFLoader().parseAsync(await files(`${id}.glb`), '');
+  const gltf = await new GLTFLoader().parseAsync(await personFile(id), '');
   const parts: BodyAssets['parts'] = [];
   let skeleton: THREE.Skeleton | null = null;
   gltf.scene.traverse((o) => {

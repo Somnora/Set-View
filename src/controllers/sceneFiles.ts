@@ -73,18 +73,9 @@ export async function importFloorPlanFile(app: App, sceneId: string, file: Blob,
 
 /** Downloads a scene as a .setviewpkg (roadmap P4.1), and says what it had to leave out. */
 export function exportScenePackage(app: App, id: string): void {
-  void app.persistence.downloadPackage(id, app.sceneData).then(
-    (res) => {
-      if (!res) {
-        app.reportDataIssue('package export failed: this scene is no longer in storage', 'export');
-        return;
-      }
-      if (res.missing.length > 0) {
-        app.landing.showBanner(`The package was saved without: ${res.missing.join('; ')} (not on this device).`, 'warn', 'export-package');
-      }
-    },
-    (e: unknown) => app.reportDataIssue(`package export failed: ${(e as Error)?.message ?? e}`, 'export'),
-  );
+  void loadLandingActions()
+    .then((m) => m.savePackage(app, id))
+    .catch((e: unknown) => app.reportDataIssue(`package export failed: ${(e as Error)?.message ?? e}`, 'export'));
 }
 
 /**

@@ -10,9 +10,9 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import { ActorManager, ACTORS_GROUP } from './actors.ts';
+import { ACTORS_GROUP } from './actors.ts';
 import type { AudioCueData } from './audioCues.ts';
-import { cameraAt, cameraPlace, planCamera, shotCameras, type CameraPlace } from './cameraMove.ts';
+import { shotCameras } from './cameraMove.ts';
 import {
   animaticViews,
   burnIns,
@@ -29,12 +29,12 @@ import {
 import { cameraFormat, vFovDeg } from './lens.ts';
 import { aspectValue, type CameraSetupData, type SceneData } from './model.ts';
 import { cameraHalfFovRad, cameraYaw, planBounds } from './plan.ts';
+import { ScenePlay } from './scenePlay.ts';
 import { globalSpatialSoundEngine } from './soundEngine.ts';
 import { SetLight } from './setLight.ts';
 import type { Daylight } from './sky.ts';
 import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 import { frameDuration } from './timecode.ts';
-import { actorOnPath, actorPlace, buildTimeline, type Timeline } from './timeline.ts';
 import { openVideoFile } from './videoFile.ts';
 
 /** The open set, as the app's cameras film it. */
@@ -112,7 +112,7 @@ export async function renderAnimatic(job: AnimaticJob, makeRenderer = newRendere
   if (options.setLight) film.light = new SetLight(renderer, set.scene3, set.root);
   try {
     await set.ready();
-    await film.castReady();
+    await film.play.ready(plan.totalFrames / options.fps);
     const sound = options.audioEnabled ? await animaticSound(plan) : null;
     const spec = { fps: options.fps, frames: plan.totalFrames, bitsPerSecond: options.qualityMbps * 1e6, format: options.format, sound };
 
@@ -193,14 +193,8 @@ class Film {
   private readonly views: AnimaticView[];
   private readonly cams: readonly CameraSetupData[];
   private readonly ctx: CanvasRenderingContext2D;
-  /** The cameras that move or follow somebody. */
-  private readonly moves = new Map<string, CameraPlace>();
-  /** Where every camera is in the frame being drawn. */
-  private readonly now = new Map<string, CameraSetupData>();
-  private readonly walks = new Map<string, Timeline>();
-  private readonly walker = actorPlace();
-  /** The video's own actors, on its clock: the open scene's go on undisturbed. */
-  private readonly cast: ActorManager;
+  /** The video's own cast and cameras, on its clock. A camera waits at its first mark until its shot begins. */
+  readonly play: ScenePlay;
   private readonly lens = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 200);
   private readonly above = new THREE.OrthographicCamera();
   private readonly plan2d: { x: number; z: number; w: number; h: number };
@@ -219,11 +213,7 @@ class Film {
     this.ctx = ctx;
     this.views = animaticViews(options.layout, canvas.width, canvas.height);
     this.cams = shotCameras(scene);
-    for (const cam of this.cams) {
-      const move = planCamera(cam, scene.actors, scene.walkSpeed);
-      if (move) this.moves.set(cam.id, cameraPlace(move));
-    }
-    for (const a of scene.actors) if (a.keyframes.length > 1) this.walks.set(a.id, buildTimeline(a.keyframes, scene.walkSpeed));
+    this.play = new ScenePlay(scene, this.cams, (id) => plan.cuts.find((c) => c.cameraId === id)?.timestampS ?? 0);
     const b = planBounds(scene);
     this.plan2d = {
       x: (b.minX + b.maxX) / 2,
@@ -234,66 +224,24 @@ class Film {
     this.above.up.set(0, 0, -1);
     this.above.position.set(this.plan2d.x, 40, this.plan2d.z);
     this.above.lookAt(this.plan2d.x, 0, this.plan2d.z);
-    this.cast = new ActorManager({} as ConstructorParameters<typeof ActorManager>[0], scene);
-    this.cast.cameraPlace = (id, out) => {
-      const p = this.now.get(id)?.position;
-      if (p) out.set(p.x, p.y, p.z);
-      return p !== undefined;
-    };
-    this.cast.setScene(scene);
-  }
-
-  /** Resolves once the actors, and every movement the video needs, have loaded. */
-  async castReady(): Promise<void> {
-    await this.cast.whenPeopleReady();
-    // Once through without drawing asks for each movement; then from the top.
-    const seconds = this.plan.totalFrames / this.options.fps;
-    for (let t = 0; t <= seconds; t += 0.1) this.pose(t);
-    await this.cast.whenPeopleReady();
-    this.cast.setScene(this.scene);
-    await this.cast.whenPeopleReady();
   }
 
   dispose(): void {
-    this.cast.group.removeFromParent();
-    this.cast.setScene({ ...this.scene, actors: [] });
+    this.play.dispose();
     this.floor.removeFromParent();
     this.floor.dispose();
     this.light?.dispose();
   }
 
-  /** Cameras and actors, `t` seconds into the video. A camera waits at its first mark until its shot begins. */
-  private pose(t: number): void {
-    for (const cam of this.cams) {
-      const place = this.moves.get(cam.id);
-      if (place) {
-        place.t = Math.max(0, t - (this.plan.cuts.find((c) => c.cameraId === cam.id)?.timestampS ?? 0));
-        place.castT = t;
-        cameraAt(place);
-      }
-      this.now.set(cam.id, place?.view ?? cam);
-    }
-    const at = this.walker;
-    at.t = t;
-    for (const obj of this.cast.all()) {
-      const walk = this.walks.get(obj.data.id);
-      if (!walk || !actorOnPath(obj.data.keyframes, walk, at)) continue;
-      obj.root.position.copy(at.position);
-      obj.root.rotation.y = at.rotationY;
-      this.cast.setWalk(obj, at);
-    }
-    this.cast.updateAnimations(t * 1000);
-  }
-
   draw(n: number, renderer: THREE.WebGLRenderer): void {
-    const t = n / this.options.fps;
-    this.pose(t);
+    const { cameras } = this.play;
+    this.play.at(n / this.options.fps);
     const slate = generateDailiesSlateData(n, this.plan, this.scene, this.options.bitc);
     const cut = this.plan.cuts[slate.shotNumber - 1];
-    const onAir = this.now.get(cut.cameraId) ?? this.cams[0];
+    const onAir = cameras.get(cut.cameraId) ?? this.cams[0];
     slate.focalLengthMm = onAir.lensFocalLength;
     const filmedBy = (v: AnimaticView): CameraSetupData =>
-      v.shows === 'cut' ? onAir : this.now.get((this.cams[v.shows === 'camB' ? 1 : 0] ?? this.cams[0]).id)!;
+      v.shows === 'cut' ? onAir : cameras.get((this.cams[v.shows === 'camB' ? 1 : 0] ?? this.cams[0]).id)!;
 
     renderer.setScissorTest(false);
     renderer.setClearColor(BLACK, 1);
@@ -335,7 +283,7 @@ class Film {
 
   /** Runs `shoot` on the dressed set: this video's cast is in it, the crew's things are not, and the floor is there. */
   private onSet(shoot: () => void): void {
-    const { scene3, root } = this.set;
+    const { scene3, root } = this.set, { cast } = this.play;
     const live = root.getObjectByName(ACTORS_GROUP);
     const away = this.set.crewOnly();
     if (live) away.push(live);
@@ -349,12 +297,12 @@ class Film {
     scale.setScalar(1);
     for (const o of away) o.visible = false;
     scene3.background = STAGE_BACKGROUND;
-    root.add(this.cast.group, this.floor);
-    for (const o of this.cast.overlayObjects()) o.visible = false;
+    root.add(cast.group, this.floor);
+    for (const o of cast.overlayObjects()) o.visible = false;
     try {
       shoot();
     } finally {
-      root.remove(this.cast.group, this.floor);
+      root.remove(cast.group, this.floor);
       scene3.background = background;
       away.forEach((o, i) => (o.visible = shown[i]));
       position.copy(place[0]);
@@ -435,11 +383,11 @@ class Film {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#94a3b8';
-    for (const { data, root } of this.cast.all()) {
+    for (const { data, root } of this.play.cast.all()) {
       const [x, y] = toPage(root.position.x, root.position.z);
       ctx.fillText(data.name, x, y + 0.45 * scale + unit);
     }
-    for (const cam of this.now.values()) {
+    for (const cam of this.play.cameras.values()) {
       const color = cam.id === onAirId ? '#f87171' : '#e2e8f0';
       ctx.save();
       ctx.translate(...toPage(cam.position.x, cam.position.z));

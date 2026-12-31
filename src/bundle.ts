@@ -353,14 +353,33 @@ export type PackageItem =
       uploadedAt: number;
     };
 
-export interface PackageManifest {
+/** A model for other programs (packageModels.ts). SetView does not read one back: it makes it from the scene. */
+export type PackageModel =
+  /** Everything of the set that stands still, each kind of thing one mesh. */
+  | { kind: 'model'; role: 'set'; path: string; things: PlacedModel[] }
+  /** An actor with all they do in `frames` frames; the figure times `scale` is the actor. */
+  | { kind: 'model'; role: 'actor'; path: string; actorId: string; person: string; scale: number; fps: number; frames: number };
+
+/** Which mesh of the set's file is what, and where it stands in the scene: meters, a quaternion, a scale. */
+export interface PlacedModel {
+  what: 'wall' | 'door' | 'prop' | 'dressing';
+  /** Of the wall, the prop or the piece of dressing; a door's leaf has its door's. */
+  id: string;
+  name: string;
+  mesh: string;
+  position: [number, number, number];
+  rotation: [number, number, number, number];
+  scale: [number, number, number];
+}
+
+export interface PackageManifest<Item = PackageItem> {
   format: typeof PACKAGE_FORMAT;
   version: typeof PACKAGE_VERSION;
   generator: string;
   sceneId: string;
   sceneName: string;
   exportedAt: number;
-  items: PackageItem[];
+  items: Item[];
 }
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -416,7 +435,7 @@ export function sanitizeForPackage<T>(value: T): T {
   return walk(value) as T;
 }
 
-export function createPackageManifest(scene: { id: string; name: string }, items: PackageItem[], exportedAt: number): PackageManifest {
+export function createPackageManifest<Item extends PackageItem | PackageModel>(scene: { id: string; name: string }, items: Item[], exportedAt: number): PackageManifest<Item> {
   return {
     format: PACKAGE_FORMAT,
     version: PACKAGE_VERSION,

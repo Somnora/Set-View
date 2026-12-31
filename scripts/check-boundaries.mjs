@@ -69,6 +69,9 @@ export const PURE_MODULES = [
   'dimensions',
   'bundle',
   'checksum',
+  // The file formats of the models a package carries for other programs
+  'glb',
+  'png',
   'packageSniff',
   'sceneFileKind',
   'sceneImport',
@@ -432,9 +435,16 @@ const ON_DEMAND_MODULES = [
   'mocap',
   // Animatics: loaded with the Dailies Studio's first render, or the preview
   'animaticVideoRenderer',
+  'scenePlay',
   'videoFile',
   'mp4',
   'controllers/filmSet',
+  // The walls, furniture and people as models for Unreal: loaded with a package export
+  'packageModels',
+  'glbModels',
+  'peopleGlb',
+  'glb',
+  'png',
   // The takes and stills list and the headset session reports on the 2D page
   'ui/takesPanel',
   'ui/sessionsPanel',

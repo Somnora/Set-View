@@ -11,6 +11,8 @@ import { parsePackageManifest, readZip } from '../../src/bundle.ts';
 import { createAudioCue } from '../../src/audioCues.ts';
 import { makeScan } from '../helpers/shared.ts';
 import { memoryPersistence, withMemoryStorage } from '../helpers/memStores.ts';
+import { usePeople } from '../helpers/people.ts';
+import { createSceneFromTemplate } from '../../src/templates.ts';
 import type { Persistence } from '../../src/persistence.ts';
 
 /** A scene with a scan (and its original file), a stored splat cloud and an uploaded prop. */
@@ -35,6 +37,8 @@ async function richScene(p: Persistence): Promise<SceneData> {
   p.saveNow(scene);
   return scene;
 }
+
+usePeople();
 
 const fileOf = async (blob: Blob, name = 'warehouse.setviewpkg') => new File([await blob.arrayBuffer()], name);
 
@@ -144,6 +148,31 @@ test('P4.1: a damaged or foreign file is refused before anything is written', as
     assert.equal(await fresh.p.scans.getScan(scene.scan!.id), null, 'no scan written');
     const notZip = await fresh.p.importPackage(new File(['{"actors":[]}'], 'x.setviewpkg'));
     assert.ok(!notZip.ok && notZip.reason === 'invalid');
+  });
+});
+
+test('a package carries the set and the people as models for Unreal; SetView itself does without them', async () => {
+  let pkgBlob: Blob | null = null;
+  const scene = createSceneFromTemplate('street-exterior', 'Street');
+  await withMemoryStorage(async () => {
+    const { p } = memoryPersistence();
+    p.saveNow(scene);
+    const pkg = (await p.exportPackage(scene.id, scene))!;
+    assert.deepEqual([pkg.missing, pkg.noModels], [[], []]);
+    const zip = readZip(new Uint8Array(await pkg.blob.arrayBuffer()));
+    const names = zip.entries.map((e) => e.name);
+    assert.deepEqual(names, ['scene.json', 'manifest.json', 'models/set.glb', 'models/actor-1.glb', 'models/actor-2.glb']);
+    for (const n of names.slice(2)) assert.equal(new TextDecoder().decode(zip.read(n)!.subarray(0, 4)), 'glTF', n);
+    const manifest = JSON.parse(new TextDecoder().decode(zip.read('manifest.json')!));
+    assert.deepEqual(manifest.items.map((i: { role: string }) => i.role), ['set', 'actor', 'actor']);
+    assert.deepEqual(parsePackageManifest(manifest)!.items, [], 'an import reads none of them');
+    pkgBlob = pkg.blob;
+  });
+  await withMemoryStorage(async () => {
+    const { p } = memoryPersistence();
+    const res = await p.importPackage(await fileOf(pkgBlob!, 'street.setviewpkg'));
+    assert.ok(res.ok && res.missing.length === 0);
+    if (res.ok) assert.deepEqual([res.scene.actors.length, res.scene.props!.length], [scene.actors.length, scene.props!.length]);
   });
 });
 

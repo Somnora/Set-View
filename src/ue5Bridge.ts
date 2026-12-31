@@ -14,7 +14,7 @@ import { cameraFormat } from './lens.ts';
 import { computeFocusDistance } from './cameraSubject.ts';
 import { actorHeightM } from './people.ts';
 import { poseFor } from './pose.ts';
-import { sceneFrames, type ActorFrame, type CameraFrame, type SceneFrames } from './sceneFrames.ts';
+import { sceneFrames, sequenceSeconds, type ActorFrame, type CameraFrame } from './sceneFrames.ts';
 import { BUILTIN_PROPS, getBuiltinPropDefinition } from './props.ts';
 import { IMPORT_SETVIEW_PY } from './generated/importSetviewPy.ts';
 import {
@@ -237,12 +237,6 @@ export function resolveUe5ExportOptions(options?: Ue5ExportOptions): Required<Ue
 
 // --- Moves, frame by frame -----------------------------------------------------
 
-/** How long the exported sequence runs, whole seconds: its longest move or cue, and at least 5. */
-function sequenceSeconds(scene: SceneData, frames: SceneFrames): number {
-  const cues = (scene.audioCues ?? []).map((c) => c.timestampS + (c.durationS ?? 2));
-  return Math.ceil(Math.max(5, frames.durationS, ...cues));
-}
-
 /** Whether a frame is like the ones beside it, so a reader works it out from them. */
 function idle(values: readonly string[], f: number): boolean {
   return values[f] === values[f - 1] && values[f] === (values[f + 1] ?? values[f]);
@@ -274,7 +268,7 @@ function changingFrames<T extends object>(frames: readonly T[], fps: number): (T
 export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions): string {
   const options = resolveUe5ExportOptions(opts);
   const frames = sceneFrames(scene, options.fps);
-  const totalFrames = Math.round(sequenceSeconds(scene, frames) * options.fps);
+  const totalFrames = Math.round(sequenceSeconds(scene) * options.fps);
   const sceneRootName = sanitizePrimName(`SetView_${scene.name}`);
   const lines: string[] = [];
 
@@ -709,7 +703,7 @@ export function ueBoundsCm(min: Vec3, max: Vec3, scale: number): { boundsMinCm: 
 export function generateUe5JsonManifest(scene: SceneData, opts?: Ue5ExportOptions): string {
   const options = resolveUe5ExportOptions(opts);
   const frames = sceneFrames(scene, options.fps);
-  const totalDurationS = sequenceSeconds(scene, frames);
+  const totalDurationS = sequenceSeconds(scene);
   const totalFrames = Math.round(totalDurationS * options.fps);
   const sequenceName = options.sequenceName.trim() || `LS_${slug(scene.name)}`;
 

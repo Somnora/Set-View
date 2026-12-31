@@ -29,11 +29,15 @@ import {
   sanitizeForPackage,
   zipLayout,
   type PackageItem,
+  type PackageModel,
   type ZipEntry,
 } from './bundle.ts';
+import type { Bodies } from './peopleGlb.ts';
 
 /** The .splat codec, for a cloud still held inline. */
 const loadSplatTools = () => import('./gaussianSplatTools.ts');
+/** The walls, furniture and people as models for other programs. */
+const loadModelMaker = () => import('./packageModels.ts');
 
 /** How a package whose scene this device already holds is brought in. */
 export type PackageConflictChoice = 'update' | 'copy' | 'cancel';
@@ -57,6 +61,8 @@ export interface PackageExport {
   fileName: string;
   /** What the scene referenced but this device does not hold (the package goes without it). */
   missing: string[];
+  /** What is not in it as a model, and why: Unreal shows stand-ins for that. */
+  noModels: string[];
 }
 
 /** Bytes read per step when checking a large entry's CRC (no whole-entry buffer). */
@@ -81,19 +87,21 @@ export function packageFileName(sceneName: string): string {
 /**
  * Builds a .setviewpkg for a scene: scene.json (sanitized: no anchor handles
  * or API keys), manifest.json, the scan geometry, the location's original
- * file, the splat clouds, the floor-plan image, the recorded cue takes and the
- * uploaded prop models it uses. The archive is
+ * file, the splat clouds, the floor-plan image, the recorded cue takes, the
+ * uploaded prop models it uses, and, for Unreal, its walls, furniture and
+ * people as models (packageModels.ts). The archive is
  * a Blob assembled from header bytes and each stored Blob, never one giant
  * ArrayBuffer. Null when the scene is gone; throws ZipError past 2 GB.
+ * `bodies`: where the people's files come from, for tests in Node.
  */
-export async function exportPackage(p: Persistence, id: string, live?: SceneData | null): Promise<PackageExport | null> {
+export async function exportPackage(p: Persistence, id: string, live?: SceneData | null, bodies?: Bodies): Promise<PackageExport | null> {
   const source = p.sceneForExport(id, live);
   if (!source) return null;
   const scene: SceneData = JSON.parse(JSON.stringify(source));
   const missing: string[] = [];
-  const items: PackageItem[] = [];
+  const items: (PackageItem | PackageModel)[] = [];
   const files: { name: string; data: Uint8Array | Blob }[] = [];
-  const add = (item: PackageItem, data: Uint8Array | Blob) => {
+  const add = (item: PackageItem | PackageModel, data: Uint8Array | Blob) => {
     if (files.some((f) => f.name === item.path)) return;
     items.push(item);
     files.push({ name: item.path, data });
@@ -168,6 +176,12 @@ export async function exportPackage(p: Persistence, id: string, live?: SceneData
     );
   }
 
+  const models = await loadModelMaker().then(
+    (m) => m.packageModels(scene, bodies),
+    (e: unknown) => ({ files: [], problems: [`the walls, furniture and people (${(e as Error)?.message ?? e})`] }),
+  );
+  for (const { item, data } of models.files) add(item, data);
+
   const exportedAt = Date.now();
   const enc = new TextEncoder();
   // scene.json first: a package is recognised by its first entry's name.
@@ -181,7 +195,7 @@ export async function exportPackage(p: Persistence, id: string, live?: SceneData
   }
   const layout = zipLayout(metas, { modifiedMs: exportedAt });
   const parts: BlobPart[] = layout.parts.map((p) => (p instanceof Uint8Array ? p : all[p.entry].data) as BlobPart);
-  return { blob: new Blob(parts, { type: 'application/zip' }), fileName: packageFileName(scene.name), missing };
+  return { blob: new Blob(parts, { type: 'application/zip' }), fileName: packageFileName(scene.name), missing, noModels: models.problems };
 }
 
 /**

@@ -1,10 +1,11 @@
 /**
- * Send to computer (the LAN drop box), loaded on first use (P3), never at
- * boot: controllers/sceneFiles.ts has the delegate. It posts the scene's
- * .setview.json, or a .setviewpkg when the scene holds files the JSON cannot
- * carry (sceneNeedsPackage). The package is built through Persistence.exportPackage (persistence's own lazy packageIo
- * loader): this module imports neither packageIo.ts nor bundle.ts at runtime,
- * so bundle.ts keeps its single importer and no shared chunk is split off.
+ * Package and Send to computer (the LAN drop box), loaded on first use (P3),
+ * never at boot: controllers/sceneFiles.ts has the delegates. The second posts
+ * the scene's .setview.json, or a .setviewpkg when there is more to it than
+ * the JSON carries (sceneNeedsPackage). A package is built through
+ * Persistence.exportPackage (persistence's own lazy packageIo loader): this
+ * module imports neither packageIo.ts nor bundle.ts at runtime, so bundle.ts
+ * keeps its single importer and no shared chunk is split off.
  */
 import type { App } from '../main.ts';
 import type { PackageExport } from '../packageIo.ts';
@@ -12,17 +13,34 @@ import { collectBlobRefs, type SceneData } from '../model.ts';
 import { DROP_MAX_BYTES, sceneDropName } from '../dropBox.ts';
 
 /**
- * A scene holds files its .setview.json cannot carry (D22): a scan, splat
- * clouds, uploaded prop models (customModelKey), or any blob reference (a
- * floor-plan image, a Photo original, recorded cue takes: collectBlobRefs).
+ * There is more to a scene than its .setview.json carries: files (D22: a scan,
+ * splat clouds, uploaded prop models, and any blob: a floor-plan image, a Photo
+ * original, recorded cue takes: collectBlobRefs), or people, walls, furniture
+ * and set dressing, which go to Unreal as models.
  */
 export function sceneNeedsPackage(scene: SceneData): boolean {
   return (
     !!scene.scan ||
     (scene.gaussianClouds?.length ?? 0) > 0 ||
-    (scene.props ?? []).some((p) => !!p.customModelKey) ||
-    collectBlobRefs([scene]).size > 0
+    collectBlobRefs([scene]).size > 0 ||
+    scene.actors.length > 0 ||
+    [scene.props, scene.architecture?.walls, scene.setDressing?.settledItems].some((things) => (things?.length ?? 0) > 0)
   );
+}
+
+/** Downloads the scene as a .setviewpkg, and says what it goes without. */
+export async function savePackage(app: App, id: string): Promise<void> {
+  const pkg = await app.persistence.downloadPackage(id, app.sceneData);
+  if (pkg) sayWhatIsMissing(app, pkg, 'saved');
+  else app.reportDataIssue('package export failed: this scene is no longer in storage', 'export');
+}
+
+function sayWhatIsMissing(app: App, { missing, noModels }: PackageExport, done: 'saved' | 'sent'): void {
+  const say = [
+    missing.length > 0 && `The package was ${done} without: ${missing.join('; ')} (not on this device).`,
+    noModels.length > 0 && `Unreal will show plain stand-ins for ${noModels.join(' and ')}.`,
+  ].filter(Boolean);
+  if (say.length > 0) app.landing.showBanner(say.join(' '), 'warn', 'export-package');
 }
 
 /**
@@ -46,7 +64,7 @@ async function sendPackage(app: App, sceneId: string, live: SceneData | null, sc
   try {
     pkg = await app.persistence.exportPackage(sceneId, live);
   } catch (e) {
-    // Caught generically, as Package does (sceneFiles.exportScenePackage): a ZipError past 2 GB included.
+    // Caught generically, as Package does: a ZipError past 2 GB included.
     app.reportDataIssue(`Could not send "${sceneName}" to the computer: ${(e as Error)?.message ?? e}`, 'drop');
     return false;
   }
@@ -62,9 +80,7 @@ async function sendPackage(app: App, sceneId: string, live: SceneData | null, sc
     return false;
   }
   const sent = await postToDropBox(app, sceneDropName(sceneName, '.setviewpkg'), pkg.blob, sceneName);
-  if (sent && pkg.missing.length > 0) {
-    app.landing.showBanner(`The package was sent without: ${pkg.missing.join('; ')} (not on this device).`, 'warn', 'export-package');
-  }
+  if (sent) sayWhatIsMissing(app, pkg, 'sent');
   return sent;
 }
 

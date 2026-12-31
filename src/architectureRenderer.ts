@@ -488,7 +488,7 @@ export class ArchitectureRenderer {
     const key = finishKey(finish, tint);
     const have = this.materials.get(key);
     if (have?.map) return have;
-    const mat = have ?? new THREE.MeshLambertMaterial({ color: safeColor(tint, '#cbd5e1') });
+    const mat = have ?? new THREE.MeshLambertMaterial({ name: finish, color: safeColor(tint, '#cbd5e1') });
     this.materials.set(key, mat);
     this.track(
       FINISHES.get().then(({ paintFinish }) => {

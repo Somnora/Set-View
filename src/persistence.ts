@@ -837,8 +837,8 @@ export class Persistence {
     return (await loadPackageIo()).importPackage(this, file, opts);
   }
 
-  /** Downloads a scene as .setviewpkg. Resolves what was left out, or null when there is nothing to export. */
-  async downloadPackage(id: string, live?: SceneData | null): Promise<{ missing: string[] } | null> {
+  /** Downloads a scene as .setviewpkg. Null when there is nothing to export. */
+  async downloadPackage(id: string, live?: SceneData | null): Promise<PackageExport | null> {
     const pkg = await this.exportPackage(id, live);
     if (!pkg) return null;
     const url = URL.createObjectURL(pkg.blob);
@@ -847,7 +847,7 @@ export class Persistence {
     a.download = pkg.fileName;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
-    return { missing: pkg.missing };
+    return pkg;
   }
 
   /** A stored (or unsaved, in-memory) scene with this id, as the package importer asks. */

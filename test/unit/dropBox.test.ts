@@ -234,10 +234,12 @@ test('P1.5: drop box middleware, offline (no TCP port): routing, same-origin wri
   }
 });
 
-// --- Send to computer (P3, D22): a .setviewpkg for scenes with files the JSON cannot carry ---
+// --- Send to computer (P3, D22): a .setviewpkg for scenes with more to them than the JSON carries ---
 
 import { sceneNeedsPackage } from '../../src/controllers/landingActions.ts';
-import { collectBlobRefs, createFloorPlanData, createScene } from '../../src/model.ts';
+import { collectBlobRefs, createActor, createFloorPlanData, createScene } from '../../src/model.ts';
+import type { PackageExport } from '../../src/packageIo.ts';
+import { createSceneFromTemplate } from '../../src/templates.ts';
 import { summarizeScan } from '../../src/scan.ts';
 import { createSyntheticLocationScan } from '../../src/scanExporters.ts';
 import { createGaussianCloud } from '../../src/gaussianSplat.ts';
@@ -254,7 +256,7 @@ test('P3: sceneDropName names a package; the .setview.json name is unchanged', (
   assert.equal(drop.sanitizeDropName(drop.sceneDropName('Act 2: Kitchen', '.setviewpkg')), 'Act 2_ Kitchen.setviewpkg', 'the server keeps the name');
 });
 
-test('P3: sceneNeedsPackage: a scan, a plan, splat clouds or an uploaded prop model need a package; a bare scene does not', () => {
+test('P3: sceneNeedsPackage: a scan, a plan, splat clouds, and what goes to Unreal as a model need a package; a bare scene does not', () => {
   assert.equal(sceneNeedsPackage(createScene('bare')), false);
   const withScan = createScene('scan');
   withScan.scan = summarizeScan(createSyntheticLocationScan());
@@ -271,14 +273,43 @@ test('P3: sceneNeedsPackage: a scan, a plan, splat clouds or an uploaded prop mo
   assert.equal(sceneNeedsPackage(withUpload), true, 'an uploaded prop model');
   const withCatalogProp = createScene('catalog');
   withCatalogProp.props = [{ id: 'p2', assetId: 'directors_chair', name: "Director's Chair" } as unknown as PropData];
-  assert.equal(sceneNeedsPackage(withCatalogProp), false, 'a catalog prop travels in the JSON');
+  assert.equal(sceneNeedsPackage(withCatalogProp), true, 'a catalog prop goes with its model');
+  for (const id of ['three-wall-interview', 'four-wall-room', 'street-exterior'] as const) assert.equal(sceneNeedsPackage(createSceneFromTemplate(id, id)), true, id);
+  const withPerson = createScene('person');
+  createActor(withPerson, { x: 0, y: 0, z: 0 }, 0);
+  assert.equal(sceneNeedsPackage(withPerson), true, 'an actor');
+  const dressed = createScene('dressed');
+  dressed.setDressing!.settledItems = [{ id: 'd1' } as never];
+  assert.equal(sceneNeedsPackage(dressed), true, 'set dressing');
+});
+
+test('Package says what stayed behind, and what Unreal will not show as it is; nothing when all is well', async () => {
+  const { savePackage } = await import('../../src/controllers/landingActions.ts');
+  const said: string[] = [];
+  let pkg: PackageExport | null = { blob: new Blob(), fileName: 'x.setviewpkg', missing: [], noModels: [] };
+  const app = {
+    persistence: { downloadPackage: async () => pkg },
+    reportDataIssue: (m: string) => said.push(`issue: ${m}`),
+    landing: { showBanner: (m: string) => said.push(m) },
+  } as unknown as import('../../src/main.ts').App;
+  await savePackage(app, 'x');
+  assert.deepEqual(said, []);
+  pkg.noModels = ['the walls and furniture (no memory)', 'the people (offline)'];
+  await savePackage(app, 'x');
+  assert.equal(said.pop(), 'Unreal will show plain stand-ins for the walls and furniture (no memory) and the people (offline).');
+  pkg = { ...pkg, missing: ['scan geometry of "Big set"'], noModels: ['the people (offline)'] };
+  await savePackage(app, 'x');
+  assert.equal(said.pop(), 'The package was saved without: scan geometry of "Big set" (not on this device). Unreal will show plain stand-ins for the people (offline).');
+  pkg = null;
+  await savePackage(app, 'x');
+  assert.equal(said.pop(), 'issue: package export failed: this scene is no longer in storage');
 });
 
 test('P3: Send to computer routes by sceneNeedsPackage and refuses, without uploading, a package it cannot send', async () => {
   const { sendSceneToComputer } = await import('../../src/controllers/landingActions.ts');
   const issues: string[] = [];
   const calls = { exportPackage: 0, sceneFileText: 0, fetch: 0 };
-  let pkg: () => Promise<{ blob: Blob; fileName: string; missing: string[] } | null> = async () => null;
+  let pkg: () => Promise<PackageExport | null> = async () => null;
   const scene = createScene('Big set');
   const app = {
     sceneData: scene,
@@ -307,7 +338,7 @@ test('P3: Send to computer routes by sceneNeedsPackage and refuses, without uplo
     assert.deepEqual([calls.exportPackage, calls.sceneFileText], [0, 1]);
     // With a plan it needs a package. Over the drop box's 1 GiB cap: refused, pointing at Package.
     scene.floorPlan = createFloorPlanData({ blobId: 'blob-plan-1', format: 'png', name: 'plan.png', widthPx: 100, heightPx: 80 });
-    pkg = async () => ({ blob: { size: drop.DROP_MAX_BYTES + 1 } as Blob, fileName: 'big-set.setviewpkg', missing: [] });
+    pkg = async () => ({ blob: { size: drop.DROP_MAX_BYTES + 1 } as Blob, fileName: 'big-set.setviewpkg', missing: [], noModels: [] });
     assert.equal(await sendSceneToComputer(app, scene.id), false);
     assert.equal(calls.exportPackage, 1);
     assert.equal(calls.sceneFileText, 1, 'the JSON path was not taken');

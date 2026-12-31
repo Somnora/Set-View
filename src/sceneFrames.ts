@@ -34,10 +34,20 @@ export interface SceneFrames {
   cameras: CameraFrame[][];
 }
 
-export function sceneFrames(scene: SceneData, fps: number): SceneFrames {
+function movesOf(scene: SceneData) {
   const timelines = scene.actors.map((a) => buildTimeline(a.keyframes, scene.walkSpeed));
   const plans = scene.cameras.map((c) => planCamera(c, scene.actors, scene.walkSpeed));
-  const durationS = Math.max(0, ...timelines.map((t) => t.duration), ...plans.map((p) => p?.timeline?.duration ?? 0));
+  return { timelines, plans, durationS: Math.max(0, ...timelines.map((t) => t.duration), ...plans.map((p) => p?.timeline?.duration ?? 0)) };
+}
+
+/** How long a scene runs in another program, whole seconds: its longest move or cue, and at least 5. */
+export function sequenceSeconds(scene: SceneData): number {
+  const cues = (scene.audioCues ?? []).map((c) => c.timestampS + (c.durationS ?? 2));
+  return Math.ceil(Math.max(5, movesOf(scene).durationS, ...cues) - 1e-6);
+}
+
+export function sceneFrames(scene: SceneData, fps: number): SceneFrames {
+  const { timelines, plans, durationS } = movesOf(scene);
   const sitters = sittersOf(scene.actors);
   const walker = actorPlace();
   const places = plans.map((p): CameraPlace | null => p && cameraPlace(p));
