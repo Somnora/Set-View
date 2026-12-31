@@ -59,7 +59,9 @@ export function exposeOutdoors(lux: DaylightLux, strength: number, groundAlbedo:
   const direct = lux.directLux * own;
   const diffuse = Math.max(1e-3, lux.diffuseLux * own);
   const all = direct + diffuse;
-  const sky = Math.min((BY_DAY * diffuse) / all, Math.max(NIGHT_SKY, Math.PI * skyShown * SKY_GAIN)) * strength;
+  // Under a gray sky, and once the sun is down, the picture is darker than that: the camera is closed a little, or not opened further.
+  const open = Math.min(1, (Math.max(NIGHT_SKY, Math.PI * skyShown * SKY_GAIN) * all) / (BY_DAY * diffuse));
+  const sky = ((BY_DAY * diffuse) / all) * open * strength;
   // The moon stands where the sun does not: opposite it.
   const height = Math.sin((Math.abs(lux.sunElevationDeg) * Math.PI) / 180);
   // The lower the sun, the more of the sky's light comes from its side.
@@ -68,6 +70,6 @@ export function exposeOutdoors(lux: DaylightLux, strength: number, groundAlbedo:
   out.moon = moonlight > 0;
   out.key = out.moon ? sky * MOON_TO_SKY * moonlight : (sky * direct) / diffuse;
   out.ground = groundAlbedo * (out.key * height + sky);
-  out.lamps = Math.min(1, LAMP_LUX / Math.max(1, all * strength));
+  out.lamps = Math.min(1, (LAMP_LUX * open) / Math.max(1, all));
   return out;
 }

@@ -85,6 +85,7 @@ test('daylight: the strength slider dims or lifts the picture, and none at all i
   const one = exposeOutdoors(lux, 1, 0.2, 0.2, daylightLevels());
   const half = exposeOutdoors({ ...lux, directLux: 45000, diffuseLux: 3000 }, 0.5, 0.2, 0.2, daylightLevels());
   for (const k of ['key', 'sky', 'glow', 'ground'] as const) assert.ok(Math.abs(half[k] * 2 - one[k]) < 1e-9, k);
+  assert.ok(Math.abs(half.lamps - one.lamps) < 1e-9, 'a lamp stays as bright as it is: beside half a sun it shows twice as much');
   const none = exposeOutdoors({ ...lux, directLux: 0, diffuseLux: 0 }, 0, 0.2, 0.2, daylightLevels());
   assert.deepEqual(none, { key: 0, sky: 0, glow: 0, ground: 0, lamps: 1, moon: false });
 });
