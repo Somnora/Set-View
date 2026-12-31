@@ -12,10 +12,11 @@ import type * as THREE from 'three';
 import type { LightType, Quat, SceneData, Vec3 } from './model.ts';
 import type { StanceId } from './pose.ts';
 import type { UnitSystem } from './units.ts';
-import type { WallData } from './architecture.ts';
+import type { WallData, WallFinishType } from './architecture.ts';
+import type { DimensionField } from './dimensions.ts';
 import type { SnapSurface } from './spatialInteraction.ts';
 import type { SurfaceQueryHost } from './controllers/surfaceQuery.ts';
-import type { DragPose, LockResult, MovableKind, PlaceKind, PlacePose, PreviewEntityKind, PreviewSelection } from './previewEdit.ts';
+import type { DragPose, LockResult, PlaceKind, PlacePose, PreviewEntityKind, PreviewSelection, RayLike } from './previewEdit.ts';
 
 /** What DesktopPreview lends the editor for one open (preview.ts editView()). */
 export interface PreviewEditView {
@@ -98,7 +99,32 @@ export interface LightEditPatch {
   readonly coneDeg?: number;
 }
 
-export type WallEditAction = 'finish' | 'wild' | 'door' | 'window';
+/** 'everywhere': the other walls get this one's finish and color. */
+export type WallEditAction = 'wild' | 'door' | 'window' | 'everywhere';
+
+/** A change to a wall, or to the door or window in it that is selected. */
+export interface WallEdit {
+  readonly finish?: WallFinishType;
+  readonly color?: string;
+  /** Of a door or window: its type, and how far a door is open (DoorData.openAngleDeg). */
+  readonly type?: string;
+  readonly openDeg?: number;
+  /** A size that was typed, meters. */
+  readonly size?: { readonly field: DimensionField; readonly value: number };
+}
+
+/** What of a selected wall is held: its start, its end, or all of it. */
+export type WallGrip = 0 | 1 | 'all';
+
+/** How a handle that goes its own way is dragged. */
+export interface DragHow {
+  /** The press itself, before any move. */
+  readonly grab: boolean;
+  /** Shift: no snapping. */
+  readonly free: boolean;
+  /** Alt: a wall leaves the walls it meets. */
+  readonly alone: boolean;
+}
 
 /** A lock this client held and lost (P2: refused after an optimistic grant, or expired). */
 export interface PreviewLockLost {
@@ -112,11 +138,11 @@ export interface PreviewLockLost {
 /**
  * One entity being dragged, turned or nudged. moveTo moves the visual only
  * (lights: their position tuple too, so the beam follows) and allocates
- * nothing; commit writes the scene once (one undo step, its patch); cancel
- * puts everything back (no history, no patch).
+ * nothing (but for walls, which are built anew); commit writes the scene once
+ * (one undo step, its patch); cancel puts everything back (no history, no patch).
  */
 export interface PreviewDragHandle {
-  readonly kind: MovableKind;
+  readonly kind: PreviewEntityKind;
   readonly id: string;
   /** The pose at the start: feet (actors), base (props), lens (cameras), lamp head (lights); heading as rotationY (cameras: quatYaw). */
   readonly start: Readonly<DragPose>;
@@ -126,9 +152,17 @@ export interface PreviewDragHandle {
   readonly halfDepthM: number;
   /** Props take the snapped heading; the others keep theirs. */
   readonly snapYaw: boolean;
+  /**
+   * Walls, doors and windows go their own way instead: where the ray takes this one from where it was grabbed,
+   * snapped, into `pose`, whose numbers only the handle reads. False where the ray leads nowhere.
+   */
+  aim?(ray: RayLike, how: DragHow, pose: DragPose): boolean;
+  /** One arrow key, `x` right and `y` down in the view, by `stepM` (default: over the floor, along the room's axes). */
+  nudge?(x: number, y: number, viewYaw: number, stepM: number, pose: DragPose): void;
   /** False once the entity was rebuilt or removed under the gesture (undo, a load, a peer's patch). */
   valid(): boolean;
-  moveTo(pose: Readonly<DragPose>): void;
+  /** False: it cannot go there (a wall too short for its door), and stays where it last could. */
+  moveTo(pose: Readonly<DragPose>): boolean | void;
   /** One undo step and its patch. Returns a message for the message line, or null. */
   commit(): string | null;
   cancel(): void;
@@ -144,8 +178,8 @@ export interface PreviewEditHost {
   units(): UnitSystem;
   /** Roots to raycast (actors, cameras, prop models, light heads, the walls group). Allocates (pointerdown only). */
   pickTargets(): THREE.Object3D[];
-  /** Highlights the selection (no sound, no radial); null clears. Walls keep where they were clicked. */
-  select(sel: PreviewSelection | null, wallPoint: { readonly x: number; readonly z: number } | null): void;
+  /** Highlights the selection (no sound, no radial); null clears. */
+  select(sel: PreviewSelection | null): void;
   activeCameraId(): string | null;
   /** Name of what Place: Prop drops (App.lastPropPreset). */
   propPresetName(): string;
@@ -156,7 +190,7 @@ export interface PreviewEditHost {
   surfaceHost(): SurfaceQueryHost;
   /** The scan's horizontal planes (LocationRenderer.planeSurfaces, a stable array). */
   planeSurfaces(): readonly SnapSurface[];
-  /** A wall by id without allocating, or null. */
+  /** A wall as it is on show (an edit in progress, else the scene's) without allocating, or null. */
   wallData(id: string): WallData | null;
   /** Where editor-only helpers go (the selected wall's outline): contentRoot, identity while the preview is open. */
   helperRoot(): THREE.Object3D;
@@ -165,7 +199,8 @@ export interface PreviewEditHost {
    * every op below that changes the scene, undo and redo included (D17); exposed for tests.
    */
   stopPlayback(): void;
-  beginDrag(sel: PreviewSelection): PreviewDragHandle | null;
+  /** `grip`: what of a wall is held (default all of it). */
+  beginDrag(sel: PreviewSelection, grip?: WallGrip): PreviewDragHandle | null;
   place(kind: PlaceKind, pose: PlacePose): Promise<PreviewEditResult>;
   matchCameraToView(position: Vec3, rotation: Quat): PreviewEditResult;
   remove(sel: PreviewSelection): PreviewEditResult;
@@ -179,8 +214,12 @@ export interface PreviewEditHost {
   clearCameraMarks(id: string): PreviewEditResult;
   /** commit false: live preview of intensity or cone (data only, the beam follows); true: one undo step and light_update. */
   setLight(id: string, patch: LightEditPatch, commit: boolean): PreviewEditResult;
-  /** Door and window go at `at` (where the wall was clicked), else the wall's middle. */
+  /** Door and window go at `at` (where the wall was clicked), else the wall's middle, and are then selected. */
   wallAction(id: string, action: WallEditAction, at: { readonly x: number; readonly z: number } | null): PreviewEditResult;
+  /** commit false: it is only shown, the scene keeps what it has; true: one undo step. */
+  editWall(sel: PreviewSelection, edit: WallEdit, commit: boolean): PreviewEditResult;
+  /** Shows the walls as the scene has them again. */
+  endWallPreview(): void;
   scaleProp(id: string, dir: 1 | -1): PreviewEditResult;
   undo(): PreviewEditResult;
   redo(): PreviewEditResult;

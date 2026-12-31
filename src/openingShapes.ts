@@ -23,7 +23,21 @@ export interface OpeningSpace {
   left: number;
   right: number;
   over: number;
+  /** The side a door slides to: the right, unless there is no room and the left has more. */
+  slides: 1 | -1;
 }
+
+/** Nothing around an opening reaches farther than this over the wall. */
+const REACH_M = 0.2;
+
+/** An opening's space as its shape needs it: how much more wall there is beside it makes no difference, so one that is moved along a wall keeps its shape. */
+export const spaceFor = (o: Omit<OpeningSpace, 'slides'>): OpeningSpace => ({
+  ...o,
+  left: Math.min(o.left, REACH_M),
+  right: Math.min(o.right, REACH_M),
+  over: Math.min(o.over, REACH_M),
+  slides: o.right >= o.w || o.right >= o.left ? 1 : -1,
+});
 
 /** Something that opens. */
 export interface MovingPart {
@@ -182,13 +196,10 @@ function frenchDoors(s: Shape, color: number, tint: number, o: OpeningSpace, ope
   });
 }
 
-/** The side a door slides to: the right, unless there is no room and the left has more. */
-const slidesRight = (o: OpeningSpace) => o.right >= o.w || o.right >= o.left;
-
 /** Planks with a frame and braces on their front, hung on wheels from a rail in front of the wall. */
 function barnDoor(s: Shape, color: number, o: OpeningSpace): MovingPart[] {
   casing(s, tone(color, 1.1), o, false);
-  const right = slidesRight(o), from = right ? -0.1 : -o.w - 0.1, long = o.w * 2 + 0.2;
+  const right = o.slides > 0, from = right ? -0.1 : -o.w - 0.1, long = o.w * 2 + 0.2;
   const w = o.w + 0.12, h = o.h + 0.03, z = o.t / 2 + TRIM_THICK_M + 0.03, rail = o.h + 0.12;
   s.box(IRON, long, 0.042, 0.009, from + long / 2, rail, z, { r: 0.002 });
   for (let i = 0; i < 4; i++) {
@@ -237,7 +248,7 @@ function stageDoor(s: Shape, color: number, o: OpeningSpace, opens: 1 | -1): Mov
 function pocketDoor(s: Shape, color: number, o: OpeningSpace): MovingPart[] {
   casing(s, color, o, false);
   const w = o.w - LINING_M - GAP_M, h = o.h - LINING_M - GAP_M - 0.008, t = Math.min(0.036, o.t * 0.4);
-  const right = slidesRight(o), leaf = new Shape();
+  const right = o.slides > 0, leaf = new Shape();
   leaf.box(color, w, h, t, w / 2, 0, 0, { r: 0.003 });
   leaf.both((side) => {
     leaf.at(right ? 0.07 : w - 0.07, Math.min(0.98, h * 0.47), (side * t) / 2, () => leaf.turned(STEEL, [0.034, 0, 0.034, 0.003, 0.027, 0.003, 0.025, 0.0005, 0, 0.0005], 0, 0, 0, { sides: 20, colors: [STEEL, STEEL, STEEL, 0x4a5058, 0x4a5058] }), { rx: (side * Math.PI) / 2 });

@@ -34,6 +34,8 @@ const PARK_BELOW_M = 0.18;
 export interface DimensionTarget {
   /** What is being edited ('wall' covers flats; 'prop' covers kit pieces; 'plan' is the floor plan's scale, P4.6). */
   kind: 'wall' | 'prop' | 'plan';
+  /** For 'wall': the door or window in it whose size this is. */
+  opening?: string;
   /** For 'plan': the two picked points (image pixels) the typed distance is between. */
   planPick?: { a: { px: number; py: number }; b: { px: number; py: number } };
   id: string;

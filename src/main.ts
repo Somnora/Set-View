@@ -285,8 +285,10 @@ export class App {
   contextHost: ContextActionHost | null = null;
   /** Where the ray met the wall under the hover (scene space), for Add Door / Add Window. */
   readonly wallHoverPoint = new THREE.Vector3();
-  /** The wall the radial is open for, and where it was pointed at. */
-  selectedWall: { id: string; x: number; y?: number; z: number } | null = null;
+  /** The door whose leaf the ray met there, or null. */
+  wallHoverLeaf: string | null = null;
+  /** The wall the radial is open for, where it was pointed at, and the door or window that is there. */
+  selectedWall: { id: string; x: number; y?: number; z: number; opening?: string } | null = null;
 
   /**
    * DMX and the LiveLink relay modes reach UDP/TCP through the local bridge
@@ -332,16 +334,8 @@ export class App {
     wallsCtl.refreshWalls(this);
   }
 
-  commitWallEdit(next: WallData, what: string): void {
-    wallsCtl.commitWallEdit(this, next, what);
-  }
-
-  selectWall(id: string): void {
-    wallsCtl.selectWall(this, id);
-  }
-
-  wallAction(actionType: string, wallId: string): void {
-    wallsCtl.wallAction(this, actionType, wallId);
+  commitWallEdits(changed: readonly WallData[], what: string): void {
+    wallsCtl.commitWallEdits(this, changed, what);
   }
 
   studioControllerHost(): StudioHost {

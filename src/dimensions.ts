@@ -1,10 +1,12 @@
 /**
  * The DimensionCard's rows and edits (P2.8): the size and heading of a
- * selected wall (or flat) or prop (or kit piece), and the change one typed
- * value makes. Pure: no three, no DOM. The card and keypad views read and
- * apply these; the App commits the result (commitWallEdit, updateProp).
+ * selected wall (or flat), of a door or window in it, or of a prop (or kit
+ * piece), and the change one typed value makes. Pure: no three, no DOM. The
+ * card and keypad views and the desktop's pill read and apply these; the App
+ * commits the result (commitWallEdits, updateProp).
  */
 import type { WallData } from './architecture.ts';
+import { MOST_OPEN_DEG, openingsOf, setWallLength, slides, turnWall, wallLengthM, type Opening, type OpeningEdit } from './wallEdits.ts';
 import { PROP_SCALE_MAX, PROP_SCALE_MIN, type PropData, type PropDimensions } from './props.ts';
 
 export type DimensionField = 'width' | 'height' | 'depth' | 'rotation';
@@ -39,12 +41,6 @@ export function normalizeDegrees(deg: number): number {
   return r >= 360 ? 0 : r;
 }
 
-export function wallLengthM(wall: WallData): number {
-  const dx = wall.end.x - wall.start.x;
-  const dz = wall.end.z - wall.start.z;
-  return Math.sqrt(dx * dx + dz * dz);
-}
-
 /**
  * A wall's heading in degrees: the compass direction from start to end, 0
  * along +Z and 90 along +X (the scene's rotationY convention).
@@ -62,50 +58,57 @@ export function wallDimensionRows(wall: WallData): DimensionRow[] {
   ];
 }
 
-export type WallResize = { ok: true; wall: WallData } | { ok: false; reason: string };
+export type WallResize = { ok: true; walls: WallData[] } | { ok: false; reason: string };
+
+const CUTS = 'a door or window is in the way: move or delete it first';
 
 /**
- * The wall with one dimension set. Length keeps the start corner and moves
- * the end along the wall; heading turns the wall about its midpoint; height
- * and thickness change in place. Refused when an opening would no longer fit
- * (a shorter wall, or a lower one), so nothing is silently cut away.
+ * The walls that change when one gets one dimension. In a room the corners
+ * stay joined: a new length moves the wall at its end over, a new heading
+ * turns the wall about its middle between its neighbors. Height and thickness
+ * are its own. Refused when a door or window would no longer fit, so nothing
+ * is silently cut away.
  */
-export function resizeWall(wall: WallData, field: DimensionField, value: number): WallResize {
+export function resizeWall(walls: readonly WallData[], id: string, field: DimensionField, value: number): WallResize {
+  const wall = walls.find((w) => w.id === id);
+  if (!wall) return { ok: false, reason: 'that wall is gone' };
   if (!Number.isFinite(value)) return { ok: false, reason: 'not a number' };
-  const openings = [...(wall.doors ?? []), ...(wall.windows ?? [])];
   switch (field) {
     case 'width': {
       if (value < WALL_MIN_LENGTH_M || value > WALL_MAX_LENGTH_M) return { ok: false, reason: 'length out of range' };
-      const len = wallLengthM(wall);
-      const ux = len > 1e-9 ? (wall.end.x - wall.start.x) / len : 1;
-      const uz = len > 1e-9 ? (wall.end.z - wall.start.z) / len : 0;
-      const needed = openings.reduce((m, o) => Math.max(m, o.offsetAlongWallM + o.widthM), 0);
-      if (value + 1e-9 < needed) return { ok: false, reason: 'a door or window is in the way: move or delete it first' };
-      return { ok: true, wall: { ...wall, end: { x: wall.start.x + ux * value, y: wall.end.y, z: wall.start.z + uz * value } } };
+      const changed = setWallLength(walls, id, value);
+      return changed ? { ok: true, walls: changed } : { ok: false, reason: CUTS };
     }
-    case 'height': {
+    case 'height':
       if (value < WALL_MIN_HEIGHT_M || value > WALL_MAX_HEIGHT_M) return { ok: false, reason: 'height out of range' };
-      const doorTop = (wall.doors ?? []).reduce((m, d) => Math.max(m, d.heightM), 0);
-      const windowTop = (wall.windows ?? []).reduce((m, w) => Math.max(m, w.heightFromFloorM + w.heightM), 0);
-      if (value + 1e-9 < Math.max(doorTop, windowTop)) return { ok: false, reason: 'a door or window is taller than that' };
-      return { ok: true, wall: { ...wall, heightM: value } };
-    }
+      if (openingsOf(wall).some((o) => o.sillM + o.heightM > value + 1e-9)) return { ok: false, reason: 'a door or window is taller than that' };
+      return { ok: true, walls: [{ ...wall, heightM: value }] };
     case 'depth':
       if (value < WALL_MIN_THICKNESS_M || value > WALL_MAX_THICKNESS_M) return { ok: false, reason: 'thickness out of range' };
-      return { ok: true, wall: { ...wall, thicknessM: value } };
+      return { ok: true, walls: [{ ...wall, thicknessM: value }] };
     case 'rotation': {
-      const len = wallLengthM(wall);
-      const a = value / RAD;
-      const hx = (Math.sin(a) * len) / 2;
-      const hz = (Math.cos(a) * len) / 2;
-      const mx = (wall.start.x + wall.end.x) / 2;
-      const mz = (wall.start.z + wall.end.z) / 2;
-      return {
-        ok: true,
-        wall: { ...wall, start: { x: mx - hx, y: wall.start.y, z: mz - hz }, end: { x: mx + hx, y: wall.end.y, z: mz + hz } },
-      };
+      const changed = turnWall(walls, id, value / RAD);
+      return changed ? { ok: true, walls: changed } : { ok: false, reason: 'the walls it meets do not let it' };
     }
   }
+}
+
+/** A door or window: its size, a window's sill, and how far a door is open (one that slides: how far it is moved over). */
+export function openingDimensionRows(o: Opening): DimensionRow[] {
+  const size = (field: DimensionField, label: string, value: number, min: number): DimensionRow => ({ field, label, value, kind: 'length', min, max: WALL_MAX_HEIGHT_M });
+  const rows = [size('width', 'Width', o.widthM, 0.1), size('height', 'Height', o.heightM, 0.1)];
+  if (o.kind === 'window') rows.push(size('depth', 'Sill', o.sillM, 0));
+  else if (slides(o.type)) rows.push({ field: 'rotation', label: 'Open', value: (o.openDeg / 90) * o.widthM, kind: 'length', min: 0, max: o.widthM });
+  else rows.push({ field: 'rotation', label: 'Open', value: o.openDeg, kind: 'angle', min: -MOST_OPEN_DEG, max: MOST_OPEN_DEG });
+  return rows;
+}
+
+/** What a value typed into one of those rows changes. */
+export function openingEditOf(o: Opening, field: DimensionField, value: number): OpeningEdit {
+  if (field === 'width') return { widthM: value };
+  if (field === 'height') return { heightM: value };
+  if (field === 'depth') return { sillM: value };
+  return { openDeg: slides(o.type) ? (value / o.widthM) * 90 : value };
 }
 
 /** A prop's base (unscaled) size when nothing better is known (calculatePropAABB's default). */

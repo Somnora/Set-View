@@ -27,16 +27,20 @@ import { formatLength, type UnitSystem } from './units.ts';
 import { getBuiltinPropDefinition, PROP_SCALE_MAX, PROP_SCALE_MIN, type PropData } from './props.ts';
 import { LIGHT_CONE_STEP_DEG, LIGHT_MAX_CONE_DEG, LIGHT_MAX_INTENSITY, LIGHT_MIN_CONE_DEG, LIGHT_MIN_INTENSITY, LIGHT_TYPES, placedLightPose } from './lightRig.ts';
 import { SNAP_ANGLE_STEP_RAD, SNAP_GRID_IMPERIAL_M, SNAP_GRID_METRIC_M, type SnapInput, type SnapOutput } from './spatialInteraction.ts';
-import type { WallData } from './architecture.ts';
+import { WALL_FINISH_PRESETS, type WallData, type WallFinishType } from './architecture.ts';
+import { openingDimensionRows, wallDimensionRows, type DimensionField, type DimensionRow } from './dimensions.ts';
+import { MOST_OPEN_DEG, openingOf, slides, TYPES_OF } from './wallEdits.ts';
 
 // --- types and constants -----------------------------------------------------
 
 export type PreviewEntityKind = 'actor' | 'camera' | 'prop' | 'light' | 'wall';
-export type MovableKind = Exclude<PreviewEntityKind, 'wall'>;
-export type PlaceKind = 'actor' | 'camera' | 'prop' | 'light';
+/** What Place puts down: one of each. */
+export type PlaceKind = PreviewEntityKind;
 export interface PreviewSelection {
   readonly kind: PreviewEntityKind;
   readonly id: string;
+  /** The door or window of the wall `id` that is selected, instead of the wall. */
+  readonly opening?: string;
 }
 export interface LockResult {
   readonly ok: boolean;
@@ -93,7 +97,7 @@ const D = 0.5;
 export function sameSelection(a: PreviewSelection | null, b: PreviewSelection | null): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
-  return a.kind === b.kind && a.id === b.id;
+  return a.kind === b.kind && a.id === b.id && a.opening === b.opening;
 }
 
 /** The named entity a selection points at, or null. Loops, no closures. */
@@ -120,8 +124,10 @@ function findNamed(scene: SceneData, sel: PreviewSelection): { readonly name: st
       for (let i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
       return null;
     }
-    case 'wall':
-      return findWall(scene, id);
+    case 'wall': {
+      const wall = findWall(scene, id);
+      return wall && sel.opening ? openingOf(wall, sel.opening) : wall;
+    }
     default:
       return null;
   }
@@ -143,14 +149,16 @@ export function selectionExists(scene: SceneData, sel: PreviewSelection): boolea
   return findNamed(scene, sel) !== null;
 }
 
-/** The entity's name (actor, camera, prop, light, wall), or '' when it is gone. */
-export function entityName(scene: SceneData, sel: PreviewSelection): string {
-  return findNamed(scene, sel)?.name ?? '';
+/** The selection, or what is left of it: the wall of a door or window that is gone, else null. */
+export function whatIsLeft(scene: SceneData, sel: PreviewSelection): PreviewSelection | null {
+  if (selectionExists(scene, sel)) return sel;
+  const wall: PreviewSelection = { kind: 'wall', id: sel.id };
+  return sel.opening && selectionExists(scene, wall) ? wall : null;
 }
 
-/** Every kind but 'wall' can be moved, turned and nudged. */
-export function isMovable(kind: PreviewEntityKind): kind is MovableKind {
-  return kind !== 'wall';
+/** The entity's name (actor, camera, prop, light, wall, door, window), or '' when it is gone. */
+export function entityName(scene: SceneData, sel: PreviewSelection): string {
+  return findNamed(scene, sel)?.name ?? '';
 }
 
 /** `${name || 'That'} is being edited by ${holder ?? 'another collaborator'}. Try again when they let go.` */
@@ -253,10 +261,10 @@ export function pickableInView(sel: PreviewSelection, view: EditViewState, scene
   return true;
 }
 
-/** Why this selection cannot be moved/turned/nudged here, or null. Walls: "Walls stay put here: move them with the AR wall tools."
+/** Why this selection cannot be moved, or `turning` turned, here, or null. A window does not turn; a door opens instead.
  *  The lens camera: "You are looking through <name>. Switch View to Orbit to move it." */
-export function moveBlockedReason(sel: PreviewSelection, view: EditViewState, scene: SceneData): string | null {
-  if (sel.kind === 'wall') return 'Walls stay put here: move them with the AR wall tools.';
+export function moveBlockedReason(sel: PreviewSelection, view: EditViewState, scene: SceneData, turning = false): string | null {
+  if (turning && sel.opening && findWall(scene, sel.id)?.windows?.some((w) => w.id === sel.opening)) return 'A window does not turn: turn its wall.';
   if (sel.kind === 'camera' && view.lensCameraId !== null && view.lensCameraId === sel.id) {
     return `You are looking through ${entityName(scene, sel) || 'this camera'}. Switch View to Orbit to move it.`;
   }
@@ -426,6 +434,7 @@ export interface PointerLike {
   readonly clientY: number;
   readonly pointerId: number;
   readonly shiftKey: boolean;
+  readonly altKey?: boolean;
 }
 export type GestureMode = 'idle' | 'click' | 'drag-pending' | 'dragging' | 'rotating' | 'orbiting' | 'blocked';
 export type GestureMoveResult = 'none' | 'start-drag' | 'drag' | 'rotate' | 'orbit';
@@ -439,8 +448,9 @@ export interface PointerGesture {
   /** Latest client px. */
   x: number;
   y: number;
-  /** Latest Shift. */
+  /** Latest Shift, and Alt (Option). */
   shift: boolean;
+  alt: boolean;
   /** Under the pointer at press (the click's outcome). */
   target: PreviewSelection | null;
   /** A pick point exists (walls: where a door or window goes). */
@@ -460,6 +470,7 @@ export function createPointerGesture(): PointerGesture {
     x: D,
     y: D,
     shift: false,
+    alt: false,
     target: null,
     hasHit: false,
     hitX: D,
@@ -486,6 +497,7 @@ export function gestureDown(g: PointerGesture, e: PointerLike, mode: 'click' | '
   g.x = e.clientX;
   g.y = e.clientY;
   g.shift = e.shiftKey;
+  g.alt = e.altKey === true;
   g.target = target;
   g.hasHit = false;
 }
@@ -507,6 +519,7 @@ export function gestureMove(g: PointerGesture, e: PointerLike): GestureMoveResul
   g.x = e.clientX;
   g.y = e.clientY;
   g.shift = e.shiftKey;
+  g.alt = e.altKey === true;
   switch (g.mode) {
     case 'click':
       if (!beyondSlop(g)) return 'none';
@@ -893,6 +906,7 @@ export interface PlacePose {
 
 /**
  * D13. actor, prop: at base, rotationY = atan2(viewPos.x - base.x, viewPos.z - base.z).
+ * wall: at base, rotationY = the view heading (its front then faces the viewer).
  * camera: base + (0, CAMERA_PLACE_HEIGHT_M, 0), rotation = quatFromYawPitch(viewYawOf(viewForward), 0).
  * light: placedLightPose(base, viewForward) converted (tuple to Vec3).
  */
@@ -917,7 +931,7 @@ export function placementPose(kind: PlaceKind, base: Readonly<Vec3>, viewPos: Re
       };
     }
     default: {
-      const yaw = Math.atan2(viewPos.x - base.x, viewPos.z - base.z);
+      const yaw = kind === 'wall' ? viewYawOf(viewForward) : Math.atan2(viewPos.x - base.x, viewPos.z - base.z);
       return {
         position: { x: base.x, y: base.y, z: base.z },
         rotationY: yaw,
@@ -998,6 +1012,16 @@ export const LIGHT_TYPE_OPTIONS: readonly Option<LightType>[] = Object.freeze(
   LIGHT_TYPES.map((t) => Object.freeze({ value: t, label: LIGHT_TYPE_LABELS[t] })),
 );
 
+/** The finishes a wall can have; a paint of one's own is the last. */
+export const FINISH_OPTIONS: readonly Option<WallFinishType>[] = Object.freeze(Object.values(WALL_FINISH_PRESETS).map((f) => Object.freeze({ value: f.id, label: f.id === 'custom_color' ? 'Color' : f.name })));
+
+/** A size one can type: what is there now, in the device's units. */
+export interface SizeField {
+  readonly field: DimensionField;
+  readonly label: string;
+  readonly text: string;
+}
+
 export type InspectorModel =
   | {
       readonly kind: 'actor';
@@ -1043,11 +1067,27 @@ export type InspectorModel =
       readonly kind: 'wall';
       readonly id: string;
       readonly title: string;
-      readonly finishLabel: string;
+      readonly finish: WallFinishType;
+      /** #rrggbb, as a color field wants it. */
+      readonly color: string;
+      readonly sizes: readonly SizeField[];
       readonly wild: boolean;
       readonly wildLabel: string;
-      readonly doors: number;
-      readonly windows: number;
+      /** Some other wall looks different. */
+      readonly others: boolean;
+    }
+  | {
+      readonly kind: 'door' | 'window';
+      /** Its wall. */
+      readonly id: string;
+      readonly opening: string;
+      readonly title: string;
+      readonly type: string;
+      readonly types: readonly Option<string>[];
+      readonly color: string;
+      readonly sizes: readonly SizeField[];
+      /** How far a door is open and can be; null for a window. */
+      readonly open: { readonly deg: number; readonly least: number; readonly most: number } | null;
     }
   | {
       readonly kind: 'prop';
@@ -1062,7 +1102,19 @@ export interface InspectorContext {
   readonly activeCameraId: string | null;
   readonly lensCameraId: string | null;
   readonly units: UnitSystem;
+  /** The selected wall as an edit in progress shows it (default: as the scene has it). */
+  readonly wall?: WallData | null;
 }
+
+/** A color for a color field, which takes nothing but #rrggbb. */
+const plainHex = (hex: string | undefined): string => (hex && /^#[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : '#cbd5e1');
+
+/** What the slider of a door says. */
+export const openLabel = (deg: number, type: string): string => (deg === 0 ? 'Shut' : slides(type) ? `${Math.round((deg / 90) * 100)}%` : `${Math.round(Math.abs(deg))}°`);
+
+/** Sizes as one would type them. */
+const sizeFields = (rows: readonly DimensionRow[], units: UnitSystem): SizeField[] =>
+  rows.filter((r) => r.field !== 'rotation').map((r) => ({ field: r.field, label: r.label, text: formatLength(r.value, { system: units, fractionIn: 8, decimals: 2 }) }));
 
 /** The presets, plus `value` when it is none of them, ascending. */
 function withPresets(presets: readonly number[], value: number): readonly number[] {
@@ -1072,8 +1124,8 @@ function withPresets(presets: readonly number[], value: number): readonly number
 
 /** null when the entity is gone. heightLabel = formatLength(actorHeightM(a), { system: units, fractionIn: 1, decimals: 2 });
  *  kelvinOptions = KELVIN_PRESETS plus the current value when off-preset (sorted); intensityLabel = `${i.toFixed(2)}x`;
- *  finishLabel = finish with '_' -> ' '; wildLabel = `Wild for ${active camera name}`, or 'Wild for every camera'
- *  with no active camera or for a wall that is (wild: true);
+ *  wildLabel = `Wild for ${active camera name}`, or 'Wild for every camera' with no active camera or for a wall that
+ *  is (wild: true); a door or window has a model of its own;
  *  scaleLabel = `x${scale.x.toFixed(2)}`; canGrow while max(scale) < PROP_SCALE_MAX and canShrink while
  *  min(scale) > PROP_SCALE_MIN (stepPropScaleInto clamps the last step to exactly the limit). */
 export function describeSelection(scene: SceneData, sel: PreviewSelection, ctx: InspectorContext): InspectorModel | null {
@@ -1132,19 +1184,34 @@ export function describeSelection(scene: SceneData, sel: PreviewSelection, ctx: 
       };
     }
     case 'wall': {
-      const w = findWall(scene, id);
-      if (!w) return null;
+      const w = ctx.wall ?? findWall(scene, id);
+      const o = w && openingOf(w, sel.opening);
+      if (!w || (sel.opening && !o)) return null;
+      if (o) {
+        return {
+          kind: o.kind,
+          id,
+          opening: o.id,
+          title: o.name,
+          type: o.type,
+          types: TYPES_OF[o.kind].map((t) => ({ value: t.type, label: t.name })),
+          color: plainHex(o.colorHex),
+          sizes: sizeFields(openingDimensionRows(o), ctx.units),
+          open: o.kind === 'door' ? { deg: o.openDeg, least: slides(o.type) ? 0 : -MOST_OPEN_DEG, most: slides(o.type) ? 90 : MOST_OPEN_DEG } : null,
+        };
+      }
       const active = ctx.activeCameraId !== null ? scene.cameras.find((c) => c.id === ctx.activeCameraId) : undefined;
       return {
         kind: 'wall',
         id,
         title: w.name,
-        finishLabel: String(w.finish).replace(/_/g, ' '),
+        finish: w.finish,
+        color: plainHex(w.tintHex),
+        sizes: sizeFields(wallDimensionRows(w), ctx.units),
         wild: wallWildFor(w, active ? active.id : null),
         // Wild for every camera (wild: true) says so whichever camera is active: the toggle clears that.
         wildLabel: active && w.wild !== true ? `Wild for ${active.name}` : 'Wild for every camera',
-        doors: w.doors?.length ?? 0,
-        windows: w.windows?.length ?? 0,
+        others: (scene.architecture?.walls ?? NO_WALLS).some((x) => x.id !== id && (x.finish !== w.finish || x.tintHex !== w.tintHex)),
       };
     }
     case 'prop': {

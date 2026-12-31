@@ -25,7 +25,8 @@
 // User-paced (a button press), never per frame: allocation is fine here.
 // ---------------------------------------------------------------------------
 
-import { createDoorData, createWallData, createWindowData, offsetAlongWall, type WallData } from './architecture.ts';
+import { createDoorData, createWallData, createWindowData, type WallData } from './architecture.ts';
+import { offsetAlongWall } from './wallEdits.ts';
 import { classifyPlane, isPlaneLabel, normalizeSemanticLabel, PLANE_LABEL_PREFIX, UNLABELED_SCAN_LABEL, type LocationScan } from './scan.ts';
 
 // --- label maps (edit these when the on-device label strings are known) -------

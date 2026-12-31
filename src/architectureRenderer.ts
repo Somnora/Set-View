@@ -24,7 +24,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ContactShade, gridShade } from './contactShade.ts';
 import { isWallHiddenForCamera, type ArchitecturalSet, type DoorData, type WallData, type WallFinishType, type WindowData } from './architecture.ts';
-import type { MovingPart, OpeningShape, OpeningSpace } from './openingShapes.ts';
+import type { MovingPart, OpeningShape } from './openingShapes.ts';
 import type { PlacedShape } from './shapes.ts';
 
 /** A door or a window, and the part of the wall it takes up. */
@@ -36,6 +36,8 @@ const DEFAULT_WINDOW_FRAME = '#334155';
 const DEFAULT_DOOR_FINISH = '#7a4d2e';
 const DEFAULT_GLASS = '#e0f2fe';
 const DEFAULT_GLASS_OPACITY = 0.35;
+/** How wide a door's frame is to a ray, meters. */
+const FRAME_M = 0.04;
 /** How many finish pictures no wall shows any more are kept for an undo (about 1.4 MB each on the graphics card). */
 const SPARE_PICTURES = 4;
 
@@ -149,8 +151,8 @@ export class ArchitectureRenderer {
   private materials = new Map<string, THREE.MeshLambertMaterial>();
   /** Doors and windows made before, by what they are and the wall around them: an edit makes only what it changed. */
   private readonly shapes = new Map<string, OpeningShape>();
-  /** Which of `shapes` the walls on show have. */
-  private readonly inUse = new Set<string>();
+  /** Which of `shapes` each wall on show has. */
+  private readonly inUse = new Map<THREE.Object3D, string[]>();
   /** What a door's hinge or slide moves. */
   private readonly movers = new WeakMap<THREE.Object3D, MovingPart>();
   /** Walls with plain frames in their openings until SHAPES has arrived. */
@@ -198,17 +200,25 @@ export class ArchitectureRenderer {
     const signature = JSON.stringify(walls);
     if (signature === this.shownSignature && this.wallGroups.size === walls.length) return;
     this.clearWalls();
-    this.inUse.clear();
     for (const wall of walls) this.group.add(this.createWallMesh(wall));
     this.shownSignature = signature;
     this.shownWalls = walls;
-    this.forget(walls);
+    this.forget();
+  }
+
+  /** Shows these walls as an edit in progress has them; setArchitecture then puts the scene's back. */
+  preview(walls: readonly WallData[]): void {
+    this.shownSignature = '';
+    for (const wall of walls) this.updateWall(wall);
+    this.shownWalls = this.shownWalls.map((w) => walls.find((p) => p.id === w.id) ?? w);
+    this.forget();
   }
 
   /** Drops the doors and windows no wall has any more, and all but a few of the pictures. */
-  private forget(walls: readonly WallData[]): void {
-    for (const key of this.shapes.keys()) if (!this.inUse.has(key)) this.shapes.delete(key);
-    const shown = new Set(walls.map((w) => finishKey(w.finish, w.tintHex)));
+  private forget(): void {
+    const used = new Set([...this.inUse.values()].flat());
+    for (const key of this.shapes.keys()) if (!used.has(key)) this.shapes.delete(key);
+    const shown = new Set(this.shownWalls.map((w) => finishKey(w.finish, w.tintHex)));
     const spare = [...this.materials].filter(([key, m]) => m.map && !shown.has(key));
     for (const [key, m] of spare.slice(0, -SPARE_PICTURES)) {
       m.map!.dispose();
@@ -315,16 +325,17 @@ export class ArchitectureRenderer {
 
   /** Puts the doors and windows into a wall; the wall over an arch goes to the rest of it in `fixed`. */
   private furnish(wallRoot: THREE.Group, openings: readonly Opening[], lengthM: number, h: number, t: number, fixed: PartBatch, wallMat: THREE.Material): void {
-    const [{ doorShape, windowShape, hasRoom }, { ShapeModel }, { joinShapes }] = SHAPES.now!;
+    const [{ doorShape, windowShape, hasRoom, spaceFor }, { ShapeModel }, { joinShapes }] = SHAPES.now!, keys: string[] = [];
+    this.inUse.set(wallRoot, keys);
     // One mesh for all that stands still, or one for each kind of glass.
     const still = new Map<THREE.Material, { shapes: PlacedShape[]; boxes: THREE.Box3[] }>();
     openings.forEach((op, i) => {
       const { x0, x1, y0, y1, win, door } = op;
       if (!hasRoom(win ? 'window' : 'door', x1 - x0, y1 - y0)) return this.addPlain(fixed, op, t);
-      const space: OpeningSpace = { w: x1 - x0, h: y1 - y0, t, left: x0 - (openings[i - 1]?.x1 ?? 0), right: (openings[i + 1]?.x0 ?? lengthM) - x1, over: h - y1 };
+      const space = spaceFor({ w: x1 - x0, h: y1 - y0, t, left: x0 - (openings[i - 1]?.x1 ?? 0), right: (openings[i + 1]?.x0 ?? lengthM) - x1, over: h - y1 });
       const look = win ? { type: win.type, frameColorHex: win.frameColorHex, glassTintHex: win.glassTintHex } : { type: door.type, finishHex: door.finishHex, openAngleDeg: (door.openAngleDeg ?? 0) < 0 ? -1 : 1 };
       const key = JSON.stringify([win ? 'window' : 'door', look, Object.values(space).map((m) => Math.round(m * 1e4))]);
-      this.inUse.add(key);
+      keys.push(key);
       let shape = this.shapes.get(key);
       if (!shape) this.shapes.set(key, (shape = win ? windowShape(win, space) : doorShape(door, space)));
 
@@ -333,8 +344,12 @@ export class ArchitectureRenderer {
       still.set(glass, group);
       group.shapes.push({ shape: shape.fixed, at: { x: x0, y: y0, z: 0 }, turn: {}, scale: { x: 1, y: 1, z: 1 } });
       for (const outline of shape.infill) fixed.add(wallMat, measured(cutPiece(outline, x0, y0, t)));
-      // Rays take a window for a slab in the wall; through an open door they go on.
-      if (win) return void group.boxes.push(new THREE.Box3(new THREE.Vector3(x0, y0, -t / 2), new THREE.Vector3(x1, y1, t / 2)));
+      // Rays take a window for a slab in the wall, and a door for its frame: through an open one they go on.
+      const slab = (ax: number, ay: number, bx: number, by: number) => group.boxes.push(new THREE.Box3(new THREE.Vector3(ax, ay, -t / 2), new THREE.Vector3(bx, by, t / 2)));
+      if (win) return void slab(x0, y0, x1, y1);
+      slab(x0, y0, x0 + FRAME_M, y1);
+      slab(x1 - FRAME_M, y0, x1, y1);
+      slab(x0, y1 - FRAME_M, x1, y1);
 
       const hung = new THREE.Group();
       hung.name = `door_${door.id}`;
@@ -346,6 +361,7 @@ export class ArchitectureRenderer {
         moveTo(mover, part, door.openAngleDeg ?? 0);
         const leaf = new ShapeModel(part.shape, glass, [new THREE.Box3(new THREE.Vector3(...part.shape.min), new THREE.Vector3(...part.shape.max))]);
         leaf.name = `door_leaf_${door.id}`;
+        leaf.userData.openingId = door.id; // it may stand far from its opening
         hung.add(mover.add(leaf));
       }
       wallRoot.add(hung);
@@ -434,6 +450,7 @@ export class ArchitectureRenderer {
     const existing = this.wallGroups.get(wallId);
     if (!existing) return;
     this.plain.delete(existing);
+    this.inUse.delete(existing);
     this.group.remove(existing);
     disposeGeometries(existing);
     this.wallGroups.delete(wallId);
@@ -460,6 +477,7 @@ export class ArchitectureRenderer {
     }
     this.wallGroups.clear();
     this.plain.clear();
+    this.inUse.clear();
     this.shownSignature = '';
   }
 

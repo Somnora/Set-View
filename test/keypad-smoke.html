@@ -39,9 +39,9 @@
           unitSystem: () => 'imperial',
           apply: (_t, field, value) => {
             applied.push([field, value]);
-            const r = resizeWall(wall, field, value);
+            const r = resizeWall([wall], wall.id, field, value);
             if (!r.ok) return r.reason;
-            wall = r.wall;
+            [wall] = r.walls;
             return null;
           },
           reread: (t) => ({ ...t, rows: wallDimensionRows(wall) }),

@@ -35,7 +35,7 @@ import { peekBlockoutSession } from './blockout.ts';
 import { LET_GO_FIRST, lightAimActive } from './arLights.ts';
 import { armPing, cancelPing, deleteTargetId, editBlocked } from './arCollab.ts';
 import { clearMarks, dropMark, duplicateActor, markTargetId } from './selection.ts';
-import { wallPopUpFacts } from './walls.ts';
+import { wallPopUpAction, wallPopUpFacts } from './wallActions.ts';
 import { onWhat, pressed } from './sessionWatch.ts';
 
 /**
@@ -438,7 +438,7 @@ export function createContextHost(app: XrApp): ContextActionHost {
     bumpContentVersion: () => {
       app.contentVersion++;
     },
-    wallAction: (actionType, wallId) => app.wallAction(actionType, wallId),
+    wallAction: (actionType, wallId) => wallPopUpAction(app, actionType, wallId),
     duplicateActor: (id) => duplicateActor(app, id),
     duplicateCamera: (id) => app.duplicateCamera(id),
     // Not during a light aim hold: its release is the one undo step.

@@ -58,6 +58,7 @@ export const PURE_MODULES = [
   'gizmoMath',
   'spatialInteraction',
   'architecture',
+  'wallEdits',
   'setKit',
   'props',
   'collab',
@@ -377,6 +378,10 @@ const ON_DEMAND_MODULES = [
   'registration',
   'plan',
   'ui/modalShell',
+  // What can be done to a wall: the headset's pop-up, the desktop editor, the starters.
+  'wallEdits',
+  'dimensions',
+  'controllers/wallActions',
   // Snapping and the surface query: the XR runtime and the desktop blocking editor (P1).
   'spatialInteraction',
   'snapContext',
@@ -391,6 +396,7 @@ const ON_DEMAND_MODULES = [
   'previewEditor',
   'ui/previewInspector',
   'controllers/previewEditHost',
+  'controllers/previewWalls',
   // P3: Shot Book, Audio Cues Studio, templates, landing actions, the landing prep panel
   'shotBook',
   'exporters',

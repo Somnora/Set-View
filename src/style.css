@@ -962,6 +962,7 @@ body {
 .preview-inspector .pi-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .preview-inspector label { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); }
 .preview-inspector select,
+.preview-inspector input[type='text'],
 .preview-inspector input[type='number'] {
   background: var(--bg-input);
   color: var(--text-primary);
@@ -971,6 +972,16 @@ body {
   font-size: 12px;
 }
 .preview-inspector input[type='number'] { width: 64px; }
+.preview-inspector input[type='text'] { width: 92px; }
+.preview-inspector input[type='color'] {
+  width: 34px;
+  height: 24px;
+  padding: 2px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+}
 .preview-inspector input[type='range'] { width: 110px; accent-color: var(--accent-blue); }
 .preview-inspector button {
   padding: 3px 10px;

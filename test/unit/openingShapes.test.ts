@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_DOOR_TYPES, DEFAULT_WINDOW_TYPES, type DoorType, type WindowType } from '../../src/architecture.ts';
-import { doorShape, hasRoom, windowShape, type MovingPart, type OpeningSpace } from '../../src/openingShapes.ts';
+import { doorShape, hasRoom, spaceFor, windowShape, type MovingPart, type OpeningSpace } from '../../src/openingShapes.ts';
 import type { ShapeMesh } from '../../src/shapes.ts';
 import { checkMesh } from '../helpers/shapeCheck.ts';
 
@@ -12,7 +12,7 @@ import { checkMesh } from '../helpers/shapeCheck.ts';
 const MOST_TRIANGLES = 3000;
 const doors = Object.keys(DEFAULT_DOOR_TYPES) as DoorType[];
 const windows = Object.keys(DEFAULT_WINDOW_TYPES) as WindowType[];
-const roomy = (w: number, h: number, t = 0.1143): OpeningSpace => ({ w, h, t, left: 1, right: 2, over: 0.5 });
+const roomy = (w: number, h: number, t = 0.1143, around = { left: 1, right: 2 }): OpeningSpace => spaceFor({ w, h, t, over: 0.5, ...around });
 
 /** Every corner of a leaf in the opening's space, at an angle. */
 function corners(p: MovingPart, deg: number): [number, number, number][] {
@@ -89,10 +89,15 @@ test('Doors: an open one clears the way, on the side it opens to, and never goes
 
 test('Doors: one that slides goes to the side with room for it', () => {
   for (const type of ['sliding_barn', 'pocket'] as const) {
-    const tight = { ...roomy(0.9, 2.1), left: 2, right: 0.2 };
-    assert.ok(doorShape({ type }, tight).moving[0].slideM < 0, type);
-    assert.ok(doorShape({ type }, { ...tight, right: 1.5 }).moving[0].slideM > 0, type);
+    assert.ok(doorShape({ type }, roomy(0.9, 2.1, 0.1, { left: 2, right: 0.2 })).moving[0].slideM < 0, type);
+    assert.ok(doorShape({ type }, roomy(0.9, 2.1, 0.1, { left: 2, right: 1.5 })).moving[0].slideM > 0, type);
   }
+});
+
+test('Doors and windows: moving one along a wall with room around it leaves its shape as it is', () => {
+  const at = (left: number) => roomy(0.9, 2.1, 0.1, { left, right: 5 - left });
+  assert.deepEqual(at(1), at(3.2));
+  assert.notDeepEqual(at(1), at(0.1), 'its trim is cut short at a corner');
 });
 
 test('Windows: every type is a sound mesh around glass, in every size a wall may have', () => {
@@ -110,7 +115,7 @@ test('Windows: every type is a sound mesh around glass, in every size a wall may
 });
 
 test('Windows: what stands beside one keeps its half of the wall between them', () => {
-  const { fixed } = windowShape({ type: 'casement' }, { ...roomy(1, 1), left: 0.05, right: 0.05 });
+  const { fixed } = windowShape({ type: 'casement' }, roomy(1, 1, 0.1, { left: 0.05, right: 0.05 }));
   assert.ok(fixed.min[0] > -0.0251 && fixed.max[0] < 1.0251, `${fixed.min[0]} ${fixed.max[0]}`);
 });
 

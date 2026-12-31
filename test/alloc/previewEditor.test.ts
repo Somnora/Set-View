@@ -123,6 +123,8 @@ async function fixture() {
     clearCameraMarks: () => done,
     setLight: () => done,
     wallAction: () => done,
+    editWall: () => done,
+    endWallPreview: () => {},
     scaleProp: () => done,
     undo: () => done,
     redo: () => done,
@@ -260,16 +262,25 @@ test('alloc: frame() during a drag, with the content version bumped every frame 
   }
 });
 
-test('alloc: frame() allocates nothing, idle and with a wall (and its outline) selected', async () => {
+test('alloc: frame() allocates nothing, idle and with a wall (and its outline) selected; nor does the pointer over it', async () => {
   const restore = withDocument();
   try {
-    const { editor, wall } = await fixture();
+    const { editor, wall, client } = await fixture();
     const idle = heapDelta(() => editor.frame());
     assert.ok(idle < HEAP_BUDGET, `idle: heap grew ${idle} bytes over 10k frames`);
     editor.select({ kind: 'wall', id: wall.id });
     assert.deepEqual(editor.selection, { kind: 'wall', id: wall.id });
     const selected = heapDelta(() => editor.frame());
     assert.ok(selected < HEAP_BUDGET, `a wall selected: heap grew ${selected} bytes over 10k frames`);
+    // The pointer on its way over the wall's dots.
+    const a = client(wall.start), b = client(wall.end), ptr = { clientX: 0.5, clientY: 0.5, pointerId: 1, shiftKey: false };
+    const hover = heapDelta((i) => {
+      const t = (i % 101) / 100;
+      ptr.clientX = a.x + (b.x - a.x) * t;
+      ptr.clientY = a.y + (b.y - a.y) * t;
+      editor.pointerMove(ptr);
+    });
+    assert.ok(hover < HEAP_BUDGET, `the pointer over a selected wall: heap grew ${hover} bytes over 10k moves`);
     editor.dispose();
   } finally {
     restore();

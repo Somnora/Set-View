@@ -1275,99 +1275,14 @@ export function createRoomFromCorners(
   return kept;
 }
 
-// ---------------------------------------------------------------------------
-// Editing walls in AR (P2.4): openings where you point, finish, wild walls.
-// ---------------------------------------------------------------------------
+// --- openings and wild walls ------------------------------------------------
 
-/** Openings keep this much wall at either end and between each other, meters. */
-export const OPENING_MARGIN_M = 0.05;
 /** Door and window sizes for openings added in AR (a 3 ft door, a 4 ft window). */
 export const AR_DOOR_WIDTH_M = 0.9144;
 export const AR_DOOR_HEIGHT_M = 2.032;
 export const AR_WINDOW_WIDTH_M = 1.2192;
 export const AR_WINDOW_HEIGHT_M = 1.2192;
 export const AR_WINDOW_SILL_M = 0.9144;
-
-/** Distance along the wall from its start to the foot of `p` on its axis, clamped to the wall. */
-export function offsetAlongWall(wall: WallData, p: FloorPoint): number {
-  const dx = wall.end.x - wall.start.x;
-  const dz = wall.end.z - wall.start.z;
-  const len = Math.hypot(dx, dz);
-  if (len < 1e-6) return 0;
-  const t = ((p.x - wall.start.x) * dx + (p.z - wall.start.z) * dz) / len;
-  return Math.max(0, Math.min(len, t));
-}
-
-/** Near-edge offset of each existing opening, with its width. */
-function openingSpans(wall: WallData): { x0: number; x1: number }[] {
-  const spans: { x0: number; x1: number }[] = [];
-  for (const d of wall.doors ?? []) spans.push({ x0: d.offsetAlongWallM, x1: d.offsetAlongWallM + d.widthM });
-  for (const w of wall.windows ?? []) spans.push({ x0: w.offsetAlongWallM, x1: w.offsetAlongWallM + w.widthM });
-  return spans;
-}
-
-/**
- * The near-edge offset for a new opening `widthM` wide centred where the user
- * pointed (`centerOffsetM` along the wall), slid inside the wall's ends with
- * OPENING_MARGIN_M to spare. Null when the wall is too short or the opening
- * would overlap one that is already there.
- */
-export function placeOpening(wall: WallData, centerOffsetM: number, widthM: number): number | null {
-  const len = Math.hypot(wall.end.x - wall.start.x, wall.end.z - wall.start.z);
-  if (!(widthM > 0) || len < widthM + 2 * OPENING_MARGIN_M) return null;
-  const x0 = Math.max(OPENING_MARGIN_M, Math.min(len - OPENING_MARGIN_M - widthM, centerOffsetM - widthM / 2));
-  const x1 = x0 + widthM;
-  for (const s of openingSpans(wall)) {
-    if (x0 < s.x1 + OPENING_MARGIN_M && x1 > s.x0 - OPENING_MARGIN_M) return null;
-  }
-  return x0;
-}
-
-/** The wall with a 3 ft door where `at` points, or null when it does not fit (see placeOpening). */
-export function addDoorAt(wall: WallData, at: FloorPoint): WallData | null {
-  const height = Math.min(AR_DOOR_HEIGHT_M, wall.heightM - OPENING_MARGIN_M);
-  if (height <= 0.5) return null;
-  const x0 = placeOpening(wall, offsetAlongWall(wall, at), AR_DOOR_WIDTH_M);
-  if (x0 === null) return null;
-  const door = createDoorData({ offsetAlongWallM: x0, widthM: AR_DOOR_WIDTH_M, heightM: height });
-  return { ...wall, doors: [...(wall.doors ?? []), door] };
-}
-
-/** The wall with a 4 ft window where `at` points, or null when it does not fit. */
-export function addWindowAt(wall: WallData, at: FloorPoint): WallData | null {
-  const sill = Math.min(AR_WINDOW_SILL_M, wall.heightM * 0.35);
-  const height = Math.min(AR_WINDOW_HEIGHT_M, wall.heightM - sill - OPENING_MARGIN_M);
-  if (height <= 0.2) return null;
-  const x0 = placeOpening(wall, offsetAlongWall(wall, at), AR_WINDOW_WIDTH_M);
-  if (x0 === null) return null;
-  const win = createWindowData({ offsetAlongWallM: x0, widthM: AR_WINDOW_WIDTH_M, heightM: height, heightFromFloorM: sill });
-  return { ...wall, windows: [...(wall.windows ?? []), win] };
-}
-
-/** Finishes the Cycle Finish action steps through (a custom color is set elsewhere). */
-export const WALL_FINISH_CYCLE: readonly WallFinishType[] = [
-  'painted_drywall',
-  'exposed_brick',
-  'wood_paneling',
-  'industrial_concrete',
-  'victorian_damask',
-  'midcentury_geometric',
-  'acoustic_foam',
-];
-
-/** The wall in the next finish of WALL_FINISH_CYCLE, with that preset's tint, roughness and tiling. */
-export function cycleWallFinish(wall: WallData): WallData {
-  const i = WALL_FINISH_CYCLE.indexOf(wall.finish);
-  const finish = WALL_FINISH_CYCLE[(i + 1) % WALL_FINISH_CYCLE.length];
-  const preset = WALL_FINISH_PRESETS[finish];
-  return {
-    ...wall,
-    finish,
-    tintHex: preset.defaultTintHex,
-    roughness: preset.defaultRoughness,
-    uvTiling: [preset.defaultUvTiling[0], preset.defaultUvTiling[1]],
-  };
-}
 
 /**
  * Wild for at least one camera: for every camera, or hidden from a named one.
@@ -1381,34 +1296,4 @@ export function isWallWildAnywhere(wall: WallData): boolean {
 export function isWallHiddenForCamera(wall: WallData, cameraId: string | null | undefined): boolean {
   if (wall.wild === true) return true;
   return !!cameraId && !!wall.hiddenForCameraIds && wall.hiddenForCameraIds.includes(cameraId);
-}
-
-/**
- * Mark Wild: toggles the wall for `cameraId` (that camera's view only), or for
- * every camera when there is no camera to name. A wall wild for every camera
- * (marked while the scene had no camera) is hidden for `cameraId` too, so the
- * toggle then unmarks it: the every-camera flag goes, and so does `cameraId`'s
- * own entry, so that camera sees the wall. Returns the new wall.
- */
-export function toggleWallWild(wall: WallData, cameraId: string | null | undefined): WallData {
-  if (!cameraId) {
-    const next = { ...wall };
-    if (wall.wild) delete next.wild;
-    else next.wild = true;
-    return next;
-  }
-  if (wall.wild) {
-    const next = { ...wall };
-    delete next.wild;
-    const rest = (wall.hiddenForCameraIds ?? []).filter((id) => id !== cameraId);
-    if (rest.length) next.hiddenForCameraIds = rest;
-    else delete next.hiddenForCameraIds;
-    return next;
-  }
-  const ids = wall.hiddenForCameraIds ?? [];
-  const nextIds = ids.includes(cameraId) ? ids.filter((id) => id !== cameraId) : [...ids, cameraId];
-  const next = { ...wall };
-  if (nextIds.length) next.hiddenForCameraIds = nextIds;
-  else delete next.hiddenForCameraIds;
-  return next;
 }

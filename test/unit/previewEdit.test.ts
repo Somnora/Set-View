@@ -19,7 +19,7 @@ import {
   type SceneData,
 } from '../../src/model.ts';
 import { STANCES } from '../../src/pose.ts';
-import { createArchitecturalSet, createWallData, isWallHiddenForCamera, type WallData } from '../../src/architecture.ts';
+import { createArchitecturalSet, createDoorData, createWallData, createWindowData, isWallHiddenForCamera, type WallData } from '../../src/architecture.ts';
 import { createPropData, propNudgeDeltaInto, propNudgeStepM, stepPropScaleInto, type PropData } from '../../src/props.ts';
 import { placedLightPose, stepLightIntensity } from '../../src/lightRig.ts';
 import { createSnapOutput, SNAP_GRID_IMPERIAL_M, SNAP_GRID_METRIC_M, type SnapOutput } from '../../src/spatialInteraction.ts';
@@ -50,7 +50,6 @@ import {
   gestureMove,
   gestureUp,
   intensityToStop,
-  isMovable,
   isPickProxy,
   isRunKey,
   KIT_TOPS_CAPACITY,
@@ -61,6 +60,7 @@ import {
   MIN_CAMERA_HEIGHT_M,
   moveBlockedReason,
   nudgeStepM,
+  openLabel,
   pickableInView,
   pickTargetOf,
   placementPose,
@@ -78,6 +78,7 @@ import {
   viewNudgeDeltaInto,
   viewYawOf,
   wallWildFor,
+  whatIsLeft,
   wrapAngle,
   yawPitchOf,
   YAW_FINE_STEP_RAD,
@@ -646,6 +647,9 @@ test('placementPose: actors and props face the viewer; a camera at 1.6 m, level,
   assert.equal(light.rotationY, want.rotationY);
   assert.equal(light.rotationX, want.rotationX);
   assert.ok(angleClose(yawPitchOf(light.rotation).yaw, want.rotationY));
+  const wall = placementPose('wall', base, viewPos, fwd);
+  assert.deepEqual(wall.position, base);
+  assert.equal(wall.rotationY, viewYawOf(fwd), 'the way the view looks: newWall stands it across that');
 });
 
 // --- picking ----------------------------------------------------------------------------------------
@@ -810,11 +814,19 @@ test('pickableInView: orbit picks all, a lens view actors, props and walls, Vill
   assert.equal(pickableInView({ kind: 'wall', id: 'gone' }, lensA, scene), true);
 });
 
-test('moveBlockedReason: walls never move; the camera looked through cannot; the rest can', () => {
+test('moveBlockedReason: the camera looked through does not move, a window does not turn; the rest can', () => {
   const scene = viewScene();
+  const wall = scene.architecture!.walls[3];
+  wall.doors = [createDoorData({ id: 'd' })];
+  wall.windows = [createWindowData({ id: 'w', offsetAlongWallM: 2 })];
   const orbit: EditViewState = { lensIndex: null, lensCameraId: null, cutCameraId: null };
   const lensA: EditViewState = { lensIndex: 0, lensCameraId: 'A', cutCameraId: 'A' };
-  assert.equal(moveBlockedReason({ kind: 'wall', id: 'W4' }, orbit, scene), 'Walls stay put here: move them with the AR wall tools.');
+  for (const turning of [false, true]) {
+    assert.equal(moveBlockedReason({ kind: 'wall', id: 'W4' }, orbit, scene, turning), null, 'a wall moves and turns');
+    assert.equal(moveBlockedReason({ kind: 'wall', id: 'W4', opening: 'd' }, orbit, scene, turning), null, 'a door moves, and swings open');
+  }
+  assert.equal(moveBlockedReason({ kind: 'wall', id: 'W4', opening: 'w' }, orbit, scene), null, 'a window moves');
+  assert.equal(moveBlockedReason({ kind: 'wall', id: 'W4', opening: 'w' }, orbit, scene, true), 'A window does not turn: turn its wall.');
   assert.equal(moveBlockedReason({ kind: 'camera', id: 'A' }, lensA, scene), 'You are looking through CAM A. Switch View to Orbit to move it.');
   assert.equal(moveBlockedReason({ kind: 'camera', id: 'A' }, orbit, scene), null);
   assert.equal(moveBlockedReason({ kind: 'camera', id: 'B' }, lensA, scene), null, 'another camera moves in a lens view');
@@ -844,8 +856,9 @@ test('wallWildFor: the same answer as isWallHiddenForCamera', () => {
 
 // --- selection and naming ------------------------------------------------------------------------------
 
-test('selection helpers: sameSelection, selectionExists, entityName, isMovable, lockedMessage, LOCK_GRANTED', () => {
+test('selection helpers: sameSelection, selectionExists, whatIsLeft, entityName, lockedMessage, LOCK_GRANTED', () => {
   const scene = viewScene();
+  scene.architecture!.walls[2].doors = [createDoorData({ id: 'd', name: 'Stage door' })];
   assert.equal(sameSelection(null, null), true);
   assert.equal(sameSelection({ kind: 'actor', id: 'a' }, { kind: 'actor', id: 'a' }), true);
   assert.equal(sameSelection({ kind: 'actor', id: 'a' }, { kind: 'prop', id: 'a' }), false);
@@ -857,21 +870,25 @@ test('selection helpers: sameSelection, selectionExists, entityName, isMovable, 
     [{ kind: 'prop', id: 'P' }, 'Chair'],
     [{ kind: 'light', id: 'L' }, scene.lights[0].name],
     [{ kind: 'wall', id: 'W3' }, 'W3'],
+    [{ kind: 'wall', id: 'W3', opening: 'd' }, 'Stage door'],
   ];
   for (const [sel, name] of present) {
     assert.equal(selectionExists(scene, sel), true, sel.kind);
     assert.equal(entityName(scene, sel), name, sel.kind);
     assert.equal(selectionExists(scene, { kind: sel.kind, id: 'nope' }), false);
     assert.equal(entityName(scene, { kind: sel.kind, id: 'nope' }), '');
+    assert.equal(whatIsLeft(scene, sel), sel, 'all of it');
+    assert.equal(whatIsLeft(scene, { ...sel, id: 'nope' }), null);
   }
+  const door: PreviewSelection = { kind: 'wall', id: 'W3', opening: 'd' };
+  assert.equal(sameSelection(door, { ...door }), true);
+  assert.equal(sameSelection(door, { kind: 'wall', id: 'W3' }), false, 'the wall is not its door');
+  assert.equal(selectionExists(scene, { ...door, opening: 'gone' }), false);
+  assert.deepEqual(whatIsLeft(scene, { ...door, opening: 'gone' }), { kind: 'wall', id: 'W3' }, 'the wall stays selected when its door goes');
   const bare = createScene('bare');
   delete bare.props;
   assert.equal(selectionExists(bare, { kind: 'prop', id: 'P' }), false, 'no props array');
   assert.equal(selectionExists(bare, { kind: 'wall', id: 'W1' }), false, 'no architecture');
-  assert.deepEqual(
-    (['actor', 'camera', 'prop', 'light', 'wall'] as const).map((k) => isMovable(k)),
-    [true, true, true, true, false],
-  );
   assert.equal(lockedMessage('CAM A', 'Sam'), 'CAM A is being edited by Sam. Try again when they let go.');
   assert.equal(lockedMessage('', undefined), 'That is being edited by another collaborator. Try again when they let go.');
   assert.deepEqual(LOCK_GRANTED, { ok: true });
@@ -1015,13 +1032,39 @@ test('describeSelection: light (Kelvin options with a custom value, level stop a
   );
 });
 
-test('describeSelection: wall (finish words, wild for the active camera or every camera, openings)', () => {
+test('describeSelection: wall (finish, color, sizes, wild for the active camera or every camera)', () => {
   const scene = viewScene();
   const w1 = scene.architecture!.walls[0]; // hidden for A
   w1.finish = 'exposed_brick';
-  w1.doors = [{ id: 'd', name: 'Door', type: 'single_swing', offsetAlongWallM: 1, widthM: 0.9, heightM: 2.1 }];
+  w1.tintHex = '#A04030';
   const withA = describeSelection(scene, { kind: 'wall', id: 'W1' }, { activeCameraId: 'A', lensCameraId: null, units: 'metric' });
-  assert.deepEqual(withA, { kind: 'wall', id: 'W1', title: 'W1', finishLabel: 'exposed brick', wild: true, wildLabel: 'Wild for CAM A', doors: 1, windows: 0 });
+  assert.deepEqual(withA, {
+    kind: 'wall',
+    id: 'W1',
+    title: 'W1',
+    finish: 'exposed_brick',
+    color: '#a04030',
+    sizes: [
+      { field: 'width', label: 'Length', text: '4.00 m' },
+      { field: 'height', label: 'Height', text: '2.80 m' },
+      { field: 'depth', label: 'Thickness', text: '0.15 m' },
+    ],
+    wild: true,
+    wildLabel: 'Wild for CAM A',
+    others: true,
+  });
+  for (const w of scene.architecture!.walls) [w.finish, w.tintHex] = [w1.finish, w1.tintHex];
+  const same = describeSelection(scene, { kind: 'wall', id: 'W1' }, { activeCameraId: 'A', lensCameraId: null, units: 'imperial' });
+  assert.ok(same?.kind === 'wall');
+  assert.equal(same.others, false, 'every wall looks like it');
+  assert.deepEqual(same.sizes.map((s) => s.text), ['13 ft 1 1/2 in', '9 ft 2 1/4 in', '5 7/8 in']);
+  w1.tintHex = 'tomato'; // a color field takes nothing but #rrggbb
+  const named = describeSelection(scene, { kind: 'wall', id: 'W1' }, { activeCameraId: 'A', lensCameraId: null, units: 'metric' });
+  assert.ok(named?.kind === 'wall' && /^#[0-9a-f]{6}$/.test(named.color));
+  // While the wall is dragged longer the pill reads the wall on show.
+  const longer = describeSelection(scene, { kind: 'wall', id: 'W1' }, { activeCameraId: 'A', lensCameraId: null, units: 'metric', wall: { ...w1, end: { ...w1.end, x: w1.end.x + 1 } } });
+  assert.ok(longer?.kind === 'wall');
+  assert.equal(longer.sizes[0].text, '5.00 m');
   const withB = describeSelection(scene, { kind: 'wall', id: 'W1' }, { activeCameraId: 'B', lensCameraId: null, units: 'metric' });
   assert.ok(withB?.kind === 'wall');
   assert.equal(withB.wild, false);
@@ -1039,6 +1082,31 @@ test('describeSelection: wall (finish words, wild for the active camera or every
   assert.ok(everyWithA?.kind === 'wall');
   assert.equal(everyWithA.wildLabel, 'Wild for every camera');
   assert.equal(everyWithA.wild, true);
+});
+
+test('describeSelection: a door has how far it opens, a window its sill; one that is gone has no pill', () => {
+  const scene = viewScene();
+  const wall = scene.architecture!.walls[3];
+  wall.doors = [createDoorData({ id: 'd', name: 'Stage door', type: 'single_swing', offsetAlongWallM: 0.5, widthM: 0.9, heightM: 2.05, openAngleDeg: -45, finishHex: '#112233' })];
+  wall.windows = [createWindowData({ id: 'w', type: 'sash', offsetAlongWallM: 1.8, widthM: 0.8, heightM: 1.2, heightFromFloorM: 0.9, frameColorHex: '#ffffff' })];
+  const ctx = { activeCameraId: null, lensCameraId: null, units: 'metric' as const };
+  const door = describeSelection(scene, { kind: 'wall', id: 'W4', opening: 'd' }, ctx);
+  assert.ok(door?.kind === 'door');
+  assert.deepEqual([door.id, door.opening, door.title, door.type, door.color], ['W4', 'd', 'Stage door', 'single_swing', '#112233']);
+  assert.deepEqual(door.open, { deg: -45, least: -120, most: 120 });
+  assert.deepEqual(door.sizes.map((s) => `${s.label} ${s.text}`), ['Width 0.90 m', 'Height 2.05 m']);
+  assert.deepEqual(door.types.map((t) => t.value), ['single_swing', 'double_french', 'sliding_barn', 'studio_acoustic', 'pocket']);
+  assert.ok(door.types.every((t) => t.label.length > 3 && !t.label.includes('_')), 'in words');
+  const window = describeSelection(scene, { kind: 'wall', id: 'W4', opening: 'w' }, ctx);
+  assert.ok(window?.kind === 'window');
+  assert.equal(window.open, null);
+  assert.deepEqual(window.sizes.map((s) => s.label), ['Width', 'Height', 'Sill']);
+  wall.doors[0].type = 'sliding_barn';
+  const barn = describeSelection(scene, { kind: 'wall', id: 'W4', opening: 'd' }, ctx);
+  assert.ok(barn?.kind === 'door');
+  assert.deepEqual(barn.open, { deg: 45, least: 0, most: 90 }, 'one that slides goes one way only');
+  assert.deepEqual([openLabel(0, 'single_swing'), openLabel(-45, 'single_swing'), openLabel(45, 'pocket')], ['Shut', '45°', '50%']);
+  assert.equal(describeSelection(scene, { kind: 'wall', id: 'W4', opening: 'gone' }, ctx), null);
 });
 
 test('describeSelection: prop (scale label; Scale + until the largest axis is at the cap, Scale - until the smallest is at the floor)', () => {

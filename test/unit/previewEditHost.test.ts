@@ -17,7 +17,7 @@ import {
   type SceneData,
   type Vec3,
 } from '../../src/model.ts';
-import { createArchitecturalSet, createWallData, type WallData } from '../../src/architecture.ts';
+import { createArchitecturalSet, createDoorData, createWallData, createWindowData, type WallData } from '../../src/architecture.ts';
 import { createPropData, getBuiltinPropDefinition, PROP_SCALE_MAX, type PropData } from '../../src/props.ts';
 import { History } from '../../src/history.ts';
 import { quatYaw } from '../../src/scan.ts';
@@ -53,9 +53,10 @@ async function load() {
   const { CameraSystem } = await import('../../src/cameraView.ts');
   const { KeyframeSystem } = await import('../../src/keyframes.ts');
   const { LightRigRenderer } = await import('../../src/lightRigRenderer.ts');
+  const { ArchitectureRenderer } = await import('../../src/architectureRenderer.ts');
   const wallsCtl = await import('../../src/controllers/walls.ts');
   const { previewEditHost } = await import('../../src/controllers/previewEditHost.ts');
-  return { ActorManager, CameraSystem, KeyframeSystem, LightRigRenderer, wallsCtl, previewEditHost };
+  return { ActorManager, CameraSystem, KeyframeSystem, LightRigRenderer, ArchitectureRenderer, wallsCtl, previewEditHost };
 }
 let loading: ReturnType<typeof load> | null = null;
 const modules = (): ReturnType<typeof load> => (loading ??= load());
@@ -185,20 +186,19 @@ async function harness(seed: (scene: SceneData) => void = () => {}, opts: { rig?
         if (k === 'lightRig') rig?.setLights(app.sceneData.lights);
       },
     },
-    architecture: { group: new THREE.Group(), setArchitecture: () => {} },
+    architecture: new m.ArchitectureRenderer(),
     contextualRadial: null,
     selectedActorId: null as string | null,
     selectedPropId: null as string | null,
     selectedLightId: null as string | null,
-    selectedWall: null as { id: string; x: number; z: number } | null,
     markDirty: () => {
       dirty++;
       history.record(app.sceneData);
     },
     noteStatus: (_msg: string) => {},
     refreshWalls: () => m.wallsCtl.refreshWalls(app as unknown as App),
-    commitWallEdit: (next: WallData, what: string) => m.wallsCtl.commitWallEdit(app as unknown as App, next, what),
-    wallAction: (type: string, id: string) => m.wallsCtl.wallAction(app as unknown as App, type, id),
+    addBuiltWalls: (walls: WallData[], what: string) => m.wallsCtl.addBuiltWalls(app as unknown as App, walls, what),
+    commitWallEdits: (changed: readonly WallData[], what: string) => m.wallsCtl.commitWallEdits(app as unknown as App, changed, what),
     undo: () => {
       const d = history.undo();
       if (d) restore(d);
@@ -216,6 +216,7 @@ async function harness(seed: (scene: SceneData) => void = () => {}, opts: { rig?
     keyframes.setScene(d);
     cams.setScene(d);
     app.contentVersion++;
+    app.architecture.setArchitecture(d.architecture);
     rig?.setLights(d.lights);
   }
   cams.onChange = () => app.markDirty();
@@ -332,8 +333,13 @@ test('P1 host: every scene-changing op stops playback first (D17); undo with an 
   stopped('setLight (live)');
 
   scrub();
-  host.wallAction(W, 'finish', null);
+  host.wallAction(W, 'wild', null);
   stopped('wallAction');
+
+  scrub();
+  host.editWall({ kind: 'wall', id: W }, { color: '#334455' }, false);
+  stopped('editWall (live)');
+  host.endWallPreview();
 
   scrub();
   host.scaleProp(P, 1);
@@ -376,7 +382,7 @@ test('P1 host: the surface host is the desktop one over the live scene; the gett
   assert.equal(sh.debug, app.debug);
   assert.equal(host.surfaceHost(), sh, 'one object per host');
   // An edit, then undo: the scene object is replaced and the surface host follows it.
-  host.wallAction(W, 'finish', null);
+  host.wallAction(W, 'wild', null);
   const before = app.sceneData;
   assert.ok(host.undo().ok);
   assert.notEqual(app.sceneData, before, 'undo replaced the scene');
@@ -451,42 +457,38 @@ test('P1 host: select highlights each kind directly; null clears and the active 
   };
   const ring = (id: string): boolean => app.actors.get(id)!.ring.visible;
 
-  host.select({ kind: 'actor', id: A }, null);
+  host.select({ kind: 'actor', id: A });
   assert.ok(ring(A) && !ring(A2), 'the selected actor shows its ring');
   assert.equal(app.selectedActorId, A);
   assert.equal(app.props.selected, null);
 
-  host.select({ kind: 'prop', id: P }, null);
+  host.select({ kind: 'prop', id: P });
   assert.ok(!ring(A), 'one selection at a time');
   assert.equal(app.props.selected, P, 'the prop shows its box');
   assert.equal(app.selectedPropId, P);
   assert.equal(app.selectedActorId, null);
 
-  host.select({ kind: 'light', id: L }, null);
+  host.select({ kind: 'light', id: L });
   assert.equal(app.selectedLightId, L);
   assert.equal(rigCalls.at(-1), L, 'the rig highlights it');
   assert.equal(app.props.selected, null);
 
   assert.notEqual(app.cams.activeId, C1, 'the last camera is active after setScene');
-  host.select({ kind: 'camera', id: C1 }, null);
+  host.select({ kind: 'camera', id: C1 });
   assert.equal(app.cams.activeId, C1, 'a selected camera becomes the active one');
   assert.equal(app.selectedLightId, null);
   assert.equal(rigCalls.at(-1), null);
 
-  host.select({ kind: 'wall', id: W }, { x: 1.5, z: -2 });
-  assert.deepEqual(app.selectedWall, { id: W, x: 1.5, z: -2 }, 'where the wall was clicked (a door goes there)');
-  host.select({ kind: 'wall', id: W }, null);
-  assert.deepEqual(app.selectedWall, { id: W, x: 2, z: -2 }, 'no click point: the middle');
-
-  host.select({ kind: 'actor', id: A }, null);
-  assert.equal(app.selectedWall, null);
-  host.select(null, null);
+  host.select({ kind: 'actor', id: A });
+  host.select({ kind: 'wall', id: W });
+  assert.ok(!ring(A), 'a wall has an outline of the editor\'s own');
+  assert.equal(app.selectedActorId, null);
+  host.select(null);
   assert.ok(!ring(A) && !ring(A2));
   assert.equal(app.selectedActorId, null);
   assert.equal(app.selectedPropId, null);
   assert.equal(app.selectedLightId, null);
   assert.equal(app.props.selected, null);
-  assert.equal(app.selectedWall, null);
   assert.equal(app.cams.activeId, C1, 'deselecting keeps the active camera');
 });
 
@@ -997,7 +999,7 @@ test('P1 host: a light previews live (data only), commits one light_update, refu
   assert.equal(patches.length, 2);
 });
 
-test('P1 host: wall actions put a door where the wall was clicked, say when there is no room, and restore selectedWall', async () => {
+test('P1 host: wall actions put a door where the wall was clicked and select it, and say when there is no room', async () => {
   let W = '';
   let S = '';
   let C = '';
@@ -1011,38 +1013,33 @@ test('P1 host: wall actions put a door where the wall was clicked, say when ther
   });
   const { app, host, patches } = h;
   const wall = () => app.sceneData.architecture!.walls.find((w) => w.id === W)!;
-  const prior = { id: 'other', x: 9, z: 9 };
-  app.selectedWall = prior;
 
   let s0 = h.steps();
   const r = host.wallAction(W, 'door', { x: 5, z: -1.9 });
-  assert.deepEqual(r, { ok: true, message: 'Door added to North.' });
   const door = wall().doors![0];
+  assert.deepEqual(r, { ok: true, message: 'Door added to North.', select: { kind: 'wall', id: W, opening: door.id } });
   assert.ok(close(door.offsetAlongWallM + door.widthM / 2, 5, 1e-9), 'centered where the wall was clicked');
   assert.equal(h.steps(), s0 + 1);
   assert.deepEqual(types(patches), ['architecture_patch']);
-  assert.equal((patches[0] as { wall?: WallData }).wall?.id, W);
-  assert.equal(app.selectedWall, prior, 'selectedWall restored');
+  assert.deepEqual((patches[0] as { walls?: WallData[] }).walls?.map((w) => w.id), [W]);
 
   host.wallAction(W, 'window', null);
   const win = wall().windows![0];
   assert.ok(close(win.offsetAlongWallM + win.widthM / 2, 3, 1e-9), 'no click point: the middle');
 
   s0 = h.steps();
-  assert.deepEqual(host.wallAction(S, 'door', null), { ok: false, message: 'No room for a door there (wall too short, or an opening is in the way).' });
-  assert.deepEqual(host.wallAction(S, 'window', null), { ok: false, message: 'No room for a window there (wall too short, or an opening is in the way).' });
+  for (const what of ['door', 'window'] as const) {
+    assert.deepEqual(host.wallAction(S, what, null), { ok: false, message: `Stub has no room for a ${what}: it is too short, or its doors and windows fill it.` });
+  }
   assert.equal(h.steps(), s0, 'no step');
   assert.equal(patches.length, 2);
 
-  const rf = host.wallAction(W, 'finish', null);
-  assert.equal(rf.message, `North: ${wall().finish.replace(/_/g, ' ')}.`);
-
   assert.equal(app.cams.activeId, C);
-  assert.deepEqual(host.wallAction(W, 'wild', null), { ok: true, message: 'North is wild for CAM A (hidden in Camera View).' });
+  assert.deepEqual(host.wallAction(W, 'wild', null), { ok: true, message: 'North is wild for CAM A: hidden in Camera View.' });
   assert.deepEqual(wall().hiddenForCameraIds, [C]);
   assert.deepEqual(host.wallAction(W, 'wild', null), { ok: true, message: 'North is no longer wild.' });
   app.cams.remove(C);
-  assert.deepEqual(host.wallAction(W, 'wild', null), { ok: true, message: 'North is wild for every camera (hidden in Camera View).' });
+  assert.deepEqual(host.wallAction(W, 'wild', null), { ok: true, message: 'North is wild for every camera: hidden in Camera View.' });
   assert.equal(wall().wild, true);
   // A camera again (Match Cam to View adds CAM A): the toggle clears "wild for every camera" (it used to add
   // the active camera's id and leave the wall wild for good), as one step with its architecture_patch.
@@ -1056,12 +1053,219 @@ test('P1 host: wall actions put a door where the wall was clicked, say when ther
   assert.equal(wall().hiddenForCameraIds, undefined, 'no camera id was added');
   assert.equal(h.steps(), s0 + 1, 'one step');
   assert.deepEqual(types(patches.slice(p0)), ['architecture_patch']);
-  assert.equal((patches[patches.length - 1] as { wall?: WallData }).wall?.wild, undefined);
+  assert.equal((patches[patches.length - 1] as { walls: WallData[] }).walls[0].wild, undefined);
   // From there it toggles for the active camera.
-  assert.deepEqual(host.wallAction(W, 'wild', null), { ok: true, message: `North is wild for ${active.data.name} (hidden in Camera View).` });
+  assert.deepEqual(host.wallAction(W, 'wild', null), { ok: true, message: `North is wild for ${active.data.name}: hidden in Camera View.` });
   assert.deepEqual(wall().hiddenForCameraIds, [active.data.id]);
-  assert.equal(app.selectedWall, prior);
-  assert.deepEqual(host.wallAction('nope', 'finish', null), { ok: false, message: 'It is gone (undone or deleted).' });
+  assert.deepEqual(host.wallAction('nope', 'wild', null), { ok: false, message: 'It is gone (undone or deleted).' });
+
+  // One finish for the whole set.
+  host.editWall({ kind: 'wall', id: W }, { finish: 'exposed_brick' }, true);
+  assert.equal(host.wallAction(W, 'everywhere', null).ok, true);
+  assert.deepEqual(app.sceneData.architecture!.walls.map((w) => [w.finish, w.tintHex]), [['exposed_brick', wall().tintHex], ['exposed_brick', wall().tintHex]]);
+  assert.equal(host.wallAction(W, 'everywhere', null).ok, false, 'they look alike already');
+
+  // A door is deleted out of its wall, which is selected then; the wall after it, for nothing.
+  assert.deepEqual(host.remove({ kind: 'wall', id: W, opening: door.id }), { ok: true, message: `${door.name} removed. Undo brings it back.`, select: { kind: 'wall', id: W } });
+  assert.equal(wall().doors!.length, 0);
+  assert.deepEqual(host.remove({ kind: 'wall', id: W }), { ok: true, message: 'North deleted. Undo brings it back.', select: null });
+  assert.equal(wall(), undefined);
+  assert.equal(host.remove({ kind: 'wall', id: W }).ok, false);
+});
+
+// --- walls, doors and windows (controllers/previewWalls.ts) ---------------------------------------------------
+
+/** A room of 6 by 4 m, its corners shared: north, east, south, west. A door and a window in the north wall. */
+const ROOM = (s: SceneData): void => {
+  const at = [[0, 0], [6, 0], [6, 4], [0, 4]].map(([x, z]) => ({ x, y: 0, z }));
+  const names = ['North', 'East', 'South', 'West'];
+  s.architecture = createArchitecturalSet(
+    'room',
+    at.map((p, i) => createWallData({ ...p }, { ...at[(i + 1) % 4] }, { id: names[i][0], name: names[i], heightM: 2.7 })),
+  );
+  const north = s.architecture.walls[0];
+  north.doors = [createDoorData({ id: 'door', offsetAlongWallM: 1, widthM: 0.9, heightM: 2 })];
+  north.windows = [createWindowData({ id: 'win', offsetAlongWallM: 3, widthM: 1.2, heightM: 1.2, heightFromFloorM: 0.9 })];
+};
+const wallOf = (app: { sceneData: SceneData }, id: string): WallData => app.sceneData.architecture!.walls.find((w) => w.id === id)!;
+/** Straight down on a floor point; level and square to the north wall at one of its points. */
+const downAt = (x: number, z: number) => ({ origin: { x, y: 5, z }, direction: { x: 0, y: -1, z: 0 } });
+const intoNorth = (x: number, y: number) => ({ origin: { x, y, z: 3 }, direction: { x: 0, y: 0, z: -1 } });
+const HOW = { grab: false, free: false, alone: false };
+const GRAB = { ...HOW, grab: true };
+
+test('P1 host: a color shows while it is picked and is one step when it is kept; without that the wall has its own again', async () => {
+  const h = await harness(ROOM);
+  const { app, host, patches } = h;
+  const s0 = h.steps(), was = wallOf(app, 'N'), sel = { kind: 'wall', id: 'N' } as const;
+  for (const color of ['#101010', '#202020']) assert.deepEqual(host.editWall(sel, { color }, false), { ok: true, message: null });
+  assert.equal(wallOf(app, 'N'), was, 'the scene has what it had');
+  assert.equal(host.wallData('N')!.tintHex, '#202020', 'the wall on show');
+  assert.equal(h.steps(), s0);
+  assert.equal(patches.length, 0);
+  host.endWallPreview();
+  assert.equal(host.wallData('N'), was);
+
+  host.editWall(sel, { color: '#202020' }, false);
+  assert.deepEqual(host.editWall(sel, { color: '#303030' }, true), { ok: true, message: null });
+  assert.equal(wallOf(app, 'N').tintHex, '#303030');
+  assert.equal(host.wallData('N'), wallOf(app, 'N'));
+  assert.equal(h.steps(), s0 + 1);
+  assert.deepEqual(types(patches), ['architecture_patch']);
+  assert.ok(host.undo().ok);
+  assert.equal(wallOf(app, 'N').tintHex, was.tintHex);
+
+  // A door: its type, and how far it is open.
+  const door = { ...sel, opening: 'door' };
+  host.editWall(door, { type: 'sliding_barn' }, true);
+  host.editWall(door, { openDeg: 45 }, true);
+  assert.deepEqual([wallOf(app, 'N').doors![0].type, wallOf(app, 'N').doors![0].openAngleDeg], ['sliding_barn', 45]);
+  assert.equal(host.editWall({ ...sel, opening: 'gone' }, { openDeg: 45 }, true).ok, false);
+});
+
+test('P1 host: a typed length keeps the corners of a room; one that cannot be says why; a wide window fills what there is', async () => {
+  const h = await harness(ROOM);
+  const { app, host, patches } = h;
+  const s0 = h.steps(), sel = { kind: 'wall', id: 'N' } as const;
+  assert.deepEqual(host.editWall(sel, { size: { field: 'width', value: 7 } }, true), { ok: true, message: null });
+  for (const [a, b] of [['N', 'E'], ['E', 'S'], ['S', 'W'], ['W', 'N']]) assert.deepEqual(wallOf(app, a).end, wallOf(app, b).start, `${a} meets ${b}`);
+  assert.ok(close(wallOf(app, 'E').start.x, 7) && close(wallOf(app, 'S').start.x, 7), 'the east wall moved over');
+  assert.equal(h.steps(), s0 + 1);
+  assert.deepEqual((patches[0] as { walls: WallData[] }).walls.map((w) => w.id).sort(), ['E', 'N', 'S'], 'one patch for the three');
+  const no = host.editWall(sel, { size: { field: 'width', value: 2 } }, true);
+  assert.equal(no.ok, false);
+  assert.match(no.message!, /^North: .+\.$/);
+  assert.equal(h.steps(), s0 + 1);
+  const wide = host.editWall({ ...sel, opening: 'win' }, { size: { field: 'width', value: 9 } }, true);
+  assert.equal(wide.message, 'Casement Window: width 5.00 m, as far as there is room.');
+});
+
+test('P1 host: a door is dragged along its wall by steps and past the window, never into it; a window also goes up', async () => {
+  const h = await harness(ROOM);
+  const { app, host, patches } = h;
+  const s0 = h.steps(), pose = createDragPose();
+  const grab = (opening: string): PreviewDragHandle => {
+    const d = mustDrag(host.beginDrag({ kind: 'wall', id: 'N', opening }));
+    Object.assign(pose, d.start);
+    return d;
+  };
+  const middle = (o: { offsetAlongWallM: number; widthM: number }) => o.offsetAlongWallM + o.widthM / 2;
+  let d = grab('door');
+  assert.ok(d.aim!(intoNorth(1.2, 1), GRAB, pose), 'held 25 cm left of its middle');
+  assert.ok(close(pose.x, 1.45), 'the press alone moves nothing');
+  d.aim!(intoNorth(1.63, 1.7), HOW, pose);
+  assert.notEqual(d.moveTo(pose), false);
+  const shown = host.wallData('N')!.doors![0];
+  assert.ok(close(shown.offsetAlongWallM, 1.45, 1e-9), `its edge goes by 5 cm (${shown.offsetAlongWallM})`);
+  assert.equal(wallOf(app, 'N').doors![0].offsetAlongWallM, 1, 'not in the scene yet');
+  // Over the window's near side it stops short of it, over the far side it goes past.
+  d.aim!(intoNorth(2.9, 1), HOW, pose);
+  d.moveTo(pose);
+  assert.ok(middle(host.wallData('N')!.doors![0]) + 0.45 <= 3 - 0.05 + 1e-9);
+  d.aim!(intoNorth(4.4, 1), HOW, pose);
+  d.moveTo(pose);
+  assert.ok(host.wallData('N')!.doors![0].offsetAlongWallM >= 4.25 - 1e-9);
+  assert.equal(d.aim!({ origin: { x: 0, y: 1, z: 3 }, direction: { x: 1, y: 0, z: 0 } }, HOW, pose), false, 'along the wall leads nowhere');
+  assert.equal(d.commit(), null);
+  assert.equal(h.steps(), s0 + 1);
+  assert.equal(patches.length, 1);
+  assert.ok(wallOf(app, 'N').doors![0].offsetAlongWallM >= 4.25 - 1e-9);
+
+  d = grab('win');
+  d.aim!(intoNorth(3.6, 1.5), GRAB, pose);
+  d.aim!(intoNorth(3.6, 1.71), HOW, pose);
+  d.moveTo(pose);
+  assert.ok(close(host.wallData('N')!.windows![0].heightFromFloorM, 1.1, 1e-9), 'up by 5 cm steps');
+  d.cancel();
+  assert.equal(host.wallData('N'), wallOf(app, 'N'), 'put back');
+  assert.equal(h.steps(), s0 + 1);
+
+  // The keys: to the right as one sees the wall, from either side; a window up; a door's heading is how far it is open.
+  d = grab('win');
+  d.nudge!(1, 0, 0, 0.05, pose); // looking down -Z
+  assert.ok(close(pose.x, 3.65));
+  d.nudge!(1, 0, Math.PI, 0.05, pose); // from behind
+  assert.ok(close(pose.x, 3.6));
+  d.nudge!(0, -1, 0, 0.05, pose);
+  assert.ok(close(pose.y, 0.95));
+  d.cancel();
+  d = grab('door');
+  pose.yaw = -Math.PI / 2;
+  d.moveTo(pose);
+  d.commit();
+  assert.ok(close(wallOf(app, 'N').doors![0].openAngleDeg!, -90, 1e-9), 'open to the front');
+});
+
+test('P1 host: a wall is moved by its middle and stretched by its ends; the walls it meets come along, or stay with Alt', async () => {
+  const h = await harness(ROOM);
+  const { app, host, patches } = h;
+  const s0 = h.steps(), pose = createDragPose(), sel = { kind: 'wall', id: 'S' } as const;
+  let d = mustDrag(host.beginDrag(sel));
+  Object.assign(pose, d.start);
+  assert.ok(close(pose.x, 3) && close(pose.z, 4));
+  d.aim!(downAt(3.1, 4.02), GRAB, pose);
+  d.aim!(downAt(3.8, 5.03), HOW, pose);
+  assert.notEqual(d.moveTo(pose), false);
+  assert.ok(close(host.wallData('S')!.start.z, 5) && close(host.wallData('S')!.start.x, 6), 'straight ahead, by 10 cm steps');
+  assert.ok(close(host.wallData('E')!.end.z, 5) && close(host.wallData('W')!.start.z, 5), 'the walls it meets are longer');
+  assert.ok(close(wallOf(app, 'E').end.z, 4), 'only on show');
+  // Where it cannot go it stays where it last could.
+  d.aim!(downAt(3.1, 0.05), HOW, pose);
+  assert.equal(d.moveTo(pose), false);
+  assert.ok(close(host.wallData('S')!.start.z, 5));
+  assert.equal(d.moveTo(pose), false, 'still not');
+  d.commit();
+  assert.ok(close(wallOf(app, 'S').start.z, 5));
+  assert.equal(h.steps(), s0 + 1);
+  assert.equal(patches.length, 1);
+  assert.deepEqual((patches[0] as { walls: WallData[] }).walls.map((w) => w.id).sort(), ['E', 'S', 'W']);
+
+  // An end alone: with Alt it leaves the corner, without snapping with Shift.
+  d = mustDrag(host.beginDrag(sel, 1));
+  Object.assign(pose, d.start);
+  assert.ok(close(pose.x, 0) && close(pose.z, 5), 'the end');
+  d.aim!(downAt(0, 5), GRAB, pose);
+  d.aim!(downAt(1.234, 5.1), { grab: false, free: true, alone: true }, pose);
+  d.moveTo(pose);
+  d.commit();
+  assert.ok(close(wallOf(app, 'S').end.x, 1.234) && close(wallOf(app, 'S').end.z, 5.1));
+  assert.ok(close(wallOf(app, 'W').start.x, 0) && close(wallOf(app, 'W').start.z, 5), 'the west wall stayed');
+
+  // R turns it about its middle; a peer's patch under the drag ends it.
+  d = mustDrag(host.beginDrag({ kind: 'wall', id: 'N' }));
+  Object.assign(pose, d.start);
+  assert.ok(close(pose.yaw, Math.PI / 2), 'its heading: along +X');
+  assert.ok(d.valid());
+  wallOf(app, 'N');
+  app.sceneData.architecture!.walls[1] = { ...app.sceneData.architecture!.walls[1] };
+  assert.equal(d.valid(), false);
+  d.cancel();
+  const free = host.place('wall', placementPose('wall', { x: 20, y: 0, z: 20 }, VIEW, FWD));
+  const made = (await free).select as { kind: 'wall'; id: string };
+  d = mustDrag(host.beginDrag(made));
+  Object.assign(pose, d.start);
+  pose.yaw = 0;
+  d.moveTo(pose);
+  d.commit();
+  const w = wallOf(app, made.id);
+  assert.ok(close(w.start.x, w.end.x, 1e-9) && w.end.z > w.start.z, 'along +Z');
+  assert.ok(close((w.start.z + w.end.z) / 2, 20, 1e-9), 'about its middle');
+});
+
+test('P1 host: Place puts a wall down, 3 m or 10 ft long, its front to the viewer', async () => {
+  const h = await harness();
+  const { app, host, patches } = h;
+  const r = await host.place('wall', place('wall', 1, -1));
+  const w = app.sceneData.architecture!.walls[0];
+  assert.deepEqual(r, { ok: true, message: `${w.name} placed.`, select: { kind: 'wall', id: w.id } });
+  assert.ok(close(w.start.x, -0.5) && close(w.end.x, 2.5) && close(w.start.z, -1) && close(w.end.z, -1), 'left to right as one looks at it');
+  assert.equal(h.steps(), 1);
+  assert.deepEqual(types(patches), ['architecture_patch']);
+  app.landing.units = 'imperial';
+  await host.place('wall', place('wall', 1, 5));
+  const w2 = app.sceneData.architecture!.walls[1];
+  assert.ok(close(w2.end.x - w2.start.x, 3.048));
+  assert.equal(app.architecture.wallCount, 2);
 });
 
 test('P1 host: prop scale steps by 1.1 with a prop_update, and says so at the limit', async () => {
@@ -1114,8 +1318,8 @@ test('P1 host: undo and redo keep the active camera (rebuilt cameras would make 
   });
   const { app, host } = h;
   assert.equal(app.cams.activeId, C2, 'setScene: the last camera');
-  host.select({ kind: 'camera', id: C1 }, null);
-  host.select({ kind: 'actor', id: A }, null);
+  host.select({ kind: 'camera', id: C1 });
+  host.select({ kind: 'actor', id: A });
   assert.equal(app.cams.activeId, C1);
   host.setActorStance(A, 'lean-left');
   assert.ok(host.undo().ok);

@@ -93,7 +93,7 @@ Surfaces a piece rests on: the floor, the tops of placed platforms, apple boxes,
 
 ## Actors and cameras in AR
 
-In Block mode, point at an actor or a camera and pull the trigger (or pinch). It is selected, and a ring of buttons opens: over a camera, at chest height on a standing actor (lower on one who sits or lies). Past 1.4 m from your eyes every such ring, on props and walls too, grows with distance, so its labels stay the same size to the eye:
+In Block mode, point at an actor or a camera and pull the trigger (or pinch). It is selected, and a ring of buttons opens: over a camera, at chest height on a standing actor (lower on one who sits or lies). A trigger well beside the ring, with nothing under the ray, closes it; what it was for stays selected. Past 1.4 m from your eyes every such ring, on props and walls too, grows with distance, so its labels stay the same size to the eye:
 
 | On | Buttons |
 |---|---|
@@ -192,9 +192,11 @@ In Dress mode, point at a prop or kit piece and pull the trigger. Besides Floor,
 
 ## Size card and keypad (P2.8)
 
-**Size** on a wall's or prop's radial opens a card parked in front of you (world-locked where it opened; not on the left palm, not on Y) listing:
+**Size** on a wall's, a door's, a window's or a prop's radial opens a card parked in front of you (world-locked where it opened; not on the left palm, not on Y) listing:
 
 - for a wall or flat: Length, Height, Thickness and Heading;
+- for a door: Width, Height and Open (degrees, below 0 to the front; for a sliding door how far it is open);
+- for a window: Width, Height and Sill;
 - for a prop or kit piece: Width, Height, Depth and Heading.
 
 Tap a value and the keypad takes the card's place. Type the new value and press Enter, then the card comes back with it applied:
@@ -206,12 +208,12 @@ Tap a value and the keypad takes the card's place. Type the new value and press 
 - **Enter on an empty entry** keeps the value.
 - **Headings** are degrees, with 0 along +Z.
 
-A refused value stays on the keypad with the reason (out of range, not a length, or a door or window in the way). Openings are never cut silently: shorten or lower a wall past one and the edit is refused.
+A refused value stays on the keypad with the reason (out of range, not a length, or a door or window in the way). Openings are never cut silently: shorten or lower a wall past one and the edit is refused. A door or window gets as wide or as tall as there is room for.
 
 Edits work like this:
 
-- **Wall length** keeps the start corner.
-- **Wall heading** turns the wall about its middle.
+- **Wall length** keeps the start corner. In a room the wall at the other end moves over, so the corners stay closed and square.
+- **Wall heading** turns the wall about its middle; walls joined to its ends come along.
 - **Prop sizes** scale that axis only, between 0.1x and 10x of the catalog size.
 - Each edit is one undo step and one collab patch.
 
@@ -225,13 +227,34 @@ In Dress mode, point at a wall and pull the trigger. The radial offers:
 
 | Action | Effect |
 |---|---|
-| Add Door | A 3 ft door centred where you pointed, slid inside the wall's ends; refused when it would overlap an opening |
+| Add Door | A 3 ft door where you pointed, or as near to there as the wall has room; refused when it has none |
 | Add Window | A 4 ft window at a 3 ft sill, the same way |
-| Cycle Finish | The next finish preset (drywall, brick, wood, concrete, damask, geometric, foam) |
+| Cycle Finish | The next finish (see [Walls, doors and windows](#walls-doors-and-windows)). The radial stays open for the next press |
+| Size | The size card (above) |
 | Mark Wild | Hides the wall from the active camera only (its Camera View and takes); the headset still shows it. Again to unmark. With no active camera, wild for every camera. |
 | Delete Wall | Removes it |
 
-Each is one undo step and one collab patch. There is no Duplicate for walls.
+Point at a **door or window** and the radial is about that instead:
+
+| Action | Effect |
+|---|---|
+| Open, Open Other Way, Shut | A door only: 90 degrees to the back, then to the front, then shut. A sliding door opens and shuts |
+| Next Type | The next kind of door or window, in the size it has when that kind is made in it, else in its usual size |
+| Size | The size card (above) |
+| The Wall | The radial of the wall around it |
+| Remove Door, Remove Window | Removes it; the wall stays |
+
+Open, Next Type and The Wall keep the radial open. Each press is one undo step and one collab patch. There is no Duplicate for walls.
+
+## Walls, doors and windows
+
+A wall looks like its finish, at real size, in the headset, the 3D preview, the lens views and animatics: Painted Drywall and Color (plain), Exposed Brick, Wood Paneling, Industrial Concrete, Acoustic Foam, and the wallpapers Victorian Damask and Mid-Century Geometric. The wall's color tints its finish.
+
+- **Doors:** Single Swing, Double French, Sliding Barn, Soundstage Acoustic and Pocket. A door that swings opens to either side of its wall, up to 120 degrees; barn and pocket doors slide.
+- **Windows:** Casement, Double-Hung Sash, Picture, Floor to Ceiling Glass, Stained Glass and Arched.
+- **Light** falls through glass and open doors, and a ray goes through an open door to what is behind it.
+
+The desktop editor ([below](#walls-in-the-desktop-editor)) moves and stretches walls, drags doors and windows, and sets every one of these; in AR the radials above change them.
 
 Review note R8 (scanned furniture): Delete and Duplicate on scanned furniture still only report that they cannot be done. Walls and kit pieces have real Delete because they are authored data; scanned furniture is part of the captured location, and removing it from the scan is a Phase 3 decision (P3.3).
 
@@ -397,7 +420,7 @@ Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors
 | Plan: N% | Floor-plan underlay opacity in the preview only (0, 25, 50, 75, 100%); the saved opacity is unchanged |
 | Walls from scan | Convert room to walls (above) |
 | Match Cam to View | Orbit view only (greyed out in a lens view and in Video Village). Moves the active camera to this view and aims it the same way, roll removed, its lens kept. With no camera it adds one here (CAM A in an empty scene) with the lens Place: Camera would choose. One undo step. Then the view backs off 0.75 m along its own axis so the camera shows in front of you; Look Through in its inspector gives the exact frame |
-| Place | Choose Actor, Camera, Prop (the last Props preset) or Light, then click where it goes. It lands where a drag would (see the blocking editor below), is selected, and the picker disarms; a drag while armed still orbits, and Esc disarms. Actors and props face you; a camera stands at the Eye tripod height (1.6 m), level, looking the way the view looks; a light goes 2 m up, facing the way the view looks, tipped 15 degrees down, as in AR. Placing does not snap: drag afterwards to snap |
+| Place | Choose Actor, Camera, Prop (the last Props preset), Light or Wall, then click where it goes. It lands where a drag would (see the blocking editor below), is selected, and the picker disarms; a drag while armed still orbits, and Esc disarms. Actors and props face you; a camera stands at the Eye tripod height (1.6 m), level, looking the way the view looks; a light goes 2 m up, facing the way the view looks, tipped 15 degrees down, as in AR; a wall is 10 ft or 3 m long, across the view, square to the walls that stand there and as tall as they are. Placing does not snap: drag afterwards to snap |
 
 The chip at the top right is read-only frame stats, updated four times a second: draw calls and triangles for the last frame (every pass; Video Village counts each camera), the room mode, walls, the cut, lights, the plan and the optional layers loaded. It turns amber above the profiler's Quest 3 budget at 72 fps (150 draw calls, 750,000 triangles). The headset draws each eye, so its numbers run higher than the desktop's. Closing the preview puts every toggle back.
 
@@ -433,15 +456,17 @@ The 3D preview (**Preview** on a scene card) edits the scene with the mouse and 
 
 | Input | What it does |
 |---|---|
-| Click | Selects the actor, camera, prop, light or wall under the pointer. A click on the floor, the scan or the sky clears the selection |
+| Click | Selects the actor, camera, prop, light, wall, door or window under the pointer. A click on the floor, the scan or the sky clears the selection |
 | Drag the selected actor, camera, prop or light | Moves it. The orbit pauses for that drag only. Actors, cameras and lights snap their position (the grid; flush with a wall face; actors also onto a riser, an apple box or a sidewalk) and are never turned by a snap. Props get AR's release snap: flush to wall faces, onto wall ends, onto platform and apple-box tops and the scan's planes, the grid, and the heading squared to a wall within 1 m or to the 15 degree step. The grid is 1 ft (imperial) or 10 cm (metric), from the Units setting |
+| Drag a selected door or window | Moves it along its wall, a window also up and down |
+| Drag a dot of the selected wall | The middle one moves the wall, the ones at its ends stretch it. Walls that meet it come along; with Alt it is this wall alone |
 | Shift during a drag | Suspends snapping, as the off-hand trigger does in AR |
 | Any other drag | Orbits, as before. Right drag pans, the middle button dollies, the wheel zooms, Shift, Ctrl or Cmd + left drag on empty space pans |
 | R held + drag, anywhere | Turns the selection about its vertical axis, 0.5 degree per pixel (dragging right turns clockwise seen from above), snapped to 15 degree headings; with Shift it turns freely. Cameras keep their tilt |
 | [ and ] | Turn left or right to the next 15 degree heading |
 | Shift + [ and Shift + ] | Turn 1 degree |
 | Arrow keys | Nudge the selection relative to the view, squared to the room axis nearest your heading (Up moves away from you, Right to your right): 1 in or 1 cm, with Shift 1 ft or 10 cm. Height never changes. With nothing selected the arrows step frames, as before |
-| Delete or Backspace | Deletes the selection, walls included. Undo brings it back |
+| Delete or Backspace | Deletes the selection, a wall, a door or a window included. Undo brings it back |
 | Cmd/Ctrl + Z | Undo |
 | Cmd/Ctrl + Shift + Z, or Ctrl + Y | Redo |
 | Esc | Cancels a move in progress (the start pose comes back and nothing is recorded), else disarms Place, else clears the selection, else closes the preview. Holding Esc does what one press does |
@@ -455,17 +480,18 @@ The inspector (bottom left, while something is selected):
 | Actor | Stance (all 16), Height slider (0.2 to 3 times, shown in your units), Add Mark (up to 5) |
 | Camera | Lens mm (8 to 400), T-stop (0.7 to 32), sensor format, Look Through (Back to Orbit while you look through it), Add Mark (up to 8), Clear Marks, Speed (from two marks on), Follow (see [Camera moves](#camera-moves)) |
 | Light | Type (Spot, Point, Area), Kelvin (3200, 4300, 5600 or 6500, plus its own value when it is none of those), Level in half stops, Cone 10 to 120 degrees (not for point lights) |
-| Wall | Finish (cycles), Wild for the active camera (for every camera when there is none; a wall made wild for every camera says so, and the button clears that), Add Door and Add Window (where you clicked the wall, else its middle) |
+| Wall | Finish, color, Same on All Walls, Length, Height, Thickness and Heading, Wild for the active camera (for every camera when there is none; a wall made wild for every camera says so, and the button clears that), Add Door and Add Window (where you clicked the wall, else its middle; the new one is selected) |
+| Door | Type, color, Open (a slider: to either side for a door that swings), Width, Height, Its Wall |
+| Window | Type, color of the frame, Width, Height, Sill, Its Wall |
 | Prop | Scale - and Scale + (1.1 times a press, within the prop limits) |
 | Every kind | Delete, and a one-line hint |
 
-Selects and number fields act when you change them; the sliders preview live and record one step when you let go (a slider let go where it started records nothing). While you type in a field or a list is open, the inspector does not redraw under you: a change made elsewhere meanwhile (by a collaborator, say) shows once you leave the field.
+Selects and number fields act when you change them; the sliders and colors preview live and record one step when you let go or the color picker closes (a slider let go where it started records nothing). Sizes are typed as you write them: `12' 6"`, `3.8 m`, `80 cm`; a bare number is feet or meters. While you type in a field or a list is open, the inspector does not redraw under you: a change made elsewhere meanwhile (by a collaborator, say) shows once you leave the field.
 
 - **What can be clicked, per view.** The orbit view: everything. A lens view (View: a camera): actors, props and walls, for blocking through the lens; the camera you look through cannot be moved, turned or nudged (its lens fields still edit). Video Village: nothing is picked, and the keys still act on the selection. While the camera cut is on, a wall that is wild for the cut's camera is not drawn, so it cannot be clicked (the click goes on to what is behind it) and it does not stop a drag.
 - **What a drag or Place lands on: what you see.** The walls on show (Walls on, and not hidden by the cut), the scan in every Room mode but Hidden (Ghost, Solid, Wireframe, Photo and Occlude), and in a lens view with the cut on also in Hidden (that view films the scan, as Camera View does), and the tops of platforms and apple boxes (not steps); else the floor (y = 0). A dragged actor or prop keeps its place on screen relative to the pointer and lands on what is under its base. When something in front hides its base (a wall, a desk, a table edge), the drag starts from the point under the pointer instead, so it does not jump onto what hides it. A wall face drops it on the floor just in front of the wall, as in AR. Near the edge of a platform, an apple box or a scanned table, the grid never moves an actor or prop off the top it is on or onto one it is beside: that move keeps the spot you aimed at (along the edge the grid still applies).
 - **The set's shell is see-through from outside.** The preview opens above and outside the room, so on the desktop the scan's ceiling band (the top 30 cm of a scan at least 1.8 m tall) and its outer walls, and the tops and outer faces of scene walls, never stop a drag or Place: you reach the floor inside. The far walls' inner faces drop what you drag in front of them, inside the room, and a single wall (or a partition through the middle of the set) keeps the drop on the side you look from. AR is unchanged.
 - **Cameras and lights keep their height, on purpose.** They slide level at their lens or lamp-head height (the tripod or stand height set in AR, or with Match Cam to View), so they do not drop to the floor or slide with parallax. This differs from the actors and props, which follow the surface.
-- **Walls do not move here.** They can be selected and edited (finish, wild, doors, windows, delete) but not moved, turned or nudged, because walls share corners: use the AR wall tools.
 - **One undo step per move.** A drag or an R+drag records once, on release. A held arrow or bracket key moves on every repeat and records once when you let go (or on a click, a selection change or closing the preview).
 - **Keyframed actors and cameras.** An edit changes the rest pose, and every edit stops playback first. While a move is in progress Space does nothing, and during a drag the arrows and brackets do nothing either. A keyframed camera still follows its marks during playback, and a later play and stop puts its first mark's focal length back.
 - **Collaboration.** An edit of something already in the scene asks for its lock first and holds it while the edit lasts; when someone else holds it, nothing changes and the message names them. When another collaborator takes the lock during a move, the move is undone and the message names them (or says the lock expired). Placing something new and undo or redo take no lock. Locks apply in LAN Live Sync only (README, "LAN collaboration"); in This Device Only every edit is allowed. Undo and redo of props, lights and walls reach collaborators like other edits.
@@ -473,6 +499,15 @@ Selects and number fields act when you change them; the sliders preview live and
 - **Match Cam to View backs the view off** 0.75 m along its own axis afterwards, so the camera stands in front of you with its frustum pointing into the shot instead of around your eye.
 - **A large scan** builds its triangle grid on the first drag or Place click over it (a one-time pause, the same cost as in AR); a scan over 2 million triangles gets no grid, and drags land on the floor.
 - The controls cheat sheet on the landing page is unchanged (it is part of the startup bundle); this section and the inspector's hint line describe the editor.
+
+### Walls in the desktop editor
+
+- **Corners stay closed.** Walls whose ends meet belong together. Move one wall of a room and it goes straight ahead while its neighbors grow or shrink; drag a corner and every wall that ends there follows; type a length and the wall at the far end moves over. **Alt** during a drag takes this wall alone. Set pieces (flats) are never joined.
+- **Doors and windows keep their place.** In a wall that is stretched they stay where they stand in the room. A wall does not get shorter or lower than its doors and windows allow: the drag stops there, and a typed size says why it is refused.
+- **What a drag catches.** A wall goes by steps of 6 in or 10 cm and catches the ends of other walls; an end also keeps to the wall's line or square to it. A door or window goes by 2 in or 5 cm, holds at the middle of its wall, and a window at its own height; it can be dragged past another one, never onto it.
+- **Turning.** R+drag and [ ] turn a wall about its middle, with the walls that meet it. On a door they swing it open and shut. A window does not turn.
+- **Dragging a wall itself** still orbits the view: only its dots move it, so a wall that fills the picture is not moved by accident.
+- **Size words.** Length keeps the wall's start; Heading is degrees with 0 along +Z, as on the size card.
 
 ## Shot Book (P3)
 

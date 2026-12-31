@@ -965,6 +965,17 @@ function allContextActions(
     }
 
     case 'wall': {
+      const { opening, turn } = metadata ?? {};
+      if (opening) {
+        // Pointed at a door or window: its own actions, and the way to the wall's.
+        return [
+          ...(turn ? [{ id: `${entityId}_open`, label: String(turn), icon: '🚪', category: 'architecture' as const, actionType: 'wall_open' }] : []),
+          { id: `${entityId}_next_type`, label: 'Next Type', icon: '🔁', category: 'architecture', actionType: 'wall_next_type' },
+          { id: `${entityId}_size`, label: 'Size', icon: '📏', category: 'architecture', actionType: 'wall_size' },
+          { id: `${entityId}_itself`, label: 'The Wall', icon: '🧱', category: 'architecture', actionType: 'wall_itself' },
+          { id: `${entityId}_remove_opening`, label: `Remove ${String(opening)}`, icon: '🗑️', category: 'architecture', actionType: 'wall_remove_opening' },
+        ];
+      }
       return [
         {
           id: `${entityId}_add_door`,

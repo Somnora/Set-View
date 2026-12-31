@@ -28,7 +28,6 @@
 import * as THREE from 'three';
 import type { App } from '../main.ts';
 import type { ActorObject } from '../actors.ts';
-import type { WallData } from '../architecture.ts';
 import { cameraFormat } from '../lens.ts';
 import { cameraSpeed, createLight, MAX_CAMERA_KEYFRAMES, MAX_KEYFRAMES, sensorFormat, type LightData, type LightType, type SceneData } from '../model.ts';
 import { poseFor } from '../pose.ts';
@@ -45,11 +44,11 @@ import {
   createDragPose,
   LIGHT_HALF_DEPTH_M,
   LOCK_GRANTED,
-  wallWildFor,
   type DragPose,
   type LockResult,
 } from '../previewEdit.ts';
-import type { LightEditPatch, PreviewDragHandle, PreviewEditHost, PreviewEditResult, WallEditAction } from '../previewEditTypes.ts';
+import type { LightEditPatch, PreviewDragHandle, PreviewEditHost, PreviewEditResult } from '../previewEditTypes.ts';
+import { previewWalls } from './previewWalls.ts';
 import type { SurfaceQueryHost } from './surfaceQuery.ts';
 
 /**
@@ -72,14 +71,6 @@ const GONE: PreviewEditResult = Object.freeze({ ok: false, message: 'It is gone 
 /** Done, or nothing to do; nothing to say (the inspector shows the value). */
 const DONE: PreviewEditResult = Object.freeze({ ok: true, message: null });
 
-/** The App's wall radial actions (controllers/walls.ts wallAction) for the inspector's wall buttons. */
-const WALL_ACTION_TYPES: Readonly<Record<WallEditAction, string>> = Object.freeze({
-  finish: 'wall_cycle_finish',
-  wild: 'wall_toggle_wild',
-  door: 'wall_add_door',
-  window: 'wall_add_window',
-});
-
 /** Kelvin the light model accepts (normalizeScene repairs values outside it). */
 const KELVIN_MIN = 1000;
 const KELVIN_MAX = 12000;
@@ -97,14 +88,6 @@ function poseOf(x: number, y: number, z: number, yaw: number): DragPose {
   p.z = z;
   p.yaw = yaw;
   return p;
-}
-
-/** A wall by id, or null. A loop: no closure, no allocation. */
-function wallIn(scene: SceneData, id: string): WallData | null {
-  const walls = scene.architecture?.walls;
-  if (!walls) return null;
-  for (let i = 0; i < walls.length; i++) if (walls[i].id === id) return walls[i];
-  return null;
 }
 
 /** A light by id, or null. */
@@ -198,6 +181,9 @@ export function previewEditHost(app: App): PreviewEditHost {
   const stop = (): void => {
     if (app.keyframes.active) app.keyframes.stop();
   };
+
+  /** Walls, doors and windows. */
+  const walls = previewWalls(app);
 
   /**
    * After a cancel put back data written live (amendment 10.2 item 4), the autosave is scheduled (the save
@@ -446,7 +432,7 @@ export function previewEditHost(app: App): PreviewEditHost {
       return out;
     },
 
-    select: (sel, wallPoint) => {
+    select: (sel) => {
       const actorId = sel !== null && sel.kind === 'actor' ? sel.id : null;
       const propId = sel !== null && sel.kind === 'prop' ? sel.id : null;
       const lightId = sel !== null && sel.kind === 'light' ? sel.id : null;
@@ -459,21 +445,17 @@ export function previewEditHost(app: App): PreviewEditHost {
       app.layers.lightRig?.setSelected(lightId);
       // D11: a selected camera is the active one; deselecting keeps it active.
       if (sel !== null && sel.kind === 'camera' && app.cams.get(sel.id)) app.cams.setActive(sel.id);
-      const wall = sel !== null && sel.kind === 'wall' ? wallIn(app.sceneData, sel.id) : null;
-      app.selectedWall = wall
-        ? { id: wall.id, x: wallPoint?.x ?? (wall.start.x + wall.end.x) / 2, z: wallPoint?.z ?? (wall.start.z + wall.end.z) / 2 }
-        : null;
     },
 
     activeCameraId: () => app.cams.activeId,
     propPresetName: () => getBuiltinPropDefinition(app.lastPropPreset)?.name ?? 'prop',
     surfaceHost: () => surfaceHost,
     planeSurfaces: () => app.location.planeSurfaces,
-    wallData: (id) => wallIn(app.sceneData, id),
+    wallData: walls.wallData,
     helperRoot: () => app.contentRoot,
     stopPlayback: stop,
 
-    beginDrag: (sel) => {
+    beginDrag: (sel, grip = 'all') => {
       stop();
       switch (sel.kind) {
         case 'actor':
@@ -484,8 +466,8 @@ export function previewEditHost(app: App): PreviewEditHost {
           return propHandle(sel.id);
         case 'light':
           return lightHandle(sel.id);
-        default:
-          return null; // walls do not move here (D15)
+        case 'wall':
+          return walls.handle(sel, grip);
       }
     },
 
@@ -532,6 +514,8 @@ export function previewEditHost(app: App): PreviewEditHost {
           app.markDirty();
           return { ok: true, message: `${obj.data.name} placed.`, select: { kind: 'prop', id: obj.data.id } };
         }
+        case 'wall':
+          return walls.place(pose);
       }
     },
 
@@ -617,13 +601,8 @@ export function previewEditHost(app: App): PreviewEditHost {
           app.contentVersion++;
           return { ok: true, message: `${name} deleted. Undo brings it back.`, select: null };
         }
-        case 'wall': {
-          const wall = wallIn(app.sceneData, id);
-          if (!wall) return GONE;
-          // Splice, redraw, one step, architecture_patch { wallIdToRemove } (controllers/walls.ts).
-          app.wallAction('wall_delete', id);
-          return { ok: true, message: `${wall.name} deleted. Undo brings it back.`, select: null };
-        }
+        case 'wall':
+          return walls.remove(sel);
       }
     },
 
@@ -780,52 +759,13 @@ export function previewEditHost(app: App): PreviewEditHost {
 
     wallAction: (id, action, at) => {
       stop();
-      const wall = wallIn(app.sceneData, id);
-      if (!wall) return GONE;
-      const name = wall.name;
-      if (action === 'wild' && wall.wild === true) {
-        // Wild for every camera (made so while the scene had no camera): the toggle clears it whichever camera
-        // is active, and drops the active camera's own entry, as architecture.toggleWallWild does, so the wall
-        // shows in that camera's view. One step and its architecture_patch, as every wall edit.
-        const next: WallData = { ...wall };
-        delete next.wild;
-        const activeCam = app.cams.active;
-        if (activeCam && next.hiddenForCameraIds) {
-          const rest = next.hiddenForCameraIds.filter((camId) => camId !== activeCam.data.id);
-          if (rest.length) next.hiddenForCameraIds = rest;
-          else delete next.hiddenForCameraIds;
-        }
-        const message = `${name} is no longer wild.`;
-        app.commitWallEdit(next, message);
-        return { ok: true, message };
-      }
-      const before = app.selectedWall;
-      // controllers/walls.ts puts a door or window at selectedWall when it names this wall, else the middle.
-      app.selectedWall = { id, x: at?.x ?? (wall.start.x + wall.end.x) / 2, z: at?.z ?? (wall.start.z + wall.end.z) / 2 };
-      app.wallAction(WALL_ACTION_TYPES[action], id); // commits: one step and architecture_patch { wall }
-      app.selectedWall = before;
-      const next = wallIn(app.sceneData, id);
-      // walls.ts reports through noteStatus, which the desktop does not show: the messages come from here.
-      const changed = next !== null && next !== wall;
-      switch (action) {
-        case 'door':
-        case 'window': {
-          const what = action === 'door' ? 'door' : 'window';
-          return changed
-            ? { ok: true, message: `${what === 'door' ? 'Door' : 'Window'} added to ${name}.` }
-            : { ok: false, message: `No room for a ${what} there (wall too short, or an opening is in the way).` };
-        }
-        case 'finish':
-          return next ? { ok: true, message: `${name}: ${next.finish.replace(/_/g, ' ')}.` } : GONE;
-        case 'wild': {
-          if (!next) return GONE;
-          const cam = app.cams.active;
-          return wallWildFor(next, cam ? cam.data.id : null)
-            ? { ok: true, message: `${name} is wild for ${cam ? cam.data.name : 'every camera'} (hidden in Camera View).` }
-            : { ok: true, message: `${name} is no longer wild.` };
-        }
-      }
+      return walls.wallAction(id, action, at);
     },
+    editWall: (sel, edit, commit) => {
+      stop();
+      return walls.editWall(sel, edit, commit);
+    },
+    endWallPreview: walls.endWallPreview,
 
     scaleProp: (id, dir) => {
       stop();

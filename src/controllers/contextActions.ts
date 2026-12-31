@@ -93,6 +93,11 @@ export const CONTEXT_ACTIONS: Readonly<Record<string, ContextAction>> = {
   wall_cycle_finish: wall,
   wall_toggle_wild: wall,
   wall_delete: wall,
+  // On a door or window of it.
+  wall_open: wall,
+  wall_next_type: wall,
+  wall_itself: wall,
+  wall_remove_opening: wall,
   wall_size: (h, id) => h.openDimensionCard('wall', id),
 
   set_dressing_open_studio: (h) => h.studios.openSetDressing(),

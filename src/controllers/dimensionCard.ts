@@ -7,6 +7,8 @@
 import type { XrApp } from '../xrRuntimeLoader.ts';
 import { KeypadView, type DimensionTarget } from '../keypadView.ts';
 import {
+  openingDimensionRows,
+  openingEditOf,
   propDimensionRows,
   resizeProp,
   resizeWall,
@@ -17,6 +19,7 @@ import {
 import { getBuiltinPropDefinition, type PropData, type PropDimensions } from '../props.ts';
 import { calibratePlanScale, planPixelDistanceM, type PlanPixel } from '../registration.ts';
 import { formatLength } from '../units.ts';
+import { editOpening, openingOf } from '../wallEdits.ts';
 import { commitPlan } from './arPlan.ts';
 
 /** A prop's unscaled size: its catalog entry, else its upload's, else 1 m (calculatePropAABB's default). */
@@ -28,11 +31,14 @@ export function propBaseDimensions(app: XrApp, prop: PropData): PropDimensions {
   return meta?.dimensions ?? UNIT_PROP_DIMENSIONS;
 }
 
-/** The card's rows for a wall or prop now, or null when it is gone. */
-export function dimensionTarget(app: XrApp, kind: 'wall' | 'prop', id: string): DimensionTarget | null {
+/** The card's rows for a wall, a door or window in it, or a prop now, or null when it is gone. */
+export function dimensionTarget(app: XrApp, kind: 'wall' | 'prop', id: string, opening?: string): DimensionTarget | null {
   if (kind === 'wall') {
     const wall = app.sceneData.architecture?.walls.find((w) => w.id === id);
-    return wall ? { kind, id, name: wall.name, rows: wallDimensionRows(wall) } : null;
+    if (!wall) return null;
+    if (!opening) return { kind, id, name: wall.name, rows: wallDimensionRows(wall) };
+    const o = openingOf(wall, opening);
+    return o && { kind, id, opening, name: o.name, rows: openingDimensionRows(o) };
   }
   const prop = app.props.get(id)?.data;
   return prop ? { kind, id, name: prop.name, rows: propDimensionRows(prop, propBaseDimensions(app, prop)) } : null;
@@ -51,11 +57,16 @@ export function applyDimension(app: XrApp, target: DimensionTarget, field: Dimen
     return null;
   }
   if (target.kind === 'wall') {
-    const wall = app.sceneData.architecture?.walls.find((w) => w.id === target.id);
-    if (!wall) return 'that wall is gone';
-    const r = resizeWall(wall, field, value);
+    const walls = app.sceneData.architecture?.walls ?? [], said = `${target.name}: ${label.toLowerCase()} set. Undo puts it back.`;
+    if (target.opening) {
+      const wall = walls.find((w) => w.id === target.id), o = wall && openingOf(wall, target.opening);
+      if (!o) return 'that is gone';
+      app.commitWallEdits([editOpening(wall, o.id, openingEditOf(o, field, value))!], said);
+      return null;
+    }
+    const r = resizeWall(walls, target.id, field, value);
     if (!r.ok) return r.reason;
-    app.commitWallEdit(r.wall, `${wall.name}: ${label.toLowerCase()} set. Undo puts it back.`);
+    app.commitWallEdits(r.walls, said);
     return null;
   }
   const obj = app.props.get(target.id);
@@ -77,7 +88,7 @@ export function ensureDimensionCard(app: XrApp): KeypadView {
       unitSystem: () => app.landing.units,
       apply: (t, f, v) => applyDimension(app, t, f, v),
       // The plan's scale is typed once: the keypad closes after it (no card to return to).
-      reread: (t) => (t.kind === 'plan' ? null : dimensionTarget(app, t.kind, t.id)),
+      reread: (t) => (t.kind === 'plan' ? null : dimensionTarget(app, t.kind, t.id, t.opening)),
       closed: () => app.refreshWristState(),
     });
     app.scene3.add(view.group);
@@ -112,7 +123,7 @@ export function openPlanScaleKeypad(app: XrApp, a: PlanPixel, b: PlanPixel): voi
 
 /** The radial's Size: the card for a wall or prop, parked in front of the viewer. */
 export function openDimensionCard(app: XrApp, kind: 'wall' | 'prop', id: string): void {
-  const target = dimensionTarget(app, kind, id);
+  const target = dimensionTarget(app, kind, id, kind === 'wall' && app.selectedWall?.id === id ? app.selectedWall.opening : undefined);
   if (!target) return;
   app.contextualRadial.hide();
   app.selectedWall = null;

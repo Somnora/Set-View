@@ -424,6 +424,7 @@
           let id = flat.id;
           const now = () => walls().find((w) => w.id === id);
           const face = () => { const w = now(); return at((w.start.x + w.end.x) / 2, 1.3, (w.start.z + w.end.z) / 2); };
+          const closeRing = async () => { await pick(at(0.7, 0, 0.7)); check(!app.contextualRadial.isVisible(), 'the trigger away from the pop-up closes it'); };
           const openWall = async () => { await pick(face()); return check(app.contextualRadial.isVisible() && app.contextualRadial.getActiveEntityId() === id, 'the trigger on the flat opens its ring'); };
           await openWall();
           checkRing('wall', 6);
@@ -460,9 +461,36 @@
             await openWall();
             await radial(type);
             check(test(), `${type} works`);
+            if (type === 'wall_cycle_finish') {
+              const first = now().finish;
+              await radial(type);
+              check(now().finish !== first, `the pop-up stays for the next one (${now().finish})`);
+              await closeRing();
+              await undo();
+            }
             await undo();
             check(now() && same(now()) === same(JSON.parse(before)), 'and one Undo reverts it');
           }
+
+          // A door has a pop-up of its own.
+          await openWall(); await radial('wall_add_door');
+          const door = () => now().doors?.[0];
+          const pickDoor = async () => { const w = now(), d = door(), t = (d.offsetAlongWallM + d.widthM / 2) / wallLen(w); await pick(at(w.start.x + (w.end.x - w.start.x) * t, 1, w.start.z + (w.end.z - w.start.z) * t)); };
+          await pickDoor();
+          checkRing('door', 5);
+          const turns = [];
+          for (let i = 0; i < 3; i++) { await radial('wall_open'); turns.push(door().openAngleDeg); }
+          check(turns.join() === '90,-90,0', `it opens, opens the other way and shuts (${turns})`);
+          await radial('wall_next_type');
+          check(door().type === 'double_french', `Next Type makes it ${door().type}`);
+          await radial('wall_itself');
+          checkRing('wall', 6);
+          await closeRing();
+          await pickDoor(); await radial('wall_remove_opening');
+          check(!door() && now(), 'Remove Door takes the door and leaves the wall');
+          for (let i = 0; i < 6; i++) hook.undo();
+          await waitFor(() => app.props.get(scene().props[0].id)); // the deck is built again
+          check(now() && same(now()) === same(JSON.parse(before)), 'six steps, all undone');
 
           // 5.4: the deck's ring, then a carry.
           const deckId = scene().props[0].id;

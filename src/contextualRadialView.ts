@@ -19,6 +19,8 @@ const BUTTON_SPACING_M = 0.15;
 const ARC_RADIUS_M = 0.32;
 /** Height of the arc's lowest buttons in the group. */
 const ARC_BASE_M = 0.13;
+/** A pull of the trigger this far outside the arc is not meant for it. */
+const CLEAR_OF_IT_M = 0.1;
 /** Up to here (m from the eyes) the pop-up has its own size; past it, it grows to look the same. */
 const FULL_SIZE_M = 1.4;
 /** ...up to this many times: about 11 m away. */
@@ -147,6 +149,15 @@ export class ContextualRadialView {
     this.activeEntityId = null;
     this.activeEntityType = null;
     this.clearButtons();
+  }
+
+  /** The ray goes well past the pop-up, not between two of its buttons. */
+  public isMissedBy(rc: THREE.Raycaster): boolean {
+    const { position, scale: { x: scale } } = this.group;
+    const middle = this.tempTarget.copy(position);
+    middle.y += (ARC_BASE_M + ARC_RADIUS_M / 2) * scale;
+    const reach = (ARC_RADIUS_M + BUTTON_RADIUS_M + CLEAR_OF_IT_M) * scale;
+    return rc.ray.distanceSqToPoint(middle) > reach * reach;
   }
 
   /** Returns whether radial menu is currently active and visible. */

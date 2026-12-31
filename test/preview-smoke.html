@@ -19,7 +19,7 @@
      ?walls adds three walls of a room around the actors (a window in the back
      wall, a door in the left wall, the open side toward the camera) through
      ArchitectureRenderer, and asserts flat Lambert materials, the merged mesh
-     count (8: plain wall 1, window wall 3, door wall 4) and the draw calls one
+     count (6: plain wall 1, window wall 2, door wall 3) and the draw calls one
      frame of walls costs.
      ?set (P3.3 preview upgrade) builds a set to author on a laptop: a flat in
      front of CAM A marked wild for CAM A only, two lights with haze, a floor
@@ -42,9 +42,11 @@
      (one undo step), R+drag (-30 degrees), a held ArrowRight (+3 cm, one
      step), Match Cam to View (CAM A at the view, camera_add, the view backs
      off 0.75 m), click B through its pick proxy and Delete it (actor_remove),
-     the light's Kelvin in the inspector (light_update), the set outdoors and
-     its time of day, Place: Actor, and the Escape cascade. Headed only (rAF);
-     the seeded scene and the saved keys are restored afterwards.
+     the light's Kelvin in the inspector (light_update), the wall (brick, its
+     end dragged by the dot, a typed length, a door added, dragged, opened and
+     deleted), the set outdoors and its time of day, Place: Actor and Wall, and
+     the Escape cascade. The seeded scene and the saved keys are restored
+     afterwards.
      Run: npm run smoke:headless -- --headed 'preview?edit'.
      Serve: npm run smoke:headless -- preview --headed (starts vite.http.config.ts),
      or npx vite --config vite.http.config.ts and open
@@ -233,9 +235,11 @@
           if (offscreen.length) scanNote += ` offscreen=[${offscreen.join(', ')}]`;
           let wallsOk = true;
           if (walls) {
+            await walls.whenReady();
             const meshes = [];
-            walls.group.traverse((o) => o.isMesh && meshes.push(o));
-            const lambert = meshes.every((m) => m.material.type === 'MeshLambertMaterial' && !m.castShadow);
+            walls.group.traverse((o) => o.isMesh && o.name !== 'contact_shade' && meshes.push(o));
+            const used = (m) => (Array.isArray(m.material) ? m.geometry.groups.filter((g) => g.count).map((g) => m.material[g.materialIndex]) : [m.material]);
+            const lambert = meshes.every((m) => used(m).every((x) => x.type === 'MeshLambertMaterial'));
             // Draw calls for the walls alone, from the preview camera.
             const hidden = [];
             for (const c of contentRoot.children) if (c !== walls.group && c.visible) { c.visible = false; hidden.push(c); }
@@ -246,7 +250,7 @@
             const calls = renderer.info.render.calls;
             renderer.info.autoReset = true;
             for (const c of hidden) c.visible = true;
-            wallsOk = walls.wallCount === 3 && meshes.length === 8 && lambert && calls <= meshes.length;
+            wallsOk = walls.wallCount === 3 && meshes.length === 6 && lambert && calls <= 12;
             scanNote += ` walls=${walls.wallCount} meshes=${meshes.length} lambert=${lambert} wallDrawCalls=${calls}`;
           }
           // Read before the ?set checks, which end by closing the preview.
@@ -842,6 +846,56 @@
             expect(typesSince(sentBeforeLight).includes('light_update'), `light: a light_update patch (${typesSince(sentBeforeLight).join(', ')})`);
           }
 
+          // 11b. The wall: its finish, its right end by the dot, a typed length, and a door in it.
+          stage = 'wall';
+          const wallNow = () => t.app().sceneData.architecture.walls[0];
+          const wallWas = JSON.stringify(wallNow());
+          const part = (name) => document.querySelector(`.preview-inspector [data-field=${name}], .preview-inspector [data-action=${name}]`);
+          const change = async (name, v) => {
+            const el = part(name);
+            if (!expect(el, `wall: ${name} in the inspector`)) return;
+            el.value = v;
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            await waitFrames(3);
+          };
+          await click(pe.screenPoint(-1.2, 2.2, -2.94));
+          expect(sel()?.kind === 'wall' && !sel().opening, `wall: selected (${JSON.stringify(sel())})`);
+          await change('finish', 'exposed_brick');
+          expect(wallNow().finish === 'exposed_brick', `wall: ${wallNow().finish}`);
+          expect(await until(() => t.wallMeshes().some((m) => m.picture), 5000), 'wall: its bricks show');
+          const sentBeforeWall = t.sentPatches().length;
+          await drag(pe.screenPoint(3, 0, -3), pe.screenPoint(4, 0, -3));
+          expect(Math.abs(wallNow().end.x - 4) < 1e-6 && wallNow().start.x === -3 && wallNow().end.z === -3, `wall: its end at ${fmt(wallNow().end)}, not (4, 0, -3)`);
+          expect(typesSince(sentBeforeWall).join() === 'architecture_patch', `wall: one patch (${typesSince(sentBeforeWall).join(', ')})`);
+          expect(part('width')?.value === '7.00 m', `wall: the inspector says ${part('width')?.value}`);
+          await change('width', '6.5');
+          expect(Math.abs(wallNow().end.x - 3.5) < 1e-6, `wall: 6.5 m long (${wallNow().end.x - wallNow().start.x})`);
+          part('door')?.click();
+          await waitFrames(3);
+          const door = () => wallNow().doors?.[0];
+          if (expect(door() && sel()?.opening === door().id, `wall: a new door, selected (${JSON.stringify(sel())})`)) {
+            const x0 = door().offsetAlongWallM;
+            const mid = wallNow().start.x + x0 + door().widthM / 2;
+            await drag(pe.screenPoint(mid, 1, -2.94), pe.screenPoint(mid - 0.6, 1, -2.94));
+            const by = door().offsetAlongWallM - x0;
+            expect(Math.abs(by + 0.6) < 0.06, `wall: the door went ${by.toFixed(3)} m, not -0.6`);
+            const slider = part('open');
+            slider.value = '60';
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            await waitFrames(3);
+            expect(!door().openAngleDeg, 'wall: a door on the slider only shows it');
+            slider.dispatchEvent(new Event('change', { bubbles: true }));
+            await waitFrames(3);
+            expect(door().openAngleDeg === 60, `wall: the door is open (${door().openAngleDeg})`);
+            key('keydown', 'Delete', 'Delete');
+            key('keyup', 'Delete', 'Delete');
+            await waitFrames(3);
+            expect(!door() && sel()?.kind === 'wall' && !sel().opening, `wall: Delete takes the door, its wall stays selected (${JSON.stringify(sel())})`);
+          }
+          for (let i = 0; i < 7; i++) t.undo();
+          await waitFrames(3);
+          expect(JSON.stringify(wallNow()) === wallWas, 'wall: seven steps, all undone');
+
           // 12. The sun: the set goes outdoors in the Sun studio, then the time of day on the bar.
           stage = 'sun';
           const lightNow = () => barButton('Light:')?.textContent;
@@ -882,6 +936,14 @@
             if (placed) notes.push(`placed at ${fmt(placed)}`);
             expect((document.querySelector('select.preview-place')?.value ?? '') === '', 'place: the picker disarms');
             expect(sel()?.kind === 'actor' && sel()?.id !== A.id && sel()?.id !== B.id, `place: the new actor selected (${JSON.stringify(sel())})`);
+            placeSel.value = 'wall';
+            placeSel.dispatchEvent(new Event('change', { bubbles: true }));
+            await click(pe.screenPoint(-1, 0, 2.5));
+            const all = t.app().sceneData.architecture.walls;
+            const made = all[1];
+            if (expect(all.length === 2 && sel()?.id === made?.id, `place: a second wall, selected (${all.length}, ${JSON.stringify(sel())})`)) {
+              expect(Math.abs((made.start.x + made.end.x) / 2 + 1) < 0.01 && Math.abs(made.end.x - made.start.x - 3) < 1e-6 && Math.abs(made.start.z - 2.5) < 0.01, `place: 3 m of wall across the view (${fmt(made.start)} to ${fmt(made.end)})`);
+            }
           }
 
           // 14. Escape clears the selection, then closes the preview.
@@ -897,7 +959,7 @@
 
           ok = fails.length === 0;
           verdict = ok
-            ? `PREVIEW-SMOKE PASS (edit) select drag undo redo rotate nudge match delete-realistic light sun place esc | ${notes.join(' | ')}`
+            ? `PREVIEW-SMOKE PASS (edit) select drag undo redo rotate nudge match delete-realistic light wall sun place esc | ${notes.join(' | ')}`
             : `PREVIEW-SMOKE FAIL (edit): ${fails.join('; ')} | ${notes.join(' | ')}`;
         } catch (e) {
           ok = false;

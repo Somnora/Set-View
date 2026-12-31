@@ -8,6 +8,7 @@ import { createScene } from '../../src/model.ts';
 import {
   createArchitecturalSet,
   createDoorData,
+  createWindowData,
   createWallData,
   isWallHiddenForCamera,
   isWallWildAnywhere,
@@ -43,9 +44,11 @@ import {
   resizeProp,
   resizeWall,
   wallDimensionRows,
+  openingDimensionRows,
+  openingEditOf,
   wallHeadingDeg,
-  wallLengthM,
 } from '../../src/dimensions.ts';
+import { editOpening, openingsOf, wallLengthM } from '../../src/wallEdits.ts';
 import { inputPausedFor } from '../../src/appState.ts';
 import { WHEEL_BASE } from '../helpers/shared.ts';
 
@@ -360,31 +363,61 @@ test('P2.8 dimensions: a wall reads length, height, thickness and heading', () =
   assert.equal(rows[3].value, 90, 'start to end runs along +X');
 });
 
+/** The one wall that changes, or why it does not. */
+function resized(w: WallData, field: Parameters<typeof resizeWall>[2], value: number): WallData | string {
+  const r = resizeWall([w], w.id, field, value);
+  return r.ok ? r.walls[0] : r.reason;
+}
+
 test('P2.8 dimensions: wall length keeps the start corner; heading turns about the middle', () => {
   const w = wall();
-  const longer = resizeWall(w, 'width', 4.1148);
-  assert.ok(longer.ok);
-  if (!longer.ok) return;
-  assert.deepEqual(longer.wall.start, w.start);
-  assert.ok(close(longer.wall.end.x, 1 + 4.1148) && close(longer.wall.end.z, 1));
-  assert.ok(close(wallLengthM(longer.wall), 4.1148));
-  const turned = resizeWall(w, 'rotation', 0);
-  assert.ok(turned.ok);
-  if (!turned.ok) return;
-  assert.ok(close(wallLengthM(turned.wall), 4));
-  assert.ok(close((turned.wall.start.x + turned.wall.end.x) / 2, 3) && close((turned.wall.start.z + turned.wall.end.z) / 2, 1));
-  assert.equal(wallHeadingDeg(turned.wall), 0);
+  const longer = resized(w, 'width', 4.1148) as WallData;
+  assert.deepEqual(longer.start, w.start);
+  assert.ok(close(longer.end.x, 1 + 4.1148) && close(longer.end.z, 1));
+  assert.ok(close(wallLengthM(longer), 4.1148));
+  const turned = resized(w, 'rotation', 0) as WallData;
+  assert.ok(close(wallLengthM(turned), 4));
+  assert.ok(close((turned.start.x + turned.end.x) / 2, 3) && close((turned.start.z + turned.end.z) / 2, 1));
+  assert.equal(wallHeadingDeg(turned), 0);
   assert.equal(w.end.x, 5, 'the original is not mutated');
+});
+
+test('P2.8 dimensions: in a room a typed length moves the next wall over, and a typed height is the wall\'s own', () => {
+  const next = { ...wall(), id: 'next', start: { x: 5, y: 0, z: 1 }, end: { x: 5, y: 0, z: 4 } };
+  const r = resizeWall([wall(), next], 'w', 'width', 4.5);
+  assert.ok(r.ok);
+  if (r.ok) assert.deepEqual(r.walls.map((x) => [x.id, x.start.x, x.end.x, x.end.z]), [['w', 1, 5.5, 1], ['next', 5.5, 5.5, 4]]);
+  const high = resizeWall([wall(), next], 'w', 'height', 3.5);
+  assert.deepEqual(high.ok && high.walls.map((x) => [x.id, x.heightM]), [['w', 3.5]]);
+  assert.deepEqual(resizeWall([wall(), next], 'w', 'rotation', 180), { ok: false, reason: 'the walls it meets do not let it' });
+  assert.deepEqual(resizeWall([next], 'w', 'height', 3), { ok: false, reason: 'that wall is gone' });
 });
 
 test('P2.8 dimensions: a wall edit that would cut an opening is refused', () => {
   const w = { ...wall(), doors: [createDoorData({ offsetAlongWallM: 2, widthM: 0.9, heightM: 2.1 })] };
-  const short = resizeWall(w, 'width', 2.5);
-  assert.equal(short.ok, false);
-  assert.ok(resizeWall(w, 'width', 2.9).ok, 'just fits');
-  assert.equal(resizeWall(w, 'height', 2).ok, false, 'lower than the door');
-  assert.ok(resizeWall(w, 'height', 2.4).ok);
-  assert.equal(resizeWall(w, 'depth', 5).ok, false);
+  assert.equal(resized(w, 'width', 2.5), 'a door or window is in the way: move or delete it first');
+  assert.equal(typeof resized(w, 'width', 2.9), 'object', 'just fits');
+  assert.equal(resized(w, 'height', 2), 'a door or window is taller than that');
+  assert.equal(typeof resized(w, 'height', 2.4), 'object');
+  assert.equal(resized(w, 'depth', 5), 'thickness out of range');
+});
+
+test('dimensions: a door says how far it is open, one that slides how far it is moved over, a window its sill', () => {
+  const w: WallData = {
+    ...wall(),
+    doors: [createDoorData({ id: 'd', offsetAlongWallM: 0.2, widthM: 1, openAngleDeg: -30 }), createDoorData({ id: 's', type: 'pocket', offsetAlongWallM: 1.4, widthM: 0.8, openAngleDeg: 45 })],
+    windows: [createWindowData({ id: 'g', offsetAlongWallM: 2.6, widthM: 1.1, heightM: 1.2, heightFromFloorM: 0.9 })],
+  };
+  const [door, sliding, glass] = openingsOf(w);
+  const rows = (o: typeof door) => openingDimensionRows(o).map((r) => [r.label, r.value, r.kind, r.min, r.max]);
+  assert.deepEqual(rows(door), [['Width', 1, 'length', 0.1, 20], ['Height', 2.1, 'length', 0.1, 20], ['Open', -30, 'angle', -120, 120]]);
+  assert.deepEqual(rows(sliding)[2], ['Open', 0.4, 'length', 0, 0.8]);
+  assert.deepEqual(rows(glass)[2], ['Sill', 0.9, 'length', 0, 20]);
+  const typed = (o: typeof door, field: Parameters<typeof openingEditOf>[1], v: number) => openingsOf(editOpening(w, o.id, openingEditOf(o, field, v))!).find((x) => x.id === o.id)!;
+  assert.equal(typed(door, 'rotation', 90).openDeg, 90);
+  assert.ok(close(typed(sliding, 'rotation', 0.6).openDeg, 67.5));
+  assert.ok(close(typed(glass, 'depth', 0.3).sillM, 0.3));
+  assert.ok(close(typed(glass, 'width', 1.25).widthM, 1.25));
 });
 
 test('P2.8 dimensions: a prop size scales that axis only; heading sets rotationY', () => {

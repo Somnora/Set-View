@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { createActor, createCameraSetup, createLight, createScene, type Quat, type CameraSetupData, type SceneData, type Vec3 } from '../../src/model.ts';
 import { createPropData } from '../../src/props.ts';
-import { createArchitecturalSet, createWallData, type WallData } from '../../src/architecture.ts';
+import { createArchitecturalSet, createDoorData, createWallData, createWindowData, type WallData } from '../../src/architecture.ts';
 import { createSyntheticLocationScan } from '../../src/scanExporters.ts';
 import { quatYaw } from '../../src/scan.ts';
 import {
@@ -22,7 +22,6 @@ import {
   type DragPose,
   type InspectorModel,
   type LockResult,
-  type MovableKind,
   type PlaceKind,
   type PlacePose,
   type PreviewSelection,
@@ -38,7 +37,10 @@ import type {
   PreviewEditResult,
   PreviewEditView,
   PreviewLockLost,
+  DragHow,
+  WallEdit,
   WallEditAction,
+  WallGrip,
 } from '../../src/previewEditTypes.ts';
 import type { SurfaceQueryHost } from '../../src/controllers/surfaceQuery.ts';
 
@@ -63,7 +65,11 @@ const PLATFORM_TOP = 0.4064; // 16 in
 
 interface Calls {
   pickTargets: number;
-  select: { sel: PreviewSelection | null; wallPoint: { x: number; z: number } | null }[];
+  select: (PreviewSelection | null)[];
+  editWall: { sel: PreviewSelection; edit: WallEdit; commit: boolean }[];
+  endWallPreview: number;
+  grips: WallGrip[];
+  how: DragHow[];
   beginDrag: PreviewSelection[];
   moves: DragPose[];
   commit: number;
@@ -99,6 +105,8 @@ interface Rig {
     lock: LockResult;
     lockWatch: boolean;
     handleValid: boolean;
+    /** A handle cannot go to the right of this. */
+    refuseBeyondX: number;
     activeCameraId: string | null;
     /** What host.undo does besides counting (a replaced scene, as App.undo). */
     onUndo: (() => void) | null;
@@ -125,6 +133,7 @@ interface Rig {
 interface PtrOpts {
   id?: number;
   shift?: boolean;
+  alt?: boolean;
   button?: number;
 }
 interface KeyOpts {
@@ -203,6 +212,10 @@ function rig(opts: RigOpts = {}): Rig {
   const calls: Calls = {
     pickTargets: 0,
     select: [],
+    editWall: [],
+    endWallPreview: 0,
+    grips: [],
+    how: [],
     beginDrag: [],
     moves: [],
     commit: 0,
@@ -234,6 +247,7 @@ function rig(opts: RigOpts = {}): Rig {
     lock: { ok: true },
     lockWatch: opts.lockWatch ?? true,
     handleValid: true,
+    refuseBeyondX: Infinity,
     activeCameraId: null,
     onUndo: null,
   };
@@ -273,18 +287,35 @@ function rig(opts: RigOpts = {}): Rig {
       follow = 'plane';
       halfDepthM = 0.15;
     } else {
-      return null;
+      const wall = s.architecture?.walls.find((w) => w.id === sel.id);
+      if (!wall) return null;
+      start = { x: (wall.start.x + wall.end.x) / 2, y: wall.start.y, z: (wall.start.z + wall.end.z) / 2, yaw: Math.PI / 2 };
+      follow = 'plane';
     }
     return {
-      kind: sel.kind as MovableKind,
+      kind: sel.kind,
       id: sel.id,
       start,
       follow,
       halfDepthM,
       snapYaw,
+      // A wall goes where its ray meets the floor, as long as it does.
+      ...(sel.kind === 'wall'
+        ? {
+            aim: (ray, how, pose) => {
+              calls.how.push({ ...how });
+              const t = -ray.origin.y / ray.direction.y;
+              if (!(t > 0)) return false;
+              pose.x = ray.origin.x + ray.direction.x * t;
+              pose.z = ray.origin.z + ray.direction.z * t;
+              return true;
+            },
+          }
+        : {}),
       valid: () => state.handleValid,
       moveTo: (p) => {
         calls.moves.push({ x: p.x, y: p.y, z: p.z, yaw: p.yaw });
+        return p.x <= state.refuseBeyondX;
       },
       commit: () => {
         calls.commit++;
@@ -304,8 +335,8 @@ function rig(opts: RigOpts = {}): Rig {
       calls.pickTargets++;
       return state.targets.slice();
     },
-    select: (sel, wallPoint) => {
-      calls.select.push({ sel, wallPoint: wallPoint ? { x: wallPoint.x, z: wallPoint.z } : null });
+    select: (sel) => {
+      calls.select.push(sel);
     },
     activeCameraId: () => state.activeCameraId,
     propPresetName: () => "Director's Chair",
@@ -314,8 +345,9 @@ function rig(opts: RigOpts = {}): Rig {
     wallData: (id) => state.scene.architecture?.walls.find((w) => w.id === id) ?? null,
     helperRoot: () => helperRoot,
     stopPlayback: () => {},
-    beginDrag: (sel) => {
+    beginDrag: (sel, grip = 'all') => {
       calls.beginDrag.push(sel);
+      calls.grips.push(grip);
       return makeHandle(sel);
     },
     place: async (kind, pose) => {
@@ -362,6 +394,13 @@ function rig(opts: RigOpts = {}): Rig {
     wallAction: (id, action, at) => {
       calls.wall.push({ id, action, at: at ? { x: at.x, z: at.z } : null });
       return ok();
+    },
+    editWall: (sel, edit, commit) => {
+      calls.editWall.push({ sel, edit, commit });
+      return ok();
+    },
+    endWallPreview: () => {
+      calls.endWallPreview++;
     },
     scaleProp: (id, dir) => {
       calls.propScale.push([id, dir]);
@@ -475,6 +514,7 @@ function rig(opts: RigOpts = {}): Rig {
     clientY: p.y,
     pointerId: o.id ?? 1,
     shiftKey: o.shift === true,
+    altKey: o.alt === true,
     button: o.button ?? 0,
     buttons: 1,
   });
@@ -564,7 +604,7 @@ test('PreviewEditor: attach listens in the capture phase for pointerdown and sub
   assert.deepEqual(rm.options, { capture: true }, 'removed with the same capture flag');
   assert.equal(r.evlog.filter((c) => c.op === 'remove').length, 7);
   assert.equal(r.calls.unwatch, 1);
-  assert.equal(last(r.calls.select).sel, null, 'the highlight is cleared');
+  assert.equal(last(r.calls.select), null, 'the highlight is cleared');
 });
 
 test('PreviewEditor: a click selects once and leaves the orbit on; a click on the floor clears; a 10 px move is an orbit', () => {
@@ -576,7 +616,7 @@ test('PreviewEditor: a click selects once and leaves the orbit on; a click on th
   r.up(chestA);
   assert.deepEqual(r.editor.selection, { kind: 'actor', id: a });
   assert.equal(r.calls.select.length, 1);
-  assert.deepEqual(r.calls.select[0].sel, { kind: 'actor', id: a });
+  assert.deepEqual(r.calls.select[0], { kind: 'actor', id: a });
   assert.equal(last(r.models).kind, 'actor', 'the inspector shows the actor');
 
   // A press on B that moves 10 px before release orbited: nothing changes.
@@ -591,7 +631,7 @@ test('PreviewEditor: a click selects once and leaves the orbit on; a click on th
   // A click on empty floor clears.
   r.click(r.client({ x: -2, y: 0, z: 2 }));
   assert.equal(r.editor.selection, null);
-  assert.equal(last(r.calls.select).sel, null);
+  assert.equal(last(r.calls.select), null);
   // And B is clickable.
   r.click(chestB);
   assert.deepEqual(r.editor.selection, { kind: 'actor', id: b });
@@ -1006,23 +1046,160 @@ test('PreviewEditor: the orbit view camera cut skips the wall wild for that came
   r.vstate.cutCameraId = null;
   r.click(chest);
   assert.deepEqual(r.editor.selection, { kind: 'wall', id: wall.id }, 'with the cut off the wall shows and is picked');
-  const wp = last(r.calls.select).wallPoint;
-  assert.ok(wp && Math.abs(wp.z - (2 + 0.06)) < 1e-6, 'the click point is kept for doors and windows');
-  // 10.2 item 12: walls stay out of the arrows, [ ] and R, with the message.
-  for (const [k, o] of [
-    ['ArrowRight', {}],
-    ['[', { code: 'BracketLeft' }],
-    ['r', {}],
-  ] as const) {
-    assert.equal(r.key(k, o).handled, true);
-    assert.match(last(r.messages), /Walls stay put/);
-  }
-  assert.equal(r.calls.beginDrag.length, 0);
   // The door goes where the wall was clicked.
   r.editor.actions.wall(wall.id, 'door');
-  assert.deepEqual(last(r.calls.wall).at, wp);
+  const at = last(r.calls.wall).at;
+  assert.ok(at && Math.abs(at.x) < 0.3 && Math.abs(at.z - (2 + 0.06)) < 1e-6, 'the click point is kept for doors and windows');
   assert.deepEqual(r.calls.requestLock, [`wall:${wall.id}`]);
   assert.deepEqual(r.calls.releaseLock, [`wall:${wall.id}`]);
+});
+
+test('PreviewEditor: a door or window is picked where the wall is hit, an open door by its leaf; deleting it leaves its wall selected', () => {
+  const scene = createScene('edit');
+  const { wall, target: wallTarget } = wallAlongX(scene, -3, 3, 0);
+  wall.doors = [createDoorData({ id: 'door', offsetAlongWallM: 0.5, widthM: 0.9, heightM: 2 })]; // x -2.5 to -1.6
+  wall.windows = [createWindowData({ id: 'win', offsetAlongWallM: 4, widthM: 1.2, heightM: 1.2, heightFromFloorM: 0.9 })]; // x 1 to 2.2
+  const leaf = target('wallId', wall.id, { x: -2, y: 0, z: 1.5 }, { x: 0.1, y: 1, z: 0.4 }, 0.5); // swung out into the room
+  leaf.userData.openingId = 'door';
+  leaf.children[0].userData.openingId = 'door';
+  const r = rig({ scene, targets: [wallTarget, leaf], cameraAt: { x: 0, y: 2, z: 8 }, lookAt: { x: 0, y: 1.2, z: 0 } });
+  const W = { kind: 'wall', id: wall.id };
+  r.click(r.client({ x: 1.6, y: 1.5, z: 0.06 }));
+  assert.deepEqual(r.editor.selection, { ...W, opening: 'win' });
+  assert.equal(last(r.models).kind, 'window');
+  r.click(r.client({ x: 0, y: 1.5, z: 0.06 }));
+  assert.deepEqual(r.editor.selection, W, 'between them: the wall');
+  r.click(r.client({ x: -2, y: 0.5, z: 1.7 }));
+  assert.deepEqual(r.editor.selection, { ...W, opening: 'door' }, 'its leaf, far from the opening');
+
+  // Keys: a window does not turn; Delete takes the door, not the wall.
+  r.editor.select({ kind: 'wall', id: wall.id, opening: 'win' });
+  r.key('[', { code: 'BracketLeft' });
+  assert.match(last(r.messages), /window does not turn/);
+  assert.equal(r.calls.beginDrag.length, 0);
+  r.key('Delete');
+  assert.deepEqual(r.calls.remove, [{ kind: 'wall', id: wall.id, opening: 'win' }]);
+  // An undo that takes the door away leaves its wall selected.
+  r.editor.select({ kind: 'wall', id: wall.id, opening: 'door' });
+  r.state.scene = { ...scene, architecture: { ...scene.architecture!, walls: [{ ...wall, doors: [] }] } };
+  r.editor.frame();
+  assert.deepEqual(r.editor.selection, W);
+});
+
+test('PreviewEditor: a wall moves by its dots only; a drag on it orbits; Shift and Alt reach the handle', () => {
+  const scene = createScene('edit');
+  const { wall, target: wallTarget } = wallAlongX(scene, -2, 2, 0);
+  const r = rig({ scene, targets: [wallTarget] });
+  const middle = r.client({ x: 0, y: 0, z: 0 }), end = r.client({ x: 2, y: 0, z: 0 }), face = r.client({ x: 0.6, y: 1.4, z: 0.06 });
+  r.move(end);
+  assert.ok(!r.canvasStyle.cursor, 'no dots before it is selected');
+  r.click(face);
+  assert.deepEqual(r.editor.selection, { kind: 'wall', id: wall.id });
+  r.move(off(end, 3, 2));
+  assert.equal(r.canvasStyle.cursor, 'grab', 'over a dot');
+  r.move(face);
+  assert.equal(r.canvasStyle.cursor, '');
+
+  // On the wall itself: the orbit has it.
+  r.down(face);
+  assert.equal(r.controls.enabled, true);
+  r.move(off(face, 30));
+  r.up(off(face, 30));
+  assert.equal(r.calls.beginDrag.length, 0);
+
+  // By its end, then with Shift and Alt.
+  r.down(end);
+  assert.equal(r.controls.enabled, false, 'the orbit is off from the press on');
+  r.move(off(end, 20));
+  assert.deepEqual(r.calls.grips, [1]);
+  assert.deepEqual(r.calls.how[0], { grab: true, free: false, alone: false });
+  assert.deepEqual(last(r.calls.how), { grab: false, free: false, alone: false });
+  r.move(off(end, 40), { shift: true, alt: true });
+  assert.deepEqual(last(r.calls.how), { grab: false, free: true, alone: true });
+  assert.ok(last(r.calls.moves).x > 2.1, 'to the right');
+  r.up(off(end, 40));
+  assert.equal(r.calls.commit, 1);
+  assert.equal(r.controls.enabled, true);
+  assert.deepEqual(r.calls.requestLock, [`wall:${wall.id}`]);
+  assert.deepEqual(r.calls.releaseLock, [`wall:${wall.id}`]);
+
+  // The arrows move all of it, also right after an end was dragged; so does its middle dot.
+  r.key('ArrowRight');
+  r.keyUp('ArrowRight');
+  assert.deepEqual(r.calls.grips, [1, 'all']);
+  assert.equal(r.calls.commit, 2);
+  startDrag(r, middle);
+  r.up(off(middle, 6));
+  assert.deepEqual(r.calls.grips, [1, 'all', 'all']);
+  // A press on a dot without a move changes nothing.
+  r.click(middle);
+  assert.equal(r.calls.beginDrag.length, 3);
+  // No dots where they are not drawn: in a lens view, and on a door.
+  r.vstate.lensIndex = 0;
+  r.editor.viewChanged();
+  r.move(end);
+  assert.equal(r.canvasStyle.cursor, '');
+});
+
+test('PreviewEditor: a key step a wall cannot take is taken back, so the next one goes on from where it is', () => {
+  const scene = createScene('edit');
+  const { wall, target: wallTarget } = wallAlongX(scene, -2, 2, 0);
+  const r = rig({ scene, targets: [wallTarget] });
+  r.editor.select({ kind: 'wall', id: wall.id });
+  r.state.refuseBeyondX = 0.1;
+  for (let i = 0; i < 9; i++) r.key('ArrowRight', { repeat: i > 0 });
+  const best = Math.max(...r.calls.moves.filter((m) => m.x <= 0.1).map((m) => m.x));
+  r.calls.moves.length = 0;
+  r.key('ArrowLeft');
+  assert.ok(last(r.calls.moves).x < best && last(r.calls.moves).x > best - 0.06, `one step back from ${best}, not from beyond it (${last(r.calls.moves).x})`);
+  r.keyUp('ArrowLeft');
+});
+
+test('PreviewEditor: a color or a door\'s slider shows until it is kept; a size is typed in the device\'s units', () => {
+  const scene = createScene('edit');
+  const { wall, target: wallTarget } = wallAlongX(scene, -2, 2, 0);
+  wall.doors = [createDoorData({ id: 'door', offsetAlongWallM: 0.5, widthM: 0.9, heightM: 2, openAngleDeg: 30 })];
+  const r = rig({ scene, targets: [wallTarget] });
+  const W: PreviewSelection = { kind: 'wall', id: wall.id }, D: PreviewSelection = { ...W, opening: 'door' }, act = r.editor.actions;
+  r.editor.select(W);
+  act.editWall(W, { color: '#111111' }, false);
+  act.editWall(W, { color: '#222222' }, false);
+  act.editWall(W, { color: '#222222' }, true);
+  act.liveEnd(); // the field lets go
+  assert.deepEqual(r.calls.editWall.map((c) => [c.edit.color, c.commit]), [['#111111', false], ['#222222', false], ['#222222', true]]);
+  assert.equal(r.calls.requestLock.length, 1, 'one lock for all of it');
+  assert.equal(r.calls.releaseLock.length, 1);
+
+  // Escape while the slider is held: nothing is kept, and the wall shows what the scene has.
+  r.editor.select(D);
+  const shownAgain = r.calls.endWallPreview;
+  act.editWall(D, { openDeg: 60 }, false);
+  act.editWall(D, { openDeg: 30 }, false);
+  act.liveEnd();
+  assert.deepEqual(last(r.calls.editWall), { sel: D, edit: { openDeg: 30 }, commit: false }, 'back at its start: no step');
+  assert.ok(r.calls.endWallPreview > shownAgain);
+
+  act.wallSize(D, 'width', '80 cm');
+  assert.deepEqual(last(r.calls.editWall), { sel: D, edit: { size: { field: 'width', value: 0.8 } }, commit: true });
+  r.state.units = 'imperial';
+  act.wallSize(W, 'width', "12' 6\"");
+  assert.ok(Math.abs(last(r.calls.editWall).edit.size!.value - 3.81) < 1e-9);
+  const edits = r.calls.editWall.length, shows = r.models.length;
+  act.wallSize(W, 'width', 'long');
+  assert.equal(r.calls.editWall.length, edits);
+  assert.match(last(r.messages), /"long" is not a length/);
+  r.editor.select(null);
+  r.editor.select(W);
+  assert.ok(r.models.length > shows);
+  // What the pill shows can be typed back.
+  const model = last(r.models);
+  assert.ok(model.kind === 'wall');
+  for (const { field, text } of model.sizes) act.wallSize(W, field, text);
+  const typed = r.calls.editWall.slice(-3).map((c) => c.edit.size!);
+  assert.deepEqual(typed.map((t) => t.field), ['width', 'height', 'depth']);
+  for (const [i, want] of [4, 2.7, 0.12].entries()) assert.ok(Math.abs(typed[i].value - want) < 0.0254 / 8, `${typed[i].field} ${typed[i].value}`);
+  act.editWall(W, { finish: 'exposed_brick' }, true);
+  assert.deepEqual(last(r.calls.editWall), { sel: W, edit: { finish: 'exposed_brick' }, commit: true });
 });
 
 test('PreviewEditor: a person is clickable standing, lying and seated (its pick proxy, real ActorManager)', async () => {
@@ -1520,7 +1697,7 @@ test('PreviewEditor: frame() follows a replaced scene and rebuilt objects', () =
   assert.match(last(r.messages), /scene changed/);
   assert.deepEqual(r.editor.selection, { kind: 'actor', id: a }, 'A still exists');
   assert.equal(r.calls.select.length, selects + 1);
-  assert.deepEqual(last(r.calls.select).sel, { kind: 'actor', id: a }, 'its highlight is applied again');
+  assert.deepEqual(last(r.calls.select), { kind: 'actor', id: a }, 'its highlight is applied again');
   r.up(off(press, 30));
   assert.equal(r.calls.commit, 0);
   r.editor.frame();
@@ -1535,7 +1712,7 @@ test('PreviewEditor: frame() follows a replaced scene and rebuilt objects', () =
   r.state.scene = without;
   r.editor.frame();
   assert.equal(r.editor.selection, null);
-  assert.equal(last(r.calls.select).sel, null);
+  assert.equal(last(r.calls.select), null);
   assert.ok(without.actors.some((x) => x.id === b));
 });
 
@@ -1751,6 +1928,9 @@ test('PreviewInspector: the DOM contract (fields, actions, live ranges, blur aft
       lookThrough: rec('lookThrough'),
       light: rec('light'),
       wall: rec('wall'),
+      editWall: rec('editWall'),
+      wallSize: rec('wallSize'),
+      select: rec('select'),
       propScale: rec('propScale'),
       remove: rec('remove'),
       liveEnd: rec('liveEnd'),
@@ -1794,7 +1974,7 @@ test('PreviewInspector: the DOM contract (fields, actions, live ranges, blur aft
     const del = root.find('data-action', 'delete');
     assert.ok(del.classList.contains('pi-danger'));
     del.fire('click');
-    assert.deepEqual(last(log), ['remove', 'actor', 'A']);
+    assert.deepEqual(last(log), ['remove', { kind: 'actor', id: 'A' }]);
 
     // Camera: number fields ignore an empty value; the format select; Look Through.
     const cam = { kind: 'camera', id: 'C', title: 'CAM A', focalMm: 35, tStop: 2.8, formatId: 'super35', lookingThrough: true, marks: 0, maxMarks: 8, cast: [], follows: '', speedMs: 1, speedOptions: [0.5, 1, 2] } as const;
@@ -1880,14 +2060,76 @@ test('PreviewInspector: the DOM contract (fields, actions, live ranges, blur aft
     root.find('data-field', 'type').fire('change');
 
     // Wall and prop buttons.
-    insp.show({ kind: 'wall', id: 'W', title: 'Back', finishLabel: 'painted drywall', wild: true, wildLabel: 'Wild for CAM A', doors: 0, windows: 0 });
-    assert.equal(root.find('data-action', 'finish').textContent, 'Finish: painted drywall');
+    const wallModel: InspectorModel = {
+      kind: 'wall',
+      id: 'W',
+      title: 'Back',
+      finish: 'painted_drywall',
+      color: '#cbd5e1',
+      sizes: [{ field: 'width', label: 'Length', text: '4.00 m' }],
+      wild: true,
+      wildLabel: 'Wild for CAM A',
+      others: true,
+    };
+    const W = { kind: 'wall', id: 'W' };
+    insp.show(wallModel);
+    const finish = root.find('data-field', 'finish');
+    assert.equal(finish.value, 'painted_drywall');
+    finish.value = 'exposed_brick';
+    finish.fire('change');
+    assert.deepEqual(last(log), ['editWall', W, { finish: 'exposed_brick' }, true]);
+    const color = root.find('data-field', 'color');
+    assert.equal(color.value, '#cbd5e1');
+    color.value = '#445566';
+    color.fire('input');
+    assert.deepEqual(last(log), ['editWall', W, { color: '#445566' }, false], 'shown while it is picked');
+    color.fire('change');
+    assert.deepEqual(log.slice(-2), [['editWall', W, { color: '#445566' }, true], ['liveEnd']], 'kept, and the field lets go');
+    const length = root.find('data-field', 'width');
+    length.value = '5.5';
+    length.fire('change');
+    assert.deepEqual(last(log), ['wallSize', W, 'width', '5.5'], 'as it was typed');
+    assert.equal(length.blurs, 1);
+    root.find('data-action', 'everywhere').fire('click');
+    assert.deepEqual(last(log), ['wall', 'W', 'everywhere']);
     const wild = root.find('data-action', 'wild');
     assert.equal(wild.textContent, 'Wild for CAM A: On');
     assert.ok(wild.classList.contains('pi-on'));
     root.find('data-action', 'window').fire('click');
     assert.deepEqual(last(log), ['wall', 'W', 'window']);
-    assert.match(root.children[2].textContent, /AR wall tools/);
+    assert.match(root.children[2].textContent, /Drag its dots/);
+    insp.show({ ...wallModel, others: false });
+    assert.equal(root.has('data-action', 'everywhere'), false, 'the walls look alike');
+
+    // A door in it.
+    const D = { kind: 'wall', id: 'W', opening: 'd' };
+    insp.show({
+      kind: 'door',
+      id: 'W',
+      opening: 'd',
+      title: 'Stage door',
+      type: 'single_swing',
+      types: [{ value: 'single_swing', label: 'Single Swing Door' }, { value: 'pocket', label: 'Pocket Door' }],
+      color: '#7a4d2e',
+      sizes: [{ field: 'width', label: 'Width', text: '0.90 m' }],
+      open: { deg: 0, least: -120, most: 120 },
+    });
+    assert.match(root.textContent, /Shut/);
+    const open = root.find('data-field', 'open');
+    open.value = '-40';
+    open.fire('input');
+    assert.deepEqual(last(log), ['editWall', D, { openDeg: -40 }, false]);
+    assert.match(root.textContent, /40°/);
+    open.fire('change');
+    assert.deepEqual(log.filter((l) => l[0] === 'editWall').at(-1), ['editWall', D, { openDeg: -40 }, true]);
+    const type = root.find('data-field', 'type');
+    type.value = 'pocket';
+    type.fire('change');
+    assert.deepEqual(log.filter((l) => l[0] === 'editWall').at(-1), ['editWall', D, { type: 'pocket' }, true]);
+    root.find('data-action', 'wall').fire('click');
+    assert.deepEqual(last(log), ['select', W], 'back to its wall');
+    root.find('data-action', 'delete').fire('click');
+    assert.deepEqual(last(log), ['remove', D]);
     insp.show({ kind: 'prop', id: 'P', title: 'Chair', scaleLabel: 'x10.00', canGrow: false, canShrink: true });
     assert.equal(root.find('data-action', 'grow').disabled, true);
     assert.equal(root.find('data-action', 'shrink').disabled, false);
@@ -1996,6 +2238,9 @@ test('PreviewInspector: a render waits while one of its fields has focus, runs w
       lookThrough: noop,
       light: noop,
       wall: noop,
+      editWall: noop,
+      wallSize: noop,
+      select: noop,
       propScale: noop,
       remove: noop,
       liveEnd: noop,

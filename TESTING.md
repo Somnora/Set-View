@@ -264,8 +264,8 @@ Branch `p2/build-a-set`. Plan and review notes: `docs/roadmap-scan-import-build.
 
 - `npm test`: the `P2.2` tests (a 4x8 ft sheet is exactly 1.2192 x 2.4384 m, the typed forms crews use, metric unchanged, an exact format and parse round trip for every 1/16 in up to 40 ft, garbage refused, the language default and blocked storage).
 - Headed smoke `test/units-smoke.html`: through the real landing page, the test room's scan label reads in feet and inches, the Units button switches it to meters and back, and the choice is saved on the device.
-- `npm test`: the `P2.1` renderer test checks flat Lambert with no shadows or textures, and the merged mesh count (a wall with a window and a door is 6 meshes, a plain wall 1). It also checks the wall's 6 solid blocks, a wall placed along +z on a raised floor, the door hinge, that two walls of one color share a material, and that unchanged walls are not rebuilt.
-- Headed smoke `test/walls-smoke.html` (P2.1), through the real app: a scene with three walls (window, door) loads with them under contentRoot as 8 Lambert meshes tagged with their wall id. A collaborator's `architecture_patch` removal and `architecture_update` are followed, and the scene card's Preview frames the whole room (screenshot). `test/preview-smoke.html?walls` renders the same room in the preview harness and counts 8 draw calls for it.
+- `npm test`: the `P2.1` renderer test checks flat Lambert with no shadows or textures, and the merged mesh count (a plain wall is 1 mesh, a window or a door adds one or two). It also checks the wall's 6 solid blocks, a wall placed along +z on a raised floor, the door hinge, that two walls of one color share a material, and that unchanged walls are not rebuilt.
+- Headed smoke `test/walls-smoke.html` (P2.1), through the real app: a scene with three walls (window, door) loads with them under contentRoot as Lambert meshes tagged with their wall id, and a brick wall shows its bricks. A collaborator's `architecture_patch` removal and `architecture_update` are followed, and the scene card's Preview frames the whole room (screenshot). `test/preview-smoke.html?walls` renders the same room in the preview harness: 6 meshes, 10 draw calls.
 
 ### On a headset
 
@@ -296,12 +296,12 @@ The 3D preview edits the scene with the mouse and keyboard (controls: [docs/cont
 
 - `npm test`: `previewEdit` (keys on QWERTY, QWERTZ, AZERTY and non-Latin layouts, nudges, turns, the gesture rules, the drag maths, kit tops, picking per view, the inspector model), `snapContext` (the same snap candidates as the AR build tools), `previewEditor` (picking, drags over the floor, a Ghost scan, deck tops and walls, keys, undo and redo, Match Cam to View, Place, the inspector, lost locks), `previewEditHost` (one undo step and the right patch per edit, playback stopped first), `surfaceGrid` (the desktop rule for the set's shell), `collab` (an actor's height goes out as `actor_move` with `scale`) and `entrySize` (the 450 kB check). Allocation tests: a drag move (the grid's edge check included), an R+drag move, a frame of the editor (idle, a wall selected, and during a drag with the content version bumped every frame), the App-side drag handles, and the desktop surface query.
 - `npm run build` ends with `scripts/check-entry-size.mjs`, which fails when the startup entry reaches 450,000 bytes (`npm run check:entry` runs it alone).
-- Headed smoke `preview?edit` (`npm run smoke:headless -- --headed 'preview?edit'`; passed headed on 2026-12-10, four runs out of four), through the real app: click-select an actor (the inspector lists 16 stances), drag it 1 m onto the 10 cm grid without moving the orbit, Ctrl+Z and Ctrl+Shift+Z (one step each way), R+drag (-30 degrees), a held ArrowRight (one undo step), Match Cam to View (CAM A at the view, `camera_add`, the view backs off 0.75 m), click a seated realistic actor through its pick proxy and Delete it (`actor_remove`), the light's Kelvin in the inspector (`light_update`), Place: Actor, and the Escape cascade.
+- Headed smoke `preview?edit` (`npm run smoke:headless -- --headed 'preview?edit'`; passed headed on 2026-12-10, four runs out of four), through the real app: click-select an actor (the inspector lists 16 stances), drag it 1 m onto the 10 cm grid without moving the orbit, Ctrl+Z and Ctrl+Shift+Z (one step each way), R+drag (-30 degrees), a held ArrowRight (one undo step), Match Cam to View (CAM A at the view, `camera_add`, the view backs off 0.75 m), click a seated realistic actor through its pick proxy and Delete it (`actor_remove`), the light's Kelvin in the inspector (`light_update`), a wall (brick, its end dragged by the dot, a typed length, a door added, dragged, opened with the slider and deleted: seven undo steps), Place: Actor and Place: Wall, and the Escape cascade.
 
 ### At a laptop
 
 - [ ] Click each kind; drag an actor, a camera, a prop and a light, with and without Shift; R+drag; arrows (a held key is one undo); [ and ]; Delete; Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z.
-- [ ] Every inspector control for each kind; Match Cam to View with and without a camera; Place each of Actor, Camera, Prop and Light; Look Through; the Esc cascade; undo and redo while a studio is open over the preview do nothing.
+- [ ] Every inspector control for each kind; Match Cam to View with and without a camera; Place each of Actor, Camera, Prop, Light and Wall; Look Through; the Esc cascade; undo and redo while a studio is open over the preview do nothing.
 - [ ] A seated and a lying realistic actor can be clicked; a drag over a Ghost scan follows the floor inside the room; a prop and an actor dragged onto a platform and an apple box ride their tops.
 - [ ] With the orbit Cut on a camera, its wild wall cannot be clicked and does not stop a drag; Space during a drag does nothing.
 - [ ] Grab an actor by the head while a desk, a table or a wall hides its feet: it moves with the pointer and does not jump onto what hides it. Near a platform's edge the grid neither floats an actor off the deck nor sinks it into it.
@@ -309,6 +309,26 @@ The 3D preview edits the scene with the mouse and keyboard (controls: [docs/cont
 - [ ] Hold Esc during a drag: the move is cancelled and the preview stays open. Hold R, press Cmd+Z, let go of R before Cmd: a click on the floor then clears the selection instead of turning it.
 - [ ] Type into Lens mm while a collaborator edits the scene: the field keeps its focus and your digits. A wall made wild with no camera, then a camera added: Wild for every camera, and one press clears it.
 - [ ] Edit locks with a collaborator in LAN Live Sync: drag an actor in one browser while the other holds it (see "LAN collaboration (P2)" below).
+
+## Walls, doors and windows
+
+Controls: [docs/controls.md](docs/controls.md), "Walls, doors and windows" and "Walls in the desktop editor".
+
+### Verified headset-free
+
+- `npm test`: `wallFinishes` (each finish is a picture that repeats without a seam at real size), `openingShapes` (every kind of door and window fills its opening, stays inside it when shut, never goes through the wall when open, and shuts again), `wallEdits` (what each edit does to one wall, to a room with joined corners and to walls in line; what is refused; the snapping), `build` (sizes typed for a wall, a door and a window) and `previewEditor` with `previewEditHost` (picking a door before its wall, the dots, drags and keys, a color that shows while it is picked, one undo step and one patch each).
+- Headless smokes: `walls`, `preview?walls`, `preview?edit`, `keypad`, and `ar-emulator?build` (the radials of a wall and of a door under real rays: every button, Undo after each, and a trigger beside the radial closes it).
+- With a real mouse in a headless Chrome on 2026-12-30: a room's window and door dragged, the door swung by its slider, a wall moved and stretched by its dots with the corners closed, a length typed, all undone.
+
+### At a laptop
+
+- [ ] Pick a color for a wall and for a door: it shows while the picker is open and is one undo step after.
+- [ ] Drag a wall of a room by each dot, with and without Alt; drag a corner of two brick walls; Same on All Walls.
+
+### On a headset
+
+- [ ] Point at a door in Dress mode: Open, Next Type, Size and The Wall. The door that opens toward you does not hide its own radial.
+- [ ] Brick and wood up close: the pattern has a believable size and does not shimmer from across the room.
 
 ## Props and set dressing
 

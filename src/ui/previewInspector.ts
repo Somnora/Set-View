@@ -4,26 +4,30 @@
 // selected. It renders previewEdit.ts describeSelection's model and calls the
 // editor back through PreviewInspectorActions; it keeps no scene state.
 //
-// Selects and number fields act on `change`; ranges preview on `input` (no
-// undo step) and commit on `change`, and a range that loses focus without a
-// `change` ends its preview (liveEnd). Every control blurs after use, so the
+// Selects, number and size fields act on `change`; ranges and colors preview
+// on `input` (no undo step) and commit on `change`, and one that loses focus
+// without a `change` ends its preview (liveEnd). Every control blurs after use, so the
 // preview's shortcuts (which ignore keys while a field has focus) keep working.
 // The DOM is built with createElement and textContent only. This module loads
 // with the editor (controllers/previewHooks.ts), never with the entry bundle;
 // its styles are the .preview-inspector rules in src/style.css.
 // ---------------------------------------------------------------------------
 
-import type { CameraEditPatch, LightEditPatch, WallEditAction } from '../previewEditTypes.ts';
+import type { CameraEditPatch, LightEditPatch, WallEdit, WallEditAction } from '../previewEditTypes.ts';
 import {
   clampFocalMm,
   clampTStop,
+  FINISH_OPTIONS,
   FORMAT_OPTIONS,
   LIGHT_TYPE_OPTIONS,
+  openLabel,
   STANCE_OPTIONS,
   stopToIntensity,
   type InspectorModel,
-  type PreviewEntityKind,
+  type PreviewSelection,
+  type SizeField,
 } from '../previewEdit.ts';
+import type { DimensionField } from '../dimensions.ts';
 import type { StanceId } from '../pose.ts';
 
 export interface PreviewInspectorActions {
@@ -36,14 +40,19 @@ export interface PreviewInspectorActions {
   lookThrough(id: string): void;
   light(id: string, patch: LightEditPatch, commit: boolean): void;
   wall(id: string, action: WallEditAction): void;
+  /** A wall, or its door or window. Commit false (a color, a door's slider) previews it. */
+  editWall(sel: PreviewSelection, edit: WallEdit, commit: boolean): void;
+  /** A size of it as it was typed, in the device's units. */
+  wallSize(sel: PreviewSelection, field: DimensionField, text: string): void;
+  select(sel: PreviewSelection): void;
   propScale(id: string, dir: 1 | -1): void;
-  remove(kind: PreviewEntityKind, id: string): void;
+  remove(sel: PreviewSelection): void;
   /** A range lost focus: ends a slider preview that is still open (no `change` came), committing only if the value changed. */
   liveEnd(): void;
 }
 
-/** The ranges that preview live: an actor's height, a light's level and cone. */
-export type InspectorLiveField = 'scale' | 'intensity' | 'cone';
+/** What previews live: an actor's height, a light's level and cone, how far a door is open, a color. */
+export type InspectorLiveField = 'scale' | 'intensity' | 'cone' | 'open' | 'color';
 
 export interface PreviewInspectorView {
   show(model: InspectorModel): void;
@@ -60,17 +69,33 @@ export interface PreviewInspectorView {
   liveValue?(field: InspectorLiveField, text: string): void;
 }
 
-const KIND_LABELS: Readonly<Record<PreviewEntityKind, string>> = {
+const KIND_LABELS: Readonly<Record<InspectorModel['kind'], string>> = {
   actor: 'Actor',
   camera: 'Camera',
   prop: 'Prop',
   light: 'Light',
   wall: 'Wall',
+  door: 'Door',
+  window: 'Window',
 };
 
 const HINT_BODY = 'Drag to move · R+drag or [ ] to turn · arrows nudge · Del deletes';
 const HINT_RIG = 'Drag to move (height stays) · R+drag or [ ] to turn · arrows nudge';
-const HINT_WALL = 'Walls move with the AR wall tools';
+const HINTS: Readonly<Record<InspectorModel['kind'], string>> = {
+  actor: HINT_BODY,
+  prop: HINT_BODY,
+  camera: HINT_RIG,
+  light: HINT_RIG,
+  wall: 'Drag its dots to move or stretch it (Alt: this wall alone) · R+drag or [ ] to turn · arrows nudge · Del deletes',
+  door: 'Drag it along its wall · R+drag or [ ] to swing it open · arrows nudge · Del deletes',
+  window: 'Drag it along its wall, up and down · arrows nudge · Del deletes',
+};
+
+type WallModel = Extract<InspectorModel, { kind: 'wall' }>;
+type OpeningModel = Extract<InspectorModel, { opening: string }>;
+
+/** What a model is of. */
+const selectionOf = (m: InspectorModel): PreviewSelection => ('opening' in m ? { kind: 'wall', id: m.id, opening: m.opening } : { kind: m.kind, id: m.id });
 
 /** An element with a class and text (textContent: never parsed as markup). */
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -150,31 +175,31 @@ export class PreviewInspector implements PreviewInspectorView {
     const head = el('div', 'pi-head');
     head.append(el('span', 'pi-kind', KIND_LABELS[model.kind]), el('span', 'pi-name', model.title));
     const row = el('div', 'pi-row');
-    let hint = HINT_BODY;
     switch (model.kind) {
       case 'actor':
         this.actorControls(row, model);
         break;
       case 'camera':
         this.cameraControls(row, model);
-        hint = HINT_RIG;
         break;
       case 'light':
         this.lightControls(row, model);
-        hint = HINT_RIG;
         break;
       case 'wall':
         this.wallControls(row, model);
-        hint = HINT_WALL;
+        break;
+      case 'door':
+      case 'window':
+        this.openingControls(row, model);
         break;
       case 'prop':
         this.propControls(row, model);
         break;
     }
-    const del = this.button('Delete', 'delete', () => this.actions.remove(model.kind, model.id));
+    const del = this.button('Delete', 'delete', () => this.actions.remove(selectionOf(model)));
     del.classList.add('pi-danger');
     row.append(del);
-    root.replaceChildren(head, row, el('div', 'pi-hint', hint));
+    root.replaceChildren(head, row, el('div', 'pi-hint', HINTS[model.kind]));
     root.style.display = '';
   }
 
@@ -301,13 +326,71 @@ export class PreviewInspector implements PreviewInspectorView {
     );
   }
 
-  private wallControls(row: HTMLElement, m: Extract<InspectorModel, { kind: 'wall' }>): void {
-    row.append(this.button(`Finish: ${m.finishLabel}`, 'finish', () => this.actions.wall(m.id, 'finish')));
+  private wallControls(row: HTMLElement, m: WallModel): void {
+    row.append(
+      this.select('finish', FINISH_OPTIONS, m.finish, (v) => {
+        const opt = FINISH_OPTIONS.find((o) => o.value === v);
+        if (opt) this.actions.editWall(selectionOf(m), { finish: opt.value }, true);
+      }),
+      this.colorField(m),
+    );
+    if (m.others) row.append(this.button('Same on All Walls', 'everywhere', () => this.actions.wall(m.id, 'everywhere')));
+    this.sizeFields(row, m);
     const wild = this.button(`${m.wildLabel}: ${m.wild ? 'On' : 'Off'}`, 'wild', () => this.actions.wall(m.id, 'wild'));
     if (m.wild) wild.classList.add('pi-on');
     row.append(wild);
     row.append(this.button('Add Door', 'door', () => this.actions.wall(m.id, 'door')));
     row.append(this.button('Add Window', 'window', () => this.actions.wall(m.id, 'window')));
+  }
+
+  private openingControls(row: HTMLElement, m: OpeningModel): void {
+    row.append(this.select('type', m.types, m.type, (type) => this.actions.editWall(selectionOf(m), { type }, true)), this.colorField(m));
+    if (m.open) {
+      const { deg, least, most } = m.open;
+      row.append(
+        this.range('Open', 'open', { min: least, max: most, step: 5, value: deg }, openLabel(deg, m.type), false, (openDeg, commit) => {
+          if (!commit) this.liveValue('open', openLabel(openDeg, m.type));
+          this.actions.editWall(selectionOf(m), { openDeg }, commit);
+        }),
+      );
+    }
+    this.sizeFields(row, m);
+    row.append(this.button('Its Wall', 'wall', () => this.actions.select({ kind: 'wall', id: m.id })));
+  }
+
+  /** A length, height and so on, typed as one writes it (4' 6", 1.4 m). */
+  private sizeFields(row: HTMLElement, m: WallModel | OpeningModel): void {
+    for (const { field, label, text } of m.sizes as readonly SizeField[]) {
+      const wrap = el('label', undefined, label);
+      const input = el('input');
+      input.type = 'text';
+      input.value = text;
+      input.setAttribute('data-field', field);
+      input.addEventListener('focus', () => input.select());
+      input.addEventListener('change', () => {
+        this.actions.wallSize(selectionOf(m), field, input.value);
+        input.blur();
+      });
+      wrap.append(input);
+      row.append(wrap);
+    }
+  }
+
+  /** A color that shows while it is picked, and is kept when the picker closes. */
+  private colorField(m: WallModel | OpeningModel): HTMLInputElement {
+    const input = el('input');
+    input.type = 'color';
+    input.value = m.color;
+    input.title = m.kind === 'window' ? 'Color of the frame' : 'Color';
+    input.setAttribute('data-field', 'color');
+    input.setAttribute('aria-label', input.title);
+    input.addEventListener('input', () => this.actions.editWall(selectionOf(m), { color: input.value }, false));
+    input.addEventListener('change', () => {
+      this.actions.editWall(selectionOf(m), { color: input.value }, true);
+      input.blur();
+    });
+    input.addEventListener('blur', () => this.actions.liveEnd());
+    return input;
   }
 
   private propControls(row: HTMLElement, m: Extract<InspectorModel, { kind: 'prop' }>): void {

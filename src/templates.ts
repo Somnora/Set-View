@@ -29,7 +29,8 @@ import {
   type SceneData,
   type Vec3,
 } from './model.ts';
-import { addDoorAt, addWindowAt, BUILT_WALL_THICKNESS_M, createRoomFromCorners, createWallData, WALL_HEIGHT_PRESETS_M, type WallData } from './architecture.ts';
+import { BUILT_WALL_THICKNESS_M, createRoomFromCorners, createWallData, WALL_HEIGHT_PRESETS_M, type WallData } from './architecture.ts';
+import { addDoorAt, addWindowAt } from './wallEdits.ts';
 import { createLedVolumeConfig } from './icvfxConfig.ts';
 import type { StanceId } from './pose.ts';
 import { createPropData, getBuiltinPropDefinition } from './props.ts';

@@ -50,6 +50,7 @@ import { endPlanPick, onPlanPress, planPickTrigger, syncPlanMarker } from './arP
 import { GRIP_WHEEL_POS, layoutWrist, PALM_WHEEL_POS, placePanelOnHand } from './wristLayout.ts';
 import { editBlocked, firePing, grabBlocked, lensRingBlocked, noteDragStart, pingArmed, resetArCollab, tickArCollab } from './arCollab.ts';
 import { dropMark } from './selection.ts';
+import { selectWall } from './wallActions.ts';
 import { cameraPopUpFacts } from './xrTools.ts';
 import { attempt, beginWatch, endWatch, failed, frameBegins, frameEnds, pressed } from './sessionWatch.ts';
 export { openDimensionCard } from './dimensionCard.ts';
@@ -877,7 +878,7 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
   }
   if (rc && app.input.isHand(hand)) notePinch(app, hand, rc);
   if (app.hover?.kind === 'wall') {
-    app.selectWall(app.hover.id);
+    selectWall(app, app.hover.id);
     return;
   }
 
@@ -914,6 +915,11 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
       app.contextualRadial.show('camera', camObj.data.id, camObj.root.getWorldPosition(_radialPos), cameraPopUpFacts(app, camObj.data.id));
     }
     app.refreshWristState();
+    return;
+  }
+  // Away from everything: the pop-up closes. What it was for stays selected.
+  if (rc && app.placeMode === 'none' && app.contextualRadial.isVisible() && app.contextualRadial.isMissedBy(rc)) {
+    app.contextualRadial.hide();
     return;
   }
   if (app.views.mode !== 'full' || app.interactionMode !== 'block') return;
@@ -1280,6 +1286,7 @@ export function updateHover(app: XrApp, rc: THREE.Raycaster | null): void {
         if (typeof o.userData.wallId === 'string') {
           next = { kind: 'wall', id: o.userData.wallId };
           app.wallHoverPoint.copy(hit.point);
+          app.wallHoverLeaf = hit.object.userData.openingId ?? null;
           break;
         }
         if (typeof o.userData.cameraId === 'string') {

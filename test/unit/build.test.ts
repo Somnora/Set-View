@@ -22,6 +22,7 @@ import { ActorManager } from '../../src/actors.ts';
 import { recast } from '../../src/people.ts';
 import { fakeDocument } from '../helpers/people.ts';
 import * as p8Arch from '../../src/architecture.ts';
+import * as wallEdits from '../../src/wallEdits.ts';
 import * as p8Kit from '../../src/setKit.ts';
 import * as p8Snap from '../../src/spatialInteraction.ts';
 import * as p8Color from '../../src/color.ts';
@@ -235,44 +236,47 @@ test('P8 architecture P2.3: corner snapping, runs and room boxes', () => {
 
 test('P8 architecture P2.4: openings where you point, finish cycle, wild walls', () => {
   const wall = createWallData({ start: { x: 0, y: 0, z: 0 }, end: { x: 4, y: 0, z: 0 }, heightM: 3 });
-  assert.equal(p8Arch.offsetAlongWall(wall, { x: 1.5, z: 2 }), 1.5);
-  assert.equal(p8Arch.offsetAlongWall(wall, { x: -3, z: 0 }), 0, 'clamped at the start');
-  assert.equal(p8Arch.offsetAlongWall(wall, { x: 9, z: 0 }), 4, 'clamped at the end');
+  assert.equal(wallEdits.offsetAlongWall(wall, { x: 1.5, z: 2 }), 1.5);
+  assert.equal(wallEdits.offsetAlongWall(wall, { x: -3, z: 0 }), 0, 'clamped at the start');
+  assert.equal(wallEdits.offsetAlongWall(wall, { x: 9, z: 0 }), 4, 'clamped at the end');
   // Centred on the pointed spot, slid inside the ends.
-  const withDoor = p8Arch.addDoorAt(wall, { x: 2, z: 0.3 })!;
+  const withDoor = wallEdits.addDoorAt(wall, { x: 2, z: 0.3 })!;
   assert.ok(Math.abs(withDoor.doors![0].offsetAlongWallM - (2 - p8Arch.AR_DOOR_WIDTH_M / 2)) < 1e-9);
-  const atEnd = p8Arch.addDoorAt(wall, { x: 3.99, z: 0 })!;
-  assert.ok(Math.abs(atEnd.doors![0].offsetAlongWallM + p8Arch.AR_DOOR_WIDTH_M - (4 - p8Arch.OPENING_MARGIN_M)) < 1e-9);
+  const atEnd = wallEdits.addDoorAt(wall, { x: 3.99, z: 0 })!;
+  assert.ok(Math.abs(atEnd.doors![0].offsetAlongWallM + p8Arch.AR_DOOR_WIDTH_M - (4 - wallEdits.OPENING_MARGIN_M)) < 1e-9);
   assert.equal(wall.doors?.length ?? 0, 0, 'the original is not changed');
-  // Overlaps refused; a window beside the door fits.
-  assert.equal(p8Arch.addWindowAt(withDoor, { x: 2.2, z: 0 }), null);
-  const both = p8Arch.addWindowAt(withDoor, { x: 0.8, z: 0 });
+  // Over the door there is no room: a window goes beside it, on the side nearer to where it was asked for.
+  const beside = wallEdits.addWindowAt(withDoor, { x: 2.2, z: 0 })!.windows![0];
+  assert.ok(Math.abs(beside.offsetAlongWallM - (2 + p8Arch.AR_DOOR_WIDTH_M / 2 + wallEdits.OPENING_MARGIN_M)) < 1e-9);
+  const both = wallEdits.addWindowAt(withDoor, { x: 0.8, z: 0 });
   assert.ok(both && both.windows!.length === 1 && both.windows![0].heightFromFloorM === p8Arch.AR_WINDOW_SILL_M);
-  assert.equal(p8Arch.placeOpening({ ...wall, end: { x: 0.9, y: 0, z: 0 } }, 0.45, 0.9144), null, 'wall too short');
+  assert.equal(wallEdits.addDoorAt({ ...wall, end: { x: 0.9, y: 0, z: 0 } }, { x: 0.45, z: 0 }), null, 'wall too short');
+  assert.equal(wallEdits.addWindowAt(wallEdits.addWindowAt(withDoor, { x: 3, z: 0 })!, { x: 2, z: 0 })?.windows?.length, 2);
+  assert.equal(wallEdits.addDoorAt({ ...both!, end: { x: 3.3, y: 0, z: 0 } }, { x: 3, z: 0 }), null, 'no room left');
   assert.ok(p8Arch.wallPieces(both!).length >= 4, 'the renderer cuts both openings');
   // Finish cycle uses the preset tint.
-  const next = p8Arch.cycleWallFinish(wall);
+  const next = wallEdits.cycleWallFinish(wall);
   assert.equal(next.finish, 'exposed_brick');
   assert.equal(next.tintHex, p8Arch.WALL_FINISH_PRESETS.exposed_brick.defaultTintHex);
   let f = wall;
-  for (let i = 0; i < p8Arch.WALL_FINISH_CYCLE.length; i++) f = p8Arch.cycleWallFinish(f);
+  for (let i = 0; i < wallEdits.WALL_FINISH_CYCLE.length; i++) f = wallEdits.cycleWallFinish(f);
   assert.equal(f.finish, wall.finish, 'the cycle comes back round');
   // Wild walls: per camera, or for all cameras.
-  const wildCam = p8Arch.toggleWallWild(wall, 'cam-1');
+  const wildCam = wallEdits.toggleWallWild(wall, 'cam-1');
   assert.equal(p8Arch.isWallHiddenForCamera(wildCam, 'cam-1'), true);
   assert.equal(p8Arch.isWallHiddenForCamera(wildCam, 'cam-2'), false);
-  assert.equal(p8Arch.isWallHiddenForCamera(p8Arch.toggleWallWild(wildCam, 'cam-1'), 'cam-1'), false, 'toggles back');
-  const wildAll = p8Arch.toggleWallWild(wall, null);
+  assert.equal(p8Arch.isWallHiddenForCamera(wallEdits.toggleWallWild(wildCam, 'cam-1'), 'cam-1'), false, 'toggles back');
+  const wildAll = wallEdits.toggleWallWild(wall, null);
   assert.equal(p8Arch.isWallHiddenForCamera(wildAll, 'anything'), true);
-  assert.equal(p8Arch.isWallHiddenForCamera(p8Arch.toggleWallWild(wildAll, null), 'x'), false);
+  assert.equal(p8Arch.isWallHiddenForCamera(wallEdits.toggleWallWild(wildAll, null), 'x'), false);
   // Wild for every camera, then toggled once a camera exists: unmarked for that camera (the AR wall menu's
   // "Unmark Wild"), even when an older toggle had also listed it; other listed cameras keep hiding it.
-  const unwild = p8Arch.toggleWallWild({ ...wildAll, hiddenForCameraIds: ['cam-1', 'cam-2'] }, 'cam-1');
+  const unwild = wallEdits.toggleWallWild({ ...wildAll, hiddenForCameraIds: ['cam-1', 'cam-2'] }, 'cam-1');
   assert.equal(unwild.wild, undefined, 'the every-camera flag goes');
   assert.equal(p8Arch.isWallHiddenForCamera(unwild, 'cam-1'), false, 'the active camera sees the wall');
   assert.equal(p8Arch.isWallHiddenForCamera(unwild, 'cam-2'), true, 'a camera listed on its own keeps hiding it');
-  assert.equal(p8Arch.isWallHiddenForCamera(p8Arch.toggleWallWild(wildAll, 'cam-3'), 'cam-3'), false);
-  assert.equal(p8Arch.toggleWallWild(wildAll, 'cam-3').hiddenForCameraIds, undefined);
+  assert.equal(p8Arch.isWallHiddenForCamera(wallEdits.toggleWallWild(wildAll, 'cam-3'), 'cam-3'), false);
+  assert.equal(wallEdits.toggleWallWild(wildAll, 'cam-3').hiddenForCameraIds, undefined);
   // The validator and normalizer accept and clean the new fields.
   assert.equal(isWallData({ ...wall, wild: true, hiddenForCameraIds: ['a'], kitId: 'flat_4x8' }), true);
   assert.equal(isWallData({ ...wall, hiddenForCameraIds: [1] }), false);

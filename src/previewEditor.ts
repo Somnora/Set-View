@@ -26,6 +26,9 @@
 // base, it keeps the surface point under the press under the pointer instead.
 // Cameras and lights slide on a level plane at their own height. resolveSnap
 // snaps live unless Shift is held, never off the top a base rides nor onto one.
+// Walls, doors and windows go their own way (PreviewDragHandle.aim): a door or
+// window along its wall, a wall over the floor by one of its dots, because a
+// selected wall often fills the view and a drag on it must go on orbiting.
 //
 // Per pointer move and per frame nothing is allocated: the ray, the surface
 // query, the kit tops, the snap and the pose all write into objects made once
@@ -51,7 +54,6 @@ import {
   gestureDown,
   gestureMove,
   gestureUp,
-  isMovable,
   isRunKey,
   levelCameraPose,
   lockedMessage,
@@ -72,6 +74,7 @@ import {
   viewNudgeDeltaInto,
   viewYawOf,
   wallWildFor,
+  whatIsLeft,
   type DragPlane,
   type EditKeyInput,
   type EditViewState,
@@ -93,10 +96,12 @@ import {
 import { fillSnapContext } from './snapContext.ts';
 import { SurfaceQueryRuntime, type SurfaceQueryHost } from './controllers/surfaceQuery.ts';
 import { PreviewInspector, type InspectorLiveField, type PreviewInspectorActions, type PreviewInspectorView } from './ui/previewInspector.ts';
-import type { PreviewDragHandle, PreviewEditController, PreviewEditHost, PreviewEditResult, PreviewEditView, PreviewLockLost } from './previewEditTypes.ts';
+import type { PreviewDragHandle, PreviewEditController, PreviewEditHost, PreviewEditResult, PreviewEditView, PreviewLockLost, WallEdit, WallGrip } from './previewEditTypes.ts';
 import type { SceneData, Vec3 } from './model.ts';
 import type { PropData } from './props.ts';
 import type { WallData } from './architecture.ts';
+import { parseLength } from './units.ts';
+import { openingAt, openingOf, wallLengthM } from './wallEdits.ts';
 
 /**
  * A held lock is touched on gesture steps at most this often (ms), so P2's idle
@@ -125,8 +130,13 @@ const FLOOR_PLANE: DragPlane = { y: 0.5 };
 FLOOR_PLANE.y = 0;
 const NO_WALLS: readonly WallData[] = [];
 const NO_PROPS: readonly PropData[] = [];
-/** The selected wall's outline: the toolbar's "on" blue. */
+/** The outline of the selected wall, door or window: the toolbar's "on" blue. */
 const OUTLINE_COLOR = 0x38bdf8;
+/** The dots of a selected wall, at its foot: its start, its end and its middle. */
+const GRIPS: readonly WallGrip[] = [0, 1, 'all'];
+const DOT_PX = 13;
+/** A press this near to a dot takes it (client px). */
+const DOT_REACH_PX = 14;
 const MATCH_LABEL = '🎥 Match Cam to View';
 const MATCH_TITLE =
   'Orbit view: moves the active camera to this view and aims it the same way (its lens stays). Adds a camera when there is none. One undo step.';
@@ -146,8 +156,8 @@ export interface PreviewEditorDeps {
 interface LivePreview {
   readonly sel: PreviewSelection;
   readonly field: InspectorLiveField;
-  readonly start: number;
-  value: number;
+  readonly start: number | string;
+  value: number | string;
 }
 
 export class PreviewEditor implements PreviewEditController {
@@ -167,6 +177,11 @@ export class PreviewEditor implements PreviewEditController {
   private readonly drag = createDragSession();
   /** The entity a drag, an R-drag or a key run is moving. */
   private handle: PreviewDragHandle | null = null;
+  /** What of a selected wall the press took. */
+  private grip: WallGrip = 'all';
+  private readonly how = { grab: false, free: false, alone: false };
+  /** The pointer is over one of a wall's dots. */
+  private overDot = false;
   /** The lock a drag, R-drag, key run or slider preview holds. */
   private held: PreviewSelection | null = null;
   /** When the held lock was last requested or touched (performance.now()). */
@@ -216,7 +231,11 @@ export class PreviewEditor implements PreviewEditController {
   private lastVersion: number;
   /** The model the pill last showed (JSON), or '' while hidden: a contentVersion bump re-renders only a changed one. */
   private shownSig = '';
+  /** Around the selected wall, door or window; a wall's dots are its child. */
   private outline: THREE.LineSegments | null = null;
+  private dots: THREE.Points | null = null;
+  /** Where the dots are, as GRIPS has them. */
+  private readonly dotsAt = GRIPS.map(() => new THREE.Vector3());
   private outlineWall: WallData | null = null;
   private matchBtn: HTMLButtonElement | null = null;
   private placeSel: HTMLSelectElement | null = null;
@@ -237,7 +256,10 @@ export class PreviewEditor implements PreviewEditController {
   };
   private readonly onKeyUp = (e: KeyboardEvent): void => this.keyUp(e);
   private readonly onBlur = (): void => this.blur();
-  private readonly onResize = (): void => this.placeInspector();
+  private readonly onResize = (): void => {
+    this.cacheRect();
+    this.placeInspector();
+  };
   private readonly lockLost = (l: PreviewLockLost): void => {
     const held = this.held;
     if (this.disposed || held === null || held.id !== l.id) return;
@@ -336,8 +358,22 @@ export class PreviewEditor implements PreviewEditController {
         else this.oneShot(sel, () => this.host.setLight(id, patch, true));
       },
       wall: (id, action) => this.oneShot({ kind: 'wall', id }, () => this.host.wallAction(id, action, this.wallPointFor(id))),
+      editWall: (sel, edit, commit) => {
+        if (edit.color !== undefined) this.liveEdit(sel, 'color', edit.color, commit);
+        else if (edit.openDeg !== undefined) this.liveEdit(sel, 'open', edit.openDeg, commit);
+        else this.oneShot(sel, () => this.host.editWall(sel, edit, true));
+      },
+      wallSize: (sel, field, text) => {
+        const value = parseLength(text, this.host.units());
+        if (value !== null && Number.isFinite(value) && value >= 0) this.oneShot(sel, () => this.host.editWall(sel, { size: { field, value } }, true));
+        else {
+          this.view.showMessage(`"${text}" is not a length. Type one like ${this.host.units() === 'metric' ? '2.4 or 240 cm' : "8' 6\" or 8.5"}.`);
+          this.refreshInspector();
+        }
+      },
+      select: (sel) => this.select(sel),
       propScale: (id, dir) => this.oneShot({ kind: 'prop', id }, () => this.host.scaleProp(id, dir)),
-      remove: (kind, id) => this.removeEntity({ kind, id }),
+      remove: (sel) => this.removeEntity(sel),
       liveEnd: () => {
         if (this.live) this.endLive('commit');
       },
@@ -392,10 +428,11 @@ export class PreviewEditor implements PreviewEditController {
     add('camera', 'Camera');
     const propOpt = add('prop', `Prop: ${this.host.propPresetName()}`);
     add('light', 'Light');
+    add('wall', 'Wall');
     sel.value = this.place ?? '';
     sel.onchange = () => {
       const v = sel.value;
-      this.armPlace(v === 'actor' || v === 'camera' || v === 'prop' || v === 'light' ? v : null);
+      this.armPlace(v === 'actor' || v === 'camera' || v === 'prop' || v === 'light' || v === 'wall' ? v : null);
       sel.blur();
     };
     // The prop preset can change in the Props library while the preview is open.
@@ -481,7 +518,7 @@ export class PreviewEditor implements PreviewEditController {
         const sel = this.sel;
         if (!sel) return false;
         e.preventDefault();
-        const blocked = moveBlockedReason(sel, this.viewState(), this.host.scene());
+        const blocked = moveBlockedReason(sel, this.viewState(), this.host.scene(), true);
         if (blocked) {
           if (!e.repeat) this.view.showMessage(blocked);
           return true;
@@ -502,13 +539,14 @@ export class PreviewEditor implements PreviewEditController {
         const sel = this.sel;
         if (!sel) return false; // the arrows step frames, as without the editor
         e.preventDefault();
-        const blocked = moveBlockedReason(sel, this.viewState(), this.host.scene());
+        const blocked = moveBlockedReason(sel, this.viewState(), this.host.scene(), a.type === 'turn');
         if (blocked) {
           this.view.showMessage(blocked);
           return true;
         }
         if (!this.run) {
           if (this.live) this.endLive('commit');
+          this.grip = 'all';
           if (!this.beginEdit(sel)) return true;
           const h = this.handle as PreviewDragHandle;
           beginDragSession(this.drag, h.start, 'plane', false, h.start);
@@ -516,13 +554,17 @@ export class PreviewEditor implements PreviewEditController {
         }
         const h = this.handle as PreviewDragHandle;
         const pose = this.drag.pose;
+        const { x, y, z, yaw: heading } = pose;
         if (a.type === 'nudge') {
           // D5: view relative, squared to the room axis nearest the view heading. Height never changes.
           this.view.camera.getWorldDirection(this.fwd);
-          const yaw = viewYawOf(this.fwd);
-          viewNudgeDeltaInto(a.stepX, a.stepY, yaw, nudgeStepM(this.host.units(), a.big), this.delta);
-          pose.x += this.delta.x;
-          pose.z += this.delta.z;
+          const yaw = viewYawOf(this.fwd), step = nudgeStepM(this.host.units(), a.big);
+          if (h.nudge) h.nudge(a.stepX, a.stepY, yaw, step, pose);
+          else {
+            viewNudgeDeltaInto(a.stepX, a.stepY, yaw, step, this.delta);
+            pose.x += this.delta.x;
+            pose.z += this.delta.z;
+          }
         } else {
           pose.yaw = stepYaw(pose.yaw, a.dir, a.fine);
         }
@@ -530,7 +572,7 @@ export class PreviewEditor implements PreviewEditController {
           this.lost();
           return true;
         }
-        h.moveTo(pose);
+        if (h.moveTo(pose) === false) Object.assign(pose, { x, y, z, yaw: heading }); // so that the next press goes on from here
         this.drag.moved = true;
         this.touchHeld();
         return true;
@@ -557,10 +599,10 @@ export class PreviewEditor implements PreviewEditController {
     }
     const sel = this.sel;
     if (sel !== null && sel.kind === 'wall' && host.wallData(sel.id) !== this.outlineWall) {
-      // The wall was edited (finish, wild, an opening) or removed under the selection.
-      if (!selectionExists(host.scene(), sel)) this.select(null);
+      // The wall was edited (finish, wild, an opening), is being moved, or was removed under the selection.
+      if (!selectionExists(host.scene(), sel)) this.select(whatIsLeft(host.scene(), sel));
       else {
-        this.rebuildOutline();
+        this.placeOutline();
         this.refreshInspector();
       }
     }
@@ -602,7 +644,7 @@ export class PreviewEditor implements PreviewEditController {
     this.unwatchLocks?.();
     this.unwatchLocks = null;
     this.disposed = true;
-    this.host.select(null, null);
+    this.host.select(null);
     if (this.attached) {
       const ev = this.events();
       ev.removeEventListener('pointerdown', this.onDown as EventListener, { capture: true });
@@ -652,8 +694,9 @@ export class PreviewEditor implements PreviewEditController {
       return;
     }
     const sel = this.sel;
+    this.grip = 'all';
     if (this.rHeld && sel) {
-      const blocked = moveBlockedReason(sel, this.viewState(), this.host.scene());
+      const blocked = moveBlockedReason(sel, this.viewState(), this.host.scene(), true);
       if (blocked) {
         this.view.showMessage(blocked);
         return;
@@ -669,8 +712,18 @@ export class PreviewEditor implements PreviewEditController {
       this.syncCursor();
       return;
     }
+    const dot = this.dotAt(e);
+    if (sel && dot !== null) {
+      this.grip = dot;
+      this.controlsOff();
+      gestureDown(g, e, 'drag-pending', sel);
+      this.capture(e.pointerId);
+      return;
+    }
     const picked = this.pick(e);
-    if (picked && sel && sameSelection(picked, sel) && isMovable(sel.kind) && !moveBlockedReason(sel, this.vs, this.host.scene())) {
+    // A wall is moved by its dots: a drag on the wall itself orbits.
+    const grabs = sel !== null && (sel.kind !== 'wall' || sel.opening !== undefined);
+    if (picked && grabs && sameSelection(picked, sel) && !moveBlockedReason(sel, this.vs, this.host.scene())) {
       this.controlsOff();
       gestureDown(g, e, 'drag-pending', sel);
       this.notePick();
@@ -683,6 +736,14 @@ export class PreviewEditor implements PreviewEditController {
 
   pointerMove(e: PointerLike): void {
     if (this.disposed) return;
+    if (this.g.mode === 'idle' && this.dots !== null) {
+      const over = this.dotAt(e) !== null;
+      if (over !== this.overDot) {
+        this.overDot = over;
+        this.syncCursor();
+      }
+      return;
+    }
     switch (gestureMove(this.g, e)) {
       case 'start-drag':
         if (!this.startDrag()) {
@@ -757,13 +818,13 @@ export class PreviewEditor implements PreviewEditController {
     if (this.live) this.endLive('commit');
     if (sameSelection(next, this.sel) && next?.kind !== 'wall') return; // a wall click moves the door spot
     const prev = this.sel;
-    this.sel = next && selectionExists(this.host.scene(), next) ? next : null;
+    this.sel = next && whatIsLeft(this.host.scene(), next);
     if (this.sel?.kind === 'wall') {
       if (wallPoint) this.selWallPoint = { x: wallPoint.x, z: wallPoint.z };
       else if (!sameSelection(prev, this.sel)) this.selWallPoint = null;
     } else this.selWallPoint = null;
-    this.host.select(this.sel, this.sel?.kind === 'wall' ? this.selWallPoint : null);
-    this.rebuildOutline();
+    this.host.select(this.sel);
+    this.placeOutline();
     this.refreshInspector();
     this.syncCursor();
   }
@@ -829,6 +890,14 @@ export class PreviewEditor implements PreviewEditController {
     const target = this.g.target;
     if (!target || !this.beginEdit(target)) return false;
     const h = this.handle as PreviewDragHandle;
+    if (h.aim) {
+      this.aimAtPress();
+      this.how.grab = true;
+      h.aim(this.rc.ray, this.how, this.drag.pose);
+      beginDragSession(this.drag, h.start, 'plane', false, h.start);
+      this.syncCursor();
+      return true;
+    }
     this.prepareSurfaces(target.kind === 'prop' ? target.id : null);
     this.offPx.x = 0;
     this.offPx.y = 0;
@@ -890,9 +959,32 @@ export class PreviewEditor implements PreviewEditController {
     return Math.abs(p.x - base.x) <= tol && Math.abs(p.y - base.y) <= tol && Math.abs(p.z - base.z) <= tol;
   }
 
+  /** A wall, a door or a window, which goes its own way. */
+  private dragOwnWay(h: PreviewDragHandle): void {
+    const g = this.g, how = this.how;
+    this.aim.x = g.x;
+    this.aim.y = g.y;
+    this.castAim();
+    how.grab = false;
+    how.free = g.shift;
+    how.alone = g.alt;
+    if (!h.aim!(this.rc.ray, how, this.drag.pose)) return; // keep the last pose
+    if (!h.valid()) {
+      this.lost();
+      return;
+    }
+    h.moveTo(this.drag.pose);
+    this.drag.moved = true;
+    this.touchHeld();
+  }
+
   private dragTo(): void {
     const h = this.handle;
     if (h === null) return;
+    if (h.aim) {
+      this.dragOwnWay(h);
+      return;
+    }
     const g = this.g;
     this.aim.x = g.x + this.offPx.x;
     this.aim.y = g.y + this.offPx.y;
@@ -1093,6 +1185,7 @@ export class PreviewEditor implements PreviewEditController {
 
   /** The moved entity was rebuilt or removed under the gesture (undo, a load, a peer's patch): dropped, no commit or cancel. */
   private lost(): void {
+    if (this.handle?.kind === 'wall') this.host.endWallPreview();
     this.handle = null;
     this.run = false;
     gestureCancel(this.g);
@@ -1124,7 +1217,7 @@ export class PreviewEditor implements PreviewEditController {
     if (!this.lockFor(sel)) return false;
     this.held = sel;
     this.lastTouchMs = performance.now();
-    const h = this.host.beginDrag(sel); // the host stops playback first (D17)
+    const h = this.host.beginDrag(sel, this.grip); // the host stops playback first (D17)
     if (h === null) {
       this.releaseHeldLock();
       if (!selectionExists(this.host.scene(), sel)) this.view.showMessage(GONE);
@@ -1184,7 +1277,7 @@ export class PreviewEditor implements PreviewEditController {
   }
 
   /** A slider step (D6): `input` previews under a held lock, `change` commits once; a `change` with no preview is a one-shot edit. */
-  private liveEdit(sel: PreviewSelection, field: InspectorLiveField, value: number, commit: boolean): void {
+  private liveEdit(sel: PreviewSelection, field: InspectorLiveField, value: number | string, commit: boolean): void {
     if (this.disposed) return;
     const open = this.live;
     if (open && (open.field !== field || !sameSelection(open.sel, sel))) this.endLive('commit');
@@ -1194,7 +1287,7 @@ export class PreviewEditor implements PreviewEditController {
         live.value = value;
         this.endLive('commit');
       } else {
-        this.oneShot(sel, () => this.liveCall(sel.id, field, value, true));
+        this.oneShot(sel, () => this.liveCall(sel, field, value, true));
       }
       return;
     }
@@ -1213,7 +1306,7 @@ export class PreviewEditor implements PreviewEditController {
       live.value = value;
       this.touchHeld();
     }
-    const res = this.liveCall(sel.id, field, value, false);
+    const res = this.liveCall(sel, field, value, false);
     if (!res.ok && res.message) this.view.showMessage(res.message);
     if (field === 'scale') {
       // The height in the device units (the pill cannot format it without them).
@@ -1235,12 +1328,13 @@ export class PreviewEditor implements PreviewEditController {
     let rerender = true;
     if (mode === 'commit') {
       if (live.value !== live.start) {
-        const res = this.liveCall(live.sel.id, live.field, live.value, true);
+        const res = this.liveCall(live.sel, live.field, live.value, true);
         if (res.message) this.view.showMessage(res.message);
       } else rerender = false;
-    } else if (mode === 'cancel') {
-      this.liveCall(live.sel.id, live.field, live.start, false);
+    } else if (mode === 'cancel' && live.sel.kind !== 'wall') {
+      this.liveCall(live.sel, live.field, live.start, false);
     }
+    if (live.sel.kind === 'wall') this.host.endWallPreview(); // it was only shown
     this.releaseHeldLock();
     if (rerender) {
       this.refreshInspector();
@@ -1248,15 +1342,29 @@ export class PreviewEditor implements PreviewEditController {
     }
   }
 
-  private liveCall(id: string, field: InspectorLiveField, value: number, commit: boolean): PreviewEditResult {
-    if (field === 'scale') return this.host.setActorScale(id, value, commit);
-    if (field === 'intensity') return this.host.setLight(id, { intensity: value }, commit);
-    return this.host.setLight(id, { coneDeg: value }, commit);
+  private liveCall(sel: PreviewSelection, field: InspectorLiveField, value: number | string, commit: boolean): PreviewEditResult {
+    const n = Number(value);
+    switch (field) {
+      case 'scale':
+        return this.host.setActorScale(sel.id, n, commit);
+      case 'intensity':
+        return this.host.setLight(sel.id, { intensity: n }, commit);
+      case 'cone':
+        return this.host.setLight(sel.id, { coneDeg: n }, commit);
+      default: {
+        const edit: WallEdit = field === 'open' ? { openDeg: n } : { color: String(value) };
+        return this.host.editWall(sel, edit, commit);
+      }
+    }
   }
 
-  /** The value a slider preview starts from (restored on cancel). */
-  private liveStart(sel: PreviewSelection, field: InspectorLiveField): number {
+  /** The value a slider or color preview starts from (restored on cancel). */
+  private liveStart(sel: PreviewSelection, field: InspectorLiveField): number | string {
     const scene = this.host.scene();
+    if (sel.kind === 'wall') {
+      const m = describeSelection(scene, sel, this.inspectorContext());
+      return m && 'color' in m ? (field === 'color' ? m.color : m.kind === 'door' && m.open ? m.open.deg : 0) : 0;
+    }
     if (field === 'scale') {
       for (const a of scene.actors) if (a.id === sel.id) return Number.isFinite(a.scale) ? a.scale : 1;
       return 1;
@@ -1299,12 +1407,12 @@ export class PreviewEditor implements PreviewEditController {
     if (h !== null && !h.valid()) this.lost();
     if (this.live && !selectionExists(scene, this.live.sel)) this.endLive('drop');
     if (this.sel && !selectionExists(scene, this.sel)) {
-      this.sel = null;
+      this.sel = whatIsLeft(scene, this.sel); // the wall of a door that is gone
       this.selWallPoint = null;
     }
     // The managers rebuilt their objects (the highlights went with them).
-    this.host.select(this.sel, this.sel?.kind === 'wall' ? this.selWallPoint : null);
-    if (sceneChanged || this.sel?.kind === 'wall') this.rebuildOutline();
+    this.host.select(this.sel);
+    if (sceneChanged || this.sel?.kind === 'wall') this.placeOutline();
     // A contentVersion bump (a peer's patch, a model or layer that loaded, each move of a drag) re-renders
     // the pill only when what it shows changed, so a field being typed in or an open select is not rebuilt
     // under the user; while a move holds a handle it waits for the move's end (finishEdit refreshes it).
@@ -1313,40 +1421,106 @@ export class PreviewEditor implements PreviewEditController {
     this.syncCursor();
   }
 
-  private rebuildOutline(): void {
-    this.disposeOutline();
+  /** Puts the outline around the selected wall, door or window, or takes it away; a wall also has its dots. */
+  private placeOutline(): void {
     const sel = this.sel;
     const wall = sel !== null && sel.kind === 'wall' ? this.host.wallData(sel.id) : null;
     this.outlineWall = wall;
-    if (!wall) return;
-    const dx = wall.end.x - wall.start.x;
-    const dz = wall.end.z - wall.start.z;
-    const len = Math.sqrt(dx * dx + dz * dz);
-    const box = new THREE.BoxGeometry(len + 0.01, wall.heightM + 0.01, wall.thicknessM + 0.01);
-    const edges = new THREE.EdgesGeometry(box);
+    this.overDot = false;
+    if (!wall) {
+      this.disposeOutline();
+      return;
+    }
+    const { line, dots } = this.ensureOutline();
+    const len = wallLengthM(wall), opening = openingOf(wall, sel?.opening);
+    const { x0, sillM, widthM, heightM } = opening ?? { x0: 0, sillM: 0, widthM: len, heightM: wall.heightM };
+    const along = len > 0 ? (x0 + widthM / 2) / len : 0;
+    line.position.set(
+      wall.start.x + (wall.end.x - wall.start.x) * along,
+      wall.start.y + sillM + heightM / 2,
+      wall.start.z + (wall.end.z - wall.start.z) * along,
+    );
+    line.rotation.y = -Math.atan2(wall.end.z - wall.start.z, wall.end.x - wall.start.x);
+    const more = opening ? 0.06 : 0.01;
+    line.scale.set(widthM + more, heightM + more, wall.thicknessM + more);
+    line.visible = this.view.lensIndex() === null; // Camera View never shows it
+    dots.visible = !opening;
+    const [start, end, middle] = this.dotsAt;
+    start.copy(wall.start);
+    end.copy(wall.end);
+    middle.lerpVectors(start, end, 0.5);
+    line.updateWorldMatrix(true, true);
+    this.cacheRect();
+  }
+
+  /** The outline and the dots, one meter across: placeOutline sizes them. */
+  private ensureOutline(): { line: THREE.LineSegments; dots: THREE.Points } {
+    if (this.outline && this.dots) return { line: this.outline, dots: this.dots };
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const line = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: OUTLINE_COLOR }));
     box.dispose();
-    const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: OUTLINE_COLOR }));
     line.name = 'preview-wall-outline';
-    line.position.set((wall.start.x + wall.end.x) / 2, wall.start.y + wall.heightM / 2, (wall.start.z + wall.end.z) / 2);
-    line.rotation.y = -Math.atan2(dz, dx);
     line.raycast = () => {}; // never picked
     line.renderOrder = 2;
-    line.visible = this.view.lensIndex() === null; // Camera View never shows it
+    // White with a blue rim, the same size however far away, and never behind anything.
+    const map = new THREE.DataTexture(new Uint8Array(8 * 8 * 4), 8, 8);
+    for (let i = 0; i < 64; i++) {
+      const rim = i % 8 === 0 || i % 8 === 7 || i < 8 || i >= 56;
+      map.image.data!.set(rim ? [12, 108, 168, 255] : [255, 255, 255, 255], i * 4);
+    }
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.needsUpdate = true;
+    const at = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0, -0.5, 0], 3));
+    const dots = new THREE.Points(at, new THREE.PointsMaterial({ size: DOT_PX, sizeAttenuation: false, map, depthTest: false, transparent: true }));
+    dots.name = 'preview-wall-dots';
+    dots.raycast = () => {}; // dotAt finds them
+    dots.renderOrder = 3;
+    line.add(dots);
     this.host.helperRoot().add(line);
     this.outline = line;
+    this.dots = dots;
+    return { line, dots };
   }
 
   private disposeOutline(): void {
-    const o = this.outline;
-    if (!o) return;
+    const { outline, dots } = this;
     this.outline = null;
-    o.removeFromParent();
-    o.geometry.dispose();
-    (o.material as THREE.Material).dispose();
+    this.dots = null;
+    outline?.removeFromParent();
+    for (const o of [outline, dots]) {
+      if (!o) continue;
+      o.geometry.dispose();
+      const material = o.material as THREE.PointsMaterial;
+      material.map?.dispose();
+      material.dispose();
+    }
+  }
+
+  /** The dot of the selected wall under the pointer, or null. Allocation-free (a pointer move). */
+  private dotAt(e: PointerLike): WallGrip | null {
+    const { outline, dots, dotsAt, rect } = this;
+    if (outline === null || dots === null || !outline.visible || !dots.visible) return null;
+    const cam = this.view.camera, v = this.tmp;
+    let best: WallGrip | null = null;
+    let near = DOT_REACH_PX * DOT_REACH_PX;
+    for (let i = 0; i < GRIPS.length; i++) {
+      v.copy(dotsAt[i]).applyMatrix4(cam.matrixWorldInverse);
+      if (!(v.z < 0)) continue; // behind the viewer
+      v.applyMatrix4(cam.projectionMatrix);
+      const dx = rect.left + ((v.x + 1) / 2) * rect.width - e.clientX;
+      const dy = rect.top + ((1 - v.y) / 2) * rect.height - e.clientY;
+      const d = dx * dx + dy * dy;
+      if (d < near) {
+        near = d;
+        best = GRIPS[i];
+      }
+    }
+    return best;
   }
 
   private inspectorContext(): InspectorContext {
-    return { activeCameraId: this.host.activeCameraId(), lensCameraId: this.view.lensCameraId(), units: this.host.units() };
+    const wall = this.sel?.kind === 'wall' ? this.host.wallData(this.sel.id) : null;
+    return { activeCameraId: this.host.activeCameraId(), lensCameraId: this.view.lensCameraId(), units: this.host.units(), wall };
   }
 
   /**
@@ -1387,11 +1561,13 @@ export class PreviewEditor implements PreviewEditController {
     const cursor =
       g.mode === 'dragging' && this.handle !== null
         ? 'grabbing'
-        : g.mode === 'rotating' || (this.rHeld && sel !== null && isMovable(sel.kind))
+        : g.mode === 'rotating' || (this.rHeld && sel !== null)
           ? 'ew-resize'
           : this.place
             ? 'crosshair'
-            : '';
+            : this.overDot
+              ? 'grab'
+              : '';
     const style = this.view.canvas.style;
     if (style.cursor !== cursor) style.cursor = cursor;
   }
@@ -1468,11 +1644,18 @@ export class PreviewEditor implements PreviewEditController {
       if (!s || !pickableInView(s, vs, scene)) continue;
       this.pickPoint.copy(hit.point);
       this.pickHit = true;
-      found = s;
+      found = s.kind === 'wall' ? this.partOfWall(s.id, hit) : s;
       break;
     }
     hits.length = 0;
     return found;
+  }
+
+  /** A wall that was hit, or its door or window there (the leaf of an open door may stand far from its opening). */
+  private partOfWall(id: string, hit: THREE.Intersection): PreviewSelection {
+    const wall = this.host.wallData(id), leaf: unknown = hit.object.userData.openingId;
+    const opening = wall && (openingOf(wall, typeof leaf === 'string' ? leaf : null) ?? openingAt(wall, hit.point, hit.point.y));
+    return opening ? { kind: 'wall', id, opening: opening.id } : { kind: 'wall', id };
   }
 
   /** The last pick's point into the gesture (a wall click: where a door or window goes). */
@@ -1519,6 +1702,8 @@ export class PreviewEditor implements PreviewEditController {
         return 'a camera';
       case 'light':
         return 'a light';
+      case 'wall':
+        return 'a wall';
       default: {
         const name = this.host.propPresetName();
         return `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
