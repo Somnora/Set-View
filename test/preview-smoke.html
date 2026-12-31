@@ -26,7 +26,8 @@
      plan, and a scan of plane pieces (an 8 x 7 m room with a door and a
      window). It checks through the toolbar: the Walls toggle; the camera cut
      (the wild flat is not drawn for CAM A in orbit, lens and Video Village
-     views, is drawn for CAM B, and lens views also drop the paths); Lights
+     views, is drawn for CAM B, and lens views also drop the paths); DOF (only
+     through a lens, many drawings a picture, off is remembered); Lights
      (stands and beams); the Plan opacity (view only); Convert room to walls
      (ghost, then Apply: 4 walls, one undo step, one collab patch); the frame
      stats chip; and that closing puts every toggle back (?set&keep skips the
@@ -377,6 +378,7 @@
           haze: { update: (dt, camera) => vol.update(scene.atmosphere, scene.lights, camera, dt), showBeams: (on) => vol.setBeamsShown(on) },
           cameraHidden: () => [keyframes.vizGroup, rig.group, plan.group, conv.ghost.group],
           layers: () => ['lightRig', 'floorPlan'],
+          focusM: () => 2,
           roomConvert: {
             start: async () => { const r = await conv.start(); return { message: r.message, walls: r.pending?.result.walls.length ?? 0 }; },
             apply: () => conv.apply(),
@@ -437,7 +439,30 @@
 
         // Lens view of CAM A: what Camera View films, without the flat and the paths; Cut: Off draws both.
         const viewBtn = button('View:');
+        const dofWas = localStorage.getItem('setview.previewDof');
+        const dofBtn = button('DOF:');
+        expect(dofBtn.style.display === 'none', 'nothing is soft in the orbit view: no DOF button');
         viewBtn.click(); // CAM A lens
+        // Depth of field: a picture is made of many drawings, and the chip counts one of them.
+        if (dofBtn.textContent === 'DOF: Off') dofBtn.click();
+        const drawings = async () => {
+          let n = 0;
+          preview.scene3.onBeforeRender = () => n++;
+          await frames(24); // the chip is written four times a second
+          delete preview.scene3.onBeforeRender;
+          return { n, calls: document.querySelector('.preview-stats')?.textContent.match(/^\d+ draw calls/)?.[0] };
+        };
+        const softly = await drawings();
+        expect(dofBtn.style.display === '' && dofBtn.textContent === 'DOF: On', `through a lens the DOF button is there: ${dofBtn.textContent}`);
+        dofBtn.click();
+        const sharply = await drawings();
+        expect(dofBtn.textContent === 'DOF: Off' && localStorage.getItem('setview.previewDof') === 'off', `DOF off, remembered: ${dofBtn.textContent}`);
+        expect(softly.n > 60 && sharply.n >= 22 && sharply.n <= 26, `drawings in 24 frames: ${softly.n} soft, ${sharply.n} sharp`);
+        expect(softly.calls && softly.calls === sharply.calls, `the chip says what the set costs: ${softly.calls}, ${sharply.calls}`);
+        dofBtn.click();
+        expect(localStorage.getItem('setview.previewDof') === 'on', 'DOF on again');
+        if (dofWas === null) localStorage.removeItem('setview.previewDof');
+        else localStorage.setItem('setview.previewDof', dofWas);
         expect(button('Cut').textContent === 'Cut: CAM A', `the cut comes on with the lens view: ${button('Cut').textContent}`);
         const lensCut = await measure();
         expect(lensCut.flat === 0, `lens A, cut: flat not drawn (${lensCut.flat})`);

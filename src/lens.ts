@@ -193,6 +193,15 @@ export function cocDiameterMm(focalMm: number, fNumber: number, focusM: number, 
   return ((F * F * Math.abs(subjectM - focusM)) / (fNumber * subjectM * (focusM - F))) * 1000;
 }
 
+/**
+ * Radius of a lens's opening, in meters, for drawing through it (lensBlur.ts): seen from all over it, a point
+ * becomes the disk that cocDiameterMm gives.
+ */
+export function lensOpeningM(focalMm: number, fNumber: number, focusM: number): number {
+  const F = focalMm / 1000;
+  return focusM > F && fNumber > 0 ? (F * focusM) / (2 * fNumber * (focusM - F)) : 0;
+}
+
 // --- Shot framing & coverage telemetry --------------------------------------
 
 export type ShotSize = 'ECU' | 'CU' | 'MCU' | 'MS' | 'MLS' | 'WS' | 'EWS';

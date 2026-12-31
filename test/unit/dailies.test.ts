@@ -24,6 +24,7 @@ import {
   generateDailiesSlateData,
   isDailiesConfig,
   normalizeDailiesConfig,
+  type AnimaticRenderOptions,
 } from '../../src/dailiesEngine.ts';
 
 
@@ -37,6 +38,7 @@ test('dailiesEngine: createDailiesConfig defaults and overrides', () => {
   assert.equal(def.layout, 'single_cut');
   assert.equal(def.format, 'mp4');
   assert.equal(def.audioEnabled, true);
+  assert.deepEqual([def.setLight, def.depthOfField], [true, true]);
   assert.equal(def.qualityMbps, 8);
   assert.equal(def.bitc.enabled, true);
   assert.equal(def.bitc.startingTimecode, '01:00:00:00');
@@ -85,6 +87,7 @@ test('dailiesEngine: isDailiesConfig validates strictly', () => {
   assert.ok(!isDailiesConfig({ ...valid, format: 'avi' }));
   assert.ok(!isDailiesConfig({ ...valid, qualityMbps: 0 }));
   assert.ok(!isDailiesConfig({ ...valid, bitc: null }));
+  assert.ok(!isDailiesConfig({ ...valid, depthOfField: undefined }));
 });
 
 test('dailiesEngine: normalizeDailiesConfig sanitizes corrupted data', () => {
@@ -395,6 +398,9 @@ function fakeRenderer(seen: (scene: THREE.Scene, camera: THREE.Camera, area: num
   let area: number[] = [];
   const r = {
     domElement: state.domElement,
+    autoClear: true,
+    extensions: { has: () => true },
+    setRenderTarget: () => {},
     setScissorTest: () => {},
     setClearColor: () => {},
     clear: () => {},
@@ -461,7 +467,7 @@ function openSet(): AnimaticSet & { log: string[]; crew: THREE.Object3D[] } {
   };
 }
 const LEVEL = { x: 0, y: 0, z: 0, w: 1 };
-const silent = { audioEnabled: false, fps: 24 };
+const silent = { audioEnabled: false, depthOfField: false, fps: 24 };
 
 test('Animatic: every frame once, in order, then the file; the renderer and the file are let go', async () => {
   const page = fakePage();
@@ -664,6 +670,32 @@ test('Animatic: a camera waits at its first mark, then pushes in, zooms and foll
     approx(second[move].z, 2, 0.01);
     approx(second[move].fov, vFovDeg(70, '16:9', fmt), 0.05);
     assert.equal(second.at(-1)!.z, 2, 'and holds until the walker has arrived');
+  } finally {
+    page.restore();
+  }
+});
+
+test('Animatic: a picture through a lens is made of many drawings, one with everything sharp of one', async () => {
+  const page = fakePage();
+  usePeople();
+  try {
+    const scene = createScene('dailies');
+    const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, LEVEL, 85, '16:9', 1.4);
+    const shots = async (options: Partial<AnimaticRenderOptions> = {}) => {
+      const set = openSet();
+      let n = 0;
+      const { make } = fakeRenderer((s, camera) => void (s === set.scene3 && (camera as THREE.PerspectiveCamera).isPerspectiveCamera && n++));
+      const { plan } = await renderAnimatic({ scene, set, options: { ...silent, durationOverrideS: 0.25, ...options } }, make, fakeFile().open);
+      return n / (plan.totalFrames + 1); // the first frame once more, before the file is opened
+    };
+    const depthOfField = true;
+    assert.equal(await shots({ depthOfField }), 1, 'nobody there, and no distance set: nothing to focus on');
+    createActor(scene, { x: 0, y: 0, z: 0 }, 0);
+    assert.equal(await shots({ depthOfField }), 32);
+    assert.equal(await shots(), 1);
+    cam.tStop = 22;
+    cam.lensFocalLength = 18;
+    assert.equal(await shots({ depthOfField }), 1, 'nothing is soft on a wide lens stopped down');
   } finally {
     page.restore();
   }

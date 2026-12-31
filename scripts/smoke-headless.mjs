@@ -48,6 +48,7 @@ const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'stora
   // The set lit by its own lamps, measured in pixels.
   'set-light',
   'led-wall',
+  'lens-blur',
   // The real app makes animatics, and the browser plays them back and compares every frame.
   'animatic',
   // The real app in an AR session on an emulated Quest 3 (IWER): rays, triggers, grips and sticks, tracked hands, and errors in the session, in six parts.

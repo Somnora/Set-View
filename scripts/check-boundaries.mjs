@@ -381,6 +381,7 @@ const ON_DEMAND_MODULES = [
   'controllers/previewHooks',
   // The set lit by its own lamps: with the preview or an animatic, never in a headset session.
   'setLight',
+  'lensBlur',
   // The sky over it, which LED walls show too: a studio layer, loaded once a scene has an LED volume.
   'sky',
   'whiteBalance',

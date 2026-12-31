@@ -9,6 +9,7 @@ import {
   type DailiesLayoutMode,
 } from '../../dailiesEngine.ts';
 import type { AnimaticProgress, DailiesRenderResult } from '../../animaticVideoRenderer.ts';
+import { litBy } from '../../setLight.ts';
 import { framesToTimecode, timecodeToFrames } from '../../timecode.ts';
 import { createModalShell } from '../modalShell.ts';
 import './styles/dailies.css';
@@ -16,10 +17,10 @@ import './styles/dailies.css';
 /** The live picture of a render is refreshed this often, ms: showing each frame would take longer than making it. */
 const PICTURE_MS = 200;
 
-/** The Dailies Studio: an animatic of the open scene, its settings, and the video once `render` has made it. */
 /** "1 Shot", "3 Shots". */
 const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
 
+/** The Dailies Studio: an animatic of the open scene, its settings, and the video once `render` has made it. */
 export function openDailiesVideoStudioModal(
   scene: SceneData,
   render: (
@@ -91,7 +92,8 @@ export function openDailiesVideoStudioModal(
     const cameraCount = scene.cameras?.length ?? 0;
     const actorCount = scene.actors?.length ?? 0;
     const audioCueCount = scene.audioCues?.length ?? 0;
-    const lampsOn = scene.lights?.some((l) => l.intensity > 0) ?? false;
+    const light = litBy(scene);
+    const lit = light && { Daylight: 'the sun and the sky', Lamps: 'its own lights, with their shadows', 'LED walls': 'its LED walls' }[light];
 
     const isPreset = DAILIES_RESOLUTION_PRESETS.some(
       (p) => currentOptions.resolution.width === p.width && currentOptions.resolution.height === p.height && Math.abs(currentOptions.fps - p.fps) < 0.1,
@@ -257,8 +259,12 @@ export function openDailiesVideoStudioModal(
                 <span>🔊 Sound: a clap on the first frame, recorded lines and cues</span>
               </label>
               <label class="dailies-checkbox-label">
-                <input type="checkbox" id="dailies-set-light" ${currentOptions.setLight && lampsOn ? 'checked' : ''} ${isRendering || !lampsOn ? 'disabled' : ''} />
-                <span>💡 ${lampsOn ? "Lit by the set's own lights, with their shadows (off: even work light)" : 'Even work light: no light of this scene is on'}</span>
+                <input type="checkbox" id="dailies-set-light" ${currentOptions.setLight && lit ? 'checked' : ''} ${isRendering || !lit ? 'disabled' : ''} />
+                <span>💡 ${escapeHtml(lit ? `The set lit by ${lit} (off: even work light)` : 'Even work light: no light of this scene is on')}</span>
+              </label>
+              <label class="dailies-checkbox-label">
+                <input type="checkbox" id="dailies-dof" ${currentOptions.depthOfField ? 'checked' : ''} ${isRendering ? 'disabled' : ''} />
+                <span>◐ Depth of field: what is out of focus at a camera's T-stop is soft (takes several times as long)</span>
               </label>
             </div>
           </div>
@@ -451,6 +457,11 @@ export function openDailiesVideoStudioModal(
     const setLightToggle = dialog.querySelector<HTMLInputElement>('#dailies-set-light')!;
     setLightToggle.onchange = () => {
       currentOptions.setLight = setLightToggle.checked;
+    };
+
+    const dofToggle = dialog.querySelector<HTMLInputElement>('#dailies-dof')!;
+    dofToggle.onchange = () => {
+      currentOptions.depthOfField = dofToggle.checked;
     };
 
     // Download button handler

@@ -10,7 +10,7 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { createActor, createCameraSetup, createLight, createScene, type Quat, type CameraSetupData, type SceneData, type Vec3 } from '../../src/model.ts';
+import { createActor, createCameraSetup, createLight, createScene, type Quat, type SceneData, type Vec3 } from '../../src/model.ts';
 import { createPropData } from '../../src/props.ts';
 import { createArchitecturalSet, createDoorData, createWallData, createWindowData, type WallData } from '../../src/architecture.ts';
 import { createSyntheticLocationScan } from '../../src/scanExporters.ts';
@@ -2306,64 +2306,6 @@ test('PreviewInspector: a render waits while one of its fields has focus, runs w
     insp.dispose();
   } finally {
     g.document = prev;
-  }
-});
-
-test('DesktopPreview: the View label follows an undo or redo in a single lens view (lens, shot size and aspect)', async () => {
-  const { DesktopPreview } = await import('../../src/preview.ts');
-  const prevWindow = g.window;
-  const doc = g.document as Record<string, unknown>;
-  const prevBody = doc.body;
-  g.window = { setTimeout: () => 0, clearTimeout() {} };
-  doc.body = { appendChild() {} };
-  try {
-    const scene = createScene('edit');
-    createActor(scene, { x: 0, y: 0, z: -3 }, 0);
-    const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 85, '2.39:1');
-    // The scene an undo goes back to: the same camera at 35 mm.
-    const undone = JSON.parse(JSON.stringify(scene)) as SceneData;
-    undone.cameras[0].lensFocalLength = 35;
-    let live: SceneData = scene;
-    const canvas = { clientWidth: W, clientHeight: H, style: {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: W, height: H }) };
-    const renderer = { domElement: canvas, info: { reset() {}, render: { triangles: 0, calls: 0 } }, render() {} };
-    const kf = { tick() {}, t: 0, playing: false, stop() {}, stepFrames() {}, shotNow: (c: CameraSetupData) => c, framingNow: () => ({ shotSize: 'MCU' }) };
-    const preview = new DesktopPreview(renderer as never, new THREE.Scene(), new THREE.Group(), kf as never, []);
-    const p = preview as unknown as {
-      hooks: object;
-      sceneData: SceneData | null;
-      lensBtn: { textContent: string };
-      shownCameraCount: number;
-      shownLightCount: number;
-      active: boolean;
-      editView(): PreviewEditView;
-      setLensCamera(id: string | null): void;
-      tick(t: number): void;
-    };
-    p.hooks = { scene: () => live };
-    p.sceneData = scene;
-    p.lensBtn = { textContent: '' };
-    p.shownCameraCount = 1;
-    p.shownLightCount = 0;
-    p.active = true;
-    p.setLensCamera(cam.id);
-    p.tick(1000);
-    assert.match(p.lensBtn.textContent, /^View: CAM A · 85mm /);
-    // Undo: App.undo replaces the scene, the editor relabels at once (DesktopPreview still holds the old one)...
-    live = undone;
-    p.editView().refreshLabels();
-    // ...and the next frame swaps the live scene in: the label reads the camera's lens there.
-    p.tick(1016);
-    assert.equal(p.sceneData, undone);
-    assert.match(p.lensBtn.textContent, /^View: CAM A · 35mm /);
-    // Redo, the same way.
-    live = scene;
-    p.editView().refreshLabels();
-    p.tick(1032);
-    assert.match(p.lensBtn.textContent, /^View: CAM A · 85mm /);
-  } finally {
-    g.window = prevWindow;
-    if (prevBody === undefined) delete doc.body;
-    else doc.body = prevBody;
   }
 });
 

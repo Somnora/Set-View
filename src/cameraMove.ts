@@ -416,6 +416,15 @@ export function focusOnWay(out: Float64Array, place: CameraPlace, now: CameraSet
   out[0] = from + (out[0] - from) * place.u;
 }
 
+/** How far away a picture is focused, meters. Null: nothing says where, there is nobody and no distance is set. */
+export function pictureFocusM(now: CameraSetupData, place: CameraPlace | null, sitters: readonly Sitter[]): number | null {
+  if (!sitters.length && !now.focusDistanceM && !now.keyframes?.some((k) => k.focusDistanceM)) return null;
+  const out = new Float64Array(1);
+  if (place) focusOnWay(out, place, now, sitters);
+  else focusInto(out, now, sitters);
+  return out[0];
+}
+
 // --- What kind of move it is -----------------------------------------------------
 
 export interface CameraMoveClassification {

@@ -16,6 +16,7 @@ import {
   type SceneData,
   type Vec3,
 } from './model.ts';
+import { LensBlur } from './lensBlur.ts';
 import { computeVillageLayout } from './villageLayout.ts';
 import type { LocationDisplayMode } from './model.ts';
 import { cameraFormat, vFovDeg } from './lens.ts';
@@ -28,7 +29,7 @@ import { createDefaultVRThresholds } from './profilerConfig.ts';
 // controllers/previewHooks.ts (PreviewHooks.edit), never with this chunk.
 import type { PreviewEditController, PreviewEditView } from './previewEditTypes.ts';
 import type { PreviewSelection } from './previewEdit.ts';
-import { litLamps, SetLight } from './setLight.ts';
+import { litBy, SetLight } from './setLight.ts';
 import type { LedPicture } from './icvfxConfig.ts';
 import type { LedLight } from './ledPicture.ts';
 import type { Daylight } from './sky.ts';
@@ -37,6 +38,9 @@ import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 
 /** Whether the set's lamps light the preview (device setting). */
 const LIGHT_KEY = 'setview.previewLight';
+const DOF_KEY = 'setview.previewDof';
+/** Drawings a soft picture is made of: to begin with, and at least, on a slow computer; and their dots a pixel, at most. */
+const SOFT = { most: 16, least: 6, ratio: 1.5 };
 
 /** As chosen on this device; else yes, but not in a headset's own browser, which has no time to draw it. */
 function lampsWanted(): boolean {
@@ -110,6 +114,8 @@ export interface PreviewHooks {
   };
   /** The light of the LED walls, once they stand. */
   leds?: () => LedLight | null;
+  /** How far away a camera is focused, in meters; null where nothing says so. */
+  focusM?: (cameraId: string) => number | null;
   /** Light fixture proxies (P4.5), once loaded. */
   lightRig?: () => THREE.Object3D | null;
   /** The floor-plan underlay (P4.6), once loaded. */
@@ -182,9 +188,19 @@ export class DesktopPreview {
   private setLight: SetLight | null = null;
   private litByLamps = true;
   private lampsBtn: HTMLButtonElement | null = null;
-  /** The time of day, for a set outdoors. */
+  /** Through a lens, what is not in focus is soft. */
+  private blur: LensBlur | null = null;
+  private dofOn = true;
+  private dofBtn: HTMLButtonElement | null = null;
+  /** The camera a picture is drawn for, how far away it is focused, and the picture's size in dots. */
+  private film: { cam: CameraSetupData; focusM: number; width: number; height: number } | null = null;
+  /** Whether the last picture was a soft one, when it was drawn, and how long the last frames took, seconds. */
+  private soft = false;
+  private drawnAt = 0;
+  private pace = 0;
   /** What the LED walls showed when the labels were last written. */
   private ledsWere: LedPicture | 'sky' | 'grid' | null = null;
+  /** The time of day, for a set outdoors. */
   private sunRow: { box: HTMLElement; slider: HTMLInputElement; time: HTMLElement; dragged: boolean } | null = null;
   private sceneData: SceneData | null = null;
   /** null = orbit; otherwise index into sceneData.cameras (lens view). */
@@ -228,8 +244,9 @@ export class DesktopPreview {
   private planOpacity: number | null = null;
   /** Camera cut (wild walls as Camera View hides them): index into sceneData.cameras, or null for off. */
   private cutIndex: number | null = null;
-  /** The orbit view's cut (a camera id) while a camera is looked through, which has the cut on by itself. */
+  /** The orbit view's cut (a camera id) while a camera is looked through, which has the cut on by itself, and where the view was. */
   private orbitCutId: string | null = null;
+  private readonly orbitFrom = new THREE.Vector3();
   /** Convert room to walls: idle, reading the scan, or a ghost waiting for Apply. */
   private convertState: 'idle' | 'busy' | 'pending' = 'idle';
   private convertWalls = 0;
@@ -238,7 +255,6 @@ export class DesktopPreview {
   private savedInfoAutoReset = true;
   private scrub: HTMLInputElement | null = null;
   private clock: HTMLSpanElement | null = null;
-  private letterbox: [HTMLDivElement, HTMLDivElement] | null = null;
   private keyHandler = (e: KeyboardEvent) => this.onKey(e);
   /** The blocking editor for this open (PreviewHooks.edit), or null (view-only). */
   private editor: PreviewEditController | null = null;
@@ -290,6 +306,8 @@ export class DesktopPreview {
     this.floor = new StageFloor(0.12);
     this.scene3.add(this.floor);
     this.setLight = new SetLight(this.renderer, this.scene3, this.contentRoot);
+    this.blur = new LensBlur(this.renderer, SOFT.most);
+    this.dofOn = deviceStorage()?.getItem(DOF_KEY) !== 'off';
 
     // Frame the scene: orbit target at the content center, dolly back by size.
     const center = new THREE.Vector3(0, 0.9, 0);
@@ -349,6 +367,8 @@ export class DesktopPreview {
     this.floor = null;
     this.setLight?.dispose();
     this.setLight = null;
+    this.blur?.dispose();
+    this.blur = null;
     this.scene3.background = null; // alpha canvas again (AR passthrough)
     for (const [o, v] of this.savedVisibility) o.visible = v;
     this.savedVisibility = [];
@@ -373,7 +393,7 @@ export class DesktopPreview {
     this.onClose();
   }
 
-  /** Removes the toolbar, the stats chip and the letterbox bars, and forgets their buttons. */
+  /** Removes the toolbar and the stats chip, and forgets their buttons. */
   private removeBarDom(): void {
     this.statsEl?.remove();
     this.statsEl = null;
@@ -384,6 +404,7 @@ export class DesktopPreview {
     this.cutBtn = null;
     this.lightsBtn = null;
     this.lampsBtn = null;
+    this.dofBtn = null;
     this.sunRow = null;
     this.planBtn = null;
     this.convertBtn = null;
@@ -392,11 +413,6 @@ export class DesktopPreview {
     this.blockoutAcceptBtn = null;
     this.blockoutDiscardBtn = null;
     this.blockoutShown = '';
-    if (this.letterbox) {
-      this.letterbox[0].remove();
-      this.letterbox[1].remove();
-      this.letterbox = null;
-    }
   }
 
   /**
@@ -463,15 +479,17 @@ export class DesktopPreview {
 
   /**
    * Looking through a camera shows what it films: the cut comes on with the lens view (Cut: Off brings
-   * labels, paths and other cameras back), follows the camera, and is as it was once back in orbit.
+   * labels, paths and other cameras back) and follows the camera. Back in orbit, cut and view are as they were.
    */
   private cutFollowsLens(was: number | null): void {
     if (was === null && this.lensIndex !== null) {
       this.orbitCutId = this.cutCameraId();
+      this.orbitFrom.copy(this.camera.position);
       this.cutIndex = Math.max(0, this.lensIndex);
     } else if (was !== null && this.lensIndex === null) {
       const i = this.orbitCutId === null ? -1 : (this.sceneData?.cameras ?? []).findIndex((c) => c.id === this.orbitCutId);
       this.cutIndex = i >= 0 ? i : null;
+      this.camera.position.copy(this.orbitFrom);
     } else if (this.cutIndex !== null && this.lensIndex !== null && this.lensIndex >= 0) {
       this.cutIndex = this.lensIndex;
     }
@@ -508,24 +526,34 @@ export class DesktopPreview {
     this.applyViewToggles();
     this.syncBar();
 
-    const canvas = this.renderer.domElement;
+    if (this.soft && this.leaveOut(t, dt)) return;
+    this.soft = false;
     this.renderer.info.reset();
-    if (this.lensIndex === -1) {
-      if (this.letterbox) {
-        this.letterbox[0].style.display = 'none';
-        this.letterbox[1].style.display = 'none';
-      }
-      this.renderVillageView(canvas);
-    } else if (!this.applyLensView()) {
+    if (!this.drawFrames()) {
+      const canvas = this.renderer.domElement;
       this.camera.fov = 55;
       this.camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
-      this.camera.updateProjectionMatrix();
+      this.camera.clearViewOffset();
       this.controls?.update();
       this.renderPass(this.cutCameraId(), false);
-    } else {
-      this.renderPass(this.lensCameraId(), true);
     }
     this.updateStats(t);
+  }
+
+  /**
+   * A soft picture takes many drawings, so 30 a second will do; and it gets fewer drawings when the computer cannot keep
+   * up. True: this frame is left out, and the last picture stays.
+   */
+  private leaveOut(t: number, dt: number): boolean {
+    const { blur } = this;
+    this.pace += (dt - this.pace) * 0.05;
+    if (blur && this.pace > 0.022 && blur.most > SOFT.least) {
+      blur.most = Math.max(SOFT.least, Math.round(blur.most * 0.7));
+      this.pace = 0;
+    }
+    if (t - this.drawnAt < 30) return true;
+    this.drawnAt = t;
+    return false;
   }
 
   /**
@@ -570,7 +598,11 @@ export class DesktopPreview {
 
   /** One picture, in the set's own light or in the work light. */
   private draw(): void {
-    const draw = () => this.renderer.render(this.scene3, this.camera);
+    const { film, blur, renderer, scene3, camera } = this;
+    const draw = () => {
+      if (!film || !blur) renderer.render(scene3, camera);
+      else if (blur.draw(scene3, camera, film.cam, film.focusM, film.width, film.height) > 1) this.soft = true;
+    };
     if (!this.litByLamps || !this.setLight) return draw();
     const { cameraHidden, sun, leds } = this.hooks;
     this.setLight.shoot({ lamps: this.sceneData?.lights ?? [], daylight: sun?.daylight(), leds: leds?.(), floor: this.floor, crew: cameraHidden?.() }, draw);
@@ -605,94 +637,59 @@ export class DesktopPreview {
   }
 
   /**
-   * Renders the multi-camera Video Village viewport matrix directly on the canvas.
+   * What cameras see, each whole and in its own shape, above the toolbar: the one looked through, or in Video Village the
+   * first four. False in the orbit view. Behind a single one the view goes on over the whole canvas, so that a click there
+   * finds what is drawn there.
    */
-  private renderVillageView(canvas: HTMLCanvasElement): void {
-    const s = this.sceneData;
-    if (!s || !s.cameras.length) return;
-    const w = canvas.clientWidth;
-    const h = Math.max(1, canvas.clientHeight);
-    const aspect = w / h;
-    const layout = computeVillageLayout(s.cameras, 'grid-4', aspect);
-
-    const prevScissorTest = this.renderer.getScissorTest();
-    // The village clears opaque. That state outlives the preview (the
-    // renderer is shared with AR), and an opaque clear alpha turns AR
-    // passthrough black, so it is put back exactly as found.
-    this.renderer.getClearColor(this.savedClearColor);
-    const prevClearAlpha = this.renderer.getClearAlpha();
+  private drawFrames(): boolean {
+    const all = this.sceneData?.cameras ?? [];
+    if (this.lensIndex === null || !all.length) return false;
+    const cams = this.lensIndex === -1 ? all : [all[Math.min(this.lensIndex, all.length - 1)]];
+    const { renderer, camera } = this;
+    const { clientWidth: w, clientHeight } = renderer.domElement;
+    const h = Math.max(1, clientHeight);
+    const free = Math.max(0.4 * h, (this.bar?.offsetTop || h) - 12);
+    const scissorTest = renderer.getScissorTest();
+    // The renderer is shared with AR, where an opaque clear alpha turns passthrough black: it is put back as found.
+    renderer.getClearColor(this.savedClearColor);
+    const clearAlpha = renderer.getClearAlpha();
+    const ratio = Math.min(renderer.getPixelRatio(), SOFT.ratio);
     try {
-      this.renderer.setScissorTest(true);
-      this.renderer.setClearColor(0x0a0d14, 1);
-      this.renderer.clear();
-
-      for (const slot of layout.activeSlots) {
-        const d = s.cameras.find((c) => c.id === slot.cameraId);
-        if (!d) continue;
-
-        this.lookThrough(d);
-        this.camera.aspect = aspectValue(d.aspect);
-        this.camera.updateProjectionMatrix();
-
-        const vx = Math.round(slot.frameRect.x * w);
-        const vy = Math.round((1 - slot.frameRect.y - slot.frameRect.height) * h);
-        const vw = Math.max(1, Math.round(slot.frameRect.width * w));
-        const vh = Math.max(1, Math.round(slot.frameRect.height * h));
-
-        this.renderer.setViewport(vx, vy, vw, vh);
-        this.renderer.setScissor(vx, vy, vw, vh);
-        this.renderPass(d.id, true);
+      renderer.setScissorTest(true);
+      renderer.setClearColor(0x000000, 1);
+      renderer.clear();
+      for (const { cameraIndex, frameRect: r } of computeVillageLayout(cams, undefined, w / free).activeSlots) {
+        const x = Math.round(r.x * w);
+        const y = Math.round(r.y * free);
+        const width = Math.max(1, Math.round(r.width * w));
+        const height = Math.max(1, Math.round(r.height * free));
+        const cam = this.lookThrough(cams[cameraIndex]);
+        const focusM = this.dofOn ? this.hooks.focusM?.(cam.id) : null;
+        this.film = focusM ? { cam, focusM, width: Math.round(width * ratio), height: Math.round(height * ratio) } : null;
+        renderer.setViewport(x, h - y - height, width, height);
+        renderer.setScissor(x, h - y - height, width, height);
+        this.renderPass(cam.id, true);
+        if (this.lensIndex !== -1) camera.setViewOffset(width, height, -x, -y, w, h);
       }
     } finally {
-      this.renderer.setScissorTest(prevScissorTest);
-      this.renderer.setViewport(0, 0, w, h);
-      this.renderer.setScissor(0, 0, w, h);
-      this.renderer.setClearColor(this.savedClearColor, prevClearAlpha);
+      this.film = null;
+      renderer.setScissorTest(scissorTest);
+      renderer.setViewport(0, 0, w, h);
+      renderer.setScissor(0, 0, w, h);
+      renderer.setClearColor(this.savedClearColor, clearAlpha);
     }
-  }
-
-  /**
-   * In lens view, poses the preview camera exactly at the selected camera
-   * setup with its true vertical FOV (letterbox bars crop the canvas to the
-   * camera's aspect, so the horizontal extent is faithful too). Returns false
-   * in orbit mode.
-   */
-  private applyLensView(): boolean {
-    const s = this.sceneData;
-    if (this.lensIndex === null || this.lensIndex < 0 || !s || !s.cameras.length) return false;
-    const d = s.cameras[Math.min(this.lensIndex, s.cameras.length - 1)];
-
-    this.lookThrough(d);
-    this.camera.aspect = this.fitLetterbox(aspectValue(d.aspect));
-    this.camera.updateProjectionMatrix();
     return true;
   }
 
-  /** Puts the preview camera where a camera setup is now, on its lens. */
-  private lookThrough(d: CameraSetupData): void {
+  /** Puts the preview camera where a camera setup is now, on its lens, and returns the setup as it is now. */
+  private lookThrough(d: CameraSetupData): CameraSetupData {
     const now = this.keyframes.shotNow(d);
     this.camera.fov = vFovDeg(now.lensFocalLength, d.aspect, cameraFormat(d));
+    this.camera.aspect = aspectValue(d.aspect);
+    this.camera.clearViewOffset();
     this.camera.position.copy(now.position);
     this.camera.quaternion.copy(now.rotation);
-  }
-
-  /** Sizes the black bars to crop the canvas to `want` (w/h) and returns it. */
-  private fitLetterbox(want: number): number {
-    if (!this.letterbox) return want;
-    const canvas = this.renderer.domElement;
-    const w = canvas.clientWidth;
-    const h = Math.max(1, canvas.clientHeight);
-    const [a, b] = this.letterbox;
-    if (w / h > want) {
-      const barW = Math.max(0, Math.round((w - h * want) / 2));
-      a.style.cssText = `position:fixed;left:0;top:0;bottom:0;width:${barW}px;background:#000;z-index:5;`;
-      b.style.cssText = `position:fixed;right:0;top:0;bottom:0;width:${barW}px;background:#000;z-index:5;`;
-    } else {
-      const barH = Math.max(0, Math.round((h - w / want) / 2));
-      a.style.cssText = `position:fixed;left:0;right:0;top:0;height:${barH}px;background:#000;z-index:5;`;
-      b.style.cssText = `position:fixed;left:0;right:0;bottom:0;height:${barH}px;background:#000;z-index:5;`;
-    }
-    return want;
+    return now;
   }
 
   // --- toolbar ----------------------------------------------------------------
@@ -803,14 +800,6 @@ export class DesktopPreview {
       'The headset renders each eye, so its numbers run higher.';
     this.statsEl.textContent = 'frame stats...';
     document.body.appendChild(this.statsEl);
-
-    const mkBar = (): HTMLDivElement => {
-      const d = document.createElement('div');
-      d.style.display = 'none';
-      document.body.appendChild(d);
-      return d;
-    };
-    this.letterbox = [mkBar(), mkBar()];
     this.syncLensLabel();
   }
 
@@ -836,6 +825,17 @@ export class DesktopPreview {
       this.cutBtn.title =
         'Camera cut preview: hides the walls marked wild for this camera, as its Camera View does. ' +
         'In a lens or Video Village view it shows exactly what that camera films. Off: every wall shows, as in the headset.';
+    }
+    if (h.focusM && s.cameras.length) {
+      this.dofBtn = btn(this.dofLabel(), () => {
+        this.dofOn = !this.dofOn;
+        deviceStorage()?.setItem(DOF_KEY, this.dofOn ? 'on' : 'off');
+        this.syncSetLabels();
+      });
+      this.dofBtn.title =
+        "Depth of field: what is not in focus is soft, as on this lens at the camera's T-stop. " +
+        "The camera focuses on its subject's eyes, or at the distance set on it. Off: everything is sharp.";
+      this.dofBtn.style.display = 'none'; // in the orbit view
     }
     if ((s.lights?.length ?? 0) > 0 || h.lightRig) {
       this.lightsBtn = btn(this.lightsLabel(), () => {
@@ -1058,10 +1058,11 @@ export class DesktopPreview {
   }
 
   private lampsLabel(): string {
-    const leds = this.onLeds();
-    const walls = leds && leds !== 'grid' ? 'LED walls' : '';
-    const set = this.outdoors() ? 'Daylight' : litLamps(this.sceneData?.lights ?? []).length ? 'Lamps' : walls;
-    return `Light: ${(this.litByLamps && set) || 'Work light'}`;
+    return `Light: ${(this.litByLamps && this.sceneData && litBy(this.sceneData)) || 'Work light'}`;
+  }
+
+  private dofLabel(): string {
+    return `DOF: ${this.dofOn ? 'On' : 'Off'}`;
   }
 
   private planLabel(): string {
@@ -1078,6 +1079,10 @@ export class DesktopPreview {
     }
     if (this.lightsBtn) this.lightsBtn.textContent = this.lightsLabel();
     if (this.lampsBtn) this.lampsBtn.textContent = this.lampsLabel();
+    if (this.dofBtn) {
+      this.dofBtn.textContent = this.dofLabel();
+      this.dofBtn.style.display = this.lensIndex === null ? 'none' : '';
+    }
     if (this.planBtn) this.planBtn.textContent = this.planLabel();
     if (this.convertBtn) {
       this.convertBtn.textContent =
@@ -1183,10 +1188,6 @@ export class DesktopPreview {
     }
     this.syncSun();
     this.syncLensLabel();
-    if ((this.lensIndex === null || this.lensIndex === -1) && this.letterbox) {
-      this.letterbox[0].style.display = 'none';
-      this.letterbox[1].style.display = 'none';
-    }
   }
 
   private roomLabel(): string {

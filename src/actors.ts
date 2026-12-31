@@ -174,12 +174,13 @@ export class ActorManager {
   /**
    * Everybody as a camera sees them now: at their mark, on their way between
    * two, or in somebody's hand. The same array and objects on every call, so a
-   * frame may ask; do not keep them.
+   * frame may ask; do not keep them. `exact`: with their eyes where the movement has them, for a picture in focus
+   * (somebody who points or bends leaves the place their stance has them at by up to 10 cm).
    */
-  sitters(): readonly Sitter[] {
+  sitters(exact = false): readonly Sitter[] {
     const list = this.list();
     for (let i = 0; i < list.length; i++) {
-      const { root, sitter, state, data } = list[i];
+      const { root, sitter, state, data, person } = list[i];
       sitter.heightM = actorHeightM(data);
       sitter.rotationY = root.rotation.y;
       let at: Vec3 = root.position;
@@ -191,6 +192,12 @@ export class ActorManager {
         sitter.rotationY = Math.atan2(_ahead.x, _ahead.z);
       }
       eyesPlace(sitter.eyes, at, sitter.rotationY, sitter.heightM, data.person, state.walking ? undefined : state.stance);
+      if (exact && person) {
+        this.group.worldToLocal(person.eyes(_place));
+        sitter.eyes.x = _place.x;
+        sitter.eyes.y = _place.y;
+        sitter.eyes.z = _place.z;
+      }
     }
     return this.sitterCache;
   }

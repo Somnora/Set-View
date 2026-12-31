@@ -301,6 +301,7 @@ const CHEST = boneIndex('Spine2');
 const NECK = boneIndex('Neck');
 const HEAD = boneIndex('Head');
 const EYES = [boneIndex('LeftEye'), boneIndex('RightEye')];
+const _eye = new THREE.Vector3();
 const LIDS = [boneIndex('LeftLidTop'), boneIndex('RightLidTop'), boneIndex('LeftLidBottom'), boneIndex('RightLidBottom')];
 const JAW = boneIndex('Jaw');
 /** From the hips up to the head: what the look-at and the label need to know the place of. */
@@ -491,7 +492,13 @@ export class Person {
     this.assets.drawn = v;
   }
 
-  /** Between the eyes, in the world. */
+  /** Between the eyes, in the world, wherever the movement has them now. */
+  eyes(out: THREE.Vector3): THREE.Vector3 {
+    this.bones[EYES[0]].getWorldPosition(_eye);
+    return this.bones[EYES[1]].getWorldPosition(out).lerp(_eye, 0.5);
+  }
+
+  /** In the head, in the world: where others look. */
   headPlace(out: THREE.Vector3): THREE.Vector3 {
     return this.group.localToWorld(out.set(this.n[HEAD_AT], this.n[HEAD_AT + 1] + 0.1, this.n[HEAD_AT + 2]));
   }

@@ -86,7 +86,7 @@ export function calculateLetterboxRect(
  * Computes multi-camera Video Village tile layout coordinates and aspect-fitted frame rects.
  */
 export function computeVillageLayout(
-  cameras: Array<{ id: string; name: string; aspect: AspectName }>,
+  cameras: readonly { id: string; name: string; aspect: AspectName }[],
   mode?: VideoVillageLayoutMode,
   containerAspect: number = 16 / 9,
 ): VideoVillageLayout {

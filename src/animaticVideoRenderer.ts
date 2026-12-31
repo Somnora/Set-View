@@ -28,6 +28,7 @@ import {
   type PictureRect,
 } from './dailiesEngine.ts';
 import { cameraFormat, vFovDeg } from './lens.ts';
+import { LensBlur } from './lensBlur.ts';
 import { aspectValue, type CameraSetupData, type SceneData } from './model.ts';
 import { cameraHalfFovRad, cameraYaw, planBounds } from './plan.ts';
 import { ScenePlay } from './scenePlay.ts';
@@ -84,6 +85,8 @@ export interface DailiesRenderResult {
 
 const BLACK = new THREE.Color(0x000000);
 const SOUND_RATE = 48_000;
+/** So many drawings make a picture with a lens's blur, at most (lensBlur.ts). */
+const DRAWINGS = { video: 32, still: 128 };
 /** Air around the floor plan, meters. */
 const PLAN_MARGIN_M = 0.8;
 const FONT = 'system-ui, -apple-system, sans-serif';
@@ -114,6 +117,7 @@ export async function renderAnimatic(job: AnimaticJob, makeRenderer = newRendere
   // 16 at a time, so it has to go again whatever happens.
   const renderer = makeRenderer(width, height);
   if (options.setLight) film.light = new SetLight(renderer, set.scene3, set.root);
+  if (options.depthOfField) film.blur = new LensBlur(renderer, DRAWINGS.video);
   try {
     await set.ready();
     await film.play.ready(plan.totalFrames / options.fps);
@@ -186,6 +190,7 @@ export async function renderShotStills(job: Pick<AnimaticJob, 'scene' | 'set' | 
   const film = new Film(scene, set, options, plan, canvas);
   const renderer = makeRenderer(STILL.width, STILL.height);
   film.light = new SetLight(renderer, set.scene3, set.root);
+  film.blur = new LensBlur(renderer, DRAWINGS.still);
   try {
     await set.ready();
     await film.play.ready(plan.totalFrames / plan.fps);
@@ -267,6 +272,8 @@ class Film {
   private readonly floor = new StageFloor(0.06);
   /** The set's own light; null: the work light. The floor plan is always drawn in that. */
   light: SetLight | null = null;
+  /** What is not in focus is soft; null: everything is sharp. */
+  blur: LensBlur | null = null;
 
   constructor(scene: SceneData, set: AnimaticSet, options: AnimaticRenderOptions, plan: AnimaticSequencePlan, canvas: HTMLCanvasElement) {
     this.scene = scene;
@@ -297,6 +304,7 @@ class Film {
     this.floor.removeFromParent();
     this.floor.dispose();
     this.light?.dispose();
+    this.blur?.dispose();
   }
 
   draw(n: number, renderer: THREE.WebGLRenderer): void {
@@ -413,10 +421,13 @@ class Film {
     lens.fov = vFovDeg(cam.lensFocalLength, cam.aspect, cameraFormat(cam));
     lens.aspect = aspectValue(cam.aspect);
     lens.updateProjectionMatrix();
-    this.area(renderer, fitAspect(view, lens.aspect));
+    const box = fitAspect(view, lens.aspect);
+    this.area(renderer, box);
     this.set.beginCameraPass(cam.id);
     this.floor.place(this.set.floorM()); // now: a hidden scan is filmed
-    const draw = () => renderer.render(this.set.scene3, lens);
+    const { scene3 } = this.set;
+    const focusM = this.blur && this.play.focusM(cam.id);
+    const draw = () => (focusM ? this.blur!.draw(scene3, lens, cam, focusM, box.width, box.height) : renderer.render(scene3, lens));
     try {
       if (this.light) this.light.shoot({ lamps: this.scene.lights ?? [], daylight: this.set.daylight(), leds: this.set.leds(), floor: this.floor }, draw);
       else draw();

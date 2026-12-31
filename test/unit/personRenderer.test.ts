@@ -527,6 +527,26 @@ test('People: cameras focus where the eyes are in every stance, as people sway a
   }
 });
 
+test('People: a picture is focused on the eyes themselves, whatever the body does and wherever it is held', async () => {
+  const o = await onSet({ person: 'm-jacket', animationClip: 'point' });
+  const root = new THREE.Group();
+  root.rotation.y = 1;
+  root.position.set(3, 0, 0);
+  root.add(o.actors.group);
+  let most = 0;
+  for (let i = 0; i < 12; i++) {
+    o.run(0.4);
+    root.updateMatrixWorld(true);
+    const real = o.actors.group.worldToLocal(eyes(o));
+    const off = (exact: boolean) => real.distanceTo(new THREE.Vector3().copy(o.actors.sitters(exact)[0].eyes));
+    assert.ok(off(true) < 1e-6, `${off(true)} m off`);
+    most = Math.max(most, off(false));
+  }
+  assert.ok(most > 0.03, `somebody who points is not where the stance has them: ${most.toFixed(3)} m`);
+  const plain = await onSet({ person: PLAIN_FIGURE.id });
+  assert.deepEqual({ ...plain.actors.sitters(true)[0].eyes }, { ...sittersOf([plain.actor])[0].eyes }, 'the plain figure has none');
+});
+
 test('People: cameras see an actor where they are now: at rest, on the way, in a hand', async () => {
   const o = await onSet({ person: 'm-jacket', stance: 'seated-chair' });
   const seen = () => o.actors.sitters()[0];

@@ -8,6 +8,7 @@
  */
 import type { App } from '../main.ts';
 import type { PreviewHooks } from '../preview.ts';
+import { pictureFocusM } from '../cameraMove.ts';
 import { crewOnly } from './filmSet.ts';
 import { appRoomConversion } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
@@ -46,6 +47,10 @@ export function previewHooks(app: App): PreviewHooks {
       },
     },
     leds: () => app.layers.icvfx?.light() ?? null,
+    focusM: (id) => {
+      const cam = app.cams.get(id);
+      return cam ? pictureFocusM(app.cams.shotNow(cam), cam.move, app.actors.sitters(true)) : null;
+    },
     lightRig: () => app.layers.lightRig?.group ?? null,
     floorPlan: () => app.layers.floorPlan ?? null,
     haze: {

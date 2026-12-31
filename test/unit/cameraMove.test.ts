@@ -9,6 +9,7 @@ import {
   classifyCameraMove,
   focusOnWay,
   pathPoints,
+  pictureFocusM,
   planCamera,
   type CameraPlace,
 } from '../../src/cameraMove.ts';
@@ -219,6 +220,20 @@ test('focus goes from mark to mark: a distance, somebody\'s eyes, or what the ca
   const between = focus((tl.times[1] + tl.times[2]) / 2);
   assert.ok(between > 2.2 && between < far(1) - 0.2);
   approx(way(at(camera([mark(spot), mark(p(0, 1.5, 3))]), 0), []), 3, 1e-9); // nobody there
+});
+
+test('a picture is focused where the camera is, and nowhere when nothing says so', () => {
+  const scene = createScene('Focus');
+  createActor(scene, p(0, 0, 0), 0);
+  const sitters = sittersOf(scene.actors);
+  const still = { ...camera([]), position: p(0, 1.5, 4) };
+  const { eyes } = sitters[0];
+  approx(pictureFocusM(still, null, sitters)!, Math.hypot(eyes.x, eyes.y - 1.5, eyes.z - 4), 1e-9);
+  assert.equal(pictureFocusM(still, null, []), null, 'nobody, no distance: everything is sharp');
+  assert.equal(pictureFocusM({ ...still, focusDistanceM: 2.2 }, null, []), 2.2);
+  const moving = camera([mark(p(0, 1.5, 4), { focusDistanceM: 2 }), mark(p(0, 1.5, 3), { focusDistanceM: 5 })]);
+  const place = at(moving, cameraTimeline(moving)!.duration);
+  approx(pictureFocusM(place.view, place, [])!, 5, 1e-9);
 });
 
 test('the camera as it is now is the camera, but for its place and lens', () => {

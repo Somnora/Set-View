@@ -48,7 +48,7 @@ varying vec3 vDir;
 void main() {
   vDir = position;
   // Turns with the camera, never comes nearer, and lies behind everything.
-  gl_Position = (projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0)).xyww;
+  gl_Position = (projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 0.0)).xyww;
 }`;
 
 /**

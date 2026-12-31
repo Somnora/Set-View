@@ -427,9 +427,11 @@ Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors
 
 | Button | What it does |
 |---|---|
+| View: Orbit / a camera / Video Village | The orbit view, then through each camera, then up to four cameras beside each other. A camera's whole frame shows, in its own shape, above the toolbar. Back in orbit the view is where you left it |
 | Room: ... | Cycles the scan display: Hidden, Ghost, Solid, Wireframe, Photo (textured scans), Occlude |
 | Walls (N): On/Off | Shows or hides the scene walls |
 | Cut: Off / Cut: CAM | Camera cut preview. In orbit view it cycles Off, then each camera: the walls wild for that camera are hidden, as its Camera View hides them. In a lens view it is on by itself, for the camera you look through (press it to see everything), and also leaves out what Camera View leaves out (paths and marks, camera gizmos, light stands, the floor plan; the scan films as Solid in Occlude). In Video Village each slot is cut for its own camera |
+| DOF: On/Off | Through a camera and in Video Village: what is not in focus is soft, as on its lens at its T-stop (see [Depth of field](#depth-of-field)). Remembered on this device |
 | Stands (N): On/Off | Light stands and their volumetric beams. The light itself stays |
 | Light: Lamps / Daylight / LED walls / Work light | What lights the set: its own lamps, with its LED walls or, for a set outdoors, the sun and the sky; or an even light that shows everything (see below). Remembered on this device |
 | Time of day | For a set outdoors, and for LED walls that show the sky: drag it through the day and the sky, the sun and the shadows follow. Letting go is one undo step |
@@ -560,11 +562,21 @@ Selects and number fields act when you change them; the sliders and colors previ
 
 Every length prints in feet and inches and in metres; the Units setting on this device picks which comes first. The scene is read when you press the button, so a later edit does not change a book already building. Uploaded props print the size their model reports in the Prop Library, or "size from model" when the library does not answer within 1.5 s.
 
+## Depth of field
+
+What a lens leaves out of focus is soft in the pictures of the storyboards and the Shot Book, in an animatic (**Depth of field** in the Dailies Studio) and through a camera in the 3D preview (**DOF**): by exactly as much as the camera's focal length, T-stop, sensor and distances make it.
+
+- **What is sharp:** the distance set on the camera or on its mark; else the eyes of whoever it focuses on or follows; else the eyes of the person the shot is about. With nobody in the scene and no distance set, everything is sharp.
+- **An anamorphic lens** makes ovals: as high as another lens's disks, narrower by its squeeze.
+- **In the preview** a soft picture comes 30 times a second. A slow computer makes it of fewer drawings, and then a strong blur shows steps; the storyboards' pictures and animatics do not.
+- **Limits.** A bright light in the background becomes a disk, but no brighter than white: it does not glow as on film. The shape of the aperture and focus breathing are not drawn.
+- **The headset** has a quicker blur of its own for Camera View, takes and captures: **DOF** on the wrist and in the wheel's Lens ring, off at first.
+
 ## Storyboards
 
 **AI Shot Analysis** on a scene's Studios bar, or **Storyboards & Continuity** in the 3D preview, opens on the storyboards: a frame for each camera, in the order of the cut.
 
-- **Real pictures.** Each frame is what that camera sees at the first picture of its shot, drawn like the animatic: the set in its own light, with the camera's lens and shape. Where the camera or somebody moves during the shot, its last picture stands beside the first (**Start**, **End**). Until they are drawn (a second or two) a figure at the right size stands in.
+- **Real pictures.** Each frame is what that camera sees at the first picture of its shot, drawn like the animatic: the set in its own light, with the camera's lens and shape, and soft where the lens leaves it out of focus. Where the camera or somebody moves during the shot, its last picture stands beside the first (**Start**, **End**). Until they are drawn (a second or two) a figure at the right size stands in.
 - **Under each frame:** its time in the animatic and the edit lists, the lens height and tilt, how far away the subject is, the camera's move, and what is said while the camera is on, or what the person in the frame does.
 - **Storyboard HTML** saves one page to print, two shots a row; **Storyboard SVG** one drawing for a layout program. Both carry the pictures.
 - **Another scene.** Pictures are drawn of the open scene, so asking for the storyboards or the Shot Book of another one opens it, as an animatic does. During a live session nothing is opened, and the frames and cards of other scenes stay without pictures.
@@ -604,14 +616,14 @@ Every length prints in feet and inches and in metres; the Units setting on this 
 | Length | Empty: as long as the scene needs. A number shares that many seconds out over the shots |
 | Slate and timecode | Scene, shot and take, the camera and its lens as it is in that frame, your own line of text, and a timecode from any start, drop-frame at 29.97 |
 | Sound | A clap on the first frame, then every audio cue at its time and volume: recorded takes as you recorded them, the others as the studio plays them |
-| Lit by the set's own lights | On: as **Light: Lamps** shows it in the 3D preview. Off: the even work light. The floor plan is always in the work light |
+| The set lit by ... | On: by its own lights, the sun and the sky or its LED walls, as in the 3D preview. Off: the even work light. The floor plan is always in the work light |
+| Depth of field | On: what a camera does not focus on is soft (see [Depth of field](#depth-of-field)). Off: everything is sharp, and the video is made several times as fast |
 
 - **How long a shot lasts.** As long as its camera's move. A camera without one holds for 4 seconds, and an only one for as long as the actors take. The last shot stays until everybody has arrived and the last line is over (ambience does not count).
 - **The same cuts as the edit lists.** The EDL, FCPXML and CSV files of NLE & EDL Export have these shots, at these timecodes.
 - **What is in the picture** is what Camera View shows: the set, the scan as it is displayed, haze and beams, moves, zooms and followed actors, without paths, camera bodies and other planning aids. A camera waits at its first mark until its shot begins.
-- **How long it takes.** An MP4 is worked out frame by frame, usually faster than it plays, and has every frame exactly once. A browser that cannot do that (no H.264 or AAC encoder) records the video while it plays, as WebM always is: it then takes as long as it lasts, so keep the tab in front.
+- **How long it takes.** An MP4 is worked out frame by frame, about as fast as it plays (several times faster without depth of field), and has every frame exactly once. A browser that cannot do that (no H.264 or AAC encoder) records the video while it plays, as WebM always is: it then takes as long as it lasts, so keep the tab in front.
 - **LED walls** are drawn for each camera in turn, as if the stage followed it.
-- **Not in it:** depth of field.
 
 ## New Scene templates and Send to computer (P3)
 

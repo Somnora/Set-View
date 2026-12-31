@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import { ActorManager } from './actors.ts';
-import { cameraAt, cameraPlace, planCamera, type CameraPlace } from './cameraMove.ts';
+import { cameraAt, cameraPlace, pictureFocusM, planCamera, type CameraPlace } from './cameraMove.ts';
 import type { CameraSetupData, SceneData } from './model.ts';
 import { actorOnPath, actorPlace, buildTimeline, type Timeline } from './timeline.ts';
 
@@ -71,6 +71,11 @@ export class ScenePlay {
       this.cast.setWalk(obj, at);
     }
     this.cast.updateAnimations(clockS * 1000);
+  }
+
+  /** How far away a camera focuses now, meters, or null where nothing says so. */
+  focusM(cameraId: string): number | null {
+    return pictureFocusM(this.cameras.get(cameraId)!, this.moves.get(cameraId) ?? null, this.cast.sitters(true));
   }
 
   dispose(): void {

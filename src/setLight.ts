@@ -15,7 +15,7 @@
 
 import * as THREE from 'three';
 import type { LedLight } from './ledPicture.ts';
-import type { LightData } from './model.ts';
+import type { LightData, SceneData } from './model.ts';
 import type { Daylight } from './sky.ts';
 import type { StageFloor } from './stageFloor.ts';
 import { lightColor, whiteBalanceK } from './whiteBalance.ts';
@@ -84,6 +84,13 @@ export function litLamps(lamps: readonly LightData[], share = 1): LightData[] {
     .filter((l) => l.intensity > least)
     .sort((a, b) => b.intensity - a.intensity)
     .slice(0, MOST_LAMPS);
+}
+
+/** What a scene's set is lit by, by itself; null: the work light has to stay. */
+export function litBy({ lights, solar, icvfx }: Pick<SceneData, 'lights' | 'solar' | 'icvfx'>): 'Daylight' | 'Lamps' | 'LED walls' | null {
+  if (solar?.enabled && solar.outdoors) return 'Daylight';
+  if (litLamps(lights ?? []).length) return 'Lamps';
+  return icvfx?.enabled && icvfx.picture !== 'grid' ? 'LED walls' : null;
 }
 
 export class SetLight {

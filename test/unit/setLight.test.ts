@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import type { LightData } from '../../src/model.ts';
-import { litLamps, MOST_LAMPS, MOST_SHADOWS, SetLight } from '../../src/setLight.ts';
+import { createScene, type LightData, type SceneData } from '../../src/model.ts';
+import { litBy, litLamps, MOST_LAMPS, MOST_SHADOWS, SetLight } from '../../src/setLight.ts';
 import { createSceneFromTemplate, SCENE_TEMPLATES } from '../../src/templates.ts';
 import { lightColor, whiteBalanceK } from '../../src/whiteBalance.ts';
 
@@ -158,6 +158,20 @@ test('setLight: the work light goes down for the picture, and all is as it was a
     [true, THREE.PCFSoftShadowMap, THREE.CustomToneMapping, 0],
     [true, THREE.PCFSoftShadowMap, THREE.CustomToneMapping, 0],
   ]);
+});
+
+test('litBy: daylight before lamps before LED walls; else the work light has to stay', () => {
+  const scene = createSceneFromTemplate('icvfx-volume', 'v');
+  const by = (over: Partial<SceneData>) => litBy({ ...scene, ...over });
+  assert.equal(litBy(scene), 'Lamps');
+  assert.equal(by({ lights: [] }), 'LED walls');
+  assert.equal(by({ lights: [lamp('off', { intensity: 0 })] }), 'LED walls');
+  assert.equal(by({ lights: undefined, icvfx: { ...scene.icvfx!, picture: 'grid' } }), null, 'the test grid throws no light');
+  assert.equal(by({ lights: [], icvfx: { ...scene.icvfx!, enabled: false } }), null);
+  assert.equal(by({ solar: { ...scene.solar!, enabled: true, outdoors: true } }), 'Daylight');
+  assert.equal(by({ lights: [], solar: { ...scene.solar!, enabled: false, outdoors: true } }), 'LED walls');
+  assert.equal(litBy(createSceneFromTemplate('street-exterior', 's')), 'Daylight');
+  assert.equal(litBy(createScene('empty')), null);
 });
 
 test('setLight: with no lamp on, the work light stays', () => {

@@ -118,6 +118,7 @@ The first device in a room hosts it. A device that joins gets the host's scene a
 ### 7. Modern Desktop Prep UI & 3D Orbit Preview
 - **Laptop Previz Surface:** Full desktop scene editing before putting on the headset. A scene's **Shots & exports** panel adds, changes, aims and deletes actors, cameras and lights, with their marks, in feet and inches or in meters, with undo and redo for every scene on the list; new cameras frame the cast from an angle that cuts, and new lights build a three-point set-up. Preview 3D orbit playback, and export floorplans, shot lists, and lighting diagrams.
 - **Lit by the set's own lamps:** the 3D preview, its lens views and animatics show the set in the light of the scene's own spots, bulbs and panels, with shadows, their color and their level (**Light: Lamps**), and arrive in Unreal just as bright. One button goes back to an even work light. The headset keeps the work light.
+- **Through the lens:** a camera's view in the preview, the storyboards, the Shot Book and animatics are soft where that lens at that T-stop leaves things out of focus, with the subject's eyes sharp; an anamorphic lens makes ovals.
 - **Outdoors, at any hour:** one switch in the **Solar Studio** puts a set outdoors. The sun and the sky of its place, date, time and weather then light it in the preview, the lens views and animatics, with real shadows, golden hour, clouds and a moonlit night behind it, and a slider in the preview drags it through the day.
 - **LED walls with a picture on them:** the walls of an ICVFX volume show the sky of the scene's place, date and hour, a test grid, or a picture or panorama of your own. The picture is drawn for the camera that films, as on a real stage, so the horizon sits right through every lens, in takes and in animatics; and the walls light the set in their colors ([docs/controls.md](docs/controls.md)).
 - **AI prompts per camera:** **AI Prompt Text** describes what each camera sees in plain words (shot size, who is where and what they do, walls and furniture in frame, the light from that side, lens and move), ready to paste into a program that makes pictures or video.
@@ -198,7 +199,7 @@ src/
   animaticVideoRenderer.ts  Draws an animatic frame by frame, with a cast of its own (loads with the first render)
   videoFile.ts    Pictures and sound to a video file: WebCodecs, else MediaRecorder
   mp4.ts          The MP4 container (PURE)
-  dof.ts          Depth-of-field shader pass for camera monitor
+  dof.ts          Depth-of-field shader pass for the headset's camera monitor
   recorder.ts     Virtual-camera video recorder: canvas + mic audio MediaRecorder
   session.ts      WebXR session, feature detection, hit-test, anchors, mic grant
   scanner.ts      Reads Scene Mesh off live XRFrame into scene space
@@ -221,6 +222,7 @@ src/
   lightRig.ts     Light placement, aim and Lights sub-wheel steps (pure)
   lightRigRenderer.ts  Light fixture proxies (stand, head, lens), loaded with the first light
   setLight.ts     The set lit by its own lamps, or by the sun and the sky, with shadows: preview, lens views, animatics
+  lensBlur.ts     A picture as a lens takes it, soft out of focus: stills, animatics, the preview's lens views
   daylight.ts     How bright the sun, the sky and the lamps are in a picture taken outdoors (PURE)
   sky.ts          The sky behind a set outdoors, and what it and the sun throw on the set
   stageFloor.ts   The floor a set stands on where no real one is seen
