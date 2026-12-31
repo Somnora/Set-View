@@ -23,6 +23,11 @@ export function setModalLoadErrorHandler(handler: ModalLoadErrorHandler): void {
   loadErrorHandler = handler;
 }
 
+/** For what a studio loads later, by itself. */
+export function reportLoadError(what: string, error: unknown): void {
+  loadErrorHandler(what, error);
+}
+
 function lazy<M, K extends keyof M>(
   label: string,
   load: () => Promise<M>,

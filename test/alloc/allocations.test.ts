@@ -838,6 +838,56 @@ test('alloc: tickArCollab with the real CollabController (This Device Only, live
   }
 });
 
+test('alloc: the outline of a moving camera on an LED wall (every frame) allocates nothing', async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const hadDocument = 'document' in g;
+  const noop: unknown = new Proxy(() => noop, { get: (_t, k) => (k === Symbol.toPrimitive ? () => 0 : noop), set: () => true });
+  if (!hadDocument) g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => noop, style: {} }) };
+  try {
+    const { StudioLayers } = await import('../../src/controllers/studioLayers.ts');
+    const { createLedVolumeConfig } = await import('../../src/icvfxConfig.ts');
+    // Every kind of wall: the horseshoe's curve, its ceiling and its two loose walls, and a floor.
+    const stage = createLedVolumeConfig('horseshoe_270', { enabled: true });
+    stage.walls.push({ ...stage.walls[1], id: 'floor', type: 'floor_panel', center: { x: 0, y: 0.02, z: 0 }, widthM: 8, heightM: 8, radiusM: 0 });
+    const scene = createScene('led');
+    scene.icvfx = stage;
+    const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 2 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '2.39:1');
+    const host = { sceneData: scene, contentRoot: new THREE.Group(), scene3: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), bumpContentVersion: () => {}, reportLoadError: assert.fail, selectedLightId: () => null, loadBlob: async () => null, note: () => {} };
+    const layers = new StudioLayers(host as unknown as ConstructorParameters<typeof StudioLayers>[0]);
+    await layers.ensure('icvfx');
+    const stick = { glideM: 0, turnRad: 0 };
+    // Poses are built up front (see the comfort test above): all the way round, up at the ceiling and down at the floor.
+    const poses = Array.from({ length: 96 }, (_, k) => {
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.sin(k * 0.7) * 1.2, k * 0.35, 0, 'YXZ'));
+      return { p: { x: Math.sin(k) * 1.5, y: 1.2 + (k % 5) * 0.2, z: Math.cos(k) * 1.5 }, q: { x: q.x, y: q.y, z: q.z, w: q.w } };
+    });
+    const line = () => {
+      const found: number[][] = [];
+      host.contentRoot.traverse((o) => {
+        if ((o as THREE.LineSegments).isLineSegments && o.visible) found.push([...(o as THREE.LineSegments).geometry.getAttribute('position').array].slice(0, 12));
+      });
+      return JSON.stringify(found);
+    };
+    const seen = new Set<string>();
+    for (const pose of poses.slice(0, 8)) {
+      Object.assign(cam.position, pose.p);
+      Object.assign(cam.rotation, pose.q);
+      layers.update(1 / 72, 0, host.camera, cam, stick);
+      seen.add(line());
+    }
+    assert.equal(seen.size, 8, 'the outline follows the camera');
+    const d = heapDelta((i) => {
+      const pose = poses[i % poses.length];
+      cam.position = pose.p;
+      cam.rotation = pose.q;
+      layers.update(1 / 72, 0, host.camera, cam, stick);
+    });
+    assert.ok(d < HEAP_BUDGET, `heap grew ${d} bytes over 10k frames`);
+  } finally {
+    if (!hadDocument) delete g.document;
+  }
+});
+
 test('alloc: cameraFormat (every frame, for the camera view, Live Link and the LED wall) allocates nothing', () => {
   const scene = createScene('t');
   const cams = (['2.39:1', '16:9', '4:3'] as const).flatMap((aspect) =>

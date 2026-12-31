@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import type { CameraSetupData, SceneData } from '../model.ts';
-import { aspectValue, sensorFormat } from '../model.ts';
+import { aspectValue } from '../model.ts';
 import { cameraFormat, vFovDeg } from '../lens.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
 import { createLedVolumeConfig } from '../icvfxConfig.ts';
@@ -331,7 +331,7 @@ export class StudioLayers {
       cam.quaternion.copy(activeCam.rotation);
       cam.fov = vFovDeg(activeCam.lensFocalLength, activeCam.aspect, cameraFormat(activeCam));
       cam.aspect = aspectValue(activeCam.aspect);
-      icvfx.update(cam, Number(activeCam.lensFocalLength) || 35, sensorFormat(activeCam.formatId).gateWidthMm, 4096);
+      icvfx.update(cam);
     }
     // update() returns at once (no allocation) while acoustics are disabled.
     this.inst.acoustics?.update(scene.actors, activeCam, timeMs * 0.001);

@@ -18,6 +18,7 @@ import {
   generateBwfSoundReportCsv,
 } from '../../acousticsReports.ts';
 import { createModalShell, downloadBlob } from '../modalShell.ts';
+import { downloadUe5Script } from '../ue5Download.ts';
 import './styles/acoustics.css';
 
 /**
@@ -692,9 +693,10 @@ export function openAcousticsStudioModal(
         <div class="acoustics-export-card" style="margin-top:16px;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
-              <h4 style="margin:0 0 4px 0; color:#f8fafc; font-size:13px;">🐍 Unreal Engine 5 Companion Script</h4>
+              <h4 style="margin:0 0 4px 0; color:#f8fafc; font-size:13px;">🐍 The boom microphones in Unreal Engine 5</h4>
               <p style="margin:0; font-size:11px; color:#94a3b8;">
-                Python script to automate AudioComponent and MetaSound spatial audio setup in Unreal Engine 5.
+                A Python script that hangs a ball in the open level where each boom microphone is, and says how far each one is
+                outside every camera's frame. It sets up no sound: audio cues come in with the scene.
               </p>
             </div>
             <button class="acoustics-btn-secondary acoustics-btn-sm" id="btn-dl-py">⬇ Download Python Script</button>
@@ -715,21 +717,7 @@ export function openAcousticsStudioModal(
       };
 
       pane.querySelector<HTMLButtonElement>('#btn-dl-py')!.onclick = () => {
-        const pyScript = `# SetView Unreal Engine 5 Acoustics Automation Companion
-import unreal
-import json
-
-def apply_setview_acoustics(scene_path):
-    unreal.log(f"[SetView] Loading acoustics from {scene_path}")
-    with open(scene_path, 'r') as f:
-        data = json.load(f)
-    acoustics = data.get('acoustics', {})
-    unreal.log(f"[SetView] Configured {len(acoustics.get('boomMics', []))} Boom Rigs and {len(acoustics.get('lavalierMics', []))} Lavaliers")
-
-if __name__ == "__main__":
-    apply_setview_acoustics("scene.json")
-`;
-        downloadBlob('setview_acoustics_bridge.py', pyScript, 'text/x-python');
+        void downloadUe5Script(scene.name, 'sound', (scripts) => scripts.soundScript(scene, currentConfig));
       };
 
       container.appendChild(pane);

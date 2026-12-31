@@ -1,5 +1,6 @@
 
 import type { LedVolumeWall, LedVolumeConfig } from './icvfxConfig.ts';
+import { cocDiameterMm } from './lens.ts';
 export { normalizeLedVolumeWall, createLedVolumeWall, normalizeLedVolumeConfig, createLedVolumeConfig, STOCK_LED_VOLUMES, isLedVolumeConfig, isLedVolumeWall } from './icvfxConfig.ts';
 export type { LedPanelType, LedVolumeWall, LedVolumeConfig, LedVolumePresetId } from './icvfxConfig.ts';
 
@@ -15,34 +16,36 @@ export interface MoireAnalysisResult {
   cameraDistanceM: number;
   focalLengthMm: number;
   sensorWidthMm: number;
+  /** Nearer to the wall than this, or farther than the next one, there is no moire at any focus. */
   minSafeDistanceM: number;
-  recommendedFocusDistanceM?: number;
+  farSafeDistanceM: number;
+  /** Focused here or nearer, the lens blurs the LED dots away. */
+  recommendedFocusDistanceM: number;
+  /** How far the wall is out of focus, in LED dots (0 when no focus distance was given). */
+  blurDots: number;
   message: string;
-}
-
-export interface InnerFrustumBounds {
-  corners: { x: number; y: number; z: number }[];
-  activeWalls: string[];
-  surfaceAreaSqm: number;
-  overscanFactor: number;
 }
 
 // --- Optical Moiré Spatial Frequency Analyzer --------------------------------
 
+/** A blur disc this many times the pitch of a pattern leaves no contrast in it (the first zero of a disc's MTF). */
+const DOTS_GONE = 1.22;
+
 /**
- * Calculates optical spatial frequency aliasing risk (Moiré) between camera sensor
- * Nyquist frequency limit and the projected LED pixel pitch on the sensor plane.
+ * Moiré: the LED dots, as the lens draws them on the sensor, beat with the sensor's own pixels.
  *
- * Mathematical derivation:
- *   f_sensor = sensorResolutionPx / (2 * sensorWidthMm)
- *   f_projected_led = (cameraDistanceM * 1000) / (focalLengthMm * pixelPitchMm)
- *   ratio = f_projected_led / f_sensor
+ *   f_sensor = sensorResolutionPx / (2 * sensorWidthMm)                        (Nyquist, line pairs per mm)
+ *   f_led    = (cameraDistanceM * 1000) / (focalLengthMm * pixelPitchMm)       (LED dots per mm on the sensor)
+ *   ratio    = f_led / f_sensor
  *
- * Risk classification:
- *   - severe_moire: 0.82 <= ratio <= 1.22 (destructive beat pattern)
- *   - high_risk:    0.68 <= ratio <= 1.45 (optical aliasing bands)
- *   - low_risk:     0.50 <= ratio <= 1.80 (marginal harmonic risk)
- *   - safe:         ratio < 0.50 (diffused / high oversampling) or ratio > 1.80 (optical cutoff)
+ *   severe_moire: 0.82 <= ratio <= 1.22
+ *   high_risk:    0.68 <= ratio <= 1.45
+ *   low_risk:     0.50 <= ratio <= 1.80
+ *   safe:         below (every dot is resolved) or above (finer than the camera can see),
+ *                 or the wall is so far out of focus that the lens blurs the dots away.
+ *
+ * With `focusM`, where the lens is focused, that blur counts: a wall well behind the focus is how a stage
+ * avoids moire.
  */
 export function calculateMoireRisk(
   cameraDistanceM: number,
@@ -51,48 +54,51 @@ export function calculateMoireRisk(
   sensorResolutionPx: number,
   pixelPitchMm: number,
   apertureFStop: number = 2.8,
+  focusM?: number,
 ): MoireAnalysisResult {
   const safeDistanceM = Math.max(0.1, cameraDistanceM);
   const safeFocalLength = Math.max(1, focalLengthMm);
   const safeSensorWidth = Math.max(1, sensorWidthMm);
   const safeSensorRes = Math.max(100, sensorResolutionPx);
   const safePitch = Math.max(0.1, pixelPitchMm);
+  const fStop = Math.max(0.5, apertureFStop);
 
-  // Sensor Nyquist limit in line pairs per mm (lp/mm)
   const sensorNyquistLpMm = safeSensorRes / (2 * safeSensorWidth);
-
-  // Projected LED pitch spatial frequency on camera sensor (lp/mm)
   const projectedPitchLpMm = (safeDistanceM * 1000) / (safeFocalLength * safePitch);
+  const ratio = projectedPitchLpMm / sensorNyquistLpMm;
 
-  // Spatial frequency ratio (f_projected / f_sensor)
-  const nyquistFrequencyRatio = projectedPitchLpMm / sensorNyquistLpMm;
+  // Rounded to the safe side, so that the advice holds for the very number it gives.
+  const at = (r: number) => (r * sensorNyquistLpMm * safeFocalLength * safePitch) / 10;
+  const minSafeDistanceM = Math.floor(at(0.5)) / 100;
+  const farSafeDistanceM = Math.ceil(at(1.8)) / 100;
 
-  // Minimum safe camera distance boundary to prevent destructive aliasing:
-  // Push ratio safely below 0.50 or beyond 1.80
-  const minSafeDistanceM = +( (0.50 * sensorNyquistLpMm * safeFocalLength * safePitch) / 1000 ).toFixed(2);
-  const minFarSafeDistanceM = +( (1.80 * sensorNyquistLpMm * safeFocalLength * safePitch) / 1000 ).toFixed(2);
-
-  // Recommended focus distance (focusing slightly in front of the wall to leverage depth of field blur)
-  const defocusOffsetM = Math.max(0.5, safeDistanceM * 0.25 * (2.8 / Math.max(1.0, apertureFStop)));
-  const recommendedFocusDistanceM = +(Math.max(0.5, safeDistanceM - defocusOffsetM)).toFixed(2);
+  // Blur disc F²(d - s) / (N·d·s) against DOTS_GONE dots of p·F/d on the sensor, solved for the focus s.
+  const recommendedFocusDistanceM = Math.floor((100 * safeDistanceM) / (1 + (DOTS_GONE * safePitch * fStop) / safeFocalLength)) / 100;
+  const blurDots = focusM === undefined ? 0 : cocDiameterMm(safeFocalLength, fStop, focusM, safeDistanceM) * projectedPitchLpMm;
 
   let riskLevel: MoireRiskLevel = 'safe';
-  let message = 'Safe zone: LED pixel pitch is well diffused or optically oversampled with no moiré aliasing.';
-
-  if (nyquistFrequencyRatio >= 0.82 && nyquistFrequencyRatio <= 1.22) {
-    riskLevel = 'severe_moire';
-    message = `Severe Moiré Risk (Ratio ${nyquistFrequencyRatio.toFixed(2)}): Projected LED pitch matches sensor Nyquist frequency. Move camera closer than ${minSafeDistanceM}m or further than ${minFarSafeDistanceM}m, or open aperture to f/${apertureFStop.toFixed(1)} and focus at ${recommendedFocusDistanceM}m.`;
-  } else if (nyquistFrequencyRatio >= 0.68 && nyquistFrequencyRatio <= 1.45) {
-    riskLevel = 'high_risk';
-    message = `High Moiré Risk (Ratio ${nyquistFrequencyRatio.toFixed(2)}): Potential optical aliasing bands visible on high-contrast edges. Adjust camera distance or soften LED panel focus.`;
-  } else if (nyquistFrequencyRatio >= 0.50 && nyquistFrequencyRatio <= 1.80) {
-    riskLevel = 'low_risk';
-    message = `Low Moiré Risk (Ratio ${nyquistFrequencyRatio.toFixed(2)}): Minor harmonic interference possible. Monitor live camera monitor closely.`;
+  let message = ratio < 0.5
+    ? 'Safe: the camera is so near that it resolves every LED dot.'
+    : `Safe: from here the LED dots are finer than the camera can see.`;
+  const wayOut = `Go nearer than ${minSafeDistanceM} m or farther than ${farSafeDistanceM} m, or focus at ${recommendedFocusDistanceM} m or nearer at f/${fStop.toFixed(1)}: the wall is then out of focus enough.`;
+  if (ratio >= 0.5 && ratio <= 1.8) {
+    if (blurDots >= DOTS_GONE) {
+      message = `Safe: the wall is out of focus. The lens spreads each LED dot over ${blurDots.toFixed(1)} dots, so there is no pattern left. Focused at the wall itself it would not be safe.`;
+    } else if (ratio >= 0.82 && ratio <= 1.22) {
+      riskLevel = 'severe_moire';
+      message = `Severe Moiré: the LED dots land on the sensor as finely as its own pixels (ratio ${ratio.toFixed(2)}). ${wayOut}`;
+    } else if (ratio >= 0.68 && ratio <= 1.45) {
+      riskLevel = 'high_risk';
+      message = `High risk of moiré (ratio ${ratio.toFixed(2)}): bands may show, above all while the camera moves. ${wayOut}`;
+    } else {
+      riskLevel = 'low_risk';
+      message = `Low risk of moiré (ratio ${ratio.toFixed(2)}): look at the picture at full size before the take. ${wayOut}`;
+    }
   }
 
   return {
     riskLevel,
-    nyquistFrequencyRatio: +nyquistFrequencyRatio.toFixed(3),
+    nyquistFrequencyRatio: +ratio.toFixed(3),
     sensorNyquistLpMm: +sensorNyquistLpMm.toFixed(2),
     projectedPitchLpMm: +projectedPitchLpMm.toFixed(2),
     pixelPitchMm: safePitch,
@@ -100,12 +106,14 @@ export function calculateMoireRisk(
     focalLengthMm: safeFocalLength,
     sensorWidthMm: safeSensorWidth,
     minSafeDistanceM,
+    farSafeDistanceM,
     recommendedFocusDistanceM,
+    blurDots: +blurDots.toFixed(2),
     message,
   };
 }
 
-// --- Inner Frustum Geometric Intersection -----------------------------------
+// --- Where the LED surfaces stand -------------------------------------------
 
 export interface Vec3D {
   x: number;
@@ -120,211 +128,230 @@ interface Quat4D {
   w: number;
 }
 
-function rotateVectorByQuat(v: Vec3D, q: Quat4D): Vec3D {
-  const qx = q.x, qy = q.y, qz = q.z, qw = q.w;
-  const ix = qw * v.x + qy * v.z - qz * v.y;
-  const iy = qw * v.y + qz * v.x - qx * v.z;
-  const iz = qw * v.z + qx * v.y - qy * v.x;
-  const iw = -qx * v.x - qy * v.y - qz * v.z;
+const isCurved = (wall: LedVolumeWall) => wall.type === 'curved_perimeter' && wall.radiusM > 0;
+const liesFlat = (wall: LedVolumeWall) => wall.type === 'ceiling_canopy' || wall.type === 'floor_panel';
 
-  return {
-    x: ix * qw + iw * -qx + iy * -qz - iz * -qy,
-    y: iy * qw + iw * -qy + iz * -qx - ix * -qz,
-    z: iz * qw + iw * -qz + ix * -qy - iy * -qx,
-  };
+/**
+ * Where a curved wall stands: the heading of its middle, seen from its centre (0 = +Z, a quarter turn = +X),
+ * and half of its arc, in radians. With rotationY 0 it stands on the +X side: that is how it has always been
+ * drawn (icvfxRenderer.ts) and how stages are saved, so everything else follows it.
+ */
+export function ledArc(wall: LedVolumeWall): { middle: number; half: number } {
+  return { middle: wall.rotationY + Math.PI / 2, half: (Math.min(360, wall.arcAngleDeg) * Math.PI) / 360 };
 }
 
-function normalizeVec3D(v: Vec3D): Vec3D {
-  const len = Math.hypot(v.x, v.y, v.z);
-  if (len < 1e-6) return { x: 0, y: 0, z: -1 };
-  return { x: v.x / len, y: v.y / len, z: v.z / len };
+/** How wide a wall's picture is, metres: a curved wall's along its arc, whatever width is written down for it. */
+export function ledWidthM(wall: LedVolumeWall): number {
+  if (isCurved(wall)) return 2 * ledArc(wall).half * wall.radiusM;
+  return wall.type === 'ceiling_canopy' && wall.radiusM > 0 ? wall.radiusM * 2 : wall.widthM;
+}
+
+/** And how high (deep, for a ceiling: a ceiling is as deep as it is wide, its height is its thickness). */
+export function ledHeightM(wall: LedVolumeWall): number {
+  return wall.type === 'ceiling_canopy' ? ledWidthM(wall) : wall.heightM;
 }
 
 /**
- * Computes the 3D surface intersection bounds of the camera's inner frustum
- * against active LED volume walls (curved cylinders, flat backdrops, ceilings).
+ * Where the stage is looked at from: the middle of its curved wall, or half the widest flat wall's width in
+ * front of it. 1.6 m above the floor. A wall is lit on the side that faces this point.
  */
-export function calculateInnerFrustumIntersection(
-  cameraPos: Vec3D,
-  cameraRot: Quat4D,
-  cameraFovDeg: number,
-  cameraAspect: number,
-  wallsOrConfig: LedVolumeWall[] | LedVolumeConfig,
-  overscanPercent: number = 10,
-): InnerFrustumBounds {
-  const overscanFactor = 1.0 + Math.max(0, overscanPercent) / 100.0;
-  const halfFovRad = (cameraFovDeg * 0.5 * Math.PI) / 180.0;
-  const tanHalfFovY = Math.tan(halfFovRad) * overscanFactor;
-  const tanHalfFovX = tanHalfFovY * cameraAspect;
-
-  // 4 corner ray directions in camera local space (-Z forward)
-  const localRays: Vec3D[] = [
-    normalizeVec3D({ x: -tanHalfFovX, y: tanHalfFovY, z: -1.0 }),  // Top-Left
-    normalizeVec3D({ x: tanHalfFovX, y: tanHalfFovY, z: -1.0 }),   // Top-Right
-    normalizeVec3D({ x: tanHalfFovX, y: -tanHalfFovY, z: -1.0 }),  // Bottom-Right
-    normalizeVec3D({ x: -tanHalfFovX, y: -tanHalfFovY, z: -1.0 }), // Bottom-Left
-  ];
-
-  // Rotate rays to world space
-  const worldRays = localRays.map((r) => rotateVectorByQuat(r, cameraRot));
-
-  const activeWallsSet = new Set<string>();
-  const wallsList = Array.isArray(wallsOrConfig) ? wallsOrConfig : (wallsOrConfig?.walls ?? []);
-  const enabledWalls = wallsList.filter((w) => w.enabled);
-  const corners: Vec3D[] = [];
-
-  for (const ray of worldRays) {
-    let closestT = Infinity;
-    let hitWallId: string | null = null;
-    let hitPoint: Vec3D | null = null;
-
-    for (const wall of enabledWalls) {
-      if (wall.type === 'curved_perimeter' && wall.radiusM > 0) {
-        // Ray-Cylinder intersection in XZ plane centered at wall.center
-        const ox = cameraPos.x - wall.center.x;
-        const oz = cameraPos.z - wall.center.z;
-        const dx = ray.x;
-        const dz = ray.z;
-
-        const a = dx * dx + dz * dz;
-        const b = 2 * (ox * dx + oz * dz);
-        const c = ox * ox + oz * oz - wall.radiusM * wall.radiusM;
-
-        const disc = b * b - 4 * a * c;
-        if (disc >= 0 && a > 1e-6) {
-          const sqrtDisc = Math.sqrt(disc);
-          const t1 = (-b - sqrtDisc) / (2 * a);
-          const t2 = (-b + sqrtDisc) / (2 * a);
-
-          const candidateTs = [t1, t2].filter((t) => t > 0.05);
-          for (const t of candidateTs) {
-            const hitY = cameraPos.y + t * ray.y;
-            const minY = wall.center.y - wall.heightM * 0.5;
-            const maxY = wall.center.y + wall.heightM * 0.5;
-
-            if (hitY >= minY && hitY <= maxY) {
-              // Check arc angle constraint
-              const hx = ox + t * dx;
-              const hz = oz + t * dz;
-              const hitAngle = Math.atan2(hx, hz) - wall.rotationY;
-              const normAngleDeg = ((hitAngle * 180.0) / Math.PI + 360.0) % 360.0;
-
-              if (wall.arcAngleDeg >= 360 || normAngleDeg <= wall.arcAngleDeg) {
-                if (t < closestT) {
-                  closestT = t;
-                  hitWallId = wall.id;
-                  hitPoint = {
-                    x: +(cameraPos.x + t * ray.x).toFixed(3),
-                    y: +(hitY).toFixed(3),
-                    z: +(cameraPos.z + t * ray.z).toFixed(3),
-                  };
-                }
-              }
-            }
-          }
-        }
-      } else if (wall.type === 'ceiling_canopy') {
-        // Horizontal plane at wall.center.y
-        if (Math.abs(ray.y) > 1e-5) {
-          const t = (wall.center.y - cameraPos.y) / ray.y;
-          if (t > 0.05 && t < closestT) {
-            const hx = cameraPos.x + t * ray.x;
-            const hz = cameraPos.z + t * ray.z;
-            const distFromCenter = Math.hypot(hx - wall.center.x, hz - wall.center.z);
-
-            if (wall.radiusM > 0 ? distFromCenter <= wall.radiusM : (Math.abs(hx - wall.center.x) <= wall.widthM * 0.5 && Math.abs(hz - wall.center.z) <= wall.widthM * 0.5)) {
-              closestT = t;
-              hitWallId = wall.id;
-              hitPoint = {
-                x: +(hx).toFixed(3),
-                y: +(wall.center.y).toFixed(3),
-                z: +(hz).toFixed(3),
-              };
-            }
-          }
-        }
-      } else {
-        // Flat wall / Wild wall / Floor panel plane intersection
-        // Normal vector derived from rotationY (wall faces along normal)
-        const cosY = Math.cos(wall.rotationY);
-        const sinY = Math.sin(wall.rotationY);
-        const normal = { x: sinY, y: 0, z: cosY };
-
-        const denom = ray.x * normal.x + ray.y * normal.y + ray.z * normal.z;
-        if (Math.abs(denom) > 1e-5) {
-          const t = ((wall.center.x - cameraPos.x) * normal.x +
-                     (wall.center.y - cameraPos.y) * normal.y +
-                     (wall.center.z - cameraPos.z) * normal.z) / denom;
-
-          if (t > 0.05 && t < closestT) {
-            const hx = cameraPos.x + t * ray.x;
-            const hy = cameraPos.y + t * ray.y;
-            const hz = cameraPos.z + t * ray.z;
-
-            // Check within width and height bounds
-            const localX = (hx - wall.center.x) * cosY - (hz - wall.center.z) * sinY;
-            const localY = hy - wall.center.y;
-
-            if (Math.abs(localX) <= wall.widthM * 0.5 && Math.abs(localY) <= wall.heightM * 0.5) {
-              closestT = t;
-              hitWallId = wall.id;
-              hitPoint = {
-                x: +(hx).toFixed(3),
-                y: +(hy).toFixed(3),
-                z: +(hz).toFixed(3),
-              };
-            }
-          }
-        }
-      }
-    }
-
-    if (hitPoint && hitWallId) {
-      corners.push(hitPoint);
-      activeWallsSet.add(hitWallId);
-    } else {
-      // Fallback projection at nominal distance (10m)
-      const fallbackDist = 10.0;
-      corners.push({
-        x: +(cameraPos.x + ray.x * fallbackDist).toFixed(3),
-        y: +(cameraPos.y + ray.y * fallbackDist).toFixed(3),
-        z: +(cameraPos.z + ray.z * fallbackDist).toFixed(3),
-      });
-    }
-  }
-
-  // Calculate projected polygon surface area in square meters
-  let surfaceAreaSqm = 0;
-  if (corners.length >= 4) {
-    const p0 = corners[0], p1 = corners[1], p2 = corners[2], p3 = corners[3];
-    // Triangle 1: p0, p1, p2
-    const v1 = { x: p1.x - p0.x, y: p1.y - p0.y, z: p1.z - p0.z };
-    const v2 = { x: p2.x - p0.x, y: p2.y - p0.y, z: p2.z - p0.z };
-    const cross1 = {
-      x: v1.y * v2.z - v1.z * v2.y,
-      y: v1.z * v2.x - v1.x * v2.z,
-      z: v1.x * v2.y - v1.y * v2.x,
-    };
-    const area1 = 0.5 * Math.hypot(cross1.x, cross1.y, cross1.z);
-
-    // Triangle 2: p0, p2, p3
-    const v3 = { x: p3.x - p0.x, y: p3.y - p0.y, z: p3.z - p0.z };
-    const cross2 = {
-      x: v2.y * v3.z - v2.z * v3.y,
-      y: v2.z * v3.x - v2.x * v3.z,
-      z: v2.x * v3.y - v2.y * v3.x,
-    };
-    const area2 = 0.5 * Math.hypot(cross2.x, cross2.y, cross2.z);
-
-    surfaceAreaSqm = +(area1 + area2).toFixed(2);
-  }
-
+export function ledViewPoint(walls: LedVolumeWall[]): Vec3D {
+  const upright = walls.filter((w) => w.enabled && !liesFlat(w)).sort((a, b) => ledWidthM(b) - ledWidthM(a));
+  const main = upright.find(isCurved) ?? upright[0] ?? walls.find((w) => w.enabled);
+  const ahead = main && !isCurved(main) && !liesFlat(main) ? main.widthM / 2 : 0;
   return {
-    corners,
-    activeWalls: Array.from(activeWallsSet),
-    surfaceAreaSqm,
-    overscanFactor,
+    x: (main?.center.x ?? 0) + Math.sin(main?.rotationY ?? 0) * ahead,
+    y: 1.6,
+    z: (main?.center.z ?? 0) + Math.cos(main?.rotationY ?? 0) * ahead,
   };
 }
 
-// --- Unreal Engine nDisplay Configuration XML Exporter -----------------------
+/** One flat piece of an LED surface: a flat wall, or a slice of a curved one. */
+export interface LedPanel {
+  /** Its middle, metres. */
+  center: Vec3D;
+  /** Unit vectors: along the picture from left to right as the stage sees it, up the picture, and out of the lit side. */
+  right: Vec3D;
+  up: Vec3D;
+  normal: Vec3D;
+  widthM: number;
+  heightM: number;
+  widthPx: number;
+  heightPx: number;
+}
+
+/**
+ * A wall as flat panels, from the left of its picture to the right, for everything that knows only flat
+ * screens. No panel of a curved wall takes more than `maxTurnDeg` of its arc; its edges stand on the curve.
+ * `pieces` asks for at least that many (a wall wider than one computer can draw).
+ */
+export function ledPanels(wall: LedVolumeWall, viewPoint: Vec3D, maxTurnDeg = 15, pieces = 1): LedPanel[] {
+  const wide = ledWidthM(wall);
+  const high = ledHeightM(wall);
+  const px = Math.max(1, Math.round((wide * 1000) / wall.pixelPitchMm));
+  const heightPx = Math.max(1, Math.round((high * 1000) / wall.pixelPitchMm));
+  const { middle, half } = ledArc(wall);
+  const n = Math.max(1, Math.ceil(pieces), isCurved(wall) ? Math.ceil((half * 360) / Math.PI / maxTurnDeg - 1e-9) : 1);
+  const pixels = (i: number) => Math.round(((i + 1) * px) / n) - Math.round((i * px) / n);
+  if (isCurved(wall)) {
+    const step = (2 * half) / n;
+    return Array.from({ length: n }, (_, i) => {
+      // Seen from inside, the picture's left end is where the heading is largest.
+      const a = middle + half - (i + 0.5) * step;
+      const [sin, cos] = [Math.sin(a), Math.cos(a)];
+      const out = wall.radiusM * Math.cos(step / 2);
+      return {
+        center: { x: wall.center.x + sin * out, y: wall.center.y, z: wall.center.z + cos * out },
+        right: { x: -cos, y: 0, z: sin },
+        up: { x: 0, y: 1, z: 0 },
+        normal: { x: -sin, y: 0, z: -cos },
+        widthM: 2 * wall.radiusM * Math.sin(step / 2),
+        heightM: high,
+        widthPx: pixels(i),
+        heightPx,
+      };
+    });
+  }
+  const [sin, cos] = [Math.sin(wall.rotationY), Math.cos(wall.rotationY)];
+  const c = wall.center;
+  let right: Vec3D, up: Vec3D, normal: Vec3D;
+  if (liesFlat(wall)) {
+    // Overhead, the top of the picture is behind whoever looks up; underfoot, it is ahead.
+    const over = viewPoint.y < c.y;
+    right = { x: cos, y: 0, z: -sin };
+    up = over ? { x: sin, y: 0, z: cos } : { x: -sin, y: 0, z: -cos };
+    normal = { x: 0, y: over ? -1 : 1, z: 0 };
+  } else {
+    const front = (viewPoint.x - c.x) * sin + (viewPoint.z - c.z) * cos >= 0 ? 1 : -1;
+    right = { x: cos * front, y: 0, z: -sin * front };
+    up = { x: 0, y: 1, z: 0 };
+    normal = { x: sin * front, y: 0, z: cos * front };
+  }
+  return Array.from({ length: n }, (_, i) => {
+    const along = ((i + 0.5) / n - 0.5) * wide;
+    return {
+      center: { x: c.x + right.x * along, y: c.y, z: c.z + right.z * along },
+      right, up, normal, widthM: wide / n, heightM: high, widthPx: pixels(i), heightPx,
+    };
+  });
+}
+
+/**
+ * A wall as one surface that faces the stage: its corners, where each lies in the picture (0 to 1, from the
+ * bottom left), and its faces, counterclockwise as the stage sees them. A round ceiling is a disc.
+ */
+export function ledSurface(wall: LedVolumeWall, viewPoint: Vec3D): { points: Vec3D[]; uv: [number, number][]; faces: number[][] } {
+  const panels = ledPanels(wall, viewPoint, 7.5);
+  const points: Vec3D[] = [];
+  const uv: [number, number][] = [];
+  const put = (panel: LedPanel, across: number, along: number, u: number, v: number) => {
+    const { center: c, right: r, up } = panel;
+    points.push({ x: c.x + r.x * across + up.x * along, y: c.y + r.y * across + up.y * along, z: c.z + r.z * across + up.z * along });
+    uv.push([u, v]);
+  };
+  if (wall.type === 'ceiling_canopy' && wall.radiusM > 0) {
+    const corners = 48;
+    for (let i = 0; i < corners; i++) {
+      const [c, s] = [Math.cos((i / corners) * 2 * Math.PI), Math.sin((i / corners) * 2 * Math.PI)];
+      put(panels[0], c * wall.radiusM, s * wall.radiusM, 0.5 + c / 2, 0.5 + s / 2);
+    }
+    return { points, uv, faces: [points.map((_, i) => i)] };
+  }
+  const edge = (panel: LedPanel, side: -1 | 1, u: number) => {
+    put(panel, (side * panel.widthM) / 2, -panel.heightM / 2, u, 0);
+    put(panel, (side * panel.widthM) / 2, panel.heightM / 2, u, 1);
+  };
+  panels.forEach((panel, i) => edge(panel, -1, i / panels.length));
+  edge(panels[panels.length - 1], 1, 1);
+  return { points, uv, faces: panels.map((_, i) => [2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1]) };
+}
+
+/**
+ * The first LED wall a ray meets, or null. `ray` holds where it starts (0 to 2) and its unit direction (3 to 5),
+ * and gets how far the wall is (6). Runs for every frame of a running volume, so it allocates nothing.
+ */
+export function ledHit(ray: Float64Array, walls: readonly LedVolumeWall[]): LedVolumeWall | null {
+  const dx = ray[3];
+  const dy = ray[4];
+  const dz = ray[5];
+  let nearest: LedVolumeWall | null = null;
+  ray[6] = Infinity;
+  for (let i = 0; i < walls.length; i++) {
+    const wall = walls[i];
+    if (!wall.enabled) continue;
+    const ox = ray[0] - wall.center.x;
+    const oy = ray[1] - wall.center.y;
+    const oz = ray[2] - wall.center.z;
+    const sin = Math.sin(wall.rotationY);
+    const cos = Math.cos(wall.rotationY);
+    if (isCurved(wall)) {
+      const a = dx * dx + dz * dz;
+      const b = 2 * (ox * dx + oz * dz);
+      const disc = b * b - 4 * a * (ox * ox + oz * oz - wall.radiusM * wall.radiusM);
+      if (disc < 0 || a <= 1e-6) continue;
+      // How far off the arc's middle a point is, as a cosine: the middle lies along (cos, -sin), see ledArc.
+      const edge = wall.arcAngleDeg >= 360 ? -2 : Math.cos((wall.arcAngleDeg * Math.PI) / 360) - 1e-9;
+      for (let root = -1; root <= 1; root += 2) {
+        const t = (root * Math.sqrt(disc) - b) / (2 * a);
+        if (t <= 0.05 || t >= ray[6] || Math.abs(oy + t * dy) > wall.heightM / 2) continue;
+        if (((ox + t * dx) * cos - (oz + t * dz) * sin) / wall.radiusM < edge) continue;
+        ray[6] = t;
+        nearest = wall;
+      }
+      continue;
+    }
+    const flat = liesFlat(wall);
+    const facing = flat ? dy : dx * sin + dz * cos;
+    if (Math.abs(facing) <= 1e-5) continue;
+    const t = -(flat ? oy : ox * sin + oz * cos) / facing;
+    if (t <= 0.05 || t >= ray[6]) continue;
+    const x = ox + t * dx;
+    const z = oz + t * dz;
+    const across = Math.abs(x * cos - z * sin);
+    const along = Math.abs(flat ? x * sin + z * cos : oy + t * dy);
+    const round = wall.type === 'ceiling_canopy' && wall.radiusM > 0;
+    if (round ? x * x + z * z > wall.radiusM * wall.radiusM : across > wall.widthM / 2 || along > (wall.type === 'ceiling_canopy' ? wall.widthM : wall.heightM) / 2) continue;
+    ray[6] = t;
+    nearest = wall;
+  }
+  return nearest;
+}
+
+const cornerRay = new Float64Array(7);
+
+/**
+ * Where the corners of a camera's picture, with the overscan around it, land on the LED walls: x, y, z of the
+ * top left one, then clockwise, into `out` (12 numbers). Past every wall it is where they would be 10 m away.
+ */
+export function frustumCorners(
+  out: Float64Array,
+  cam: { position: Vec3D; quaternion: Quat4D; fov: number; aspect: number },
+  config: LedVolumeConfig,
+): void {
+  const tanY = Math.tan((cam.fov * Math.PI) / 360) * (1 + Math.max(0, config.cameraOverscanPercent) / 100);
+  const tanX = tanY * cam.aspect;
+  const q = cam.quaternion;
+  const at = cam.position;
+  for (let i = 0; i < 4; i++) {
+    const x = i === 1 || i === 2 ? tanX : -tanX;
+    const y = i < 2 ? tanY : -tanY;
+    // (x, y, -1), turned as the camera is.
+    const tx = 2 * (-q.y - q.z * y);
+    const ty = 2 * (q.z * x + q.x);
+    const tz = 2 * (q.x * y - q.y * x);
+    const dx = x + q.w * tx + q.y * tz - q.z * ty;
+    const dy = y + q.w * ty + q.z * tx - q.x * tz;
+    const dz = -1 + q.w * tz + q.x * ty - q.y * tx;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    cornerRay[0] = at.x;
+    cornerRay[1] = at.y;
+    cornerRay[2] = at.z;
+    cornerRay[3] = dx / len;
+    cornerRay[4] = dy / len;
+    cornerRay[5] = dz / len;
+    if (!ledHit(cornerRay, config.walls)) cornerRay[6] = 10;
+    out[i * 3] = at.x + cornerRay[3] * cornerRay[6];
+    out[i * 3 + 1] = at.y + cornerRay[4] * cornerRay[6];
+    out[i * 3 + 2] = at.z + cornerRay[5] * cornerRay[6];
+  }
+}

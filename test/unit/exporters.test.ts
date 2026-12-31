@@ -101,7 +101,9 @@ import {
   wallHeadingRad,
   wallPieces,
 } from '../../src/architecture.ts';
+import { ACOUSTICS_BRIDGE_PY } from '../../src/generated/acousticsBridgePy.ts';
 import { IMPORT_SETVIEW_PY } from '../../src/generated/importSetviewPy.ts';
+import { NDISPLAY_SETUP_PY } from '../../src/generated/ndisplaySetupPy.ts';
 import { buildSceneFile, parseSceneFile } from '../../src/persistence.ts';
 
 
@@ -1280,10 +1282,13 @@ test('generateUe5PythonImportScript: ships the project importer verbatim, with t
   actor.name = 'Lead';
   scene.props = [createPropData('directors_chair', 'Chair', { x: 1, y: 0, z: 0 })];
 
-  const importer = readFileSync(new URL('../../Content/Python/import_setview.py', import.meta.url), 'utf8');
+  const inProject = (name: string) => readFileSync(new URL(`../../Content/Python/${name}.py`, import.meta.url), 'utf8');
+  const importer = inProject('import_setview');
   // The TS copy the browser bundles is regenerated from the Python file
   // (npm run embed:python); a stale copy would ship an importer nobody tested.
   assert.equal(IMPORT_SETVIEW_PY, importer, 'src/generated/importSetviewPy.ts is stale: run npm run embed:python');
+  assert.equal(NDISPLAY_SETUP_PY, inProject('setview_ndisplay_setup'), 'src/generated/ndisplaySetupPy.ts is stale: run npm run embed:python');
+  assert.equal(ACOUSTICS_BRIDGE_PY, inProject('setview_acoustics_bridge'), 'src/generated/acousticsBridgePy.ts is stale: run npm run embed:python');
 
   const script = generateUe5PythonImportScript(scene, {
     fps: 24,

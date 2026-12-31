@@ -1,7 +1,11 @@
-import { escapeHtml, escapePyString } from '../../escape.ts';
-import type { SceneData } from '../../model.ts';
-import { calculateMoireRisk } from '../../icvfxEngine.ts';
+import { escapeHtml } from '../../escape.ts';
+import { cameraFormat, quatRotateVector } from '../../lens.ts';
+import type { CameraSetupData, SceneData } from '../../model.ts';
+import { computeFocusDistance } from '../../cameraSubject.ts';
+import { calculateMoireRisk, ledHeightM, ledHit, ledWidthM } from '../../icvfxEngine.ts';
 import {
+  CURVE_AHEAD,
+  type LedPanelType,
   type LedVolumeConfig,
   type LedVolumeWall,
   type LedVolumePresetId,
@@ -10,13 +14,143 @@ import {
   createLedVolumeWall,
   normalizeLedVolumeConfig,
 } from '../../icvfxConfig.ts';
-import { generateNDisplayConfigXml, generateOpenUsdLedVolume } from '../../icvfxExports.ts';
+import { generateNDisplayConfig, generateOpenUsdLedVolume } from '../../icvfxExports.ts';
 import { createModalShell, downloadBlob } from '../modalShell.ts';
+import { downloadUe5Script } from '../ue5Download.ts';
 import './styles/icvfx.css';
 
+const PRESET_ICONS: Record<LedVolumePresetId, string> = {
+  horseshoe_270: '🎪',
+  mega_360: '🌐',
+  commercial_180: '🎬',
+  flat_backdrop: '🖼️',
+  cube_studio: '📦',
+};
+
+const WALL_TYPES: readonly (readonly [LedPanelType, string])[] = [
+  ['curved_perimeter', 'Curved wall'],
+  ['flat_wall', 'Flat wall'],
+  ['wild_wall', 'Mobile wild wall'],
+  ['ceiling_canopy', 'Ceiling'],
+  ['floor_panel', 'Floor'],
+];
+
+const SENSOR_WIDTHS: readonly (readonly [number, string])[] = [
+  [12.52, 'Super 16'],
+  [17.3, 'Micro 4/3'],
+  [24.89, 'Super 35'],
+  [36, 'Full Frame'],
+  [54.12, 'ARRI 65'],
+];
+const PHOTOSITES = [2880, 3840, 4096, 4608, 6144, 8192];
+const STOPS = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
+
+/** A number the way a field shows it: at most three decimals, none for nothing. */
+const plain = (v: number) => String(+v.toFixed(3) + 0);
+const degrees = (rad: number) => (rad * 180) / Math.PI;
+
+/** The `<option>`s of a list of numbers; a value that is none of them (a camera's own) comes first. */
+function numberOptionsHtml(values: readonly number[], now: number, label: (v: number) => string): string {
+  const known = values.some((v) => Math.abs(v - now) < 0.02);
+  return (known ? values : [now, ...values])
+    .map((v) => `<option value="${v}" ${Math.abs(v - now) < 0.02 ? 'selected' : ''}>${escapeHtml(label(v))}</option>`)
+    .join('');
+}
+
+// --- A wall as the page shows it ----------------------------------------------
+
+const isCurve = (wall: LedVolumeWall) => wall.type === 'curved_perimeter';
+const isUpright = (wall: LedVolumeWall) => wall.type !== 'ceiling_canopy' && wall.type !== 'floor_panel';
+
+/** Which way a wall is turned, in degrees: 0 stands ahead of the set and faces it, for a flat wall and a curve alike. */
+function wallTurn(wall: LedVolumeWall): number {
+  const deg = degrees(wall.rotationY - (isCurve(wall) ? CURVE_AHEAD : 0));
+  return deg - 360 * Math.round(deg / 360);
+}
+
+function turnWall(wall: LedVolumeWall, deg: number): void {
+  wall.rotationY = (deg * Math.PI) / 180 + (isCurve(wall) ? CURVE_AHEAD : 0);
+}
+
+/** A wall changes its kind: it keeps its turn, and lies or stands where such a thing does. */
+function changeType(wall: LedVolumeWall, type: LedPanelType, walls: readonly LedVolumeWall[]): void {
+  const turn = wallTurn(wall);
+  const top = Math.max(0, ...walls.filter((w) => w !== wall && isUpright(w)).map((w) => w.center.y + w.heightM / 2));
+  if (isCurve(wall)) wall.widthM = +Math.min(ledWidthM(wall), 2 * wall.radiusM).toFixed(2);
+  wall.type = type;
+  if (isCurve(wall)) {
+    if (wall.radiusM <= 0) wall.radiusM = 9;
+    if (wall.arcAngleDeg <= 0) wall.arcAngleDeg = 270;
+  } else if (type !== 'ceiling_canopy') {
+    wall.radiusM = 0;
+  }
+  turnWall(wall, turn);
+  if (isUpright(wall)) {
+    if (wall.heightM < 1) wall.heightM = 4;
+    wall.center.y = wall.heightM / 2;
+  } else {
+    wall.center.y = type === 'floor_panel' ? 0.02 : top || 5;
+  }
+}
+
+interface NumberField {
+  label: string;
+  step: number;
+  get(): number;
+  set(v: number): void;
+  /** The least it may be; anything goes without one. */
+  min?: number;
+  max?: number;
+}
+
+/** The numbers a wall of this kind has. */
+function wallFields(wall: LedVolumeWall): NumberField[] {
+  const size = (label: string, key: 'widthM' | 'heightM' | 'radiusM', min = 0.1): NumberField => ({
+    label, step: 0.1, min, get: () => wall[key], set: (v) => { wall[key] = v; },
+  });
+  // A wall that grows keeps its foot where it is.
+  const height: NumberField = {
+    ...size('Height (m)', 'heightM'),
+    set: (v) => {
+      wall.center.y += (v - wall.heightM) / 2;
+      wall.heightM = v;
+    },
+  };
+  const own: Record<LedPanelType, NumberField[]> = {
+    curved_perimeter: [
+      height,
+      size('Radius (m)', 'radiusM', 0.5),
+      { label: 'Arc (degrees)', step: 5, min: 5, max: 360, get: () => wall.arcAngleDeg, set: (v) => { wall.arcAngleDeg = v; } },
+    ],
+    flat_wall: [size('Width (m)', 'widthM'), height],
+    wild_wall: [size('Width (m)', 'widthM'), height],
+    ceiling_canopy: [size('Side of the square (m)', 'widthM'), size('or radius, if round (m)', 'radiusM', 0)],
+    floor_panel: [size('Width (m)', 'widthM'), size('Depth (m)', 'heightM')],
+  };
+  const middle = (label: string, axis: 'x' | 'y' | 'z'): NumberField => ({
+    label, step: 0.1, get: () => wall.center[axis], set: (v) => { wall.center[axis] = v; },
+  });
+  return [
+    ...own[wall.type],
+    { label: 'Pixel pitch (mm)', step: 0.05, min: 0.3, get: () => wall.pixelPitchMm, set: (v) => { wall.pixelPitchMm = v; } },
+    middle('Middle: right (m)', 'x'),
+    middle('Middle: up (m)', 'y'),
+    middle('Middle: ahead is minus (m)', 'z'),
+    { label: 'Turn (degrees, 0 = ahead)', step: 5, get: () => wallTurn(wall), set: (v) => turnWall(wall, v) },
+    { label: 'Brightness (nits)', step: 50, min: 1, get: () => wall.brightnessNits, set: (v) => { wall.brightnessNits = v; } },
+  ];
+}
+
+const wallSize = (wall: LedVolumeWall) => {
+  const w = ledWidthM(wall);
+  const h = ledHeightM(wall);
+  const px = (m: number) => Math.round((m * 1000) / wall.pixelPitchMm);
+  return `${w.toFixed(2)} x ${h.toFixed(2)} m${isCurve(wall) ? ', measured along the curve' : ''}: ${px(w)} x ${px(h)} pixels`;
+};
+
 /**
- * Opens the Virtual Production In-Camera VFX (ICVFX) LED Volume Wall Calibration,
- * Moiré Optical Risk Analyzer & Unreal Engine nDisplay Integration Studio Modal.
+ * The ICVFX Studio: the LED volume of a scene. Stock stages, the walls one by one, a moiré check for the
+ * scene's cameras, and the exports for Unreal's nDisplay and OpenUSD.
  */
 export function openIcvfxStudioModal(
   scene: SceneData,
@@ -28,22 +162,46 @@ export function openIcvfxStudioModal(
   const shell = createModalShell({ overlayClass: 'icvfx-modal-overlay', dialogClass: 'icvfx-modal-dialog' });
   const { dialog } = shell;
 
-  // Deep clone initial config
-  const initialConfig: LedVolumeConfig = scene.icvfx
-    ? normalizeLedVolumeConfig(scene.icvfx)
-    : createLedVolumeConfig('horseshoe_270');
-  const currentConfig: LedVolumeConfig = JSON.parse(JSON.stringify(initialConfig));
+  // A deep copy: nothing changes in the scene until it is saved.
+  const currentConfig: LedVolumeConfig = structuredClone(
+    scene.icvfx ? normalizeLedVolumeConfig(scene.icvfx) : createLedVolumeConfig('horseshoe_270'),
+  );
 
-  let activeTab: 'presets' | 'moire' | 'geometry' | 'export' = 'moire';
+  let activeTab: 'presets' | 'moire' | 'geometry' | 'export' = currentConfig.enabled ? 'moire' : 'presets';
 
-  // Live Moiré state
-  let moireDistM = 4.5;
-  let moireFocalMm = scene.cameras[0]?.lensFocalLength ? Number(scene.cameras[0].lensFocalLength) : 35;
-  let moireSensorWidthMm = 24.89; // Super35 default
-  let moireSensorResPx = 4096; // 4K default
-  let moirePitchMm = currentConfig.walls[0]?.pixelPitchMm ?? 2.3;
-  let moireApertureF = 2.8;
+  /** The camera the stage is for: the one picked here, else the first. */
+  const stageCamera = (): CameraSetupData | undefined =>
+    scene.cameras.find((c) => c.id === currentConfig.latchedCameraId) ?? scene.cameras[0];
 
+  /** What the moiré check calculates with: read from a camera of the scene, then free to try. */
+  const optics = {
+    cameraId: '',
+    /** The wall in the middle of that camera's picture. */
+    facing: '',
+    distanceM: 4.5,
+    focalMm: 35,
+    gateMm: 24.89,
+    photosites: 4096,
+    pitchMm: currentConfig.walls[0]?.pixelPitchMm ?? 2.3,
+    stop: 2.8,
+    focusM: 3,
+  };
+
+  const readCamera = (cam: CameraSetupData) => {
+    const ahead = quatRotateVector(cam.rotation, { x: 0, y: 0, z: -1 });
+    const ray = Float64Array.of(cam.position.x, cam.position.y, cam.position.z, ahead.x, ahead.y, ahead.z, 0);
+    const wall = ledHit(ray, currentConfig.walls);
+    optics.cameraId = cam.id;
+    optics.facing = wall?.name ?? '';
+    optics.focalMm = cam.lensFocalLength;
+    optics.gateMm = cameraFormat(cam).gateWidthMm;
+    optics.stop = cam.tStop;
+    optics.focusM = computeFocusDistance(cam, scene.actors);
+    if (wall) {
+      optics.distanceM = ray[6];
+      optics.pitchMm = wall.pixelPitchMm;
+    }
+  };
 
   const renderModal = () => {
     dialog.innerHTML = `
@@ -56,9 +214,9 @@ export function openIcvfxStudioModal(
       </div>
 
       <div class="icvfx-tab-bar">
-        <button class="icvfx-tab-btn ${activeTab === 'presets' ? 'active' : ''}" data-tab="presets">📐 Stage Presets</button>
-        <button class="icvfx-tab-btn ${activeTab === 'moire' ? 'active' : ''}" data-tab="moire">🔬 Moiré Risk Analyzer</button>
-        <button class="icvfx-tab-btn ${activeTab === 'geometry' ? 'active' : ''}" data-tab="geometry">🧱 Wall Geometries & LUT</button>
+        <button class="icvfx-tab-btn ${activeTab === 'presets' ? 'active' : ''}" data-tab="presets">📐 Stages</button>
+        <button class="icvfx-tab-btn ${activeTab === 'geometry' ? 'active' : ''}" data-tab="geometry">🧱 Walls</button>
+        <button class="icvfx-tab-btn ${activeTab === 'moire' ? 'active' : ''}" data-tab="moire">🔬 Moiré Check</button>
         <button class="icvfx-tab-btn ${activeTab === 'export' ? 'active' : ''}" data-tab="export">🚀 nDisplay & OpenUSD</button>
       </div>
 
@@ -66,9 +224,9 @@ export function openIcvfxStudioModal(
 
       <div class="icvfx-modal-footer">
         <div class="icvfx-footer-left">
-          <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:#cbd5e1; cursor:pointer;">
+          <label class="icvfx-toggle-lbl">
             <input type="checkbox" id="icvfx-enable-toggle" ${currentConfig.enabled ? 'checked' : ''} />
-            <span>Enable LED Volume in Scene</span>
+            <span>Show the LED volume in the scene</span>
           </label>
         </div>
         <div class="icvfx-footer-right">
@@ -78,550 +236,392 @@ export function openIcvfxStudioModal(
       </div>
     `;
 
-    // Hook tab switches
     dialog.querySelectorAll<HTMLButtonElement>('.icvfx-tab-btn').forEach((btn) => {
       btn.onclick = () => {
-        const tab = btn.dataset.tab as typeof activeTab;
-        if (tab) {
-          activeTab = tab;
-          renderModal();
-        }
+        activeTab = btn.dataset.tab as typeof activeTab;
+        renderModal();
+      };
+    });
+    dialog.querySelector<HTMLButtonElement>('.icvfx-modal-close')!.onclick = () => shell.close();
+    dialog.querySelector<HTMLButtonElement>('#icvfx-cancel-btn')!.onclick = () => shell.close();
+    const enableToggle = dialog.querySelector<HTMLInputElement>('#icvfx-enable-toggle')!;
+    enableToggle.onchange = () => {
+      currentConfig.enabled = enableToggle.checked;
+    };
+    dialog.querySelector<HTMLButtonElement>('#icvfx-save-btn')!.onclick = () => {
+      scene.icvfx = normalizeLedVolumeConfig(currentConfig);
+      onSaveConfig?.(scene.icvfx);
+      shell.close();
+    };
+
+    const container = dialog.querySelector<HTMLElement>('#icvfx-tab-content')!;
+    const pane = document.createElement('div');
+    if (activeTab === 'presets') renderStages(pane);
+    else if (activeTab === 'geometry') renderWalls(pane);
+    else if (activeTab === 'moire') renderMoire(pane);
+    else renderExports(pane);
+    container.appendChild(pane);
+  };
+
+  // --- Stages ------------------------------------------------------------------
+
+  const renderStages = (pane: HTMLElement) => {
+    pane.className = 'icvfx-presets-grid';
+    for (const id of Object.keys(PRESET_ICONS) as LedVolumePresetId[]) {
+      const stock = STOCK_LED_VOLUMES[id];
+      const card = document.createElement('div');
+      card.className = 'icvfx-preset-card';
+      card.innerHTML = `
+        <div class="icvfx-preset-header">
+          <span class="icvfx-preset-icon">${escapeHtml(PRESET_ICONS[id])}</span>
+          <div class="icvfx-preset-title-wrap">
+            <h4>${escapeHtml(stock.name)}</h4>
+          </div>
+        </div>
+        <p class="icvfx-preset-desc">${escapeHtml(stock.description)}</p>
+        <div class="icvfx-preset-actions">
+          <button class="icvfx-btn-primary icvfx-btn-sm" data-preset="${escapeHtml(id)}">Use this stage</button>
+        </div>
+      `;
+      card.querySelector<HTMLButtonElement>('button')!.onclick = () => {
+        // Whoever picks a stage wants to see it; the camera it is for stays.
+        Object.assign(currentConfig, structuredClone(stock.config), { latchedCameraId: currentConfig.latchedCameraId });
+        activeTab = 'geometry';
+        renderModal();
+      };
+      pane.appendChild(card);
+    }
+  };
+
+  // --- Moiré -------------------------------------------------------------------
+
+  const moireResultsHtml = (): string => {
+    const m = calculateMoireRisk(optics.distanceM, optics.focalMm, optics.gateMm, optics.photosites, optics.pitchMm, optics.stop, optics.focusM);
+    const badge = { safe: 'badge-success', low_risk: 'badge-info', high_risk: 'badge-warning', severe_moire: 'badge-danger' }[m.riskLevel];
+    const metrics: [string, string][] = [
+      ['The sensor resolves', `${m.sensorNyquistLpMm.toFixed(1)} lp/mm`],
+      ['LED dots on the sensor', `${m.projectedPitchLpMm.toFixed(1)} per mm`],
+      ['Safe nearer than', `${m.minSafeDistanceM.toFixed(2)} m`],
+      ['Safe farther than', `${m.farSafeDistanceM.toFixed(2)} m`],
+      ['Safe if focused at most', `${m.recommendedFocusDistanceM.toFixed(2)} m away`],
+      ['The wall is blurred over', `${m.blurDots.toFixed(1)} LED dots`],
+    ];
+    return `
+      <h3>📊 What the camera sees</h3>
+      <div class="icvfx-risk-card ${escapeHtml(m.riskLevel)}">
+        <div class="icvfx-risk-badge-header">
+          <span class="badge ${escapeHtml(badge)}">${escapeHtml(m.riskLevel.toUpperCase().replace('_', ' '))}</span>
+          <span class="icvfx-nyquist-ratio">LED dots to sensor: ${m.nyquistFrequencyRatio.toFixed(2)}</span>
+        </div>
+        <p class="icvfx-risk-msg">${escapeHtml(m.message)}</p>
+      </div>
+      <div class="icvfx-metrics-grid">
+        ${metrics.map(([title, value]) => `
+          <div class="icvfx-metric-box">
+            <span class="icvfx-metric-title">${escapeHtml(title)}</span>
+            <span class="icvfx-metric-value">${escapeHtml(value)}</span>
+          </div>`).join('')}
+      </div>
+      <div class="icvfx-info-callout">
+        <strong>💡</strong>
+        Moiré comes up when the LED dots land on the sensor about as finely as its own pixels. A wall well behind
+        the focus shows none, so open the aperture, or bring the actors and the focus away from the wall.
+      </div>
+    `;
+  };
+
+  const renderMoire = (pane: HTMLElement) => {
+    pane.className = 'icvfx-moire-pane';
+    const cam = scene.cameras.find((c) => c.id === optics.cameraId);
+    // Read again: the walls may have changed in the other tab.
+    if (cam) readCamera(cam);
+
+    const dials: { key: 'distanceM' | 'focusM' | 'focalMm' | 'pitchMm'; label: string; min: number; max: number; step: number; show: (v: number) => string }[] = [
+      { key: 'distanceM', label: 'Distance to the wall', min: 0.5, max: 25, step: 0.1, show: (v) => `${v.toFixed(2)} m` },
+      { key: 'focusM', label: 'Focused at', min: 0.3, max: 25, step: 0.1, show: (v) => `${v.toFixed(2)} m` },
+      { key: 'focalMm', label: 'Focal length', min: 10, max: 200, step: 1, show: (v) => `${plain(v)} mm` },
+      { key: 'pitchMm', label: 'LED pixel pitch', min: 0.7, max: 6, step: 0.05, show: (v) => `${v.toFixed(2)} mm` },
+    ];
+    const about = cam
+      ? optics.facing
+        ? `${cam.name} looks at ${optics.facing}.`
+        : `${cam.name} does not look at an LED wall: set the distance yourself.`
+      : 'Values of your own.';
+
+    pane.innerHTML = `
+      <div class="icvfx-moire-layout">
+        <div class="icvfx-moire-controls">
+          <h3>🔬 Camera and wall</h3>
+          <div class="icvfx-field-group">
+            <label for="moire-cam-select">Camera of the stage</label>
+            <select id="moire-cam-select" class="icvfx-select">
+              <option value="">Values of your own</option>
+              ${scene.cameras.map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === optics.cameraId ? 'selected' : ''}>${escapeHtml(`${c.name} (${plain(c.lensFocalLength)} mm)`)}</option>`).join('')}
+            </select>
+            <p class="icvfx-hint" id="moire-about">${escapeHtml(about)}</p>
+          </div>
+          ${dials.map((d) => `
+            <div class="icvfx-field-group">
+              <div class="icvfx-field-label-row">
+                <label for="moire-${escapeHtml(d.key)}">${escapeHtml(d.label)}</label>
+                <span class="icvfx-val" data-val="${escapeHtml(d.key)}">${escapeHtml(d.show(optics[d.key]))}</span>
+              </div>
+              <input type="range" id="moire-${escapeHtml(d.key)}" data-dial="${escapeHtml(d.key)}" min="${d.min}" max="${d.max}" step="${d.step}" value="${optics[d.key]}" class="icvfx-slider" />
+            </div>`).join('')}
+          <div class="icvfx-field-group">
+            <label for="moire-stop">Aperture</label>
+            <select id="moire-stop" class="icvfx-select">${numberOptionsHtml(STOPS, optics.stop, (v) => `T${plain(v)}`)}</select>
+          </div>
+          <div class="icvfx-field-group">
+            <label for="moire-gate">Sensor width</label>
+            <select id="moire-gate" class="icvfx-select">${numberOptionsHtml(SENSOR_WIDTHS.map(([w]) => w), optics.gateMm, (v) => {
+              const name = SENSOR_WIDTHS.find(([w]) => Math.abs(w - v) < 0.02)?.[1];
+              return name ? `${name} (${v} mm)` : `${plain(v)} mm`;
+            })}</select>
+          </div>
+          <div class="icvfx-field-group">
+            <label for="moire-photosites">Pixels across the sensor</label>
+            <select id="moire-photosites" class="icvfx-select">${numberOptionsHtml(PHOTOSITES, optics.photosites, (v) => String(v))}</select>
+          </div>
+        </div>
+        <div class="icvfx-moire-telemetry" id="moire-results">${moireResultsHtml()}</div>
+      </div>
+    `;
+
+    const results = pane.querySelector<HTMLElement>('#moire-results')!;
+    const select = pane.querySelector<HTMLSelectElement>('#moire-cam-select')!;
+    // Only the results are drawn again: a slider that is being dragged has to stay the same element.
+    const tried = () => {
+      optics.cameraId = '';
+      select.value = '';
+      pane.querySelector<HTMLElement>('#moire-about')!.textContent = 'Values of your own.';
+      results.innerHTML = moireResultsHtml();
+    };
+    for (const d of dials) {
+      const slider = pane.querySelector<HTMLInputElement>(`[data-dial="${d.key}"]`)!;
+      slider.oninput = () => {
+        optics[d.key] = Number(slider.value);
+        pane.querySelector<HTMLElement>(`[data-val="${d.key}"]`)!.textContent = d.show(optics[d.key]);
+        tried();
+      };
+    }
+    for (const [id, key] of [['#moire-stop', 'stop'], ['#moire-gate', 'gateMm'], ['#moire-photosites', 'photosites']] as const) {
+      const list = pane.querySelector<HTMLSelectElement>(id)!;
+      list.onchange = () => {
+        optics[key] = Number(list.value);
+        // A scene's camera says nothing of its pixels: trying another number is still that camera.
+        if (key === 'photosites') results.innerHTML = moireResultsHtml();
+        else tried();
+      };
+    }
+    select.onchange = () => {
+      const picked = scene.cameras.find((c) => c.id === select.value);
+      optics.cameraId = picked?.id ?? '';
+      if (picked) currentConfig.latchedCameraId = picked.id;
+      renderModal();
+    };
+  };
+
+  // --- Walls -------------------------------------------------------------------
+
+  const wallCard = (wall: LedVolumeWall): HTMLElement => {
+    const card = document.createElement('div');
+    card.className = 'icvfx-wall-card';
+    const fields = wallFields(wall);
+    card.innerHTML = `
+      <div class="icvfx-wall-card-header">
+        <div class="icvfx-wall-header-left">
+          <input type="text" class="icvfx-input wall-name-input" value="${escapeHtml(wall.name)}" aria-label="Name" />
+          <label class="icvfx-toggle-lbl">
+            <input type="checkbox" class="wall-enabled-toggle" ${wall.enabled ? 'checked' : ''} />
+            <span>On</span>
+          </label>
+        </div>
+        <button class="icvfx-btn-danger icvfx-btn-sm wall-delete-btn" title="Delete this wall">✕ Delete</button>
+      </div>
+      <p class="icvfx-hint wall-size">${escapeHtml(wallSize(wall))}</p>
+      <div class="icvfx-wall-props-grid">
+        <label class="icvfx-field-group"><span>Kind</span>
+          <select class="icvfx-select wall-type-select">
+            ${WALL_TYPES.map(([type, name]) => `<option value="${escapeHtml(type)}" ${wall.type === type ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}
+          </select>
+        </label>
+        ${fields.map((f, i) => `
+          <label class="icvfx-field-group"><span>${escapeHtml(f.label)}</span>
+            <input type="number" class="icvfx-input" data-field="${i}" step="${f.step}" value="${escapeHtml(plain(f.get()))}" />
+          </label>`).join('')}
+        <label class="icvfx-field-group"><span>Render computer (nDisplay)</span>
+          <input type="text" class="icvfx-input wall-node-input" value="${escapeHtml(wall.nDisplayNodeId ?? '')}" />
+        </label>
+      </div>
+    `;
+
+    const inputs = fields.map((_, i) => card.querySelector<HTMLInputElement>(`[data-field="${i}"]`)!);
+    fields.forEach((field, i) => {
+      const input = inputs[i];
+      input.oninput = () => {
+        const v = parseFloat(input.value);
+        // Half a number, or one no wall can have, waits; leaving the field puts back what counts.
+        if (!Number.isFinite(v) || v < (field.min ?? -Infinity) || v > (field.max ?? Infinity)) return;
+        field.set(v);
+        if (isCurve(wall)) wall.widthM = +ledWidthM(wall).toFixed(2);
+        inputs.forEach((other, k) => {
+          if (other !== input) other.value = plain(fields[k].get());
+        });
+        card.querySelector<HTMLElement>('.wall-size')!.textContent = wallSize(wall);
+      };
+      input.onchange = () => {
+        input.value = plain(field.get());
       };
     });
 
-    dialog.querySelector<HTMLButtonElement>('.icvfx-modal-close')!.onclick = () => shell.close();
-    dialog.querySelector<HTMLButtonElement>('#icvfx-cancel-btn')!.onclick = () => shell.close();
-
-    const enableToggle = dialog.querySelector<HTMLInputElement>('#icvfx-enable-toggle');
-    if (enableToggle) {
-      enableToggle.onchange = () => {
-        currentConfig.enabled = enableToggle.checked;
-      };
-    }
-
-    const saveBtn = dialog.querySelector<HTMLButtonElement>('#icvfx-save-btn');
-    if (saveBtn) {
-      saveBtn.onclick = () => {
-        scene.icvfx = normalizeLedVolumeConfig(currentConfig);
-        onSaveConfig?.(currentConfig);
-        shell.close();
-      };
-    }
-
-    renderTabContent();
+    const name = card.querySelector<HTMLInputElement>('.wall-name-input')!;
+    name.oninput = () => { wall.name = name.value; };
+    const on = card.querySelector<HTMLInputElement>('.wall-enabled-toggle')!;
+    on.onchange = () => { wall.enabled = on.checked; };
+    const node = card.querySelector<HTMLInputElement>('.wall-node-input')!;
+    node.oninput = () => { wall.nDisplayNodeId = node.value; };
+    const type = card.querySelector<HTMLSelectElement>('.wall-type-select')!;
+    type.onchange = () => {
+      changeType(wall, type.value as LedPanelType, currentConfig.walls);
+      renderModal();
+    };
+    card.querySelector<HTMLButtonElement>('.wall-delete-btn')!.onclick = () => {
+      currentConfig.walls = currentConfig.walls.filter((w) => w !== wall);
+      renderModal();
+    };
+    return card;
   };
 
-  const renderTabContent = () => {
-    const container = dialog.querySelector<HTMLElement>('#icvfx-tab-content');
-    if (!container) return;
-    container.innerHTML = '';
-
-    if (activeTab === 'presets') {
-      const pane = document.createElement('div');
-      pane.className = 'icvfx-presets-grid';
-
-      const presets: { id: LedVolumePresetId; title: string; desc: string; icon: string }[] = [
-        { id: 'horseshoe_270', title: 'Horseshoe 270° Stage', desc: '18m curved perimeter wall (270° arc), 6m height, 2.3mm pixel pitch with ceiling canopy.', icon: '🎪' },
-        { id: 'mega_360', title: 'Mega Volume 360° Soundstage', desc: 'Full 360° enclosed cylindrical LED stage (24m diameter, 7m height) with canopy and 2 mobile wild walls.', icon: '🌐' },
-        { id: 'commercial_180', title: 'Commercial Studio 180°', desc: '12m curved backdrop (180° arc), 5m height, 2.6mm pitch. Ideal for vehicle process and tabletop.', icon: '🎬' },
-        { id: 'flat_backdrop', title: 'Flat Studio Backdrop Wall', desc: '10m x 4.5m flat high-brightness LED wall with 2.3mm pitch for fast studio setups.', icon: '🖼️' },
-        { id: 'cube_studio', title: 'Cube Soundstage (4-Wall)', desc: '14m x 14m x 5m rectangular box stage with front, side, and ceiling active displays.', icon: '📦' },
-      ];
-
-      presets.forEach((p) => {
-        const card = document.createElement('div');
-        card.className = 'icvfx-preset-card';
-        card.innerHTML = `
-          <div class="icvfx-preset-header">
-            <span class="icvfx-preset-icon">${escapeHtml(p.icon)}</span>
-            <div class="icvfx-preset-title-wrap">
-              <h4>${escapeHtml(p.title)}</h4>
-              <span class="icvfx-preset-badge">${escapeHtml(p.id)}</span>
-            </div>
-          </div>
-          <p class="icvfx-preset-desc">${escapeHtml(p.desc)}</p>
-          <div class="icvfx-preset-actions">
-            <button class="icvfx-btn-primary icvfx-btn-sm" data-preset="${escapeHtml(p.id)}">Apply Preset</button>
-          </div>
-        `;
-
-        card.querySelector<HTMLButtonElement>('button')!.onclick = () => {
-          const loaded = STOCK_LED_VOLUMES[p.id];
-          if (loaded) {
-            currentConfig.stageName = loaded.config.stageName;
-            currentConfig.walls = JSON.parse(JSON.stringify(loaded.config.walls));
-            currentConfig.lutProfile = loaded.config.lutProfile;
-            currentConfig.targetWhitePoint = loaded.config.targetWhitePoint;
-            currentConfig.cameraOverscanPercent = loaded.config.cameraOverscanPercent;
-            activeTab = 'geometry';
-            renderModal();
-          }
-        };
-
-        pane.appendChild(card);
-      });
-
-      container.appendChild(pane);
-    } else if (activeTab === 'moire') {
-      const pane = document.createElement('div');
-      pane.className = 'icvfx-moire-pane';
-
-      const moire = calculateMoireRisk(
-        moireDistM,
-        moireFocalMm,
-        moireSensorWidthMm,
-        moireSensorResPx,
-        moirePitchMm,
-      );
-
-      let badgeCls: 'badge-success' | 'badge-danger' | 'badge-warning' | 'badge-info' = 'badge-success';
-      let riskTitle = 'SAFE: Zero Optical Aliasing Risk';
-      if (moire.riskLevel === 'severe_moire') {
-        badgeCls = 'badge-danger';
-        riskTitle = 'SEVERE MOIRE: High Risk of Destructive Optical Aliasing';
-      } else if (moire.riskLevel === 'high_risk') {
-        badgeCls = 'badge-warning';
-        riskTitle = 'HIGH RISK: Pixel Pitch Frequency Approaches Sensor Nyquist';
-      } else if (moire.riskLevel === 'low_risk') {
-        badgeCls = 'badge-info';
-        riskTitle = 'LOW RISK: Marginal Aliasing in High Frequency Detail';
-      }
-
-      pane.innerHTML = `
-        <div class="icvfx-moire-layout">
-          <div class="icvfx-moire-controls">
-            <h3>🔬 Camera & Optical Geometry</h3>
-
-            <div class="icvfx-field-group">
-              <label>Latched Scene Camera</label>
-              <select id="moire-cam-select" class="icvfx-select">
-                <option value="">Custom Manual Values</option>
-                ${scene.cameras.map((c, i) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || `CAM ${i + 1}`)} (${c.lensFocalLength}mm)</option>`).join('')}
-              </select>
-            </div>
-
-            <div class="icvfx-field-group">
-              <div class="icvfx-field-label-row">
-                <label>Distance to LED Wall</label>
-                <span class="icvfx-val" id="val-dist">${moireDistM.toFixed(2)} m</span>
-              </div>
-              <input type="range" id="slider-dist" min="0.5" max="20" step="0.1" value="${moireDistM}" class="icvfx-slider" />
-            </div>
-
-            <div class="icvfx-field-group">
-              <div class="icvfx-field-label-row">
-                <label>Focal Length</label>
-                <span class="icvfx-val" id="val-focal">${moireFocalMm} mm</span>
-              </div>
-              <input type="range" id="slider-focal" min="14" max="135" step="1" value="${moireFocalMm}" class="icvfx-slider" />
-            </div>
-
-            <div class="icvfx-field-group">
-              <div class="icvfx-field-label-row">
-                <label>Sensor Width</label>
-                <span class="icvfx-val" id="val-sensor">${moireSensorWidthMm.toFixed(2)} mm</span>
-              </div>
-              <select id="select-sensor-preset" class="icvfx-select" style="margin-bottom:6px;">
-                <option value="24.89" ${Math.abs(moireSensorWidthMm - 24.89) < 0.1 ? 'selected' : ''}>Super 35 (24.89 mm)</option>
-                <option value="36.00" ${Math.abs(moireSensorWidthMm - 36.00) < 0.1 ? 'selected' : ''}>Full Frame 35mm (36.00 mm)</option>
-                <option value="43.80" ${Math.abs(moireSensorWidthMm - 43.80) < 0.1 ? 'selected' : ''}>Large Format ARRI 65 (43.80 mm)</option>
-                <option value="17.30" ${Math.abs(moireSensorWidthMm - 17.30) < 0.1 ? 'selected' : ''}>Micro 4/3 (17.30 mm)</option>
-              </select>
-            </div>
-
-            <div class="icvfx-field-group">
-              <div class="icvfx-field-label-row">
-                <label>LED Pixel Pitch</label>
-                <span class="icvfx-val" id="val-pitch">${moirePitchMm.toFixed(2)} mm</span>
-              </div>
-              <input type="range" id="slider-pitch" min="1.5" max="3.9" step="0.05" value="${moirePitchMm}" class="icvfx-slider" />
-            </div>
-
-            <div class="icvfx-field-group">
-              <label>Lens Aperture (f-stop)</label>
-              <select id="select-aperture" class="icvfx-select">
-                <option value="1.4" ${moireApertureF === 1.4 ? 'selected' : ''}>f/1.4 (Very Shallow - Highest Defocus Diffusion)</option>
-                <option value="2.0" ${moireApertureF === 2.0 ? 'selected' : ''}>f/2.0 (Shallow DOF)</option>
-                <option value="2.8" ${moireApertureF === 2.8 ? 'selected' : ''}>f/2.8 (Standard Production)</option>
-                <option value="4.0" ${moireApertureF === 4.0 ? 'selected' : ''}>f/4.0 (Moderate DOF)</option>
-                <option value="5.6" ${moireApertureF === 5.6 ? 'selected' : ''}>f/5.6 (Deep Focus - Increased Moiré Risk)</option>
-                <option value="8.0" ${moireApertureF === 8.0 ? 'selected' : ''}>f/8.0 (Deep DOF - Strict Moiré Risk)</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="icvfx-moire-telemetry">
-            <h3>📊 Optical Nyquist Analysis</h3>
-
-            <div class="icvfx-risk-card ${moire.riskLevel}">
-              <div class="icvfx-risk-badge-header">
-                <span class="badge ${badgeCls}">${moire.riskLevel.toUpperCase().replace('_', ' ')}</span>
-                <span class="icvfx-nyquist-ratio">Nyquist Ratio: ${(moire.nyquistFrequencyRatio * 100).toFixed(1)}%</span>
-              </div>
-              <div class="icvfx-risk-title">${escapeHtml(riskTitle)}</div>
-              <p class="icvfx-risk-msg">${escapeHtml(moire.message)}</p>
-            </div>
-
-            <div class="icvfx-metrics-grid">
-              <div class="icvfx-metric-box">
-                <span class="icvfx-metric-title">Sensor Nyquist Frequency</span>
-                <span class="icvfx-metric-value">${moire.sensorNyquistLpMm.toFixed(1)} lp/mm</span>
-              </div>
-              <div class="icvfx-metric-box">
-                <span class="icvfx-metric-title">Projected LED Pitch Freq</span>
-                <span class="icvfx-metric-value">${moire.projectedPitchLpMm.toFixed(1)} lp/mm</span>
-              </div>
-              <div class="icvfx-metric-box">
-                <span class="icvfx-metric-title">Min Safe Wall Distance</span>
-                <span class="icvfx-metric-value">${moire.minSafeDistanceM.toFixed(2)} m</span>
-              </div>
-              <div class="icvfx-metric-box">
-                <span class="icvfx-metric-title">Suggested Defocus Focus</span>
-                <span class="icvfx-metric-value">${(moireDistM * 0.72).toFixed(2)} m</span>
-              </div>
-            </div>
-
-            <div class="icvfx-info-callout">
-              <strong>💡 Optical Engineering Tip:</strong>
-              Moiré interference occurs when the high-frequency optical image of the physical LED matrix aligns with the discrete Bayer color sensor pixel pitch. To eliminate moiré in ICVFX: open your aperture (f/2.0 - f/2.8), maintain distance &gt; ${moire.minSafeDistanceM.toFixed(2)}m, or switch to an optical low-pass anti-aliasing filter (OLPF).
-            </div>
-          </div>
+  const renderWalls = (pane: HTMLElement) => {
+    pane.className = 'icvfx-geometry-pane';
+    const optionHtml = (value: string, now: string, label: string) =>
+      `<option value="${escapeHtml(value)}" ${value === now ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    pane.innerHTML = `
+      <div class="icvfx-global-props">
+        <label class="icvfx-field-group icvfx-wide"><span>Name of the stage</span>
+          <input type="text" id="icvfx-stage-name" value="${escapeHtml(currentConfig.stageName)}" class="icvfx-input" />
+        </label>
+        <label class="icvfx-field-group"><span>Color profile</span>
+          <select id="icvfx-lut-profile" class="icvfx-select">
+            ${optionHtml('rec709', currentConfig.lutProfile, 'Rec.709')}
+            ${optionHtml('acescc', currentConfig.lutProfile, 'ACEScc')}
+            ${optionHtml('srgb', currentConfig.lutProfile, 'sRGB')}
+            ${optionHtml('dci_p3', currentConfig.lutProfile, 'DCI-P3')}
+          </select>
+        </label>
+        <label class="icvfx-field-group"><span>White point</span>
+          <select id="icvfx-white-point" class="icvfx-select">
+            ${optionHtml('d65', currentConfig.targetWhitePoint, 'D65 (6500 K)')}
+            ${optionHtml('d60', currentConfig.targetWhitePoint, 'D60 (6000 K)')}
+            ${optionHtml('d55', currentConfig.targetWhitePoint, 'D55 (5500 K)')}
+          </select>
+        </label>
+        <label class="icvfx-field-group"><span>Picture around the camera's frame: <b id="val-overscan">${currentConfig.cameraOverscanPercent}%</b></span>
+          <input type="range" id="icvfx-overscan-slider" min="0" max="50" step="1" value="${currentConfig.cameraOverscanPercent}" class="icvfx-slider" />
+        </label>
+      </div>
+      <div class="icvfx-walls-section">
+        <div class="icvfx-walls-header">
+          <h3>🧱 LED walls (${currentConfig.walls.length})</h3>
+          <button class="icvfx-btn-primary icvfx-btn-sm" id="btn-add-wall">+ Add a wall</button>
         </div>
-      `;
+        <div class="icvfx-walls-list" id="icvfx-walls-container"></div>
+      </div>
+    `;
 
-      // Live event bindings
-      const sliderDist = pane.querySelector<HTMLInputElement>('#slider-dist');
-      const sliderFocal = pane.querySelector<HTMLInputElement>('#slider-focal');
-      const sliderPitch = pane.querySelector<HTMLInputElement>('#slider-pitch');
-      const selectSensor = pane.querySelector<HTMLSelectElement>('#select-sensor-preset');
-      const selectAperture = pane.querySelector<HTMLSelectElement>('#select-aperture');
-      const selectCam = pane.querySelector<HTMLSelectElement>('#moire-cam-select');
-
-      if (sliderDist) {
-        sliderDist.oninput = () => {
-          moireDistM = parseFloat(sliderDist.value) || 4.5;
-          renderTabContent();
-        };
-      }
-      if (sliderFocal) {
-        sliderFocal.oninput = () => {
-          moireFocalMm = parseFloat(sliderFocal.value) || 35;
-          renderTabContent();
-        };
-      }
-      if (sliderPitch) {
-        sliderPitch.oninput = () => {
-          moirePitchMm = parseFloat(sliderPitch.value) || 2.3;
-          renderTabContent();
-        };
-      }
-      if (selectSensor) {
-        selectSensor.onchange = () => {
-          moireSensorWidthMm = parseFloat(selectSensor.value) || 24.89;
-          renderTabContent();
-        };
-      }
-      if (selectAperture) {
-        selectAperture.onchange = () => {
-          moireApertureF = parseFloat(selectAperture.value) || 2.8;
-          renderTabContent();
-        };
-      }
-      if (selectCam) {
-        selectCam.onchange = () => {
-          const cam = scene.cameras.find((c) => c.id === selectCam.value);
-          if (cam) {
-            moireFocalMm = Number(cam.lensFocalLength) || 35;
-            currentConfig.latchedCameraId = cam.id;
-            renderTabContent();
-          }
-        };
-      }
-
-      container.appendChild(pane);
-    } else if (activeTab === 'geometry') {
-      const pane = document.createElement('div');
-      pane.className = 'icvfx-geometry-pane';
-
-      pane.innerHTML = `
-        <div class="icvfx-global-props">
-          <div class="icvfx-field-group" style="flex:2;">
-            <label>LED Volume Stage Name</label>
-            <input type="text" id="icvfx-stage-name" value="${escapeHtml(currentConfig.stageName)}" class="icvfx-input" />
-          </div>
-          <div class="icvfx-field-group" style="flex:1;">
-            <label>OCIO LUT Profile</label>
-            <select id="icvfx-lut-profile" class="icvfx-select">
-              <option value="rec709" ${currentConfig.lutProfile === 'rec709' ? 'selected' : ''}>Rec.709 (HDTV / SDR)</option>
-              <option value="acescc" ${currentConfig.lutProfile === 'acescc' ? 'selected' : ''}>ACEScc (Cinema Grading)</option>
-              <option value="srgb" ${currentConfig.lutProfile === 'srgb' ? 'selected' : ''}>sRGB (Standard Web)</option>
-              <option value="dci_p3" ${currentConfig.lutProfile === 'dci_p3' ? 'selected' : ''}>DCI-P3 (Theatrical HDR)</option>
-            </select>
-          </div>
-          <div class="icvfx-field-group" style="flex:1;">
-            <label>Target White Point</label>
-            <select id="icvfx-white-point" class="icvfx-select">
-              <option value="d65" ${currentConfig.targetWhitePoint === 'd65' ? 'selected' : ''}>D65 (6500K Daylight)</option>
-              <option value="d60" ${currentConfig.targetWhitePoint === 'd60' ? 'selected' : ''}>D60 (6000K ACES Standard)</option>
-              <option value="d55" ${currentConfig.targetWhitePoint === 'd55' ? 'selected' : ''}>D55 (5500K Direct Sun)</option>
-            </select>
-          </div>
-          <div class="icvfx-field-group" style="flex:1;">
-            <label>Frustum Overscan: <span id="val-overscan">${currentConfig.cameraOverscanPercent}%</span></label>
-            <input type="range" id="icvfx-overscan-slider" min="0" max="50" step="1" value="${currentConfig.cameraOverscanPercent}" class="icvfx-slider" />
-          </div>
-        </div>
-
-        <div class="icvfx-walls-section">
-          <div class="icvfx-walls-header">
-            <h3>🧱 Physical LED Wall Geometries (${currentConfig.walls.length} Walls)</h3>
-            <button class="icvfx-btn-primary icvfx-btn-sm" id="btn-add-wall">+ Add LED Wall</button>
-          </div>
-          <div class="icvfx-walls-list" id="icvfx-walls-container"></div>
-        </div>
-      `;
-
-      // Global props events
-      const stageNameInp = pane.querySelector<HTMLInputElement>('#icvfx-stage-name');
-      const lutSelect = pane.querySelector<HTMLSelectElement>('#icvfx-lut-profile');
-      const whiteSelect = pane.querySelector<HTMLSelectElement>('#icvfx-white-point');
-      const overscanSlider = pane.querySelector<HTMLInputElement>('#icvfx-overscan-slider');
-
-      if (stageNameInp) stageNameInp.oninput = () => { currentConfig.stageName = stageNameInp.value; };
-      if (lutSelect) lutSelect.onchange = () => { currentConfig.lutProfile = lutSelect.value as LedVolumeConfig['lutProfile']; };
-      if (whiteSelect) whiteSelect.onchange = () => { currentConfig.targetWhitePoint = whiteSelect.value as LedVolumeConfig['targetWhitePoint']; };
-      if (overscanSlider) {
-        overscanSlider.oninput = () => {
-          currentConfig.cameraOverscanPercent = parseInt(overscanSlider.value, 10) || 10;
-          const valLbl = pane.querySelector<HTMLElement>('#val-overscan');
-          if (valLbl) valLbl.textContent = `${currentConfig.cameraOverscanPercent}%`;
-        };
-      }
-
-      const addWallBtn = pane.querySelector<HTMLButtonElement>('#btn-add-wall');
-      if (addWallBtn) {
-        addWallBtn.onclick = () => {
-          const newWall = createLedVolumeWall({
-            name: `Wall ${currentConfig.walls.length + 1}`,
-            type: 'flat_wall',
-            widthM: 6.0,
-            heightM: 4.0,
-          });
-          currentConfig.walls.push(newWall);
-          renderTabContent();
-        };
-      }
-
-      const wallsList = pane.querySelector<HTMLElement>('#icvfx-walls-container')!;
-      currentConfig.walls.forEach((wall, idx) => {
-        const wallCard = document.createElement('div');
-        wallCard.className = 'icvfx-wall-card';
-
-        wallCard.innerHTML = `
-          <div class="icvfx-wall-card-header">
-            <div class="icvfx-wall-header-left">
-              <input type="text" class="icvfx-input wall-name-input" value="${escapeHtml(wall.name)}" style="font-weight:600; width:180px;" />
-              <label class="icvfx-toggle-lbl">
-                <input type="checkbox" class="wall-enabled-toggle" ${wall.enabled ? 'checked' : ''} />
-                <span>Active</span>
-              </label>
-            </div>
-            <button class="icvfx-btn-danger icvfx-btn-sm wall-delete-btn" title="Delete Wall">✕ Delete</button>
-          </div>
-
-          <div class="icvfx-wall-props-grid">
-            <div class="icvfx-field-group">
-              <label>Panel Type</label>
-              <select class="icvfx-select wall-type-select">
-                <option value="curved_perimeter" ${wall.type === 'curved_perimeter' ? 'selected' : ''}>Curved Perimeter Wall</option>
-                <option value="flat_wall" ${wall.type === 'flat_wall' ? 'selected' : ''}>Flat Wall</option>
-                <option value="ceiling_canopy" ${wall.type === 'ceiling_canopy' ? 'selected' : ''}>Ceiling Canopy</option>
-                <option value="wild_wall" ${wall.type === 'wild_wall' ? 'selected' : ''}>Mobile Wild Wall</option>
-                <option value="floor_panel" ${wall.type === 'floor_panel' ? 'selected' : ''}>Interactive Floor Panel</option>
-              </select>
-            </div>
-
-            <div class="icvfx-field-group">
-              <label>Pixel Pitch (mm)</label>
-              <input type="number" step="0.05" class="icvfx-input wall-pitch-input" value="${wall.pixelPitchMm}" />
-            </div>
-
-            <div class="icvfx-field-group">
-              <label>Height (m)</label>
-              <input type="number" step="0.1" class="icvfx-input wall-height-input" value="${wall.heightM}" />
-            </div>
-
-            <div class="icvfx-field-group">
-              <label>Width / Arc Length (m)</label>
-              <input type="number" step="0.1" class="icvfx-input wall-width-input" value="${wall.widthM}" />
-            </div>
-
-            ${wall.type === 'curved_perimeter' ? `
-            <div class="icvfx-field-group">
-              <label>Radius (m)</label>
-              <input type="number" step="0.1" class="icvfx-input wall-radius-input" value="${wall.radiusM}" />
-            </div>
-            <div class="icvfx-field-group">
-              <label>Arc Angle (deg)</label>
-              <input type="number" step="1" class="icvfx-input wall-arc-input" value="${wall.arcAngleDeg}" />
-            </div>
-            ` : ''}
-
-            <div class="icvfx-field-group">
-              <label>Center X, Y, Z (m)</label>
-              <div style="display:flex; gap:4px;">
-                <input type="number" step="0.1" class="icvfx-input wall-cx-input" value="${wall.center.x}" style="width:50px;" title="X" />
-                <input type="number" step="0.1" class="icvfx-input wall-cy-input" value="${wall.center.y}" style="width:50px;" title="Y" />
-                <input type="number" step="0.1" class="icvfx-input wall-cz-input" value="${wall.center.z}" style="width:50px;" title="Z" />
-              </div>
-            </div>
-
-            <div class="icvfx-field-group">
-              <label>Rotation Y (deg)</label>
-              <input type="number" step="1" class="icvfx-input wall-rot-input" value="${Math.round((wall.rotationY * 180) / Math.PI)}" />
-            </div>
-
-            <div class="icvfx-field-group">
-              <label>Brightness (Nits)</label>
-              <input type="number" step="50" class="icvfx-input wall-nits-input" value="${wall.brightnessNits}" />
-            </div>
-
-            <div class="icvfx-field-group">
-              <label>nDisplay Node ID</label>
-              <input type="text" class="icvfx-input wall-node-input" value="${escapeHtml(wall.nDisplayNodeId || `Node_${wall.id}`)}" />
-            </div>
-          </div>
-        `;
-
-        // Wall events
-        const nameInp = wallCard.querySelector<HTMLInputElement>('.wall-name-input')!;
-        const enToggle = wallCard.querySelector<HTMLInputElement>('.wall-enabled-toggle')!;
-        const delBtn = wallCard.querySelector<HTMLButtonElement>('.wall-delete-btn')!;
-        const typeSelect = wallCard.querySelector<HTMLSelectElement>('.wall-type-select')!;
-        const pitchInp = wallCard.querySelector<HTMLInputElement>('.wall-pitch-input')!;
-        const heightInp = wallCard.querySelector<HTMLInputElement>('.wall-height-input')!;
-        const widthInp = wallCard.querySelector<HTMLInputElement>('.wall-width-input')!;
-        const radiusInp = wallCard.querySelector<HTMLInputElement>('.wall-radius-input');
-        const arcInp = wallCard.querySelector<HTMLInputElement>('.wall-arc-input');
-        const cxInp = wallCard.querySelector<HTMLInputElement>('.wall-cx-input')!;
-        const cyInp = wallCard.querySelector<HTMLInputElement>('.wall-cy-input')!;
-        const czInp = wallCard.querySelector<HTMLInputElement>('.wall-cz-input')!;
-        const rotInp = wallCard.querySelector<HTMLInputElement>('.wall-rot-input')!;
-        const nitsInp = wallCard.querySelector<HTMLInputElement>('.wall-nits-input')!;
-        const nodeInp = wallCard.querySelector<HTMLInputElement>('.wall-node-input')!;
-
-        nameInp.oninput = () => { wall.name = nameInp.value; };
-        enToggle.onchange = () => { wall.enabled = enToggle.checked; };
-        delBtn.onclick = () => {
-          currentConfig.walls.splice(idx, 1);
-          renderTabContent();
-        };
-        typeSelect.onchange = () => {
-          wall.type = typeSelect.value as LedVolumeWall['type'];
-          if (wall.type === 'curved_perimeter' && wall.radiusM <= 0) {
-            wall.radiusM = 9.0;
-            wall.arcAngleDeg = 270;
-          }
-          renderTabContent();
-        };
-        pitchInp.oninput = () => { wall.pixelPitchMm = parseFloat(pitchInp.value) || 2.3; };
-        heightInp.oninput = () => { wall.heightM = parseFloat(heightInp.value) || 4.0; };
-        widthInp.oninput = () => { wall.widthM = parseFloat(widthInp.value) || 6.0; };
-        if (radiusInp) radiusInp.oninput = () => { wall.radiusM = parseFloat(radiusInp.value) || 9.0; };
-        if (arcInp) arcInp.oninput = () => { wall.arcAngleDeg = parseFloat(arcInp.value) || 270; };
-        cxInp.oninput = () => { wall.center.x = parseFloat(cxInp.value) || 0; };
-        cyInp.oninput = () => { wall.center.y = parseFloat(cyInp.value) || 0; };
-        czInp.oninput = () => { wall.center.z = parseFloat(czInp.value) || 0; };
-        rotInp.oninput = () => { wall.rotationY = ((parseFloat(rotInp.value) || 0) * Math.PI) / 180.0; };
-        nitsInp.oninput = () => { wall.brightnessNits = parseFloat(nitsInp.value) || 1500; };
-        nodeInp.oninput = () => { wall.nDisplayNodeId = nodeInp.value; };
-
-        wallsList.appendChild(wallCard);
-      });
-
-      container.appendChild(pane);
-    } else if (activeTab === 'export') {
-      const pane = document.createElement('div');
-      pane.className = 'icvfx-export-pane';
-
-      const ndisplayXml = generateNDisplayConfigXml(currentConfig);
-      const openUsdAscii = generateOpenUsdLedVolume(currentConfig);
-
-      pane.innerHTML = `
-        <div class="icvfx-export-grid">
-          <div class="icvfx-export-card">
-            <div class="icvfx-export-card-header">
-              <h4>🚀 Unreal Engine nDisplay Config (.ndisplay)</h4>
-              <button class="icvfx-btn-primary icvfx-btn-sm" id="btn-dl-ndisplay">⬇ Download .ndisplay</button>
-            </div>
-            <p style="font-size:12px; color:#94a3b8; margin:6px 0;">
-              Production-ready nDisplay 5.0 XML config with cluster nodes, viewports, screen projections, and CineCamera LiveLink tracking.
-            </p>
-            <pre class="icvfx-code-preview"><code>${escapeHtml(ndisplayXml)}</code></pre>
-          </div>
-
-          <div class="icvfx-export-card">
-            <div class="icvfx-export-card-header">
-              <h4>🌐 OpenUSD Stage (.usda)</h4>
-              <button class="icvfx-btn-primary icvfx-btn-sm" id="btn-dl-usd">⬇ Download .usda</button>
-            </div>
-            <p style="font-size:12px; color:#94a3b8; margin:6px 0;">
-              Standardized OpenUSD stage representation of curved cylindrical wall meshes and ceiling canopy geometry.
-            </p>
-            <pre class="icvfx-code-preview"><code>${escapeHtml(openUsdAscii)}</code></pre>
-          </div>
-        </div>
-
-        <div class="icvfx-python-companion-card">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <div>
-              <h4 style="margin:0 0 4px 0; color:#f8fafc;">🐍 UE5 Python Automation Companion</h4>
-              <p style="margin:0; font-size:12px; color:#94a3b8;">
-                Companion script to automate DisplayClusterRootActor spawning and LiveLink CineCameraActor calibration in Unreal Editor.
-              </p>
-            </div>
-            <button class="icvfx-btn-secondary icvfx-btn-sm" id="btn-dl-py">⬇ Download Python Script</button>
-          </div>
-        </div>
-      `;
-
-      pane.querySelector<HTMLButtonElement>('#btn-dl-ndisplay')!.onclick = () => {
-        const stageSlug = (currentConfig.stageName || 'led_volume').toLowerCase().replace(/[^a-z0-9]+/g, '_');
-        downloadBlob(`${stageSlug}.ndisplay`, ndisplayXml, 'application/xml');
-        onExportNDisplay?.();
-      };
-
-      pane.querySelector<HTMLButtonElement>('#btn-dl-usd')!.onclick = () => {
-        const stageSlug = (currentConfig.stageName || 'led_volume').toLowerCase().replace(/[^a-z0-9]+/g, '_');
-        downloadBlob(`${stageSlug}.usda`, openUsdAscii, 'text/plain');
-        onExportUsd?.();
-      };
-
-      pane.querySelector<HTMLButtonElement>('#btn-dl-py')!.onclick = () => {
-        const pyScript = `# SetView Unreal Engine 5 nDisplay Stage Automation Script
-import unreal
-import sys
-
-def setup_stage(config_path):
-    unreal.log(f"[SetView] Initializing nDisplay setup from {config_path}")
-    # Load and spawn DisplayClusterRootActor
-    subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    actor_class = unreal.load_class(None, "/DisplayCluster/Blueprints/DisplayClusterRootActor.DisplayClusterRootActor_C")
-    if actor_class and subsystem:
-        actor = subsystem.spawn_actor_from_class(actor_class, unreal.Vector(0,0,0), unreal.Rotator(0,0,0))
-        actor.set_actor_label("${escapePyString(currentConfig.stageName || 'SetView_LED_Volume')}")
-        unreal.log("[SetView] Created nDisplay Root Actor")
-
-if __name__ == "__main__":
-    setup_stage("stage.ndisplay")
-`;
-        downloadBlob('setview_ndisplay_setup.py', pyScript, 'text/x-python');
-      };
-
-      container.appendChild(pane);
-    }
+    const stageName = pane.querySelector<HTMLInputElement>('#icvfx-stage-name')!;
+    stageName.oninput = () => { currentConfig.stageName = stageName.value; };
+    const lut = pane.querySelector<HTMLSelectElement>('#icvfx-lut-profile')!;
+    lut.onchange = () => { currentConfig.lutProfile = lut.value as LedVolumeConfig['lutProfile']; };
+    const white = pane.querySelector<HTMLSelectElement>('#icvfx-white-point')!;
+    white.onchange = () => { currentConfig.targetWhitePoint = white.value as LedVolumeConfig['targetWhitePoint']; };
+    const overscan = pane.querySelector<HTMLInputElement>('#icvfx-overscan-slider')!;
+    overscan.oninput = () => {
+      currentConfig.cameraOverscanPercent = Number(overscan.value);
+      pane.querySelector<HTMLElement>('#val-overscan')!.textContent = `${currentConfig.cameraOverscanPercent}%`;
+    };
+    pane.querySelector<HTMLButtonElement>('#btn-add-wall')!.onclick = () => {
+      // Ahead of the set, not in the middle of it.
+      currentConfig.walls.push(createLedVolumeWall({
+        name: `Wall ${currentConfig.walls.length + 1}`,
+        type: 'flat_wall',
+        widthM: 6,
+        heightM: 4,
+        center: { x: 0, y: 2, z: -4 },
+      }));
+      renderModal();
+    };
+    pane.querySelector<HTMLElement>('#icvfx-walls-container')!.append(...currentConfig.walls.map(wallCard));
   };
 
+  // --- Exports -----------------------------------------------------------------
+
+  const renderExports = (pane: HTMLElement) => {
+    pane.className = 'icvfx-export-pane';
+    const cam = stageCamera();
+    const stage = generateNDisplayConfig(currentConfig, cam?.name);
+    const usd = generateOpenUsdLedVolume(currentConfig);
+    const anyWall = currentConfig.walls.some((w) => w.enabled);
+    const file = (currentConfig.stageName || 'led_volume').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+    pane.innerHTML = `
+      <p class="icvfx-hint" ${anyWall ? 'hidden' : ''}>Every wall is switched off, so there is no stage to export.</p>
+      <div class="icvfx-export-grid">
+        <div class="icvfx-export-card">
+          <div class="icvfx-export-card-header">
+            <h4>🚀 nDisplay stage for Unreal 5 (.ndisplay)</h4>
+            <button class="icvfx-btn-primary icvfx-btn-sm" id="btn-dl-ndisplay" ${anyWall ? '' : 'disabled'}>⬇ Download .ndisplay</button>
+          </div>
+          <p class="icvfx-hint">
+            Import it in Unreal's Content Browser on the Windows or Linux computers that drive the wall; nDisplay does not
+            exist for the Mac. A curved wall becomes flat panels of at most 15 degrees. Every render computer has the
+            address 127.0.0.1 until you enter the real one.
+          </p>
+          <pre class="icvfx-code-preview"><code>${escapeHtml(stage)}</code></pre>
+        </div>
+
+        <div class="icvfx-export-card">
+          <div class="icvfx-export-card-header">
+            <h4>🌐 OpenUSD stage (.usda)</h4>
+            <button class="icvfx-btn-primary icvfx-btn-sm" id="btn-dl-usd" ${anyWall ? '' : 'disabled'}>⬇ Download .usda</button>
+          </div>
+          <p class="icvfx-hint">
+            Every LED surface as a mesh with picture coordinates, for any program that reads USD, on the Mac too.
+          </p>
+          <pre class="icvfx-code-preview"><code>${escapeHtml(usd)}</code></pre>
+        </div>
+      </div>
+
+      <div class="icvfx-python-companion-card">
+        <div class="icvfx-export-card-header">
+          <div>
+            <h4>🐍 Set the stage up in Unreal (Python)</h4>
+            <p class="icvfx-hint">
+              The same stage as one script: it imports the configuration, puts it in the open level and lets its inner frustum
+              follow ${escapeHtml(cam ? cam.name : 'the first camera')}. Import the scene into that level first.
+            </p>
+          </div>
+          <button class="icvfx-btn-secondary icvfx-btn-sm" id="btn-dl-py" ${anyWall ? '' : 'disabled'}>⬇ Download Python Script</button>
+        </div>
+      </div>
+    `;
+
+    pane.querySelector<HTMLButtonElement>('#btn-dl-ndisplay')!.onclick = () => {
+      downloadBlob(`${file}.ndisplay`, stage, 'application/json');
+      onExportNDisplay?.();
+    };
+    pane.querySelector<HTMLButtonElement>('#btn-dl-usd')!.onclick = () => {
+      downloadBlob(`${file}.usda`, usd, 'text/plain');
+      onExportUsd?.();
+    };
+    pane.querySelector<HTMLButtonElement>('#btn-dl-py')!.onclick = () => {
+      void downloadUe5Script(currentConfig.stageName, 'ndisplay', (scripts) => scripts.ndisplayScript(currentConfig, cam?.name ?? ''));
+    };
+  };
+
+  const first = stageCamera();
+  if (first) readCamera(first);
   renderModal();
   shell.mount(overlayRoot);
 }

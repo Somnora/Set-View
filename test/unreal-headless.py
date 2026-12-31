@@ -33,6 +33,11 @@ the run leaves /Game/SetView/Props/custom_model_1 and
 /Game/SetView/Props/custom_model_2 in the project. This script deletes those
 two folders, and nothing else, before its first import, so every run imports
 the models afresh (the GLB package imports them, the PLY package reuses them).
+
+An editor that crashes unattended sends its log (file paths, the project's
+name) and a memory dump to Epic by itself: that is Unreal's default, and these
+imports switch it off (NOTHING_SENT). The crash still counts as a failure here.
+
 Exit 0 when all three imports match, 1 otherwise, 2 when Unreal is not found.
 """
 import argparse
@@ -50,6 +55,9 @@ IMPORTER = os.path.join(REPO, 'Content', 'Python', 'import_setview.py')
 IMPORT_AND_PLAY = os.path.join(REPO, 'test', 'unreal-play.py')
 CHECKER = os.path.join(REPO, 'test', 'check-import-report.py')
 PHOTO_SWITCH = 'SETVIEW_IMPORT_PHOTO'
+# For this run only: no crash report and no usage data to Epic.
+NOTHING_SENT = ('-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False,'
+                '[/Script/UnrealEd.AnalyticsPrivacySettings]:bSendUsageData=False')
 # The fixture models' folders under the project's Content: MODEL_PROPS_ROOT
 # (/Game/SetView/Props) and ascii_asset_name of the pinned upload ids
 # custom-model-1 and custom-model-2 (test/import-test.py asserts both names).
@@ -107,7 +115,7 @@ def delete_fixture_model_folders(project):
 def run_import(engine, project, scene_path, log_path, env):
     env = dict(env, SETVIEW_JSON=scene_path)
     # The -script path must be absolute: UE resolves relative ones against Engine/Binaries/Mac.
-    cmd = [engine, project, '-run=pythonscript', f'-script={IMPORT_AND_PLAY}', '-nullrhi', '-unattended', '-nosplash', '-stdout']
+    cmd = [engine, project, '-run=pythonscript', f'-script={IMPORT_AND_PLAY}', '-nullrhi', '-unattended', '-nosplash', '-stdout', NOTHING_SENT]
     with open(log_path, 'w', encoding='utf-8') as log:
         res = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, cwd=os.path.dirname(log_path), timeout=900)
     summary = ''

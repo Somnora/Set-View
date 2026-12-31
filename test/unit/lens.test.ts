@@ -161,7 +161,6 @@ test('no source file works out a frame from formatId alone', () => {
     'cameraView.ts': 'the format button',
     'controllers/xrRuntime.ts': 'the format button on the wrist and the wheel',
     'ui/modals/cameraGrip.ts': "tells the format's own squeeze from the lens's",
-    'controllers/studioLayers.ts': "the LED wall's moire check reads the sensor's own pixel pitch",
     'controllers/previewEditHost.ts': 'checks that a typed format exists',
   };
   const root = new URL('../../src/', import.meta.url);

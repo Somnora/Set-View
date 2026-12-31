@@ -21,6 +21,9 @@
              no collab patch sent along the way carries a key.
        VR Comfort: shows how AR really moves you and the vignette's effect, gives
              no grade (nor do its files), and saves a setting when it is let go.
+       ICVFX: a stock stage, its walls, the moire check of the scene's camera (a slider stays
+             in the hand while its result changes) and the stage for nDisplay; Cancel keeps nothing.
+       The studios' scripts for Unreal: each button hands out its own, named after the scene.
        Camera Grip & Lens: every control, what is saved, and that a scene with any
              squeeze opens again (until 2026-12-30 most of them did not).
 
@@ -191,6 +194,106 @@
         check(acousticsBox()?.checked === false, 'an Enable the user unticked stays off through later edits');
         document.querySelector('#acoustics-cancel-btn')?.click();
         check(stored(a.id).acoustics.enabled === false, 'Cancel leaves the scene as it was');
+
+        // --- The ICVFX studio, and the scripts the studios hand out for Unreal ---
+        {
+          const files = [];
+          const createObjectURL = URL.createObjectURL.bind(URL);
+          const clickLink = HTMLAnchorElement.prototype.click;
+          URL.createObjectURL = (obj) => {
+            files.push({ blob: obj });
+            return createObjectURL(obj);
+          };
+          HTMLAnchorElement.prototype.click = function () {
+            if (this.download) files.at(-1).name = this.download; // caught, not saved
+            else clickLink.call(this);
+          };
+          const download = async (button) => {
+            const had = files.length;
+            button?.click();
+            const file = await waitFor(() => files.length > had && files.at(-1).name && files.at(-1), 8000);
+            return file ? { name: file.name, text: await file.blob.text() } : { name: 'nothing', text: '' };
+          };
+          const set = (el, value, type = 'input') => {
+            el.value = value;
+            el.dispatchEvent(new Event(type, { bubbles: true }));
+          };
+
+          const sceneBefore = localStorage.getItem('setview.scene.' + a.id);
+          prepButton('smoke A', '🎬 ICVFX Volume')?.click();
+          const icvfx = await opened('.icvfx-modal-overlay');
+          const inIcvfx = (sel) => icvfx.querySelector(sel);
+          const icvfxTab = (id) => inIcvfx(`.icvfx-tab-btn[data-tab="${id}"]`).click();
+          check(inIcvfx('.icvfx-tab-btn.active').dataset.tab === 'presets', 'ICVFX: a scene without a volume starts with the stages');
+          check(icvfx.querySelectorAll('.icvfx-preset-card').length === 5 && inIcvfx('[data-preset="flat_backdrop"]').closest('.icvfx-preset-card').textContent.includes('12m x 4.5m'), 'ICVFX: each stage says its real size');
+          inIcvfx('[data-preset="commercial_180"]').click();
+          check(inIcvfx('#icvfx-enable-toggle').checked, 'ICVFX: picking a stage shows it in the scene');
+          const wallCard = () => inIcvfx('.icvfx-wall-card');
+          const wallField = (label) => Array.from(wallCard().querySelectorAll('.icvfx-field-group')).find((g) => g.textContent.trim().startsWith(label)).querySelector('input');
+          check(wallCard().querySelector('.wall-size').textContent === '15.71 x 4.50 m, measured along the curve: 5531 x 1585 pixels', `ICVFX: ${wallCard().querySelector('.wall-size').textContent}`);
+          check(wallField('Turn').value === '0', `ICVFX: ahead is no turn (${wallField('Turn').value})`);
+          const radius = wallField('Radius');
+          set(radius, '6');
+          check(wallCard().querySelector('.wall-size').textContent.startsWith('18.85 x 4.50 m'), 'ICVFX: a wider radius makes a longer wall');
+          set(radius, '');
+          set(radius, '-3');
+          check(wallCard().querySelector('.wall-size').textContent.startsWith('18.85'), 'ICVFX: no wall for a number that cannot be');
+          set(radius, '-3', 'change');
+          check(radius.value === '6' && radius.isConnected, 'ICVFX: leaving the field shows what counts');
+          set(wallField('Height'), '6');
+          check(wallField('Middle: up').value === '3', `ICVFX: a higher wall keeps its foot on the floor (${wallField('Middle: up').value})`);
+          set(wallCard().querySelector('.wall-type-select'), 'ceiling_canopy', 'change');
+          check(wallCard().querySelector('.wall-size').textContent.startsWith('12.00 x 12.00 m') && wallField('Middle: up').value === '5', 'ICVFX: as a ceiling it hangs overhead');
+          set(wallCard().querySelector('.wall-type-select'), 'curved_perimeter', 'change');
+          check(wallField('Turn').value === '0' && wallField('Arc').value === '180' && wallField('Middle: up').value === '3', `ICVFX: and stands ahead again as a curve, as high as before (${wallField('Turn').value}, ${wallField('Arc').value}, ${wallField('Middle: up').value})`);
+
+          icvfxTab('moire');
+          const moireCam = inIcvfx('#moire-cam-select');
+          check(moireCam.value === a.cameras[0].id, 'ICVFX: the moire check starts with the scene\'s camera');
+          check(inIcvfx('#moire-about').textContent === `${a.cameras[0].name} looks at Commercial 180° Curved Wall.`, `ICVFX: ${inIcvfx('#moire-about').textContent}`);
+          check(inIcvfx('[data-val="distanceM"]').textContent === '9.00 m' && inIcvfx('[data-val="focusM"]').textContent === '4.00 m' && inIcvfx('[data-val="focalMm"]').textContent === '50 mm', 'ICVFX: with its distance from the wall, its focus and its lens');
+          const focus = inIcvfx('[data-dial="focusM"]');
+          const said = () => inIcvfx('#moire-results .icvfx-risk-msg').textContent;
+          check(/out of focus/.test(said()), `ICVFX: a wall far behind the focus is safe (${said()})`);
+          set(focus, '9');
+          check(/moiré/i.test(said()) && /Safe/.test(said()) === false && focus.isConnected, `ICVFX: focused on the wall it is not, and the slider is still the same one (${said()})`);
+          check(moireCam.value === '', 'ICVFX: numbers of your own are no camera\'s');
+          set(inIcvfx('#moire-stop'), '16', 'change');
+          set(focus, '5');
+          const narrow = inIcvfx('#moire-results').textContent;
+          set(inIcvfx('#moire-stop'), '1.4', 'change');
+          check(inIcvfx('#moire-results').textContent !== narrow, 'ICVFX: the aperture counts');
+
+          icvfxTab('export');
+          const stage = await download(inIcvfx('#btn-dl-ndisplay'));
+          check(stage.name === 'commercial_studio_180_stage.ndisplay' && JSON.parse(stage.text).nDisplay.version === '5.00', `ICVFX: ${stage.name} is JSON of version 5.00`);
+          check(JSON.parse(stage.text).nDisplay.customParameters.setview_camera === a.cameras[0].name, 'ICVFX: it names the camera of the inner frustum');
+          const usd = await download(inIcvfx('#btn-dl-usd'));
+          check(usd.name === 'commercial_studio_180_stage.usda' && usd.text.startsWith('#usda 1.0'), `ICVFX: ${usd.name}`);
+          const nd = await download(inIcvfx('#btn-dl-py'));
+          check(nd.name === 'commercial_studio_180_stage_ndisplay_ue5.py' && nd.text.includes('setup_ndisplay_text(DATA)'), `ICVFX script: ${nd.name}`);
+          icvfxTab('geometry');
+          inIcvfx('.wall-enabled-toggle').click();
+          icvfxTab('export');
+          check(inIcvfx('#btn-dl-ndisplay').disabled && inIcvfx('#btn-dl-py').disabled, 'ICVFX: no stage to hand out when every wall is off');
+          inIcvfx('#icvfx-cancel-btn').click();
+          check(localStorage.getItem('setview.scene.' + a.id) === sceneBefore, 'ICVFX: Cancel leaves the scene as it was');
+
+          for (const [button, root, tab, sel, name, has] of [
+            ['☀️ Solar Studio', '.solar-modal-overlay', 'table', '#btn-export-py', 'smoke_a_sun_ue5.py', 'light_open_level(_scene)'],
+            ['🎙️ Acoustics Studio', '.acoustics-modal-overlay', 'export', '#btn-dl-py', 'smoke_a_sound_ue5.py', 'import_acoustics(json.loads(DATA))'],
+            ['📜 Screenplay Breakdown', '.screenplay-modal-overlay', 'export', '#btn-export-ue5-bridge', 'smoke_a_scene_ue5.py', 'run_embedded_scene()'],
+          ]) {
+            prepButton('smoke A', button)?.click();
+            const studio = await opened(root);
+            studio?.querySelector(`[data-tab="${tab}"]`)?.click();
+            const script = await download(studio?.querySelector(sel));
+            check(script.name === name && script.text.includes(has), `${button} script: ${script.name}, ${script.text.length} characters`);
+            studio?.remove();
+          }
+          URL.createObjectURL = createObjectURL;
+          HTMLAnchorElement.prototype.click = clickLink;
+        }
 
         prepButton('smoke A', '🎲 Set Dressing')?.click();
         await sleep(100);

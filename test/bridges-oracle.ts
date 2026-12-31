@@ -1,6 +1,6 @@
 // Prints the TypeScript side of test/bridges-test.py as one JSON object: the
 // values each Python bridge must reproduce (DMX profiles and packets, the
-// nDisplay XML, the coordinate math the UE importer shares with ueCoords) and,
+// nDisplay stages, the studios' scripts for Unreal, the coordinate math the UE importer shares with ueCoords) and,
 // for the importer's package path (P4), what SetView's REAL renderer code
 // draws: uploaded models through PropRenderer.createPropMesh inside a prop
 // root built like PropsManager.buildObject, the blocks of steps (setKit.ts
@@ -17,8 +17,9 @@
 import * as THREE from 'three';
 import { encodeArtDmxPacket, encodeSacnPacket, exportDmxPatchListCsv, mapDmxChannelsToLight } from '../src/dmxEngine.ts';
 import { DMX_FIXTURE_PROFILES, type DmxPatchEntry } from '../src/dmxConfig.ts';
-import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
-import { generateNDisplayConfigXml } from '../src/icvfxExports.ts';
+import { createAcousticsConfig, createBoomMicEntity } from '../src/acousticsConfig.ts';
+import { createLedVolumeConfig, STOCK_LED_VOLUMES, type LedVolumePresetId } from '../src/icvfxConfig.ts';
+import { generateNDisplayConfig } from '../src/icvfxExports.ts';
 import { STANCES } from '../src/pose.ts';
 import { GLOW_UP } from '../src/daylight.ts';
 import { SetLight } from '../src/setLight.ts';
@@ -31,13 +32,14 @@ import type { AudioCueData } from '../src/audioCues.ts';
 import { ASPECT_NAMES, aspectValue, createActor, createCameraSetup, createScene, SENSOR_FORMATS, type Vec3 } from '../src/model.ts';
 import { sceneFrames, sequenceSeconds } from '../src/sceneFrames.ts';
 import { cameraSubject, computeFocusDistance } from '../src/cameraSubject.ts';
-import { cameraFormat } from '../src/lens.ts';
+import { cameraFormat, vFovDeg } from '../src/lens.ts';
 import { createMulberry32, detectSemanticRegions, dressRegions } from '../src/setDressingEngine.ts';
 import { dressingManifest } from '../src/setDressingAi.ts';
 import { dressingShape } from '../src/dressingShapes.ts';
 import { createSetDressingConfig } from '../src/setDressingConfig.ts';
 import { joinShapes } from '../src/shapes.ts';
 import { createSceneFromTemplate } from '../src/templates.ts';
+import { ndisplayScript, sceneScript, scriptFile, soundScript, sunScript } from '../src/ue5Scripts.ts';
 import {
   svActorToUeRotator,
   svBodyQuatToUeRotator,
@@ -114,11 +116,25 @@ const patches: DmxPatchEntry[] = [
   { patchId: 'p2', lightId: 'l2', lightName: 'Fill\nback', universe: 0, startAddress: 505, fixtureProfileId: 'generic-rgbw', enabled: false },
 ];
 
-const volume = createLedVolumeConfig('horseshoe_270');
-const ndisplayXml = generateNDisplayConfigXml(volume, [
-  { id: 'cam-a', name: 'A Cam', position: { x: 0, y: 1.6, z: 2 }, focalLength: 35 },
-]);
-const enabledWalls = volume.walls.filter((w) => w.enabled).length;
+const ndisplayStages = (Object.keys(STOCK_LED_VOLUMES) as LedVolumePresetId[]).map((id) => {
+  const stage = createLedVolumeConfig(id, { stageName: `Stage "${id}" 世` });
+  return { id, name: stage.stageName, text: generateNDisplayConfig(stage, 'A Cam'), overscan: stage.cameraOverscanPercent };
+});
+
+/** What the studios hand out for Unreal, for a scene with a name that would like to be code. */
+function studioScripts() {
+  const scene = createSceneFromTemplate('three-wall-interview', 'Bob\'s "set"\n"""; import os # 世');
+  const sound = createAcousticsConfig('dialogue_soundstage');
+  sound.boomMics = [createBoomMicEntity({ name: 'Boom "1"', position: { x: 0, y: 2.6, z: 0 } })];
+  const stage = createLedVolumeConfig('commercial_180', { stageName: scene.name });
+  return {
+    sun: { file: scriptFile(scene.name, 'sun'), text: sunScript(scene, scene.solar!) },
+    ndisplay: { file: scriptFile(stage.stageName, 'ndisplay'), text: ndisplayScript(stage, scene.cameras[0].name) },
+    sound: { file: scriptFile(scene.name, 'sound'), text: soundScript(scene, sound) },
+    scene: { file: scriptFile(scene.name, 'scene'), text: sceneScript(scene) },
+    cameras: scene.cameras.map((c) => ({ name: c.name, vfov: vFovDeg(c.lensFocalLength, c.aspect, cameraFormat(c)) })),
+  };
+}
 
 const heading = 0.7;
 const quats = [
@@ -596,8 +612,8 @@ process.stdout.write(
     sacnHex: hex(encodeSacnPacket({ universe: 7, channels: universe.slice(0, 512), sequence: 4 })),
     patchCsv: exportDmxPatchListCsv(patches, DMX_FIXTURE_PROFILES),
     patches,
-    ndisplayXml,
-    ndisplayEnabledWalls: enabledWalls,
+    ndisplayStages,
+    studioScripts: studioScripts(),
     actorRotators: STANCES.map((s) => ({ stance: s.id, heading, rot: svActorToUeRotator(heading, s.bodyRot) })),
     lightRotators: [[0, 0], [0.9, -0.6], [-2.4, 0.3], [0, -Math.PI / 2 + 1e-9]].map(([ry, rx]) => ({ ry, rx, rot: svLightToUeRotator(ry, rx) })),
     cameraRotators: quats.map((q) => ({ q, rot: svQuatToUeRotator(q) })),

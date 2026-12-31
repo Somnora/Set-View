@@ -1,43 +1,35 @@
+# -*- coding: utf-8 -*-
 """
-SetView Unreal Engine 5 nDisplay Stage Automation Companion Script
-===================================================================
+SetView LED volume -> Unreal Engine 5: sets up the stage's nDisplay configuration.
 
-Reads the .ndisplay XML SetView's ICVFX studio exports (src/icvfxEngine.ts
-generateNDisplayConfigXml) and lays the stage out in the open level: an
-nDisplay root actor, a thin proxy panel per LED screen at its location and
-heading, and a CineCamera for tracking, sized to the exported focal length.
+Takes the .ndisplay file of SetView's ICVFX studio (src/icvfxExports.ts writes it; a script downloaded in the
+studio has it built in). In Unreal, on Windows or Linux with the nDisplay plugin switched on, it
 
-Schema read (what icvfxEngine.ts writes):
-  <nDisplay version>
-    <cluster><nodes><node id name address port master>
-      <window ...><viewport id x y width height projection [camera] /></window>
-    </node></nodes></cluster>
-    <scene>
-      <screens><screen id name>
-        <size width height /> (cm)  <resolution width height /> (px)
-        <location x y z /> (cm, Unreal axes)  <rotation pitch yaw roll />
-        <geometry type radius arc pitch_mm nits />
-      </screen></screens>
-      <cameras><camera id name tracking_device tracking_entity focal_length /></cameras>
-    </scene>
-    <projection><policy id type [screen] [camera] [overscan] /></projection>
-    <icvfx><stage name enabled lut white_point overscan_percent /></icvfx>
-  </nDisplay>
-The flat layout an earlier version of this script expected (<screens> and
-<cameras> at the root, size="w,h" attributes) is still read.
+  1. imports the file as an nDisplay configuration in /Game/SetView/nDisplay. An older one is never replaced:
+     the addresses and settings somebody entered there stay, the new one gets the next number;
+  2. puts it in the open level at the origin, where the scene importer puts the set. The stage of an earlier run
+     is taken out of the level (its asset stays);
+  3. adds an ICVFX camera, the inner frustum, that follows the scene's own CineCamera, with the stage's overscan.
 
-Usage in Unreal Engine 5 (nDisplay plugin enabled), Output Log -> Python:
+Import the scene first (import_setview.py), so that its cameras are in the level.
+
+nDisplay does not exist for the Mac. There, and outside Unreal, the file is checked and described, no more.
+
+Usage in Unreal (Output Log -> Python):
     import setview_ndisplay_setup
     setview_ndisplay_setup.setup_ndisplay_stage("path/to/stage.ndisplay")
 
-Outside the editor it validates the file and prints the stage:
+Outside Unreal:
     python3 setview_ndisplay_setup.py stage.ndisplay
 """
 
+import json
+import math
 import os
+import re
 import sys
-import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional
+import tempfile
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     import unreal  # type: ignore
@@ -48,215 +40,241 @@ except ImportError:
 
 SETVIEW_TAG = "SetView"
 STAGE_TAG = "SetView:nDisplay"
-CUBE_ASSET = "/Engine/BasicShapes/Cube.Cube"
-PANEL_THICKNESS_CM = 5.0
+ASSET_FOLDER = "/Game/SetView/nDisplay"
+CONFIG_VERSION = "5.00"  # the only one Unreal 5 writes, and it knows no newer one
+MAX_WINDOW_PX = 16384  # the widest picture a graphics card holds
 
 
-def _f(el: Optional[ET.Element], attr: str, default: float = 0.0) -> float:
-    if el is None:
-        return default
+def read_stage(path: str) -> Dict[str, Any]:
+    """The nDisplay part of a .ndisplay file. Raises ValueError with the reason when it is not one."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        text = f.read()
+    if text.lstrip().startswith("<"):
+        raise ValueError("this file is XML, the form SetView wrote until the end of 2026. Unreal 5 reads JSON only: "
+                         "export the stage again in SetView's ICVFX studio.")
     try:
-        return float(el.attrib.get(attr, default))
-    except (TypeError, ValueError):
-        return default
+        config = json.loads(text)["nDisplay"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"not an nDisplay configuration ({type(e).__name__}: {e})") from e
+    if not isinstance(config, dict):
+        raise ValueError("not an nDisplay configuration")
+    return config
 
 
-def _csv_floats(text: str, count: int, default: float = 0.0) -> List[float]:
-    parts = [p for p in str(text).replace("x", ",").split(",") if p.strip()]
-    out = []
-    for i in range(count):
-        try:
-            out.append(float(parts[i]))
-        except (IndexError, ValueError):
-            out.append(default)
+def _viewports(config: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
+    """(render computer, viewport, its settings) of the whole cluster."""
+    nodes = (config.get("cluster") or {}).get("nodes") or {}
+    return [(node_id, vp_id, vp) for node_id, node in nodes.items() for vp_id, vp in (node.get("viewports") or {}).items()]
+
+
+def _screen_of(viewport: Dict[str, Any]) -> str:
+    policy = viewport.get("projectionPolicy") or {}
+    parameters = policy.get("parameters") or {}
+    return str(parameters.get("screen") or parameters.get("mesh_component") or "")
+
+
+def problems(config: Dict[str, Any]) -> List[str]:
+    """What would keep the stage from running, in plain words; empty when nothing does."""
+    out: List[str] = []
+    if config.get("version") != CONFIG_VERSION:
+        out.append(f"version {config.get('version')!r}: Unreal 5 reads {CONFIG_VERSION!r} only")
+    screens = (config.get("scene") or {}).get("screens") or {}
+    cluster = config.get("cluster") or {}
+    nodes = cluster.get("nodes") or {}
+    if not nodes:
+        out.append("no render computer: every LED wall is switched off")
+    elif (cluster.get("primaryNode") or {}).get("id") not in nodes:
+        out.append("the primary computer is not one of the render computers")
+    # Unreal's names do not tell capitals from small letters.
+    names = [n.lower() for n in screens] + [vp_id.lower() for _, vp_id, _ in _viewports(config)]
+    for name in sorted({n for n in names if names.count(n) > 1}):
+        out.append(f"the name {name} is used twice")
+    drawn = set()
+    for node_id, node in nodes.items():
+        window = node.get("window") or {}
+        w, h = int(window.get("w", 0)), int(window.get("h", 0))
+        if w <= 0 or h <= 0:
+            out.append(f"{node_id} has no picture")
+        if max(w, h) > MAX_WINDOW_PX:
+            out.append(f"{node_id}: {w} x {h} pixels is more than a graphics card can hold ({MAX_WINDOW_PX})")
+        taken: List[Tuple[int, int, int, int]] = []
+        for vp_id, vp in (node.get("viewports") or {}).items():
+            r = vp.get("region") or {}
+            x, y, rw, rh = (int(r.get(k, 0)) for k in ("x", "y", "w", "h"))
+            if x < 0 or y < 0 or x + rw > w or y + rh > h:
+                out.append(f"{vp_id} reaches outside the window of {node_id}")
+            if any(x < ox + ow and ox < x + rw and y < oy + oh and oy < y + rh for ox, oy, ow, oh in taken):
+                out.append(f"{vp_id} lies over another viewport of {node_id}")
+            taken.append((x, y, rw, rh))
+            screen = _screen_of(vp)
+            if screen not in screens:
+                out.append(f"{vp_id} draws on {screen or 'no screen'}, which does not exist")
+            drawn.add(screen)
+    out.extend(f"nothing is drawn on {s}" for s in screens if s not in drawn)
     return out
 
 
-def parse_ndisplay_config(config_path: str) -> Dict[str, Any]:
+def describe(config: Dict[str, Any]) -> List[str]:
+    """The stage in a few lines: what it is, its render computers and its screens."""
+    custom = config.get("customParameters") or {}
+    nodes = (config.get("cluster") or {}).get("nodes") or {}
+    screens = (config.get("scene") or {}).get("screens") or {}
+    lines = [f"[SetView] LED stage '{custom.get('setview_stage') or config.get('description', '')}': "
+             f"{len(screens)} screen(s) on {len(nodes)} render computer(s)"]
+    for node_id, node in nodes.items():
+        window = node.get("window") or {}
+        lines.append(f"  {node_id} ({node.get('host')}): {window.get('w')} x {window.get('h')} px, {len(node.get('viewports') or {})} viewport(s)")
+    for name, s in screens.items():
+        at, turned, size = s["location"], s["rotation"], s["size"]
+        lines.append(f"    {name}: {size['width']:.0f} x {size['height']:.0f} cm at ({at['x']:.0f}, {at['y']:.0f}, {at['z']:.0f}), "
+                     f"yaw {turned['yaw']:.1f}, pitch {turned['pitch']:.0f}")
+    return lines
+
+
+def overscan_multiplier(fov_deg: float, percent: float) -> float:
     """
-    Parses a SetView .ndisplay file into nodes, screens, cameras, projection
-    policies and the ICVFX stage settings. Raises on a missing or malformed file.
+    What nDisplay multiplies the lens's angle by so that the picture is `percent` wider on each side of its middle,
+    as SetView draws it: SetView widens the picture (the tangent), nDisplay the angle.
     """
-    if not os.path.exists(config_path):
-        raise FileNotFoundError(f"Config file not found: {config_path}")
-    root = ET.parse(config_path).getroot()
-
-    stage_el = root.find("icvfx/stage")
-    stage: Dict[str, Any] = {
-        "name": (stage_el.attrib.get("name") if stage_el is not None else None) or root.attrib.get("name", "SetView_LED_Volume"),
-        "version": root.attrib.get("version", "5.0"),
-        "lut": stage_el.attrib.get("lut", "") if stage_el is not None else "",
-        "white_point": stage_el.attrib.get("white_point", "") if stage_el is not None else "",
-        "overscan_percent": _f(stage_el, "overscan_percent", 10.0),
-        "nodes": [],
-        "screens": [],
-        "cameras": [],
-        "policies": [],
-    }
-
-    for node in root.findall("cluster/nodes/node"):
-        viewports = []
-        for vp in node.findall("window/viewport") + node.findall("viewports/viewport"):
-            if "width" in vp.attrib:
-                x, y, w, h = _f(vp, "x"), _f(vp, "y"), _f(vp, "width"), _f(vp, "height")
-            else:  # legacy pos="x,y" size="WxH"
-                x, y = _csv_floats(vp.attrib.get("pos", "0,0"), 2)
-                w, h = _csv_floats(vp.attrib.get("size", "1920x1080"), 2)
-            viewports.append({
-                "id": vp.attrib.get("id", ""),
-                "screen": vp.attrib.get("screen", ""),
-                "camera": vp.attrib.get("camera", ""),
-                "projection": vp.attrib.get("projection", ""),
-                "x": x, "y": y, "width": w, "height": h,
-            })
-        stage["nodes"].append({
-            "id": node.attrib.get("id", ""),
-            "name": node.attrib.get("name", ""),
-            "ip": node.attrib.get("address", node.attrib.get("addr", "127.0.0.1")),
-            "port": int(_f(node, "port", 41000)),
-            "primary": (node.attrib.get("master", node.attrib.get("primary", "false"))).lower() == "true",
-            "viewports": viewports,
-        })
-
-    for screen in root.findall("scene/screens/screen"):
-        geo = screen.find("geometry")
-        stage["screens"].append({
-            "id": screen.attrib.get("id", ""),
-            "name": screen.attrib.get("name", screen.attrib.get("id", "")),
-            "size_cm": [_f(screen.find("size"), "width"), _f(screen.find("size"), "height")],
-            "resolution_px": [int(_f(screen.find("resolution"), "width")), int(_f(screen.find("resolution"), "height"))],
-            "location_cm": [_f(screen.find("location"), "x"), _f(screen.find("location"), "y"), _f(screen.find("location"), "z")],
-            "rotation": {
-                "pitch": _f(screen.find("rotation"), "pitch"),
-                "yaw": _f(screen.find("rotation"), "yaw"),
-                "roll": _f(screen.find("rotation"), "roll"),
-            },
-            "geometry": {
-                "type": geo.attrib.get("type", "flat") if geo is not None else "flat",
-                "radius_cm": _f(geo, "radius"),
-                "arc_deg": _f(geo, "arc"),
-                "pitch_mm": _f(geo, "pitch_mm"),
-                "nits": _f(geo, "nits"),
-            },
-        })
-    for screen in root.findall("screens/screen"):  # legacy flat layout
-        w, h = _csv_floats(screen.attrib.get("size", "10,5"), 2)
-        pos = _csv_floats(screen.attrib.get("pos", "0,0,0"), 3)
-        rot = _csv_floats(screen.attrib.get("rot", "0,0,0"), 3)
-        stage["screens"].append({
-            "id": screen.attrib.get("id", ""),
-            "name": screen.attrib.get("id", ""),
-            "size_cm": [w * 100.0, h * 100.0],
-            "resolution_px": [0, 0],
-            "location_cm": [v * 100.0 for v in pos],
-            "rotation": {"pitch": rot[0], "yaw": rot[1], "roll": rot[2]},
-            "geometry": {"type": screen.attrib.get("type", "flat"), "radius_cm": 0.0, "arc_deg": 0.0, "pitch_mm": 0.0, "nits": 0.0},
-        })
-
-    for cam in root.findall("scene/cameras/camera") + root.findall("cameras/camera"):
-        stage["cameras"].append({
-            "id": cam.attrib.get("id", ""),
-            "name": cam.attrib.get("name", cam.attrib.get("id", "")),
-            "tracking_device": cam.attrib.get("tracking_device", ""),
-            "tracking_entity": cam.attrib.get("tracking_entity", cam.attrib.get("tracking_subject", "")),
-            "focal_length_mm": _f(cam, "focal_length", 35.0),
-        })
-
-    for policy in root.findall("projection/policy"):
-        stage["policies"].append(dict(policy.attrib))
-
-    return stage
+    half = math.radians(min(170.0, max(1.0, fov_deg))) / 2.0
+    return math.atan(math.tan(half) * (1.0 + max(0.0, percent) / 100.0)) / half
 
 
-def _remove_previous_stage(editor_actor_subsystem: Any) -> int:
-    doomed = []
-    for actor in editor_actor_subsystem.get_all_level_actors():
-        try:
-            if STAGE_TAG in [str(t) for t in actor.get_editor_property("tags")]:
-                doomed.append(actor)
-        except Exception:
-            continue
-    for actor in doomed:
-        editor_actor_subsystem.destroy_actor(actor)
-    return len(doomed)
+# --- In Unreal -------------------------------------------------------------------
+
+def _tags(actor: Any) -> List[str]:
+    try:
+        return [str(t) for t in actor.get_editor_property("tags")]
+    except Exception:
+        return []
 
 
-def setup_ndisplay_stage(config_path: str) -> bool:
-    """Builds the stage in the open level (a re-run replaces the previous one)."""
-    stage = parse_ndisplay_config(config_path)
-    name = stage["name"]
-    summary = (f"[SetView] nDisplay stage '{name}': {len(stage['nodes'])} node(s), "
-               f"{len(stage['screens'])} screen(s), {len(stage['cameras'])} camera(s)")
+def _import_config(path: str, stage_name: str) -> Optional[Any]:
+    """The file as a new asset; None when Unreal did not take it."""
+    base = "nDisplay_" + (re.sub(r"[^A-Za-z0-9]+", "_", stage_name).strip("_") or "Stage")
+    name, n = base, 2
+    while unreal.EditorAssetLibrary.does_asset_exist(f"{ASSET_FOLDER}/{name}"):
+        name, n = f"{base}_{n}", n + 1
+    task = unreal.AssetImportTask()
+    task.set_editor_property("filename", os.path.abspath(path))
+    task.set_editor_property("destination_path", ASSET_FOLDER)
+    task.set_editor_property("destination_name", name)
+    task.set_editor_property("automated", True)
+    task.set_editor_property("save", True)
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    return unreal.EditorAssetLibrary.load_asset(f"{ASSET_FOLDER}/{name}")
 
-    if not UNREAL_AVAILABLE:
-        print(summary)
-        for s in stage["screens"]:
-            loc = s["location_cm"]
-            print(f"  screen {s['id']}: {s['size_cm'][0]:.0f} x {s['size_cm'][1]:.0f} cm "
-                  f"({s['resolution_px'][0]} x {s['resolution_px'][1]} px, {s['geometry']['type']}) "
-                  f"at ({loc[0]:.1f}, {loc[1]:.1f}, {loc[2]:.1f}) yaw {s['rotation']['yaw']:.1f}")
-        return True
 
-    editor_actor_subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    if not editor_actor_subsystem:
-        unreal.log_error("[SetView] EditorActorSubsystem unavailable.")
+def add_component(blueprint: Any, component_class: Any, name: str) -> None:
+    """A new component in a Blueprint asset, compiled and saved. Raises when Unreal refuses."""
+    subobjects = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem)
+    handles = subobjects.k2_gather_subobject_data_for_blueprint(blueprint)
+    handle, reason = subobjects.add_new_subobject(unreal.AddNewSubobjectParams(
+        parent_handle=handles[0], new_class=component_class, blueprint_context=blueprint))
+    if str(reason):
+        raise RuntimeError(str(reason))
+    subobjects.rename_subobject(handle, unreal.Text(name))
+    unreal.BlueprintEditorLibrary.compile_blueprint(blueprint)
+    unreal.EditorAssetLibrary.save_loaded_asset(blueprint)
+
+
+def _follow_camera(stage: Any, camera: Any, percent: float) -> None:
+    """Ties the stage's ICVFX camera to a CineCamera of the level."""
+    component = stage.get_components_by_class(unreal.DisplayClusterICVFXCameraComponent)[0]
+    settings = component.get_editor_property("camera_settings")
+    settings.set_editor_property("external_camera_actor", camera)
+    frustum = settings.get_editor_property("custom_frustum")
+    fov = camera.get_cine_camera_component().get_editor_property("field_of_view")
+    frustum.set_editor_property("enable", percent > 0)
+    frustum.set_editor_property("field_of_view_multiplier", overscan_multiplier(float(fov), percent))
+    settings.set_editor_property("custom_frustum", frustum)
+    component.set_editor_property("camera_settings", settings)
+
+
+def _set_up(path: str, config: Dict[str, Any]) -> bool:
+    if not hasattr(unreal, "DisplayClusterRootActor"):
+        if sys.platform == "darwin":
+            unreal.log_warning("[SetView] nDisplay does not exist for the Mac: the stage was checked, nothing was imported. "
+                               "Run this in Unreal on the Windows or Linux computer that drives the wall.")
+        else:
+            unreal.log_error("[SetView] The nDisplay plugin is off. Switch it on (Edit, Plugins, nDisplay), restart Unreal and run this again.")
         return False
-    removed = _remove_previous_stage(editor_actor_subsystem)
-    folder = f"SetView/nDisplay/{name}"
+    custom = config.get("customParameters") or {}
+    name = custom.get("setview_stage") or "LED stage"
+    asset = _import_config(path, name)
+    if asset is None:
+        unreal.log_error("[SetView] Unreal did not import the stage: the lines above say why.")
+        return False
 
-    def place(actor: Any, label: str) -> Any:
-        actor.set_actor_label(label)
-        actor.set_folder_path(folder)
-        actor.set_editor_property("tags", [unreal.Name(SETVIEW_TAG), unreal.Name(STAGE_TAG)])
-        return actor
+    level = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    there = level.get_all_level_actors()
+    cameras = [a for a in there if isinstance(a, unreal.CineCameraActor) and SETVIEW_TAG in _tags(a)]
+    wanted = custom.get("setview_camera")
+    camera = next((c for c in cameras if str(c.get_actor_label()) == wanted), cameras[0] if cameras else None)
+    by_hand = ("Open the asset, add an ICVFX Camera component, and in the level pick your CineCamera in it "
+               "(In Camera VFX, Cine Camera Actor).")
+    try:
+        add_component(asset, unreal.DisplayClusterICVFXCameraComponent, "ICVFX_Camera")
+        framed = True
+    except Exception as e:
+        framed = False
+        unreal.log_warning(f"[SetView] The inner frustum could not be added ({e}). {by_hand}")
 
-    root_class = getattr(unreal, "DisplayClusterRootActor", None)
-    if root_class is None:
-        root_class = unreal.load_class(None, "/Script/DisplayCluster.DisplayClusterRootActor")
-    if root_class:
-        root_actor = editor_actor_subsystem.spawn_actor_from_class(
-            root_class, unreal.Vector(0.0, 0.0, 0.0), unreal.Rotator(roll=0.0, pitch=0.0, yaw=0.0))
-        if root_actor:
-            place(root_actor, f"NDisplay_{name}")
-    else:
-        unreal.log_warning("[SetView] DisplayClusterRootActor not found: enable the nDisplay plugin. Screens are still laid out.")
+    for old in [a for a in there if STAGE_TAG in _tags(a)]:
+        level.destroy_actor(old)
+    # From its class: spawn_actor_from_object crashes an editor without a window (measured on 5.8).
+    stage = level.spawn_actor_from_class(unreal.EditorAssetLibrary.load_blueprint_class(f"{ASSET_FOLDER}/{asset.get_name()}"),
+                                         unreal.Vector(0.0, 0.0, 0.0), unreal.Rotator(roll=0.0, pitch=0.0, yaw=0.0))
+    if stage is None:
+        unreal.log_error(f"[SetView] {asset.get_name()} was imported but could not be put in the level: drag it in from {ASSET_FOLDER}.")
+        return False
+    stage.set_actor_label(f"nDisplay {name}")
+    stage.set_folder_path(SETVIEW_TAG)
+    stage.set_editor_property("tags", [unreal.Name(SETVIEW_TAG), unreal.Name(STAGE_TAG)])
 
-    cube = unreal.EditorAssetLibrary.load_asset(CUBE_ASSET)
-    for s in stage["screens"]:
-        rot = s["rotation"]
-        panel = editor_actor_subsystem.spawn_actor_from_class(
-            unreal.StaticMeshActor,
-            unreal.Vector(*s["location_cm"]),
-            unreal.Rotator(roll=rot["roll"], pitch=rot["pitch"], yaw=rot["yaw"]))
-        place(panel, f"LED_{s['id']}")
-        if cube:
-            panel.static_mesh_component.set_static_mesh(cube)
-        # The panel faces along its local X (the screen's heading); the 100 cm
-        # cube is scaled to a thin slab. A curved screen is laid out as its chord.
-        panel.set_actor_scale3d(unreal.Vector(PANEL_THICKNESS_CM / 100.0, s["size_cm"][0] / 100.0, s["size_cm"][1] / 100.0))
-
-    cam = stage["cameras"][0] if stage["cameras"] else None
-    cine_cam = editor_actor_subsystem.spawn_actor_from_class(
-        unreal.CineCameraActor,
-        unreal.Vector(0.0, -500.0, 150.0),  # 5 m back, 1.5 m up, looking along +Y
-        unreal.Rotator(roll=0.0, pitch=0.0, yaw=90.0))  # positional order is (roll, pitch, yaw)
-    if cine_cam:
-        place(cine_cam, f"Tracking_{cam['id'] if cam else 'CineCamera'}")
-        if cam:
-            cine_cam.get_cine_camera_component().set_editor_property("current_focal_length", cam["focal_length_mm"])
-
-    unreal.log_warning(f"{summary}; replaced {removed} actor(s) from a previous run.")
+    follows = "nothing yet: import the scene first (import_setview.py), then run this again"
+    if framed and camera is not None:
+        try:
+            _follow_camera(stage, camera, float(custom.get("setview_overscan_percent") or 0.0))
+            follows = str(camera.get_actor_label())
+        except Exception as e:
+            unreal.log_warning(f"[SetView] The inner frustum could not be tied to {camera.get_actor_label()} ({e}). {by_hand}")
+    unreal.log_warning(f"[SetView] {asset.get_name()} is in the level. Its inner frustum follows {follows}. "
+                       f"Every render computer still has the address 127.0.0.1: enter the real ones in {ASSET_FOLDER}/{asset.get_name()}.")
     return True
 
 
-if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else "stage.ndisplay"
-    if not os.path.exists(target):
-        print(f"[SetView] Configuration file not found at: {target}")
-        sys.exit(1)
+def setup_ndisplay_stage(config_path: str) -> bool:
+    """Checks the stage, says what it is, and in Unreal imports it and puts it in the open level."""
+    say = unreal.log_warning if UNREAL_AVAILABLE else print
     try:
-        ok = setup_ndisplay_stage(target)
-    except ET.ParseError as e:
-        print(f"[SetView] Not a valid .ndisplay XML file: {e}")
+        config = read_stage(config_path)
+    except (OSError, ValueError) as e:
+        say(f"[SetView] {config_path}: {e}")
+        return False
+    for line in describe(config):
+        say(line)
+    wrong = problems(config)
+    for line in wrong:
+        say(f"[SetView] Problem: {line}")
+    if wrong:
+        return False
+    return _set_up(config_path, config) if UNREAL_AVAILABLE else True
+
+
+def setup_ndisplay_text(text: str) -> bool:
+    """The same for a stage that comes as text, as it does in the script SetView's ICVFX studio hands out."""
+    with tempfile.TemporaryDirectory(prefix="setview_") as folder:
+        path = os.path.join(folder, "stage.ndisplay")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return setup_ndisplay_stage(path)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: python3 setview_ndisplay_setup.py /path/to/stage.ndisplay")
         sys.exit(1)
-    sys.exit(0 if ok else 1)
+    _ok = setup_ndisplay_stage(sys.argv[1])
+    if not UNREAL_AVAILABLE:
+        sys.exit(0 if _ok else 1)

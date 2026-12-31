@@ -209,15 +209,6 @@
   color: #f1f5f9;
 }
 
-.icvfx-preset-badge {
-  font-size: 10px;
-  font-family: var(--font-mono);
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.1);
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
 .icvfx-preset-desc {
   margin: 0;
   font-size: 12px;
@@ -266,10 +257,18 @@
   gap: 6px;
 }
 
-.icvfx-field-group label {
+.icvfx-field-group label,
+.icvfx-field-group > span {
   font-size: 12px;
   color: #94a3b8;
   font-weight: 600;
+}
+
+.icvfx-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.4;
 }
 
 .icvfx-field-label-row {
@@ -356,12 +355,6 @@
   color: #cbd5e1;
 }
 
-.icvfx-risk-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: #f1f5f9;
-}
-
 .icvfx-risk-msg {
   margin: 0;
   font-size: 12px;
@@ -423,6 +416,19 @@
   border-radius: 10px;
   padding: 14px;
   flex-wrap: wrap;
+}
+
+.icvfx-global-props > .icvfx-field-group {
+  flex: 1 1 150px;
+}
+
+.icvfx-global-props > .icvfx-wide {
+  flex-grow: 2;
+}
+
+.wall-name-input {
+  font-weight: 600;
+  width: 220px;
 }
 
 .icvfx-walls-section {
@@ -519,6 +525,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
 }
 
 .icvfx-export-card-header h4 {

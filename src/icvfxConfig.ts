@@ -4,15 +4,6 @@
  * model loads without the engine (it loads with its studio). Pure: no three.js,
  * no DOM.
  */
-// ---------------------------------------------------------------------------
-// SetView In-Camera VFX (ICVFX) Pure Domain Engine
-// Pure domain module for LED Volume Stage Calibration, Moiré Risk Analysis,
-// Dynamic Inner Frustum Intersections, nDisplay XML & OpenUSD Stage Generation.
-//
-// Architecture rule: ZERO Three.js or DOM imports so this module runs
-// seamlessly in pure Node.js unit tests and headless worker runtimes.
-// ---------------------------------------------------------------------------
-
 
 export type LedPanelType =
   | 'curved_perimeter'
@@ -57,6 +48,13 @@ export interface LedVolumeConfig {
 
 // --- Curated Stock LED Volumes ----------------------------------------------
 
+/**
+ * A curved wall with rotationY 0 stands on the +X side (ledArc in icvfxEngine.ts). A quarter turn puts it
+ * ahead, at -Z, where scenes are filmed towards, with its opening behind the cameras. The stock volumes had no
+ * turn until 2026-12-31, so they stood beside the set.
+ */
+export const CURVE_AHEAD = Math.PI / 2;
+
 export const STOCK_LED_VOLUMES: Record<LedVolumePresetId, { name: string; description: string; config: LedVolumeConfig }> = {
   mega_360: {
     name: 'Mega Volume 360° Stage',
@@ -77,7 +75,7 @@ export const STOCK_LED_VOLUMES: Record<LedVolumePresetId, { name: string; descri
           heightM: 7.0,
           widthM: +(2 * Math.PI * 12.0).toFixed(2),
           center: { x: 0, y: 3.5, z: 0 },
-          rotationY: 0,
+          rotationY: CURVE_AHEAD,
           pixelPitchMm: 1.95,
           brightnessNits: 1500,
           colorTempKelvin: 6500,
@@ -123,7 +121,7 @@ export const STOCK_LED_VOLUMES: Record<LedVolumePresetId, { name: string; descri
           heightM: 6.0,
           widthM: +(2 * Math.PI * 9.0 * (270 / 360)).toFixed(2),
           center: { x: 0, y: 3.0, z: 0 },
-          rotationY: 0,
+          rotationY: CURVE_AHEAD,
           pixelPitchMm: 2.3,
           brightnessNits: 1200,
           colorTempKelvin: 6500,
@@ -138,8 +136,8 @@ export const STOCK_LED_VOLUMES: Record<LedVolumePresetId, { name: string; descri
           arcAngleDeg: 0,
           heightM: 4.5,
           widthM: 4.0,
-          center: { x: -6.0, y: 2.25, z: 6.0 },
-          rotationY: -0.5236,
+          center: { x: -4.5, y: 2.25, z: 7.75 },
+          rotationY: (150 * Math.PI) / 180,
           pixelPitchMm: 2.3,
           brightnessNits: 1200,
           colorTempKelvin: 6500,
@@ -154,8 +152,8 @@ export const STOCK_LED_VOLUMES: Record<LedVolumePresetId, { name: string; descri
           arcAngleDeg: 0,
           heightM: 4.5,
           widthM: 4.0,
-          center: { x: 6.0, y: 2.25, z: 6.0 },
-          rotationY: 0.5236,
+          center: { x: 4.5, y: 2.25, z: 7.75 },
+          rotationY: (-150 * Math.PI) / 180,
           pixelPitchMm: 2.3,
           brightnessNits: 1200,
           colorTempKelvin: 6500,
@@ -185,7 +183,7 @@ export const STOCK_LED_VOLUMES: Record<LedVolumePresetId, { name: string; descri
           heightM: 4.5,
           widthM: +(Math.PI * 5.0).toFixed(2),
           center: { x: 0, y: 2.25, z: 0 },
-          rotationY: 0,
+          rotationY: CURVE_AHEAD,
           pixelPitchMm: 2.84,
           brightnessNits: 1000,
           colorTempKelvin: 6000,
@@ -490,4 +488,18 @@ export function normalizeLedVolumeConfig(raw: unknown): LedVolumeConfig {
     cameraOverscanPercent,
     latchedCameraId,
   };
+}
+
+/**
+ * The volume every scene carries switched off. Until 2026-12-31 it stood a quarter turn off, beside the set: one
+ * that is still off and as it was made gets the place it has today. A volume in use, or moved, is left alone.
+ */
+export function stockVolumeAhead(config: LedVolumeConfig): LedVolumeConfig {
+  const [curve] = config.walls;
+  const asMade = !config.enabled && config.walls.length === 3 && curve.id === 'wall_horse_270_main'
+    && curve.rotationY === 0 && curve.center.x === 0 && curve.center.z === 0;
+  if (!asMade) return config;
+  const stock = STOCK_LED_VOLUMES.horseshoe_270.config.walls;
+  const walls = config.walls.map((w, i) => (w.id === stock[i].id ? { ...w, center: { ...stock[i].center }, rotationY: stock[i].rotationY } : w));
+  return { ...config, walls };
 }

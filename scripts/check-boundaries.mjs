@@ -116,6 +116,8 @@ export const PURE_MODULES = [
   // The Audio Cues Studio's cue edits, patches and listeners (P3)
   'audioCueEdit',
   'generated/importSetviewPy',
+  'generated/ndisplaySetupPy',
+  'generated/acousticsBridgePy',
   // Engine configuration (what the scene model needs without the engines)
   'dmxConfig',
   'icvfxConfig',
@@ -167,6 +169,7 @@ export const PURE_MODULES = [
   'livelink',
   'livelinkStudio',
   'ue5Bridge',
+  'ue5Scripts',
   'scanExporters',
   // Action tables (three.js and DOM sit behind their host interfaces)
   'controllers/menuActions',

@@ -23,6 +23,7 @@ import {
 } from '../../screenplayStudio.ts';
 import { coverageSide } from '../../setSpace.ts';
 import { createModalShell, downloadBlob } from '../modalShell.ts';
+import { downloadUe5Script } from '../ue5Download.ts';
 import './styles/screenplay.css';
 
 // ---------------------------------------------------------------------------
@@ -505,7 +506,8 @@ export function openScreenplayBreakdownModal(
             <button class="screenplay-btn-secondary" id="btn-export-fountain">Download .fountain</button>
           </div>
           <div class="screenplay-panel">
-            <h3><span>🎮 UE5 Bridge</span></h3>
+            <h3><span>🎮 The scene in Unreal 5</span></h3>
+            <p style="margin:0 0 8px 0; font-size:11px; color:#94a3b8;">The whole scene as one Python script: cameras and moves, lights, the set as boxes and people as stand-ins. A package (Send to computer) has them as real models.</p>
             <button class="screenplay-btn-secondary" id="btn-export-ue5-bridge">Download Python</button>
           </div>
         </div>
@@ -528,18 +530,7 @@ export function openScreenplayBreakdownModal(
       };
 
       pane.querySelector<HTMLButtonElement>('#btn-export-ue5-bridge')!.onclick = () => {
-        const pyScript = `# SetView UE5 Screenplay & Camera Cut Sequence Generator Companion
-import unreal
-
-def build_screenplay_sequence():
-    asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
-    seq = asset_tools.create_asset("SetView_Screenplay_Sequence", "/Game/Cinematics", unreal.LevelSequence, unreal.LevelSequenceFactoryNew())
-    unreal.log(f"[SetView] Created CineCamera sequence: {seq.get_name()}")
-
-if __name__ == "__main__":
-    build_screenplay_sequence()
-`;
-        downloadBlob('setview_screenplay_bridge.py', pyScript, 'text/x-python');
+        void downloadUe5Script(scene.name, 'scene', (scripts) => scripts.sceneScript(scene));
       };
 
       container.appendChild(pane);

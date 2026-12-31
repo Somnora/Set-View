@@ -589,7 +589,7 @@
           "y": 3,
           "z": 0
         },
-        "rotationY": 0,
+        "rotationY": 1.5707963267948966,
         "pixelPitchMm": 2.3,
         "brightnessNits": 1200,
         "colorTempKelvin": 6500,
@@ -605,11 +605,11 @@
         "heightM": 4.5,
         "widthM": 4,
         "center": {
-          "x": -6,
+          "x": -4.5,
           "y": 2.25,
-          "z": 6
+          "z": 7.75
         },
-        "rotationY": -0.5236,
+        "rotationY": 2.6179938779914944,
         "pixelPitchMm": 2.3,
         "brightnessNits": 1200,
         "colorTempKelvin": 6500,
@@ -625,11 +625,11 @@
         "heightM": 4.5,
         "widthM": 4,
         "center": {
-          "x": 6,
+          "x": 4.5,
           "y": 2.25,
-          "z": 6
+          "z": 7.75
         },
-        "rotationY": 0.5236,
+        "rotationY": -2.6179938779914944,
         "pixelPitchMm": 2.3,
         "brightnessNits": 1200,
         "colorTempKelvin": 6500,

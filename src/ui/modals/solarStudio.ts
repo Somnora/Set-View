@@ -15,6 +15,7 @@ import {
 } from '../../solarReports.ts';
 import { kelvinToRgb } from '../../color.ts';
 import { createModalShell, downloadBlob } from '../modalShell.ts';
+import { downloadUe5Script } from '../ue5Download.ts';
 import './styles/solar.css';
 
 // ---------------------------------------------------------------------------
@@ -636,12 +637,13 @@ export function openSolarStudioModal(
       ue5Card.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div>
-            <h4 style="margin:0 0 4px 0; color:#f8fafc; font-size:13px;">🐍 Unreal Engine 5 Solar Bridge Companion</h4>
+            <h4 style="margin:0 0 4px 0; color:#f8fafc; font-size:13px;">🐍 This sun and sky in Unreal Engine 5</h4>
             <p style="margin:0; font-size:11px; color:#94a3b8;">
-              Python script for automated DirectionalLight, SkyAtmosphere, and ExponentialHeightFog setup in UE5.
+              A Python script that gives the level open in Unreal this sun, its sky and a fixed exposure to match. Clouds only
+              whiten the sky. A scene imported from SetView already has them.
             </p>
           </div>
-          <button class="solar-btn-secondary" id="btn-export-py">⬇ Download setview_solar_bridge.py</button>
+          <button class="solar-btn-secondary" id="btn-export-py">⬇ Download Python Script</button>
         </div>
       `;
       pane.appendChild(ue5Card);
@@ -662,17 +664,7 @@ export function openSolarStudioModal(
       };
 
       pane.querySelector<HTMLButtonElement>('#btn-export-py')!.onclick = () => {
-        const pyScript = `# SetView Unreal Engine 5 Solar Companion Bridge
-import math
-import unreal
-
-def setup_sun(pitch_deg, yaw_deg, kelvin, lux):
-    unreal.log(f"[SetView] Spawning Sun Light: Pitch={pitch_deg}, Yaw={yaw_deg}, Temp={kelvin}K, Lux={lux}")
-
-if __name__ == "__main__":
-    setup_sun(-45.0, 180.0, 5500, 80000)
-`;
-        downloadBlob('setview_solar_bridge.py', pyScript, 'text/x-python');
+        void downloadUe5Script(scene.name, 'sun', (scripts) => scripts.sunScript(scene, currentConfig));
       };
 
       container.appendChild(pane);

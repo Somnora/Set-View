@@ -244,12 +244,8 @@ function icvfxVolume(scene: SceneData): void {
   const talent = addActor(scene, 'Talent', { x: 0, y: 0, z: -2.5 }, null, 'standing');
   createCameraSetup(scene, { x: 0, y: 1.55, z: 0.8 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9', 2.8, 'super35', talent.id);
   const camA = scene.cameras[0];
-  const icvfx = createLedVolumeConfig('commercial_180', { enabled: true, latchedCameraId: camA.id });
-  // The renderer builds the 180 degree arc centred on the wall's local +X
-  // (icvfxRenderer.ts); turning it a quarter about +Y puts the arc at -Z,
-  // behind the talent and in front of the camera.
-  icvfx.walls[0].rotationY = Math.PI / 2;
-  scene.icvfx = icvfx;
+  // The curved wall stands at -Z, behind the talent and in front of the camera.
+  scene.icvfx = createLedVolumeConfig('commercial_180', { enabled: true, latchedCameraId: camA.id });
   addLight(scene, 'Key', 'spot', [1.5, 2.4, -1.0], { x: 0, y: 1.6, z: -2.5 }, 5600, 1.5, 40);
 }
 

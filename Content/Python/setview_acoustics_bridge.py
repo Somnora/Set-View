@@ -1,20 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-SetView Multi-Track Spatial Dialogue & Boom Mic Acoustics Bridge for Unreal Engine 5
------------------------------------------------------------------------------------
-Imports and synchronizes SetView soundstage room acoustics, multi-track microphone
-rigging (Boom poles and Lavaliers), and actor spatial dialogue emitters into Unreal Engine 5.
+SetView boom microphones -> Unreal Engine 5
+-------------------------------------------
+Reads the boom microphones of a SetView scene (its Acoustics Studio), says how far
+each one is outside every camera's frame, and in Unreal puts a 12 cm ball where
+each microphone hangs, so that a boom in the shot is seen in the level too.
 
-Features:
-  - Instantiates and binds AudioComponents and MetaSounds to Scene Actors and Boom Rigs.
-  - Applies Sound Attenuation Settings (Binaural HRTF, Inverse Square Falloff, Air Absorption).
-  - Sets up Submix Reverb Presets matching Sabine / Eyring RT60 soundstage calculation.
-  - Real-time Camera Frustum Boom Incursion clearance monitoring against CineCameraActors.
-  - Standalone verification mode for execution outside Unreal Engine.
+It makes no sound: audio cues come in with the scene (import_setview.py), and
+Unreal's attenuation and reverb are not set up.
 
-Usage in Unreal Engine 5 (Output Log -> Python console):
-    import Content.Python.setview_acoustics_bridge as acoustics_bridge
-    acoustics_bridge.import_acoustics_from_json('Saved/SetViewScene.json')
+Usage in Unreal Engine (Output Log -> Python):
+    import setview_acoustics_bridge
+    setview_acoustics_bridge.import_acoustics_from_json('/path/to/scene.setview.json')
 
 Usage via Command Line / Standalone Mode:
     python3 Content/Python/setview_acoustics_bridge.py [--verify] [--scene path/to/scene.json]
@@ -189,7 +186,9 @@ except Exception:
 
 
 def camera_vfov_and_aspect(cam: Dict[str, Any]) -> Tuple[float, float]:
-    """Vertical field of view (deg) and aspect of a SetView scene camera."""
+    """Vertical field of view (deg) and aspect of a SetView scene camera (SetView's own download carries both)."""
+    if "vfovDeg" in cam and "aspectRatio" in cam:
+        return float(cam["vfovDeg"]), float(cam["aspectRatio"])
     focal = float(cam.get("lensFocalLength", 35.0) or 35.0)
     if _camera_filmback is not None:
         fb = _camera_filmback(cam)
@@ -201,7 +200,7 @@ def camera_vfov_and_aspect(cam: Dict[str, Any]) -> Tuple[float, float]:
 
 
 def import_acoustics_from_json(json_path: str) -> bool:
-    """Reads a SetView scene's acoustics, checks every boom against every camera, and (in Unreal) places boom markers."""
+    """import_acoustics for a scene file."""
     if not os.path.exists(json_path):
         print(f"[SetView Acoustics] Error: JSON file not found: {json_path}")
         return False
@@ -211,7 +210,11 @@ def import_acoustics_from_json(json_path: str) -> bool:
     except Exception as e:
         print(f"[SetView Acoustics] Error reading JSON: {e}")
         return False
+    return import_acoustics(scene_data)
 
+
+def import_acoustics(scene_data: Dict[str, Any]) -> bool:
+    """Checks every boom of a scene against every camera, and (in Unreal) places boom markers."""
     acoustics = scene_data.get("acoustics")
     if not acoustics:
         print("[SetView Acoustics] Warning: No acoustics configuration present in scene JSON.")
@@ -332,5 +335,5 @@ def main():
         import_acoustics_from_json(args.scene)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

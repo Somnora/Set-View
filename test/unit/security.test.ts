@@ -9,7 +9,7 @@ import { generateUe5LiveLinkReceiverPythonScript } from '../../src/livelinkStudi
 import { exportDmxPatchListCsv } from '../../src/dmxEngine.ts';
 import { DMX_FIXTURE_PROFILES, createDmxPatchEntry } from '../../src/dmxConfig.ts';
 import { createLedVolumeConfig } from '../../src/icvfxConfig.ts';
-import { generateNDisplayConfigXml } from '../../src/icvfxExports.ts';
+import { generateNDisplayConfig, generateOpenUsdLedVolume } from '../../src/icvfxExports.ts';
 import { createAcousticsConfig, createBoomMicEntity } from '../../src/acousticsConfig.ts';
 import { calculateBenchmarkSummary, generatePerformanceReportHtml } from '../../src/webxrProfilerEngine.ts';
 import { createDefaultVRThresholds } from '../../src/profilerConfig.ts';
@@ -127,9 +127,15 @@ test("Security: escaping, drop box, Gemini (Prompt 3)", async (suite) => {
     assert.ok(!ixml.includes('<EVIL/>') && !ixml.includes('<script>'));
 
     const vol = createLedVolumeConfig('horseshoe_270');
-    vol.walls[0].nDisplayNodeId = 'w"/><evil a="';
-    const xml = generateNDisplayConfigXml(vol, [{ id: 'c"/><evil', name: evil, position: { x: 0, y: 0, z: 0 }, focalLength: 35 }]);
-    assert.ok(!xml.includes('<evil') && !xml.includes('<script>'));
+    vol.stageName = evil;
+    vol.walls[0].nDisplayNodeId = 'w"}, "evil": {"';
+    vol.walls[0].name = evil;
+    const stage = JSON.parse(generateNDisplayConfig(vol, evil)).nDisplay;
+    assert.equal(stage.customParameters.setview_camera, evil, 'the name is text, and only text');
+    const nodes: string[] = Object.keys(stage.cluster.nodes);
+    assert.ok([...nodes, ...Object.keys(stage.scene.screens)].every((n) => /^\w+$/.test(n)), nodes.join());
+    vol.stageName = 'x"\n    uniform string evil = "y';
+    assert.ok(!/^\s*uniform string evil/m.test(generateOpenUsdLedVolume(vol)));
 
     const dmxCsv = exportDmxPatchListCsv(
       [createDmxPatchEntry({ patchId: 'p1', lightId: 'l1', lightName: '=cmd|"/c calc"!A1', universe: 0, startAddress: 1 })],

@@ -117,7 +117,7 @@ export function base64EncodeUtf8(str: string): string {
  * The base64 alphabet contains no quote, backslash or newline, so the emitted
  * literal is unconditionally well formed however hostile the source text was.
  */
-function pythonBase64Literal(b64: string, indent: string, columns = 76): string {
+export function pythonBase64Literal(b64: string, indent: string, columns = 76): string {
   if (!b64) return '""';
   const chunks: string[] = [];
   for (let i = 0; i < b64.length; i += columns) {

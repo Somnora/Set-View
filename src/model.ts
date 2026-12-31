@@ -66,7 +66,7 @@ import {
   normalizeDmxCue,
   normalizeDmxPatchEntry,
 } from './dmxConfig.ts';
-import { type LedVolumeConfig, createLedVolumeConfig, isLedVolumeConfig, normalizeLedVolumeConfig } from './icvfxConfig.ts';
+import { type LedVolumeConfig, createLedVolumeConfig, isLedVolumeConfig, normalizeLedVolumeConfig, stockVolumeAhead } from './icvfxConfig.ts';
 import { type AcousticsConfig, createAcousticsConfig, isAcousticsConfig, normalizeAcousticsConfig } from './acousticsConfig.ts';
 import {
   type SolarEnvironmentConfig,
@@ -1554,7 +1554,7 @@ export function normalizeScene(s: SceneData): SceneData {
     // Same disabled default as createScene; a saved config keeps its own enabled flag.
     s.icvfx = createLedVolumeConfig('horseshoe_270', { enabled: false });
   } else {
-    s.icvfx = normalizeLedVolumeConfig(s.icvfx);
+    s.icvfx = stockVolumeAhead(normalizeLedVolumeConfig(s.icvfx));
   }
   if (s.acoustics === undefined) {
     // Same disabled default as createScene; a saved config keeps its own enabled flag.

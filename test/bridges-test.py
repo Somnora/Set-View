@@ -7,7 +7,10 @@ TypeScript engines they mirror, outside Unreal:
     and sACN packets encoded by TypeScript decode with their universe, subnet
     and net intact; fixture decoding agrees with mapDmxChannelsToLight; the
     patch CSV round-trips through csv.DictReader; buffers are per Port-Address.
-  * nDisplay: parse_ndisplay_config reads what generateNDisplayConfigXml writes.
+  * nDisplay: setview_ndisplay_setup.py finds nothing wrong with the stages that
+    icvfxExports.ts writes, and finds what is wrong with broken ones.
+  * The studios' downloads for Unreal (src/ue5Scripts.ts: sun, LED stage, boom
+    microphones, scene) run as they are, whatever the scene is called.
   * LiveLink: the TCP server answers a ping on loopback, queues packets, drops a
     client whose line passes MAX_LINE_BYTES, and stop() closes live clients.
   * UE importer: actor (all 18 stances), light, camera and prop rotators, wall
@@ -198,22 +201,82 @@ def dmx_buffers_keep_subnets_apart():
 
 # --- nDisplay ---------------------------------------------------------------------
 
-def ndisplay_parses_ts_xml():
-    with tempfile.NamedTemporaryFile("w", suffix=".ndisplay", delete=False, encoding="utf-8") as f:
-        f.write(T["ndisplayXml"])
-        path = f.name
-    try:
-        stage = nd.parse_ndisplay_config(path)
-    finally:
-        os.unlink(path)
-    assert len(stage["screens"]) == T["ndisplayEnabledWalls"], (len(stage["screens"]), T["ndisplayEnabledWalls"])
-    assert stage["nodes"], "cluster nodes are read"
-    assert any(vp["width"] > 0 for n in stage["nodes"] for vp in n["viewports"]), "viewport sizes are read"
-    for s in stage["screens"]:
-        assert s["size_cm"][0] > 0 and s["size_cm"][1] > 0, s
-        assert s["resolution_px"][0] > 0, s
-    assert [c["focal_length_mm"] for c in stage["cameras"]] == [35.0], stage["cameras"]
-    assert sum(1 for n in stage["nodes"] if n["primary"]) == 1, "exactly one primary node"
+def ndisplay_stages_are_sound():
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "stage.ndisplay")
+
+        def read(text):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return nd.read_stage(path)
+
+        for case in T["ndisplayStages"]:
+            config = read(case["text"])
+            assert nd.problems(config) == [], (case["id"], nd.problems(config))
+            custom = config["customParameters"]
+            assert custom["setview_stage"] == case["name"] and custom["setview_camera"] == "A Cam", custom
+            assert float(custom["setview_overscan_percent"]) == case["overscan"]
+            lines = nd.describe(config)
+            assert case["name"] in lines[0] and len(lines) == 1 + len(config["cluster"]["nodes"]) + len(config["scene"]["screens"])
+
+        # One fault at a time in a good stage.
+        good = T["ndisplayStages"][0]["text"]
+        node = next(iter(json.loads(good)["nDisplay"]["cluster"]["nodes"]))
+
+        def broken(change):
+            stage = json.loads(good)["nDisplay"]
+            change(stage, stage["cluster"]["nodes"][node], list(stage["cluster"]["nodes"][node]["viewports"].values()))
+            return nd.problems(stage)
+
+        for change, said in [
+            (lambda s, n, v: s.update(version="4.27"), "version"),
+            (lambda s, n, v: s["cluster"].update(nodes={}), "no render computer"),
+            (lambda s, n, v: s["cluster"]["primaryNode"].update(id="nobody"), "primary"),
+            (lambda s, n, v: n["window"].update(w=20000), "graphics card"),
+            (lambda s, n, v: v[0]["region"].update(x=n["window"]["w"] - 1), "outside the window"),
+            (lambda s, n, v: v[1]["region"].update(x=0), "over another viewport"),
+            (lambda s, n, v: v[0]["projectionPolicy"]["parameters"].update(screen="Elsewhere"), "does not exist"),
+            (lambda s, n, v: s["scene"]["screens"].update({k.upper(): dict(s["scene"]["screens"][k]) for k in list(s["scene"]["screens"])[:1]}), "used twice"),
+        ]:
+            assert any(said in line for line in broken(change)), (said, broken(change))
+        for text, said in [('<?xml version="1.0"?><nDisplay version="5.0"/>', "XML"), ("{}", "KeyError"), ("[1]", "not an nDisplay"), ("{", "not an nDisplay")]:
+            try:
+                read(text)
+            except ValueError as e:
+                assert said in str(e), (said, e)
+            else:
+                raise AssertionError(f"read {text!r}")
+
+    # nDisplay widens the lens's angle, SetView the picture: 20 percent more picture on either side.
+    for fov in (10.0, 40.0, 90.0):
+        wide = math.tan(math.radians(fov * nd.overscan_multiplier(fov, 20.0)) / 2)
+        close(wide / math.tan(math.radians(fov) / 2), 1.2, 1e-9, f"overscan at {fov} degrees")
+    close(nd.overscan_multiplier(40.0, 0.0), 1.0, 1e-12, "no overscan")
+
+
+# --- The studios' downloads for Unreal ----------------------------------------------
+
+def studio_scripts_run():
+    scripts = T["studioScripts"]
+    said = {}
+    with tempfile.TemporaryDirectory() as folder:
+        for what in ("sun", "ndisplay", "sound", "scene"):
+            script = scripts[what]
+            assert script["file"].startswith("bob_s_set_import_os_") and script["file"].endswith(f"_{what}_ue5.py"), script["file"]
+            assert not os.path.exists(os.path.join(REPO_ROOT, "Content", "Python", script["file"])), "a download must not replace a script of the project"
+            path = os.path.join(folder, script["file"])
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(script["text"])
+            run = subprocess.run([sys.executable, "-I", "-B", path], capture_output=True, text=True, timeout=120, encoding="utf-8",
+                                 env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+            assert run.returncode == 0, (what, run.returncode, run.stdout[-800:], run.stderr[-800:])
+            said[what] = run.stdout
+        assert os.listdir(folder) and all(f.endswith("_ue5.py") for f in os.listdir(folder)), os.listdir(folder)
+    assert "outdoors, the sun" in said["sun"], said["sun"]
+    assert "12 screen(s) on 1 render computer(s)" in said["ndisplay"] and "Problem" not in said["ndisplay"], said["ndisplay"]
+    assert "1 boom mic(s)" in said["sound"], said["sound"]
+    for cam in scripts["cameras"]:
+        assert f'Boom "1" vs {cam["name"]}: ' in said["sound"], said["sound"]
 
 
 # --- LiveLink ------------------------------------------------------------------------
@@ -752,7 +815,8 @@ if __name__ == "__main__":
         ("fixture decoding equals mapDmxChannelsToLight", dmx_fixture_decode_matches_ts),
         ("patch CSV round-trips with commas, quotes and newlines", dmx_csv_round_trip),
         ("DMX buffers are per Port-Address; slot 512 guard", dmx_buffers_keep_subnets_apart),
-        ("nDisplay parser reads generateNDisplayConfigXml", ndisplay_parses_ts_xml),
+        ("nDisplay stages are sound, and faults in one are found", ndisplay_stages_are_sound),
+        ("the studios' scripts for Unreal run as they are downloaded", studio_scripts_run),
         ("LiveLink loopback: ping, packets, oversize line, stop closes clients", livelink_loopback),
         ("importer rotators equal ueCoords (18 stances, lights, cameras, tilted props)", importer_rotators_match_ts),
         ("importer filmbacks equal cameraFormat (4 formats, 3 aspects, with and without a lens)", importer_filmbacks_match_ts),
