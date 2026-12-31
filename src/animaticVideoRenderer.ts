@@ -30,6 +30,7 @@ import { cameraFormat, vFovDeg } from './lens.ts';
 import { aspectValue, type CameraSetupData, type SceneData } from './model.ts';
 import { cameraHalfFovRad, cameraYaw, planBounds } from './plan.ts';
 import { globalSpatialSoundEngine } from './soundEngine.ts';
+import { SetLight } from './setLight.ts';
 import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 import { frameDuration } from './timecode.ts';
 import { actorOnPath, actorPlace, buildTimeline, type Timeline } from './timeline.ts';
@@ -105,6 +106,7 @@ export async function renderAnimatic(job: AnimaticJob, makeRenderer = newRendere
   // A renderer of its own: the app's may be showing a headset, or the preview behind this page. Browsers allow about
   // 16 at a time, so it has to go again whatever happens.
   const renderer = makeRenderer(width, height);
+  if (options.setLight) film.light = new SetLight(renderer, set.scene3, set.root);
   try {
     await set.ready();
     await film.castReady();
@@ -200,6 +202,8 @@ class Film {
   private readonly above = new THREE.OrthographicCamera();
   private readonly plan2d: { x: number; z: number; w: number; h: number };
   private readonly floor = new StageFloor(0.06);
+  /** The set's lamps as light; null: the work light. The floor plan is always drawn in that. */
+  light: SetLight | null = null;
 
   constructor(scene: SceneData, set: AnimaticSet, options: AnimaticRenderOptions, plan: AnimaticSequencePlan, canvas: HTMLCanvasElement) {
     this.scene = scene;
@@ -252,6 +256,7 @@ class Film {
     this.cast.setScene({ ...this.scene, actors: [] });
     this.floor.removeFromParent();
     this.floor.dispose();
+    this.light?.dispose();
   }
 
   /** Cameras and actors, `t` seconds into the video. A camera waits at its first mark until its shot begins. */
@@ -373,8 +378,10 @@ class Film {
     this.area(renderer, fitAspect(view, lens.aspect));
     this.set.beginCameraPass(cam.id);
     this.floor.place(this.set.floorM()); // now: a hidden scan is filmed
+    const draw = () => renderer.render(this.set.scene3, lens);
     try {
-      renderer.render(this.set.scene3, lens);
+      if (this.light) this.light.shoot(this.scene.lights ?? [], [], draw);
+      else draw();
     } finally {
       this.set.endCameraPass();
     }

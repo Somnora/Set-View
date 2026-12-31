@@ -605,7 +605,8 @@ export class SolarEnvironmentRenderer {
     // Intensity scaling
     const normalizedDirectLux = eph.directSunIlluminanceLux / 100000; // ~1.0 at high noon clear
     this.sunLight.intensity = Math.max(0, normalizedDirectLux * this.config.sunIntensityMultiplier);
-    this.sunLight.castShadow = this.config.castShadows && eph.elevationDeg > 0.5;
+    // Only a sun that lights something throws shadows: they cost a drawing of the whole set.
+    this.sunLight.castShadow = this.config.castShadows && eph.elevationDeg > 0.5 && this.sunLight.intensity > 0.05;
 
     // 4. Ambient Hemispherical Light
     this.hemiLight.color.copy(skyColors.zenithColor);

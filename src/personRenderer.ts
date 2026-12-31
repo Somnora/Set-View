@@ -200,7 +200,9 @@ async function readBody(id: string): Promise<BodyAssets> {
       map: read.map,
       alphaTest: cutout ? 0.4 : 0,
       alphaToCoverage: cutout,
-      side: cutout ? THREE.DoubleSide : THREE.FrontSide,
+      // Every strip of hair is there twice, once facing each way: drawn from both sides, the wrong one of
+      // the two could lie on top, black. Glasses are one piece.
+      side: cutout && read.name !== 'hair' ? THREE.DoubleSide : THREE.FrontSide,
     });
     read.dispose();
     parts.push({ geometry: mesh.geometry, material });

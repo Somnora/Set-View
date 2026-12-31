@@ -48,6 +48,35 @@ test('People: everybody loads: our skeleton, a face, two to four things to draw,
   }
 });
 
+test('People: hair is drawn from one side, because its strips are there twice, once facing each way', async () => {
+  let withHair = 0;
+  for (const { id } of PEOPLE) {
+    const actor = createActor(createScene('x'), { x: 0, y: 0, z: 0 }, 0);
+    const person = await loadPerson(actor, id, { stance: 'standing', walking: false, speed: 0, walkedM: 0 });
+    for (const child of person.group.children) {
+      const mesh = child as THREE.SkinnedMesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
+      if (!mesh.isSkinnedMesh || mesh.material.name !== 'hair') continue;
+      withHair++;
+      assert.equal(mesh.material.side, THREE.FrontSide);
+      const { index, attributes } = mesh.geometry;
+      const at = (i: number) => new THREE.Vector3().fromBufferAttribute(attributes.position, index!.getX(i));
+      // Which corners a triangle has, and which way round.
+      const ways = new Map<string, Set<boolean>>();
+      for (let i = 0; i < index!.count; i += 3) {
+        const [a, b, c] = [at(i), at(i + 1), at(i + 2)];
+        const n = b.clone().sub(a).cross(c.sub(a));
+        const corners = [a, b, at(i + 2)].map((v) => v.toArray().map((x) => x.toFixed(4)).join()).sort().join('|');
+        const facing = Math.abs(n.x) > 1e-12 ? n.x > 0 : Math.abs(n.y) > 1e-12 ? n.y > 0 : n.z > 0;
+        ways.set(corners, (ways.get(corners) ?? new Set()).add(facing));
+      }
+      const oneWay = [...ways.values()].filter((w) => w.size < 2).length;
+      assert.ok(oneWay <= ways.size / 15, `${id}: ${oneWay} of ${ways.size} strips face one way only`);
+    }
+    person.dispose();
+  }
+  assert.ok(withHair >= 10, `${withHair} people have hair of their own`);
+});
+
 test('People: in every stance the head, hips and feet are where the stance says, for a man and a woman', async () => {
   // Heights of the joint the head turns on and of the hips, as shares of the body's height; feet on the floor or not.
   const expect: Record<StanceId, { head: number; hips: number; onFeet: boolean }> = {

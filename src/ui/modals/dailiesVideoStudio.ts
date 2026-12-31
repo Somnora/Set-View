@@ -88,6 +88,7 @@ export function openDailiesVideoStudioModal(
     const cameraCount = scene.cameras?.length ?? 0;
     const actorCount = scene.actors?.length ?? 0;
     const audioCueCount = scene.audioCues?.length ?? 0;
+    const lampsOn = scene.lights?.some((l) => l.intensity > 0) ?? false;
 
     const isPreset = DAILIES_RESOLUTION_PRESETS.some(
       (p) => currentOptions.resolution.width === p.width && currentOptions.resolution.height === p.height && Math.abs(currentOptions.fps - p.fps) < 0.1,
@@ -251,6 +252,10 @@ export function openDailiesVideoStudioModal(
               <label class="dailies-checkbox-label">
                 <input type="checkbox" id="dailies-audio-enabled" ${currentOptions.audioEnabled ? 'checked' : ''} ${isRendering ? 'disabled' : ''} />
                 <span>🔊 Sound: a clap on the first frame, recorded lines and cues</span>
+              </label>
+              <label class="dailies-checkbox-label">
+                <input type="checkbox" id="dailies-set-light" ${currentOptions.setLight && lampsOn ? 'checked' : ''} ${isRendering || !lampsOn ? 'disabled' : ''} />
+                <span>💡 ${lampsOn ? "Lit by the set's own lights, with their shadows (off: even work light)" : 'Even work light: no light of this scene is on'}</span>
               </label>
             </div>
           </div>
@@ -438,6 +443,11 @@ export function openDailiesVideoStudioModal(
     const audioToggle = dialog.querySelector<HTMLInputElement>('#dailies-audio-enabled')!;
     audioToggle.onchange = () => {
       currentOptions.audioEnabled = audioToggle.checked;
+    };
+
+    const setLightToggle = dialog.querySelector<HTMLInputElement>('#dailies-set-light')!;
+    setLightToggle.onchange = () => {
+      currentOptions.setLight = setLightToggle.checked;
     };
 
     // Download button handler

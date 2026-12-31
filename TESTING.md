@@ -326,6 +326,23 @@ Controls: [docs/controls.md](docs/controls.md), "Set dressing".
 - [ ] A few props from the ring and a dressed set, up close: the sizes feel right, and the first prop of a kind appears without a stutter.
 - [ ] A dressed set and two people in view: the frame rate holds.
 
+## The stage: floor, shade and light
+
+Controls: [docs/controls.md](docs/controls.md), "The stage: floor, shade and light".
+
+### Verified headset-free
+
+- `npm test`: `contactShade` (what stands on the floor has shade, what hangs or stands on something has none, a picture's shade goes with a prop that is carried off) and `setLight` (levels in the proportion Unreal gets them, color as a tint, where the starter sets' lamps stand and aim, which lamps throw shadows and what stops light, and that a picture leaves nothing behind, even one that fails). The memory tests cover the shade under people and props.
+- Headless smoke `set-light` (`npm run smoke:headless -- set-light`): real pixels. A level 1 lamp from 2.5 m lights a white wall to half of white, half the level is half the light, a cone ends where it should, a ball throws a shadow in the light of each type of lamp, and the next picture is in the work light again.
+- `people` looks at the shade under each stance; `preview?set` presses the **Light** button.
+- By eye on 2026-12-30: three starter sets, orbit and through each camera, with three lamps, with one bulb and with nine lamps, and an animatic in both lights. The light costs about 2.5 ms a picture on this Mac.
+
+### On a headset
+
+- [ ] The shade under people, props and walls lies on the real floor and does not flicker when you walk around it.
+- [ ] Two people and a dressed set in view: the frame rate holds.
+- [ ] The 3D preview in the headset's own browser starts with **Light: Work light**.
+
 ## Dailies Studio
 
 Controls: [docs/controls.md](docs/controls.md), "Dailies Studio: an animatic of the scene".

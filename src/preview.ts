@@ -21,6 +21,7 @@ import type { LocationDisplayMode } from './model.ts';
 import { cameraFormat, vFovDeg } from './lens.ts';
 import type { KeyframeSystem } from './keyframes.ts';
 import { generateDawStemManifest } from './audioCues.ts';
+import { deviceStorage } from './ui/deviceStorage.ts';
 import { STUDIO_MODAL_ROOT_CLASSES } from './ui/modalRoots.ts';
 import { studioModals } from './ui/lazyModals.ts';
 import { createDefaultVRThresholds } from './profilerConfig.ts';
@@ -28,7 +29,17 @@ import { createDefaultVRThresholds } from './profilerConfig.ts';
 // controllers/previewHooks.ts (PreviewHooks.edit), never with this chunk.
 import type { PreviewEditController, PreviewEditView } from './previewEditTypes.ts';
 import type { PreviewSelection } from './previewEdit.ts';
+import { litLamps, SetLight } from './setLight.ts';
 import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
+
+/** Whether the set's lamps light the preview (device setting). */
+const LIGHT_KEY = 'setview.previewLight';
+
+/** As chosen on this device; else yes, but not in a headset's own browser, which has no time to draw it. */
+function lampsWanted(): boolean {
+  const chosen = deviceStorage()?.getItem(LIGHT_KEY);
+  return chosen ? chosen === 'lamps' : !/OculusBrowser|Quest/i.test(navigator.userAgent);
+}
 
 /** Matches any open studio, library or exporter modal (they mount on body here). */
 const STUDIO_MODAL_SELECTOR = STUDIO_MODAL_ROOT_CLASSES.map((c) => `.${c}`).join(', ');
@@ -148,6 +159,10 @@ export class DesktopPreview {
   private camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.05, 100);
   private controls: OrbitControls | null = null;
   private floor: StageFloor | null = null;
+  /** The set's own lamps as light, and whether they light it; else the even work light does. */
+  private setLight: SetLight | null = null;
+  private litByLamps = true;
+  private lampsBtn: HTMLButtonElement | null = null;
   private sceneData: SceneData | null = null;
   /** null = orbit; otherwise index into sceneData.cameras (lens view). */
   private lensIndex: number | null = null;
@@ -251,6 +266,7 @@ export class DesktopPreview {
     this.scene3.background = STAGE_BACKGROUND;
     this.floor = new StageFloor(0.12);
     this.scene3.add(this.floor);
+    this.setLight = new SetLight(this.renderer, this.scene3, this.contentRoot);
 
     // Frame the scene: orbit target at the content center, dolly back by size.
     const center = new THREE.Vector3(0, 0.9, 0);
@@ -273,6 +289,7 @@ export class DesktopPreview {
     this.renderer.info.autoReset = false;
     this.wallsShown = true;
     this.lightsShown = true;
+    this.litByLamps = lampsWanted();
     this.planOpacity = null;
     this.cutIndex = null;
     this.orbitCutId = null;
@@ -307,6 +324,8 @@ export class DesktopPreview {
     this.floor?.removeFromParent();
     this.floor?.dispose();
     this.floor = null;
+    this.setLight?.dispose();
+    this.setLight = null;
     this.scene3.background = null; // alpha canvas again (AR passthrough)
     for (const [o, v] of this.savedVisibility) o.visible = v;
     this.savedVisibility = [];
@@ -341,6 +360,7 @@ export class DesktopPreview {
     this.wallsBtn = null;
     this.cutBtn = null;
     this.lightsBtn = null;
+    this.lampsBtn = null;
     this.planBtn = null;
     this.convertBtn = null;
     this.convertCancelBtn = null;
@@ -493,7 +513,7 @@ export class DesktopPreview {
   private renderPass(cameraId: string | null, lens: boolean): void {
     if (this.cutIndex === null) {
       this.placeFloor();
-      this.renderer.render(this.scene3, this.camera);
+      this.draw();
       return;
     }
     const walls = this.hooks.walls;
@@ -509,7 +529,7 @@ export class DesktopPreview {
     loc?.beginCameraPass();
     this.placeFloor();
     try {
-      this.renderer.render(this.scene3, this.camera);
+      this.draw();
     } finally {
       try {
         walls?.endCameraPass();
@@ -521,6 +541,13 @@ export class DesktopPreview {
         }
       }
     }
+  }
+
+  /** One picture, in the light of the set's lamps or in the work light. */
+  private draw(): void {
+    const draw = () => this.renderer.render(this.scene3, this.camera);
+    if (this.litByLamps && this.setLight) this.setLight.shoot(this.sceneData?.lights ?? [], this.hooks.cameraHidden?.() ?? NO_OBJECTS, draw);
+    else draw();
   }
 
   /** The stage floor, under whatever this pass shows. */
@@ -790,6 +817,14 @@ export class DesktopPreview {
         this.syncSetLabels();
       });
       this.lightsBtn.title = 'Show or hide the light stands and their volumetric beams';
+      this.lampsBtn = btn(this.lampsLabel(), () => {
+        this.litByLamps = !this.litByLamps;
+        deviceStorage()?.setItem(LIGHT_KEY, this.litByLamps ? 'lamps' : 'work');
+        this.syncSetLabels();
+      });
+      this.lampsBtn.title =
+        "Lamps: the scene's own lights light the set, with shadows, as in an animatic. " +
+        'Work light: everything evenly bright, as in the headset, and while no light of the scene is on.';
     }
     if (s.floorPlan && h.floorPlan) {
       this.planBtn = btn(this.planLabel(), () => this.cyclePlanOpacity());
@@ -926,7 +961,11 @@ export class DesktopPreview {
   }
 
   private lightsLabel(): string {
-    return `Lights (${this.sceneData?.lights?.length ?? 0}): ${this.lightsShown ? 'On' : 'Off'}`;
+    return `Stands (${this.sceneData?.lights?.length ?? 0}): ${this.lightsShown ? 'On' : 'Off'}`;
+  }
+
+  private lampsLabel(): string {
+    return `Light: ${this.litByLamps && litLamps(this.sceneData?.lights ?? []).length ? 'Lamps' : 'Work light'}`;
   }
 
   private planLabel(): string {
@@ -942,6 +981,7 @@ export class DesktopPreview {
       this.cutBtn.style.color = this.cutIndex !== null ? '#38bdf8' : '';
     }
     if (this.lightsBtn) this.lightsBtn.textContent = this.lightsLabel();
+    if (this.lampsBtn) this.lampsBtn.textContent = this.lampsLabel();
     if (this.planBtn) this.planBtn.textContent = this.planLabel();
     if (this.convertBtn) {
       this.convertBtn.textContent =
@@ -987,7 +1027,7 @@ export class DesktopPreview {
     if (this.hooks.walls) on.push(`walls ${this.hooks.walls.wallCount}${this.wallsShown ? '' : ' (off)'}`);
     if (this.cutIndex !== null) on.push(`cut ${this.cutLabel().slice(5)}`);
     const nLights = this.sceneData?.lights?.length ?? 0;
-    if (nLights) on.push(`lights ${nLights}${this.lightsShown ? '' : ' (off)'}`);
+    if (nLights) on.push(`stands ${nLights}${this.lightsShown ? '' : ' (off)'}`);
     if (this.sceneData?.floorPlan) on.push(`plan ${this.planLabel().slice(6)}`);
     if (this.convertState === 'pending') on.push(`ghost ${this.convertWalls}`);
     this.syncBlockoutButtons();

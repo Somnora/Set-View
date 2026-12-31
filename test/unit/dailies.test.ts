@@ -406,6 +406,8 @@ function fakeRenderer(seen: (scene: THREE.Scene, camera: THREE.Camera, area: num
     },
     dispose: () => {},
     forceContextLoss: () => (state.alive = false),
+    shadowMap: { enabled: false },
+    info: { render: {} },
   };
   const make = () => {
     state.alive = true;

@@ -405,7 +405,7 @@
         keyframes.vizGroup.traverse((o) => { if (o.isMesh || o.isLine || o.isPoints) { const prev = o.onBeforeRender; o.onBeforeRender = (...a) => { pathDraws++; prev?.apply(o, a); }; } });
         const measure = async () => { flatDraws = 0; flatDrawsA = 0; pathDraws = 0; await frames(3); return { flat: flatDraws, flatA: flatDrawsA, paths: pathDraws }; };
 
-        for (const p of ['Walls (1): On', 'Cut: Off', 'Lights (2): On', 'Plan: 50%', '🧱 Walls from scan']) expect(button(p), `button ${p}`);
+        for (const p of ['Walls (1): On', 'Cut: Off', 'Stands (2): On', 'Light: Lamps', 'Plan: 50%', '🧱 Walls from scan']) expect(button(p), `button ${p}`);
 
         const keep = new URLSearchParams(location.search).get('keep');
         // Walls toggle.
@@ -470,14 +470,38 @@
         await frames(2);
         const beams = set.vol.group.parent ? contentRoot_find(set.vol) : null;
         expect(set.rig.group.visible === true, 'stands shown');
-        button('Lights').click();
+        button('Stands').click();
         await frames(2);
         expect(set.rig.group.visible === false, 'stands hidden');
         expect(!beams || beams.visible === false, 'beams hidden');
-        button('Lights').click();
+        button('Stands').click();
         await frames(2);
         expect(set.rig.group.visible === true, 'stands back');
         expect(!beams || beams.visible === true, 'beams back');
+
+        // The light: the scene's own lamps, or the work light. Remembered on this device; nothing of it stays between pictures.
+        const { scene3, contentRoot } = preview;
+        const chosen = localStorage.getItem('setview.previewLight');
+        const lightBtn = button('Light:');
+        const inThePicture = async () => {
+          let seen = null;
+          const before = scene3.onBeforeRender;
+          scene3.onBeforeRender = () => { seen = { shadows: renderer.shadowMap.enabled, lamps: !!contentRoot.getObjectByName('set-light') }; };
+          await frames(2);
+          scene3.onBeforeRender = before;
+          expect(!renderer.shadowMap.enabled && !contentRoot.getObjectByName('set-light') && renderer.toneMapping === THREE.NoToneMapping, 'nothing of the light stays');
+          return seen;
+        };
+        let lit = await inThePicture();
+        expect(lit?.shadows && lit.lamps, `lit by the lamps: ${JSON.stringify(lit)}`);
+        lightBtn.click();
+        expect(lightBtn.textContent === 'Light: Work light' && localStorage.getItem('setview.previewLight') === 'work', `work light: ${lightBtn.textContent}`);
+        lit = await inThePicture();
+        expect(lit && !lit.shadows && !lit.lamps, `in the work light: ${JSON.stringify(lit)}`);
+        lightBtn.click();
+        expect(lightBtn.textContent === 'Light: Lamps' && localStorage.getItem('setview.previewLight') === 'lamps', `lamps again: ${lightBtn.textContent}`);
+        if (chosen === null) localStorage.removeItem('setview.previewLight');
+        else localStorage.setItem('setview.previewLight', chosen);
 
         // Plan: view-only opacity.
         button('Plan').click();
@@ -526,14 +550,14 @@
         // Frame stats chip.
         await frames(20);
         const chip = document.querySelector('.preview-stats')?.textContent ?? '';
-        expect(/^\d+ draw calls · [\d.]+k? tris · .*walls 8.*lights 2.*plan 75%/.test(chip), `stats chip "${chip}"`);
+        expect(/^\d+ draw calls · [\d.]+k? tris · .*walls 8.*stands 2.*plan 75%/.test(chip), `stats chip "${chip}"`);
 
         // ?keep leaves the preview open with the converted room (keep=ghost: before Apply), for a screenshot.
         if (keep !== null) {
           return { ok: fails.length === 0, note: `setChecks=${fails.length ? 'FAIL[' + fails.join('; ') + ']' : 'ok'} (kept open) chip="${chip}"` };
         }
         // Close puts every view toggle back.
-        button('Lights').click();
+        button('Stands').click();
         button('Walls').click();
         await frames(2);
         preview.close();

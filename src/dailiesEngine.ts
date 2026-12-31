@@ -37,6 +37,8 @@ export interface AnimaticRenderOptions {
   bitc: BurnedInTimecodeConfig;
   format: 'mp4' | 'webm';
   audioEnabled: boolean;
+  /** The set's own lamps light it (setLight.ts), where one is on; else the even work light does. */
+  setLight: boolean;
   qualityMbps: number;
   durationOverrideS?: number;
 }
@@ -154,6 +156,7 @@ export function createDailiesConfig(
     },
     format: overrides?.format ?? 'mp4',
     audioEnabled: overrides?.audioEnabled ?? true,
+    setLight: overrides?.setLight ?? true,
     qualityMbps: overrides?.qualityMbps ?? 8,
     durationOverrideS: overrides?.durationOverrideS,
   };
@@ -179,7 +182,7 @@ export function isDailiesConfig(raw: unknown): raw is AnimaticRenderOptions {
   const validPositions = ['bottom_center', 'bottom_left', 'top_right', 'top_center'];
   if (typeof bitc.position !== 'string' || !validPositions.includes(bitc.position)) return false;
   if (c.format !== 'mp4' && c.format !== 'webm') return false;
-  if (typeof c.audioEnabled !== 'boolean') return false;
+  if (typeof c.audioEnabled !== 'boolean' || typeof c.setLight !== 'boolean') return false;
   if (typeof c.qualityMbps !== 'number' || !Number.isFinite(c.qualityMbps) || c.qualityMbps <= 0) return false;
   return true;
 }
@@ -244,6 +247,7 @@ export function normalizeDailiesConfig(raw: unknown): AnimaticRenderOptions {
 
   const format: 'mp4' | 'webm' = c.format === 'webm' ? 'webm' : 'mp4';
   const audioEnabled = typeof c.audioEnabled === 'boolean' ? c.audioEnabled : true;
+  const setLight = typeof c.setLight === 'boolean' ? c.setLight : true;
   const qualityMbps = typeof c.qualityMbps === 'number' && Number.isFinite(c.qualityMbps)
     ? Math.max(1, Math.min(100, c.qualityMbps))
     : 8;
@@ -260,6 +264,7 @@ export function normalizeDailiesConfig(raw: unknown): AnimaticRenderOptions {
     bitc,
     format,
     audioEnabled,
+    setLight,
     qualityMbps,
     durationOverrideS,
   };

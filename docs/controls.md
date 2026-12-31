@@ -391,13 +391,30 @@ Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors
 | Room: ... | Cycles the scan display: Hidden, Ghost, Solid, Wireframe, Photo (textured scans), Occlude |
 | Walls (N): On/Off | Shows or hides the scene walls |
 | Cut: Off / Cut: CAM | Camera cut preview. In orbit view it cycles Off, then each camera: the walls wild for that camera are hidden, as its Camera View hides them. In a lens view it is on by itself, for the camera you look through (press it to see everything), and also leaves out what Camera View leaves out (paths and marks, camera gizmos, light stands, the floor plan; the scan films as Solid in Occlude). In Video Village each slot is cut for its own camera |
-| Lights (N): On/Off | Light stands and their volumetric beams |
+| Stands (N): On/Off | Light stands and their volumetric beams. The light itself stays |
+| Light: Lamps / Work light | What lights the set: its own lamps, or an even light that shows everything (see below). Remembered on this device |
 | Plan: N% | Floor-plan underlay opacity in the preview only (0, 25, 50, 75, 100%); the saved opacity is unchanged |
 | Walls from scan | Convert room to walls (above) |
 | Match Cam to View | Orbit view only (greyed out in a lens view and in Video Village). Moves the active camera to this view and aims it the same way, roll removed, its lens kept. With no camera it adds one here (CAM A in an empty scene) with the lens Place: Camera would choose. One undo step. Then the view backs off 0.75 m along its own axis so the camera shows in front of you; Look Through in its inspector gives the exact frame |
 | Place | Choose Actor, Camera, Prop (the last Props preset) or Light, then click where it goes. It lands where a drag would (see the blocking editor below), is selected, and the picker disarms; a drag while armed still orbits, and Esc disarms. Actors and props face you; a camera stands at the Eye tripod height (1.6 m), level, looking the way the view looks; a light goes 2 m up, facing the way the view looks, tipped 15 degrees down, as in AR. Placing does not snap: drag afterwards to snap |
 
 The chip at the top right is read-only frame stats, updated four times a second: draw calls and triangles for the last frame (every pass; Video Village counts each camera), the room mode, walls, the cut, lights, the plan and the optional layers loaded. It turns amber above the profiler's Quest 3 budget at 72 fps (150 draw calls, 750,000 triangles). The headset draws each eye, so its numbers run higher than the desktop's. Closing the preview puts every toggle back.
+
+## The stage: floor, shade and light
+
+- **The floor.** Wherever no real floor is seen (the preview, Camera View and takes, animatics) the set stands on a stage floor with a faint line every meter, so that a camera move shows. It lies just under a scanned room; a splat cloud brings its own ground.
+- **Shade.** People, props, set dressing and walls darken the floor where they stand on it. In the headset that shade lies on the real floor.
+- **The sun's compass** is a ring on the floor around the set with N, E, S and W; the small arrow points north. No camera films it.
+
+**Light: Lamps** in the 3D preview shows the set in the light of its own lamps, with shadows, in the orbit view, through every lens and in Video Village. An animatic is lit the same way. The headset keeps the even work light: it draws 72 pictures a second and has no time for shadows.
+
+- **Level.** 1x is a standard key: from 2.5 m it lights a white wall to half of white, whatever the type of lamp. Twice the level is twice the light, twice the distance a quarter of it. Unreal gets the same levels, so the lamps keep their proportion there.
+- **Exposure** is always the same, so a dimmer always does what it says. T-stops change the depth of field, not the brightness.
+- **Color.** The camera's white lies halfway between daylight and the strongest lamp: a tungsten set looks warm rather than orange, and a tungsten lamp beside a daylight key looks orange.
+- **Spot** has the cone you set and a hard shadow, **point** shines all around, **area** is a wide, soft panel with a soft shadow.
+- **What blocks light:** walls, people, props, dressing, an uploaded model, a scanned room. Glass does not. Light bounces only as a little even light in the lamps' color, more with more lamps.
+- **Limits.** The eight strongest lamps light the set and the four strongest of them throw shadows; the others shine through walls. A scan or a splat cloud keeps the light it was photographed in.
+- **No lamp on:** the work light. A headset's own browser starts with the work light too.
 
 ## Desktop blocking editor (P1)
 
@@ -496,6 +513,7 @@ Every length prints in feet and inches and in metres; the Units setting on this 
 | Length | Empty: as long as the scene needs. A number shares that many seconds out over the shots |
 | Slate and timecode | Scene, shot and take, the camera and its lens as it is in that frame, your own line of text, and a timecode from any start, drop-frame at 29.97 |
 | Sound | A clap on the first frame, then every audio cue at its time and volume: recorded takes as you recorded them, the others as the studio plays them |
+| Lit by the set's own lights | On: as **Light: Lamps** shows it in the 3D preview. Off: the even work light. The floor plan is always in the work light |
 
 - **How long a shot lasts.** As long as its camera's move. A camera without one holds for 4 seconds, and an only one for as long as the actors take. The last shot stays until everybody has arrived and the last line is over (ambience does not count).
 - **The same cuts as the edit lists.** The EDL, FCPXML and CSV files of NLE & EDL Export have these shots, at these timecodes.

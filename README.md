@@ -116,6 +116,7 @@ The first device in a room hosts it. A device that joins gets the host's scene a
 
 ### 7. Modern Desktop Prep UI & 3D Orbit Preview
 - **Laptop Previz Surface:** Full desktop scene editing before putting on the headset. A scene's **Shots & exports** panel adds, changes, aims and deletes actors, cameras and lights, with their marks, in feet and inches or in meters, with undo and redo for every scene on the list; new cameras frame the cast from an angle that cuts, and new lights build a three-point set-up. Preview 3D orbit playback, and export floorplans, shot lists, and lighting diagrams.
+- **Lit by the set's own lamps:** the 3D preview, its lens views and animatics show the set in the light of the scene's own spots, bulbs and panels, with shadows, their color and their level (**Light: Lamps**), in the same proportion as they arrive in Unreal. One button goes back to an even work light. The headset keeps the work light.
 - **AI prompts per camera:** **AI Prompt Text** describes what each camera sees in plain words (shot size, who is where and what they do, walls and furniture in frame, the light from that side, lens and move), ready to paste into a program that makes pictures or video.
 - **Damaged scenes open:** a stored scene with an unreadable part opens without that part and says what is missing; the original is kept until you throw it away.
 - **Props and set dressing that look like what they are:** the prop catalog and the five themes of the **Set Dressing** studio (detective office, sci-fi corridor, Victorian parlor, sound stage, neon alley) are 83 real shapes, made in code with nothing to download. **Dress the Set** puts a theme's pieces where they belong: furniture with its back to a wall, pictures and signs on the walls, a rug under the people, small things on real tables, and nothing where somebody stands or walks, in a doorway, or between a camera and its subject ([docs/controls.md](docs/controls.md)).
@@ -180,7 +181,8 @@ src/
   snapContext.ts  Snap candidates for the AR build tools and the desktop editor (PURE)
   planeConvert.ts Scanned room to editable walls: planes to WallData, openings (PURE)
   layoutSolver.ts Set blockout: spec repair, snapping, variations, offline grammar (PURE)
-  sceneImport.ts  Scan file sniffing (by content) and conversion to a location (PURE)
+  sceneFileKind.ts  What kind of scan file this is, by its content (PURE)
+  sceneImport.ts  Conversion of a scan file to a location (PURE)
   registration.ts Align: rigid moves, two-point solve, whole-scene move (PURE)
   scanFlow.ts     Scan Room state machine (PURE)
   dropBox.ts      LAN drop box rules (names, ranges, origin) (PURE)
@@ -210,6 +212,9 @@ src/
   mocap.ts        BVH motion capture in and out (PURE)
   lightRig.ts     Light placement, aim and Lights sub-wheel steps (pure)
   lightRigRenderer.ts  Light fixture proxies (stand, head, lens), loaded with the first light
+  setLight.ts     The set lit by its own lamps, with shadows: preview, lens views, animatics
+  stageFloor.ts   The floor a set stands on where no real one is seen
+  contactShade.ts The soft shade where people, props and walls stand
   floorPlanRenderer.ts Floor-plan underlay quad (one texture, at most 2048 px)
   keyframes.ts    Keyframe capture, footprints/paths, playback driving actors
   cameraView.ts   Camera gizmos, virtual monitor (RTT), frame lines, focus pull
