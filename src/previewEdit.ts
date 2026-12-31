@@ -24,8 +24,7 @@ import { CAMERA_SPEEDS_MS, DEFAULT_DOLLY_SPEED_MS, KELVIN_PRESETS, MAX_CAMERA_KE
 import { actorHeightM } from './people.ts';
 import { STANCES, type StanceId } from './pose.ts';
 import { formatLength, type UnitSystem } from './units.ts';
-import { PROP_SCALE_MAX, PROP_SCALE_MIN, type PropData } from './props.ts';
-import { findKitPiece } from './setKit.ts';
+import { getBuiltinPropDefinition, PROP_SCALE_MAX, PROP_SCALE_MIN, type PropData } from './props.ts';
 import { LIGHT_CONE_STEP_DEG, LIGHT_MAX_CONE_DEG, LIGHT_MAX_INTENSITY, LIGHT_MIN_CONE_DEG, LIGHT_MIN_INTENSITY, LIGHT_TYPES, placedLightPose } from './lightRig.ts';
 import { SNAP_ANGLE_STEP_RAD, SNAP_GRID_IMPERIAL_M, SNAP_GRID_METRIC_M, type SnapInput, type SnapOutput } from './spatialInteraction.ts';
 import type { WallData } from './architecture.ts';
@@ -710,9 +709,9 @@ export function poseChanged(a: Readonly<DragPose>, b: Readonly<DragPose>): boole
   return Math.abs(a.x - b.x) > 1e-6 || Math.abs(a.y - b.y) > 1e-6 || Math.abs(a.z - b.z) > 1e-6 || Math.abs(a.yaw - b.yaw) > 1e-6;
 }
 
-// --- kit tops (D4: a drag rides platform and apple-box tops) --------------------
+// --- kit tops (D4: a drag rides what one can stand on) --------------------------
 
-/** One platform or apple-box top: the scaled footprint, turned by the prop's heading (tilt ignored). */
+/** The top of one piece to stand on: the scaled footprint, turned by the prop's heading (tilt ignored). */
 export interface KitTop {
   y: number;
   cx: number;
@@ -746,11 +745,11 @@ export function createKitTops(capacity: number = KIT_TOPS_CAPACITY): KitTops {
 }
 
 /**
- * The tops of `props` whose findKitPiece kind is 'platform' or 'apple_box' (the same set the snap context's
- * plane surfaces hold; steps are not ridden): y = position.y + heightM x scale.y; halfW = widthM x scale.x / 2,
- * halfD = depthM x scale.z / 2 (the kit box runs width along local x and depth along local z, base at the
- * origin, propRenderer.ts:424-425); cos and sin of rotationY. Skips `excludePropId` (the dragged prop never
- * climbs onto itself) and stops at capacity. User-paced (a drag start, a Place click).
+ * The tops of the `props` one can stand on (props.ts standOn: platforms, apple boxes, road and sidewalk; the same
+ * set the snap context's plane surfaces hold; steps are not ridden): y = position.y + height x scale.y;
+ * halfW = width x scale.x / 2, halfD = depth x scale.z / 2 (width runs along local x and depth along local z,
+ * base at the origin); cos and sin of rotationY. Skips `excludePropId` (the dragged prop never climbs onto
+ * itself) and stops at capacity. User-paced (a drag start, a Place click).
  */
 export function fillKitTops(k: KitTops, props: readonly PropData[], excludePropId: string | null): void {
   const tops = k.tops;
@@ -758,18 +757,19 @@ export function fillKitTops(k: KitTops, props: readonly PropData[], excludePropI
   for (let i = 0; i < props.length && n < tops.length; i++) {
     const p = props[i];
     if (excludePropId !== null && p.id === excludePropId) continue;
-    const piece = findKitPiece(p.assetId);
-    if (!piece || (piece.kind !== 'platform' && piece.kind !== 'apple_box')) continue;
+    const def = getBuiltinPropDefinition(p.assetId);
+    if (!def?.standOn) continue;
+    const size = def.dimensions;
     const t = tops[n++];
     const sx = p.scale?.x ?? 1;
     const sy = p.scale?.y ?? 1;
     const sz = p.scale?.z ?? 1;
     const yaw = p.rotationY || 0;
-    t.y = p.position.y + piece.heightM * sy;
+    t.y = p.position.y + size.height * sy;
     t.cx = p.position.x;
     t.cz = p.position.z;
-    t.halfW = (piece.widthM * sx) / 2;
-    t.halfD = (piece.depthM * sz) / 2;
+    t.halfW = (size.width * sx) / 2;
+    t.halfD = (size.depth * sz) / 2;
     t.cos = Math.cos(yaw);
     t.sin = Math.sin(yaw);
   }

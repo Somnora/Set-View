@@ -66,9 +66,19 @@ function dress(scene: SceneData, theme: ScatterTheme, density: ScatterDensity, s
 const surfaceOf = (it: SettledPropItem) => templateOf.get(it.propType)!.placementSurface;
 const flat = (it: SettledPropItem) => DRESSING_PIECES[it.propType].flat === true;
 
+/** The ground at a place: the floor, or the top of the road or sidewalk that lies there. */
+function groundAt(scene: SceneData, x: number, z: number): number {
+  let y = 0;
+  for (const p of scene.props ?? []) {
+    const { dimensions: d, standOn, category } = getBuiltinPropDefinition(p.assetId)!;
+    if (standOn && category === 'outdoor' && Math.abs(x - p.position.x) <= d.width / 2 && Math.abs(z - p.position.z) <= d.depth / 2) y = Math.max(y, d.height);
+  }
+  return y;
+}
+
 function checkSet(what: string, scene: SceneData, items: SettledPropItem[]): void {
   const walls = scene.architecture?.walls ?? [];
-  const floor = items.filter((it) => surfaceOf(it) === 'floor' && it.stackLevel === 0 && it.position.y < 0.01);
+  const floor = items.filter((it) => surfaceOf(it) === 'floor' && it.stackLevel === 0 && Math.abs(it.position.y - groundAt(scene, it.position.x, it.position.z)) < 0.01);
   for (const it of items) {
     const out = cover(it);
     const top = it.position.y + templateOf.get(it.propType)!.heightM * it.scale.y;
@@ -80,7 +90,13 @@ function checkSet(what: string, scene: SceneData, items: SettledPropItem[]): voi
     for (const other of floor) if (other !== it && !flat(other)) assert.ok(depthInto(out, cover(other)) < 0.01, `${what}: ${it.name} stands in ${other.name}`);
     for (const a of scene.actors) assert.equal(depthInto(out, around(a.position.x, a.position.z, 0.3)), 0, `${what}: ${it.name} stands on ${a.name}`);
     for (const p of scene.props ?? []) {
-      const d = getBuiltinPropDefinition(p.assetId)!.dimensions;
+      const { dimensions, standOn } = getBuiltinPropDefinition(p.assetId)!;
+      const d = p.assetId === 'street_tree' ? { width: 0.6, depth: 0.6 } : dimensions;
+      if (standOn && p.position.y + dimensions.height <= it.position.y + 0.001) {
+        // It lies under it, all of it: nothing hangs over the curb.
+        if (dimensions.height > 0.02) for (const [x, z] of out) assert.ok(groundAt(scene, x, z) > 0.1 || Math.abs(groundAt(scene, it.position.x, it.position.z)) < 0.1, `${what}: ${it.name} hangs over the curb`);
+        continue;
+      }
       assert.ok(depthInto(out, around(p.position.x, p.position.z, Math.min(d.width, d.depth) / 2 - 0.02)) < 0.01, `${what}: ${it.name} stands in ${p.name}`);
     }
     for (const cam of scene.cameras) {

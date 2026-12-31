@@ -1122,14 +1122,14 @@
           check(await leave(), 'Exit AR on the wheel ends the session');
           const byText = (re) => [...document.querySelectorAll('button')].find((b) => re.test(b.textContent));
           const made = {};
-          for (const id of ['empty-stage', 'four-wall-room', 'icvfx-volume', 'three-wall-interview']) {
+          for (const id of ['empty-stage', 'four-wall-room', 'street-exterior', 'icvfx-volume', 'three-wall-interview']) {
             const was = scene().id;
             (await waitFor(() => byText(/New Scene/), 3000))?.click();
             (await waitFor(() => document.querySelector(`[data-template-id="${id}"]`), 3000))?.click();
             await waitFor(() => scene().id !== was, 3000);
             made[id] = [walls().length, scene().actors.length, scene().cameras.length, scene().lights.length].join();
           }
-          check(JSON.stringify(made) === JSON.stringify({ 'empty-stage': '0,0,0,0', 'four-wall-room': '4,2,2,2', 'icvfx-volume': '0,1,1,1', 'three-wall-interview': '3,2,2,3' }), `the four templates (walls, actors, cameras, lights): ${JSON.stringify(made)}`);
+          check(JSON.stringify(made) === JSON.stringify({ 'empty-stage': '0,0,0,0', 'four-wall-room': '4,2,2,2', 'street-exterior': '1,2,2,0', 'icvfx-volume': '0,1,1,1', 'three-wall-interview': '3,2,2,3' }), `the five templates (walls, actors, cameras, lights): ${JSON.stringify(made)}`);
           check(await enterAr(), 'Enter AR starts a second session');
           await settle(300);
           check(app.architecture.wallCount === 3 && app.actors.all().length === 2 && app.layers.lightRig.raycastTargets().length > 0, 'the interview set stands in the room');

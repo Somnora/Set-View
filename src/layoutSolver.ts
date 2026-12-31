@@ -183,6 +183,22 @@ const PROP_WORDS: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/^pancakes?$/, 'apple_box_pancake', 'Pancake'],
   [/^platforms?$|^decks?$|^risers?$/, 'platform_4x8_16', 'Platform'],
   [/^steps?$|^stairs?$|^stair ?units?$/, 'steps_16', 'Steps'],
+  [/^(parked |compact )?cars?$|^suvs?$|^vehicles?$/, 'compact_car', 'Car'],
+  [/^bikes?$|^bicycles?$/, 'bicycle', 'Bicycle'],
+  [/^trees?$/, 'street_tree', 'Tree'],
+  [/^bush(es)?$/, 'shrub', 'Bush'],
+  [/^(street ?(lamp|light)|lamp ?post)s?$/, 'street_lamp', 'Street lamp'],
+  [/^bench(es)?$/, 'park_bench', 'Bench'],
+  [/^(trash|garbage|litter|rubbish) ?(can|bin)s?$/, 'trash_can', 'Trash can'],
+  [/^hydrants?$/, 'fire_hydrant', 'Fire hydrant'],
+  [/^cones?$/, 'traffic_cone', 'Traffic cone'],
+  [/^bus ?(stop|shelter)s?$/, 'bus_shelter', 'Bus shelter'],
+  [/^(garden )?fences?$/, 'picket_fence', 'Fence'],
+  [/^(cafe|bistro|bar) ?tables?$/, 'cafe_table', 'Cafe table'],
+  [/^(cafe|bistro) ?chairs?$/, 'cafe_chair', 'Cafe chair'],
+  [/^planters?$|^plants?$|^flower ?box(es)?$/, 'planter', 'Planter'],
+  [/^pavements?$|^curbs?$/, 'sidewalk', 'Sidewalk'],
+  [/^streets?$/, 'road', 'Road'],
 ];
 
 /** The catalog id and display name for a prop word or id, or null for an unknown thing. */

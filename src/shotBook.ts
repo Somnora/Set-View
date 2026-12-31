@@ -33,7 +33,7 @@ import { auditSceneContinuity } from './continuityReports.ts';
 import type { ContinuityAuditReport, ContinuitySeverity } from './continuity.ts';
 import { findKitPiece, isPropKitPiece } from './setKit.ts';
 import type { KitPiece } from './setKit.ts';
-import { getBuiltinPropDefinition } from './props.ts';
+import { getBuiltinPropDefinition, isPracticalLight } from './props.ts';
 import type { PropData, PropDimensions } from './props.ts';
 import { isWallWildAnywhere } from './architecture.ts';
 import type { WallData } from './architecture.ts';
@@ -491,7 +491,7 @@ export function buildKitPullList(scene: SceneData, opts: ShotBookOptions = {}): 
       const d = def.dimensions;
       const t = tally(catalog, `prop:${def.id}`, () => ({ kind: 'prop', label: def.name, ...sized(d.width, d.height, d.depth) }));
       if (isResized(prop)) t.resized++;
-      if (def.category === 'practical_light') t.practical = true;
+      if (isPracticalLight({ assetId: def.id, category: def.category })) t.practical = true;
     } else {
       // Uploaded models (and anything else outside the catalog). A known model size times the prop's
       // scale is its size on set, so one model placed at two scales is two rows.
@@ -586,7 +586,7 @@ function dmxFor(lightId: string, scene: SceneData): { dmx: string | null; profil
   return { dmx, profile: prof ? `${prof.manufacturer} ${prof.model} (${prof.mode})` : null };
 }
 
-/** scene.lights in order, then practical-light props (category 'practical_light'). */
+/** scene.lights in order, then the props that are lamps (props.ts isPracticalLight). */
 export function buildFixtureSchedule(scene: SceneData): FixtureRow[] {
   const rows: FixtureRow[] = [];
   for (const l of scene.lights ?? []) {
@@ -605,7 +605,7 @@ export function buildFixtureSchedule(scene: SceneData): FixtureRow[] {
     });
   }
   for (const prop of scene.props ?? []) {
-    if (prop.category !== 'practical_light') continue;
+    if (!isPracticalLight(prop)) continue;
     const dims = getBuiltinPropDefinition(prop.assetId)?.dimensions;
     rows.push({
       lightId: prop.id,

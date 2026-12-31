@@ -5,25 +5,8 @@
 // PURE DOMAIN MODULE - ZERO Three.js or DOM imports. Loaded with the first item.
 // ---------------------------------------------------------------------------
 
-import {
-  bankerLamp,
-  BLACK,
-  BRASS,
-  cStandBase,
-  gripHead,
-  IRON,
-  kitShape,
-  OAK,
-  PAPER,
-  RUBBER,
-  slate,
-  STEEL,
-  THREE_WAYS,
-  WALNUT,
-  WHITE,
-  type Build,
-} from './propShapes.ts';
-import { mix, Shape, tone, type ShapeMesh } from './shapes.ts';
+import { bankerLamp, cStandBase, gripHead, kitShape, slate, THREE_WAYS } from './propShapes.ts';
+import { BLACK, BRASS, IRON, mix, OAK, PAPER, RUBBER, Shape, STEEL, tone, WALNUT, WHITE, type Build, type ShapeMesh } from './shapes.ts';
 
 const TURN = Math.PI * 2;
 const FLAME = 0xffd27a;

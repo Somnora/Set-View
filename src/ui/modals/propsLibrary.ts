@@ -132,13 +132,14 @@ export function openPropsLibraryModal(
       <button class="collab-modal-close" id="props-close-btn" title="Close">✕</button>
     </div>
     <div class="props-modal-toolbar">
-      <input type="text" class="props-search-input" id="props-search-input" placeholder="Search furniture, camera grip, flats, lighting, and dressing..." autofocus />
+      <input type="text" class="props-search-input" id="props-search-input" placeholder="Search furniture, street and garden, camera grip, flats, lighting..." autofocus />
       <div class="props-tabs">
         <button class="props-tab-btn active" data-category="all">All Assets (${BUILTIN_PROPS.length + customAssets.length})</button>
         <button class="props-tab-btn" data-category="furniture">🪑 Furniture</button>
         <button class="props-tab-btn" data-category="grip_camera">📦 Grip & Camera</button>
         <button class="props-tab-btn" data-category="architecture">🚪 Architecture</button>
         <button class="props-tab-btn" data-category="practical_light">💡 Practical Light</button>
+        <button class="props-tab-btn" data-category="outdoor">🌳 Outdoors</button>
         <button class="props-tab-btn" data-category="set_dressing">🎬 Dressing</button>
         <button class="props-tab-btn" data-category="virtual_production">🟩 VFX / Green Screen</button>
         <button class="props-tab-btn" data-category="custom">📁 Custom Uploads (${customAssets.length})</button>

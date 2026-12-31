@@ -514,6 +514,9 @@ test('fillKitTops: platform and apple-box tops (scaled, turned), not steps or fu
   fillKitTops(k, props, 'deck');
   assert.equal(k.count, 1);
   assert.ok(Math.abs(k.tops[0].y - 0.3048) < 1e-12, 'the dragged deck never climbs onto itself');
+  // Road and sidewalk are ridden too, by their real size.
+  fillKitTops(k, [kitProp('sidewalk', 'walk', 0, 0, -6), kitProp('road', 'street', 0, 0, 0), kitProp('compact_car', 'car', 2, 0, 0)], null);
+  assert.deepEqual([k.count, k.tops[0].y, k.tops[0].halfW, k.tops[0].halfD, k.tops[1].y], [2, 0.13, 3, 1, 0.014]);
   const one = createKitTops(1);
   fillKitTops(one, props, null);
   assert.equal(one.count, 1);

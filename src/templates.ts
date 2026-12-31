@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Starter scene templates (P3): the four starting points the New Scene picker
+// Starter scene templates (P3): the starting points the New Scene picker
 // offers (ui/modals/templatePicker.ts). PURE: no three.js, no DOM. Loaded with
 // the picker, never at boot.
 //
@@ -10,10 +10,10 @@
 // shines along its local -Z (the lightRig.ts convention, inlined below so this
 // module does not pull lightRig.ts into the picker's chunk).
 //
-// The layouts were checked for continuity: both cameras of a walled template
-// sit on one side of the actors' line, their axes are well over 30 degrees
-// apart, neither camera is in the other's frame, and everything stands inside
-// the walls (test/unit/templates.test.ts runs auditSceneContinuity on them).
+// The layouts were checked for continuity: both cameras of a template with
+// walls sit on one side of the actors' line, their axes are well over 30
+// degrees apart, neither camera is in the other's frame, and everything stands
+// inside the walls (test/unit/templates.test.ts runs auditSceneContinuity on them).
 // ---------------------------------------------------------------------------
 
 import {
@@ -29,12 +29,12 @@ import {
   type SceneData,
   type Vec3,
 } from './model.ts';
-import { addDoorAt, addWindowAt, BUILT_WALL_THICKNESS_M, createRoomFromCorners, WALL_HEIGHT_PRESETS_M, type WallData } from './architecture.ts';
+import { addDoorAt, addWindowAt, BUILT_WALL_THICKNESS_M, createRoomFromCorners, createWallData, WALL_HEIGHT_PRESETS_M, type WallData } from './architecture.ts';
 import { createLedVolumeConfig } from './icvfxConfig.ts';
 import type { StanceId } from './pose.ts';
-import { createPropData } from './props.ts';
+import { createPropData, getBuiltinPropDefinition } from './props.ts';
 
-export type SceneTemplateId = 'empty-stage' | 'three-wall-interview' | 'four-wall-room' | 'icvfx-volume';
+export type SceneTemplateId = 'empty-stage' | 'three-wall-interview' | 'four-wall-room' | 'street-exterior' | 'icvfx-volume';
 
 export interface SceneTemplate {
   id: SceneTemplateId;
@@ -65,6 +65,12 @@ export const SCENE_TEMPLATES: readonly SceneTemplate[] = [
     name: '4-Wall Interior Room',
     summary: 'A closed 16 x 16 ft room with a door and a window, two actors, two cameras, two lights.',
     contents: '4 walls, a door, a window, 2 actors, 2 cameras (24 mm and 35 mm), 2 lights.',
+  },
+  {
+    id: 'street-exterior',
+    name: 'Street Exterior',
+    summary: 'A brick house front, a sidewalk and a road at golden hour, two actors, two cameras, a parked car.',
+    contents: '1 wall with a door and 3 windows, street props, 2 actors, 2 cameras (35 mm and 85 mm), lit by the sun.',
   },
   {
     id: 'icvfx-volume',
@@ -193,6 +199,45 @@ function fourWallRoom(scene: SceneData): void {
   addLight(scene, 'Fill', 'area', [-2.0, 2.0, -1.0], target, 3200, 0.5, 90);
 }
 
+/** What stands in the street: its catalog id, its place on the floor plan, how it is turned, and what it is called. */
+const STREET: readonly (readonly [string, number, number, number, string])[] = [
+  ['road', -6, -2, 0, 'Road'],
+  ['road', 0, -2, 0, 'Road 2'],
+  ['road', 6, -2, 0, 'Road 3'],
+  ['sidewalk', -6, -6.3, 0, 'Sidewalk'],
+  ['sidewalk', 0, -6.3, 0, 'Sidewalk 2'],
+  ['sidewalk', 6, -6.3, 0, 'Sidewalk 3'],
+  ['compact_car', 3.6, -4.05, -Math.PI / 2, 'Parked Car'],
+  ['street_tree', -4.6, -5.6, 0.4, 'Street Tree'],
+  ['street_lamp', 1.6, -5.55, 0, 'Street Lamp'],
+  ['park_bench', -3.3, -6.8, 0, 'Park Bench'],
+  ['trash_can', -2.1, -6.85, 0, 'Trash Can'],
+];
+
+function streetExterior(scene: SceneData): void {
+  const top = (id: string) => getBuiltinPropDefinition(id)!.dimensions.height;
+  const curb = top('sidewalk');
+  // The house stands on the sidewalk's level, its front towards the road.
+  let front: WallData | null = createWallData({ x: -7.5, y: curb, z: -7.3 }, { x: 7.5, y: curb, z: -7.3 }, {
+    name: 'House front', heightM: 4.6, thicknessM: BUILT_WALL_THICKNESS_M, finish: 'exposed_brick',
+  });
+  for (const x of [-3.3, 3.6, 6]) front = front && addWindowAt(front, { x, z: -7.3 });
+  front = front && addDoorAt(front, { x: 0.6, z: -7.3 });
+  if (!front) throw new Error('templates: the house front lost its door or a window');
+  setWalls(scene, [front]);
+  for (const [assetId, x, z, rotationY, name] of STREET) {
+    const y = getBuiltinPropDefinition(assetId)!.standOn ? 0 : z < -5.3 ? curb : top('road');
+    (scene.props ??= []).push(createPropData(assetId, name, { x, y, z }, { rotationY }));
+  }
+  const leadAt = { x: 0.35, y: curb, z: -6.0 };
+  const partnerAt = { x: -0.75, y: curb, z: -6.3 };
+  const lead = addActor(scene, 'Lead', leadAt, partnerAt, 'standing');
+  converse(lead, addActor(scene, 'Partner', partnerAt, leadAt, 'standing'));
+  addCamera(scene, { x: -2.6, y: 1.65, z: -0.8 }, { x: 0.1, z: -6.1 }, 35, lead);
+  addCamera(scene, { x: -3.1, y: 1.74, z: -4.5 }, leadAt, 85, lead);
+  if (scene.solar) scene.solar.outdoors = true;
+}
+
 function icvfxVolume(scene: SceneData): void {
   // Faces the camera (+Z): actor rotationY 0.
   const talent = addActor(scene, 'Talent', { x: 0, y: 0, z: -2.5 }, null, 'standing');
@@ -216,6 +261,7 @@ export function createSceneFromTemplate(id: SceneTemplateId, name: string): Scen
   const scene = createScene(name);
   if (id === 'three-wall-interview') threeWallInterview(scene);
   else if (id === 'four-wall-room') fourWallRoom(scene);
+  else if (id === 'street-exterior') streetExterior(scene);
   else if (id === 'icvfx-volume') icvfxVolume(scene);
   return normalizeScene(scene);
 }

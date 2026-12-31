@@ -14,6 +14,8 @@ import { joinShapes, linearRgb, mix, Shape, tone, type ShapeMesh } from '../../s
 
 /** Quest 3 draws about a million triangles a frame at 72 fps: a set of fifty pieces must be a small part of that. */
 const MAX_TRIANGLES = 3200;
+/** What is as big as a car, and stands in a set once or twice. */
+const BIG: Readonly<Record<string, number>> = { compact_car: 6000, street_tree: 4500 };
 
 const sizeOf = (m: ShapeMesh) => m.max.map((v, i) => v - m.min[i]);
 
@@ -23,7 +25,7 @@ function checkMesh(name: string, m: ShapeMesh): void {
   assert.equal(m.normals.length, corners * 3, `${name}: a normal at every corner`);
   assert.equal(m.colors.length, corners * 3, `${name}: a colour at every corner`);
   assert.equal(m.counts.solid + m.counts.glow + m.counts.glass, m.indices.length, `${name}: every triangle has a finish`);
-  assert.ok(m.indices.length / 3 <= MAX_TRIANGLES, `${name}: ${m.indices.length / 3} triangles`);
+  assert.ok(m.indices.length / 3 <= (BIG[name] ?? MAX_TRIANGLES), `${name}: ${m.indices.length / 3} triangles`);
   for (const [what, list] of [['position', m.positions], ['normal', m.normals], ['colour', m.colors]] as const) assert.ok(list.every(Number.isFinite), `${name}: a ${what} is not a number`);
   assert.ok(m.colors.every((v) => v >= 0 && v <= 1), `${name}: colours are between 0 and 1`);
   for (let i = 0; i < corners; i++) {
@@ -79,6 +81,74 @@ test('shapes: a box, a tube and a turned piece are as big as asked, however thei
   bowl.turned(0x808080, [0, 0, 0.2, 0, 0.3, 0.2], 0, 1, 0, { sides: 24, hollow: true });
   checkMesh('bowl', bowl.mesh());
   close([bowl.mesh().min[1], bowl.mesh().max[1]], [1, 1.2], 'bowl');
+  // Striped: the same point twice is a sharp change of colour, not a face.
+  const post = (points: number[], colors?: number[]) => {
+    const s = new Shape();
+    s.turned(0xff0000, points, 0, 0, 0, { sides: 12, colors });
+    return s.mesh();
+  };
+  const striped = post([0.1, 0, 0.1, 0.5, 0.1, 0.5, 0.1, 1], [0xff0000, 0xff0000, 0x0000ff, 0x0000ff]);
+  checkMesh('striped post', striped);
+  assert.equal(striped.indices.length, post([0.1, 0, 0.1, 0.5, 0.1, 1]).indices.length, 'no faces between the two');
+  for (let i = 0; i < striped.positions.length / 3; i++) {
+    const [r, , b] = striped.colors.subarray(i * 3, i * 3 + 3);
+    assert.ok((r > 0) !== (b > 0), 'red or blue, nothing between');
+  }
+});
+
+test('shapes: a skin runs over its sections on both sides of the middle, round where it bends little, with an inside if asked', () => {
+  // Half a tunnel: up its side, over its shoulder, to the middle of its roof.
+  const half = (z: number, k = 1) => [z, 0.5 * k, 0, 0.5 * k, 0.6, 0.35 * k, 0.75, 0, 0.8];
+  const red = 0xcc2222;
+  const s = new Shape();
+  s.skin((strip) => (strip === 1 ? null : red), [half(-1), half(0), half(1, 0.9)], { mirror: true });
+  const m = s.mesh();
+  checkMesh('skin', m);
+  assert.deepEqual([...m.min, ...m.max].map((v) => Math.round(v * 100) / 100), [-0.5, 0, -1, 0.5, 0.8, 1]);
+  assert.equal(m.indices.length / 3, 2 * 2 * 2 * 2, 'two of three strips, along two spans, on both sides, two triangles each');
+  // The roof is one bend over the middle: its normals there look straight up; the side's look out.
+  const at = (x: number, y: number) => Array.from({ length: m.positions.length / 3 }, (_, i) => i).filter((i) => Math.abs(m.positions[i * 3] - x) < 1e-4 && Math.abs(m.positions[i * 3 + 1] - y) < 1e-4);
+  assert.ok(at(0, 0.8).length > 0 && at(0, 0.8).every((i) => Math.abs(m.normals[i * 3]) < 1e-3 && m.normals[i * 3 + 1] > 0.99));
+  assert.ok(at(-0.5, 0).every((i) => m.normals[i * 3] < -0.9) && at(0.5, 0).every((i) => m.normals[i * 3] > 0.9));
+  // Lined: as many faces again, looking the other way, a little inside.
+  const lined = new Shape();
+  lined.skin(() => red, [half(-1), half(1)], { mirror: true, lining: 0x202020 });
+  const two = lined.mesh();
+  checkMesh('lined skin', two);
+  assert.equal(two.indices.length / 3, 2 * 3 * 2 * 2);
+  assert.deepEqual(two.max.map((v) => Math.round(v * 100) / 100), [0.5, 0.8, 1], 'the lining is inside');
+});
+
+test('shapes: leaves fill their egg or their block and never leave it, and are the same every time', () => {
+  for (const square of [false, true]) {
+    const made = () => {
+      const s = new Shape();
+      s.leaves(0x4a7a35, 120, 0.12, 0.5, 1, -0.5, 0.6, 0.4, 0.3, { square, seed: 5 });
+      return s.mesh();
+    };
+    const m = made();
+    checkMesh(`leaves ${square}`, m);
+    [0.5, 1, -0.5].forEach((c, i) => {
+      const r = [0.6, 0.4, 0.3][i];
+      assert.ok(m.min[i] >= c - r - 1e-6 && m.max[i] <= c + r + 1e-6, `${square}: ${m.min[i]} to ${m.max[i]} along ${i}`);
+      // A trimmed block has no underside (nobody sees it), so its leaves end a little higher.
+      assert.ok(m.max[i] - m.min[i] > r * 2 * 0.88, `${square}: fills ${(m.max[i] - m.min[i]).toFixed(2)} of ${r * 2}`);
+    });
+    assert.deepEqual(made().positions, m.positions);
+  }
+});
+
+test('shapes: an unseen box draws nothing and keeps light from the parts around it', () => {
+  const slab = (dark: boolean) => {
+    const s = new Shape();
+    s.box(0xffffff, 0.4, 0.02, 0.4, 0, 0.5, 0, { r: 0 });
+    if (dark) s.dark(0.6, 0.3, 0.6, 0, 0.55, 0);
+    return s.mesh();
+  };
+  const [plain, under] = [slab(false), slab(true)];
+  assert.deepEqual(under.positions, plain.positions);
+  const sum = (m: ShapeMesh) => m.colors.reduce((a, b) => a + b, 0);
+  assert.ok(sum(under) < sum(plain) * 0.95, `${sum(under).toFixed(1)} of ${sum(plain).toFixed(1)}`);
 });
 
 test('shapes: glow and glass come after the solid parts, and only solid parts are shaded by their neighbours', () => {
@@ -121,7 +191,7 @@ test('propShapes: every catalog prop has a shape of its catalog size, standing o
     size.forEach((v, i) => assert.ok(v <= want[i] + 0.011, `${p.id}: ${size.map((x) => x.toFixed(3))} is more than ${want}`));
     assert.ok(size[1] > want[1] - 0.011, `${p.id}: ${size[1].toFixed(3)} m tall, ${want[1]} in the catalog`);
     for (const i of [0, 2]) assert.ok(size[i] > want[i] * 0.8, `${p.id}: ${size[i].toFixed(3)} of ${want[i]} m`);
-    assert.ok(Math.abs(m.min[1]) < 2e-3, `${p.id} stands on the floor`);
+    assert.ok(Math.abs(m.min[1]) < 2e-3, `${p.id} stands on the floor (${m.min[1].toFixed(4)})`);
   }
   assert.equal(propShape('somebody-elses-upload'), null);
 });
@@ -164,6 +234,33 @@ test('propShapes: seats are where people sit, with room behind them for a back',
     for (let z = -0.15; z > -0.45; z -= 0.02) back = Math.max(back, topAt(m, 0, z));
     assert.ok(back > 0.75, `${name}: a back ${back.toFixed(2)} m up`);
   }
+  for (const id of ['park_bench', 'cafe_chair']) {
+    const seat = topAt(propShape(id)!, 0.08, 0.1);
+    assert.ok(seat > 0.42 && seat < 0.49, `${id}: the seat is ${seat.toFixed(3)} m up`);
+  }
+});
+
+test('outdoorShapes: a car one can sit in, a road and a sidewalk with a flat top, a lamp that shines', () => {
+  const car = propShape('compact_car')!;
+  assert.ok(car.counts.glass > 0, 'windows');
+  // Two seats in front, with air over them up to the roof.
+  for (const x of [-0.37, 0.37]) {
+    const cushion = topAt(car, x, 0, 0.9);
+    assert.ok(cushion > 0.5 && cushion < 0.68, `a seat ${cushion.toFixed(2)} m up`);
+    assert.ok(topAt(car, x, 0) > 1.4, 'and a roof');
+  }
+  for (const id of ['road', 'sidewalk']) {
+    const { width: w, height: h, depth: d } = BUILTIN_PROPS.find((p) => p.id === id)!.dimensions;
+    const m = propShape(id)!;
+    for (let x = -0.46; x <= 0.46; x += 0.092) {
+      for (let z = -0.46; z <= 0.46; z += 0.092) {
+        const at = x * w + 0.02; // beside the joints between the curb stones
+        const y = topAt(m, at, z * d);
+        assert.ok(y > h - 0.012 && y <= h + 1e-6, `${id}: ${y.toFixed(3)} m up at ${at.toFixed(2)}, ${(z * d).toFixed(2)}`);
+      }
+    }
+  }
+  assert.ok(propShape('street_lamp')!.counts.glow > 0);
 });
 
 test('dressingShapes: every item of every theme has a shape of its real size', () => {

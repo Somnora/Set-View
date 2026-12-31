@@ -94,13 +94,21 @@ test('fillSnapContext: wall faces and both ends, the floor first, kit tops (scal
   assert.deepEqual([floor.y, floor.minX, floor.maxX, floor.minZ, floor.maxZ], [0, -1e6, 1e6, -1e6, 1e6]);
   const appleDef = getBuiltinPropDefinition('apple_box_full')!;
   assert.ok(Math.abs(apple.y - 0.2032) < 1e-12, `apple top ${apple.y}`);
-  const appleHalf = Math.max(appleDef.dimensions.width, appleDef.dimensions.depth) / 2;
-  assert.deepEqual([apple.minX, apple.maxX, apple.minZ, apple.maxZ], [1 - appleHalf, 1 + appleHalf, 1 - appleHalf, 1 + appleHalf]);
+  const [aw, ad] = [appleDef.dimensions.width / 2, appleDef.dimensions.depth / 2];
+  assert.deepEqual([apple.minX, apple.maxX, apple.minZ, apple.maxZ], [1 - aw, 1 + aw, 1 - ad, 1 + ad]);
   assert.ok(Math.abs(deck.y - (0.1 + 0.4064 * 1.5)) < 1e-12, `deck top ${deck.y}`);
-  const deckHalf = Math.max(1.2192 * 0.5, 2.4384 * 1) / 2; // AR's square: the larger of the scaled width and depth
-  assert.ok(Math.abs(deck.maxX - (-2 + deckHalf)) < 1e-12 && Math.abs(deck.minZ - (2 - deckHalf)) < 1e-12);
+  assert.ok(Math.abs(deck.maxX - (-2 + (1.2192 * 0.5) / 2)) < 1e-12 && Math.abs(deck.minZ - (2 - 2.4384 / 2)) < 1e-12, 'its scaled width and depth');
   assert.deepEqual({ ...plane }, planes[0]);
   assert.deepEqual(ctx.state, { positionKind: 'none', positionIndex: -1, yawKind: 'none', yawIndex: -1 }, 'last winner forgotten');
+
+  // A sidewalk turned a quarter, and one turned an eighth: the upright box around it, not over the road beside it.
+  const turned = [prop('sidewalk', 'a', { x: 0, y: 0, z: 0 }), prop('sidewalk', 'b', { x: 10, y: 0, z: 0 })];
+  turned[0].rotationY = Math.PI / 2;
+  turned[1].rotationY = -Math.PI / 4;
+  fillSnapContext(ctx, [], turned, NO_PLANES);
+  const [, a, b] = ctx.surfaces;
+  assert.ok(Math.abs(a.y - 0.13) < 1e-12 && Math.abs(a.maxX - 1) < 1e-9 && Math.abs(a.maxZ - 3) < 1e-9, `${a.maxX} x ${a.maxZ}`);
+  assert.ok(Math.abs(b.maxX - 10 - 4 * Math.SQRT1_2) < 1e-9 && Math.abs(b.minZ + 4 * Math.SQRT1_2) < 1e-9);
 
   // The dragged prop never snaps onto its own top.
   fillSnapContext(ctx, walls, props, planes, 'apple');

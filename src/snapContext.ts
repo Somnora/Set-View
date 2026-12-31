@@ -7,14 +7,13 @@
 // ---------------------------------------------------------------------------
 
 import { resetSnapState, setSnapSegment, type SnapContext, type SnapSurface } from './spatialInteraction.ts';
-import { findKitPiece } from './setKit.ts';
 import { getBuiltinPropDefinition, type PropData } from './props.ts';
 import type { WallData } from './architecture.ts';
 
 /**
  * Fills ctx with a scene's snap candidates and forgets the last winner: each
  * wall's face line (half its thickness) and both end points, the floor (y 0,
- * unbounded), the top of every platform and apple box (scaled), then the
+ * unbounded), the top of everything one can stand on (scaled), then the
  * scan's horizontal planes; each pool stops at its capacity. Shared by the AR
  * build tools (BuildController) and the desktop blocking editor. It writes
  * into the pools and builds no arrays of its own (the catalog lookups may
@@ -52,7 +51,7 @@ export function fillSnapContext(
   }
   ctx.segmentCount = si;
   ctx.pointCount = pi;
-  // Surfaces: the floor, and the top of every platform (and apple box).
+  // Surfaces: the floor, and the tops of platforms, apple boxes, road and sidewalk (props.ts standOn).
   let fi = 0;
   if (fi < ctx.surfaces.length) {
     const floor = ctx.surfaces[fi++];
@@ -66,20 +65,19 @@ export function fillSnapContext(
     if (fi >= ctx.surfaces.length) break;
     const prop = props[i];
     if (excludePropId !== null && prop.id === excludePropId) continue;
-    const piece = findKitPiece(prop.assetId);
-    if (!piece || (piece.kind !== 'platform' && piece.kind !== 'apple_box')) continue;
     const def = getBuiltinPropDefinition(prop.assetId);
-    if (!def) continue;
-    const sx = prop.scale?.x ?? 1;
-    const sz = prop.scale?.z ?? 1;
-    // AR's square top (the larger of width and depth, heading ignored): the plane rule only needs the height.
-    const half = Math.max(def.dimensions.width * sx, def.dimensions.depth * sz) / 2;
+    if (!def?.standOn) continue;
+    const w = (def.dimensions.width * (prop.scale?.x ?? 1)) / 2;
+    const d = (def.dimensions.depth * (prop.scale?.z ?? 1)) / 2;
+    // The upright box around the turned top.
+    const c = Math.abs(Math.cos(prop.rotationY || 0));
+    const n = Math.abs(Math.sin(prop.rotationY || 0));
     const s = ctx.surfaces[fi++];
     s.y = prop.position.y + def.dimensions.height * (prop.scale?.y ?? 1);
-    s.minX = prop.position.x - half;
-    s.maxX = prop.position.x + half;
-    s.minZ = prop.position.z - half;
-    s.maxZ = prop.position.z + half;
+    s.minX = prop.position.x - (w * c + d * n);
+    s.maxX = prop.position.x + (w * c + d * n);
+    s.minZ = prop.position.z - (w * n + d * c);
+    s.maxZ = prop.position.z + (w * n + d * c);
   }
   // Detected room planes (R10): the scan's tables, desks and counters.
   for (let i = 0; i < planes.length; i++) {

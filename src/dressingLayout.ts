@@ -169,6 +169,11 @@ interface Area {
 
 /** Things flatter than this lie under people and furniture. */
 const FLAT_M = 0.03;
+/** Something stands on one level when the ground under it differs by no more than this. */
+const LEVEL_M = 0.02;
+/** A tree is in the way with its trunk only, up to its crown. */
+const TRUNK_M = 0.3;
+const CROWN_M = 2;
 const SCENE_LIMIT_M = 200;
 
 /** Floor pieces per square meter, wall pieces per meter of wall, things per square meter of table. */
@@ -198,6 +203,8 @@ class Layout {
   private readonly items: SettledPropItem[] = [];
   /** Where nothing (more) can go, on the floor and along the walls. */
   private readonly taken: Spot[] = [];
+  /** The road and the sidewalk: `high` is their top, which things stand on. */
+  private readonly grounds: Spot[] = [];
   /** The walls themselves: things may touch them. */
   private readonly wallSpots: Spot[] = [];
   private readonly walls: readonly WallData[];
@@ -264,13 +271,15 @@ class Layout {
       add(w.start, 0);
       add(w.end, 0);
     }
+    // One wall, or walls in a row, hold no floor between them.
+    const open = !this.walls.length || Math.min(a.maxX - a.minX, a.maxZ - a.minZ) < 1;
     // The edges of a stage picked without its floor: a strip along them.
     if (!this.walls.length && !region) {
       for (const { bounds } of this.order.regions) {
         add(bounds.min, 1.5);
         add(bounds.max, 1.5);
       }
-    } else if (!this.walls.length) {
+    } else if (open) {
       for (const actor of scene?.actors ?? []) for (const p of [actor.position, ...(actor.keyframes ?? []).map((k) => k.position)]) add(p, 1.8);
       for (const prop of scene?.props ?? []) add(prop.position, 1.8);
       // Never less than a small room.
@@ -299,9 +308,19 @@ class Layout {
     }
     for (const p of scene?.props ?? []) {
       if (p.visible === false) continue;
-      const size = getBuiltinPropDefinition(p.assetId)?.dimensions ?? { width: 0.8, height: 0.8, depth: 0.8 };
+      const def = getBuiltinPropDefinition(p.assetId);
+      const size = def?.dimensions ?? { width: 0.8, height: 0.8, depth: 0.8 };
       const s = p.scale ?? { x: 1, y: 1, z: 1 };
-      this.taken.push({ x: p.position.x, z: p.position.z, hw: (size.width * s.x) / 2, hd: (size.depth * s.z) / 2, ry: p.rotationY, low: Math.max(over, p.position.y), high: p.position.y + size.height * s.y });
+      const spot: Spot = { x: p.position.x, z: p.position.z, hw: (size.width * s.x) / 2, hd: (size.depth * s.z) / 2, ry: p.rotationY, low: Math.max(over, p.position.y), high: p.position.y + size.height * s.y };
+      if (def?.standOn && def.category === 'outdoor') {
+        this.grounds.push(spot);
+        continue;
+      }
+      if (p.assetId === 'street_tree') {
+        this.taken.push({ ...spot, hw: TRUNK_M * s.x, hd: TRUNK_M * s.z });
+        spot.low = p.position.y + CROWN_M * s.y;
+      }
+      this.taken.push(spot);
     }
     // People: where they are, with room for their arms and legs, and the way they walk.
     for (const actor of scene?.actors ?? []) {
@@ -416,6 +435,23 @@ class Layout {
     }
   }
 
+  /** How high the ground is where a piece would stand; null where it would stand half on a curb. */
+  private groundUnder(s: Spot): number | null {
+    let low = Infinity, high = -Infinity;
+    const c = Math.cos(s.ry), n = Math.sin(s.ry);
+    for (const [u, v] of [[0, 0], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const x = s.x + c * u * s.hw + n * v * s.hd, z = s.z - n * u * s.hw + c * v * s.hd;
+      let y = this.groundY;
+      for (const g of this.grounds) {
+        const dx = x - g.x, dz = z - g.z, gc = Math.cos(g.ry), gn = Math.sin(g.ry);
+        if (Math.abs(dx * gc - dz * gn) <= g.hw && Math.abs(dx * gn + dz * gc) <= g.hd) y = Math.max(y, g.high);
+      }
+      low = Math.min(low, y);
+      high = Math.max(high, y);
+    }
+    return high - low > LEVEL_M ? null : high;
+  }
+
   /** Whether a spot is on this set's floor: in its area, and in sight of somebody (not behind a wall). */
   private inside(s: Spot): boolean {
     const c = Math.abs(Math.cos(s.ry)), n = Math.abs(Math.sin(s.ry));
@@ -441,7 +477,8 @@ class Layout {
       const p = pieceOf(t.propType);
       const k = this.between(0.97, 1.03);
       const [w, d] = p.size;
-      const spot: Spot = { x: 0, z: 0, hw: (w * k) / 2, hd: (d * k) / 2, ry: 0, low: this.groundY + (p.flat ? 0 : FLAT_M), high: this.groundY + (p.flat ? FLAT_M : t.heightM * k) };
+      const spot: Spot = { x: 0, z: 0, hw: (w * k) / 2, hd: (d * k) / 2, ry: 0, low: 0, high: 0 };
+      let y = this.groundY;
       const against = p.offWall !== undefined && config.alignToWalls && total > 0;
       let found = false;
       for (let tries = 0; tries < 90 && !found; tries++) {
@@ -470,11 +507,16 @@ class Layout {
           // Loose things lie at the edge of the action first.
           if (!p.flat && tries < 50 && this.focus.some((f) => (f.x - spot.x) ** 2 + (f.z - spot.z) ** 2 < 1.4 ** 2)) continue;
         }
+        const ground = this.groundUnder(spot);
+        if (ground === null) continue;
+        y = ground;
+        spot.low = y + (p.flat ? 0 : FLAT_M);
+        spot.high = y + (p.flat ? FLAT_M : t.heightM * k);
         found = this.inside(spot) && free(spot, this.wallSpots, 0) && free(spot, this.taken, against ? 0.004 : gap);
       }
       if (!found) continue;
       this.taken.push({ ...spot });
-      const item = this.put(t, { x: spot.x, y: this.groundY, z: spot.z }, spot.ry, k);
+      const item = this.put(t, { x: spot.x, y, z: spot.z }, spot.ry, k);
       this.pile(t, item);
       left--;
     }

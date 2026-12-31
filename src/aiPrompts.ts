@@ -83,7 +83,7 @@ const SKY_WORDS: Record<SolarPhase, string> = {
 /** Looks that are a job rather than clothes. */
 const JOBS = ['m-police', 'w-doctor', 'm-fire', 'w-chef', 'm-army'];
 /** What belongs in the picture; stands, tripods and green screens do not. */
-const DRESSING: readonly PropCategory[] = ['furniture', 'set_dressing', 'practical_light', 'custom'];
+const DRESSING: readonly PropCategory[] = ['furniture', 'set_dressing', 'practical_light', 'outdoor', 'custom'];
 /** More people than this are counted, not described. */
 const DESCRIBED = 6;
 
@@ -222,15 +222,17 @@ function setWords(view: View, scene: SceneData, on: Vec3): string {
     if (hit) walls.add(hit);
   }
   const things = new Map<string, number>();
-  const add = (name: string): void => void things.set(name, (things.get(name) ?? 0) + 1);
+  const add = (name: string, most = Infinity): void => void things.set(name, Math.min(most, (things.get(name) ?? 0) + 1));
   for (const wall of walls) {
     for (const w of wall.windows ?? []) if (sees({ ...view, walls: [] }, calculateWindowOpening(wall, w).center)) add('window');
     for (const d of wall.doors ?? []) if (sees({ ...view, walls: [] }, calculateDoorOpening(wall, d).center)) add('door');
   }
   for (const prop of scene.props ?? []) {
     if (prop.visible === false || !DRESSING.includes(prop.category)) continue;
-    const tall = (getBuiltinPropDefinition(prop.assetId)?.dimensions.height ?? 0.6) * prop.scale.y;
-    if (sees(view, { ...prop.position, y: prop.position.y + tall / 2 })) add(prop.name.replace(/\b[A-Z](?=[a-z])/g, (s) => s.toLowerCase()));
+    const def = getBuiltinPropDefinition(prop.assetId);
+    const tall = (def?.dimensions.height ?? 0.6) * prop.scale.y;
+    // "Street Lamp 2" is another street lamp; a road in several pieces is one road.
+    if (sees(view, { ...prop.position, y: prop.position.y + tall / 2 })) add(prop.name.replace(/ \d+$/, '').replace(/\b[A-Z](?=[a-z])/g, (s) => s.toLowerCase()), def?.standOn ? 1 : Infinity);
   }
   const surfaces = [...new Set([...walls].map((w) => WALL_WORDS[w.finish](colorWord(w.tintHex))))];
   if (scene.icvfx?.enabled) surfaces.push('an LED wall behind them showing [describe the picture on it]');

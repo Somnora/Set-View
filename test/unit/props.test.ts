@@ -20,6 +20,7 @@ import {
 } from '../../src/props.ts';
 import {
   getBuiltinPropDefinition,
+  isPracticalLight,
   PROP_GRID_STEP_M,
   PROP_SETTLE_ABOVE_M,
   PROP_SETTLE_RADIUS_M,
@@ -37,10 +38,11 @@ import { applyScenePatch } from '../../src/collab.ts';
 import { WHEEL_BASE, approx } from '../helpers/shared.ts';
 import { meshesOf } from '../helpers/meshes.ts';
 
-test('BUILTIN_PROPS: 14 stock props plus the 25 set-kit props, across 6 categories', () => {
+test('BUILTIN_PROPS: 14 stock props, 18 for outdoors and the 25 set-kit props, across 7 categories', () => {
   // The kit (setKit.ts, P2.5) adds 4 apple boxes (one, the 1 in pancake, is
   // new), 18 platforms and decks and 3 step units, all at exact sizes.
-  assert.equal(BUILTIN_PROPS.length, 39);
+  assert.equal(BUILTIN_PROPS.length, 57);
+  assert.equal(filterPropsByCategory(BUILTIN_PROPS, 'outdoor').length, 18);
   assert.equal(new Set(BUILTIN_PROPS.map((p) => p.id)).size, BUILTIN_PROPS.length, 'ids are unique');
   const categories = new Set(BUILTIN_PROPS.map((p) => p.category));
   assert.ok(categories.has('furniture'));
@@ -55,7 +57,13 @@ test('BUILTIN_PROPS: 14 stock props plus the 25 set-kit props, across 6 categori
     assert.ok(p.dimensions.width > 0);
     assert.ok(p.dimensions.height > 0);
     assert.ok(p.dimensions.depth > 0);
+    assert.ok(!/[\u2013\u2014]/.test(p.description), p.id);
   }
+  assert.deepEqual(BUILTIN_PROPS.filter((p) => p.standOn && p.category === 'outdoor').map((p) => p.id), ['road', 'sidewalk']);
+  assert.ok(BUILTIN_PROPS.filter((p) => p.id.startsWith('steps_')).every((p) => !p.standOn), 'steps are not ridden');
+  // Lamps in the picture: by their category, or because the catalog says so.
+  assert.deepEqual(BUILTIN_PROPS.filter((p) => isPracticalLight({ assetId: p.id, category: p.category })).map((p) => p.id), ['practical_floor_lamp', 'practical_desk_lamp', 'street_lamp']);
+  assert.ok(isPracticalLight({ assetId: 'my-upload', category: 'practical_light' }) && !isPracticalLight({ assetId: 'my-upload', category: 'custom' }));
 });
 
 test('createPropData: creates valid PropData with defaults and overrides', () => {

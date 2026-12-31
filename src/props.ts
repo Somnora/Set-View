@@ -20,6 +20,7 @@ export type PropCategory =
   | 'grip_camera'
   | 'architecture'
   | 'practical_light'
+  | 'outdoor'
   | 'set_dressing'
   | 'virtual_production'
   | 'custom';
@@ -46,6 +47,8 @@ export interface PropDefinition {
   iconSymbol?: string;
   /** Optional custom model URL or remote asset link. */
   sourceUrl?: string;
+  /** People and things stand on its top: platforms, apple boxes, road and sidewalk. */
+  standOn?: boolean;
 }
 
 export interface PropData {
@@ -106,8 +109,44 @@ function kitPropDefinition(piece: KitPiece): PropDefinition {
         ? ['steps', 'stairs', 'set kit', 'platform']
         : ['platform', 'deck', 'riser', 'set kit'],
     iconSymbol: apple ? '📦' : piece.kind === 'steps' ? '🪜' : '🟫',
+    standOn: piece.kind !== 'steps',
   };
 }
+
+/** What stands outdoors (outdoorShapes.ts): [id, name, width, height, depth, color, icon, description, tags]. */
+const OUTDOOR_PROPS: readonly PropDefinition[] = (
+  [
+    ['compact_car', 'Compact Car', 2.14, 1.6, 4.35, '#2f5a78', '🚗', 'A small SUV, with room inside for a driver and passengers.', 'car,vehicle,suv,drive,street'],
+    ['bicycle', 'Bicycle', 0.58, 1.02, 1.75, '#2f6f73', '🚲', 'A city bicycle, standing.', 'bike,vehicle,street'],
+    ['street_tree', 'Street Tree', 3.32, 5.56, 3.26, '#5f7f38', '🌳', 'A broad-leaved tree, its lowest leaves well over a head.', 'tree,plant,park,garden'],
+    ['shrub', 'Shrub', 1.1, 0.98, 1, '#55743a', '🌿', 'A round garden bush.', 'bush,plant,garden,park'],
+    ['hedge', 'Hedge', 2, 1.2, 0.6, '#4a6b35', '🌲', 'A trimmed hedge; pieces stand end to end.', 'bush,plant,garden,fence'],
+    ['planter', 'Planter Box', 1.04, 0.94, 0.44, '#7b5b3d', '🪴', 'A wooden planter with greenery.', 'plant,garden,terrace,cafe'],
+    ['street_lamp', 'Street Lamp', 0.64, 3.95, 0.39, '#2c3b37', '🏮', 'A post with a lantern.', 'lamp,light,lantern,street,park,practical'],
+    ['park_bench', 'Park Bench', 1.6, 0.85, 0.61, '#8a5f3a', '🪑', 'A slatted bench for three.', 'bench,seating,park,street'],
+    ['trash_can', 'Trash Can', 0.46, 0.96, 0.46, '#33473c', '🗑️', 'A park trash can with a lid.', 'litter bin,garbage,street,park'],
+    ['fire_hydrant', 'Fire Hydrant', 0.39, 0.75, 0.35, '#b8322a', '🧯', 'A street hydrant.', 'street,sidewalk'],
+    ['traffic_cone', 'Traffic Cone', 0.37, 0.72, 0.37, '#e2571e', '🚧', 'A road cone with reflecting bands.', 'cone,road,street,safety'],
+    ['bus_shelter', 'Bus Shelter', 3.1, 2.42, 1.5, '#3a4148', '🚏', 'A glazed bus stop with a bench and a lit poster.', 'bus stop,street,shelter'],
+    ['picket_fence', 'Picket Fence', 2, 1.05, 0.11, '#e8e6df', '🏡', 'A garden fence; pieces stand end to end.', 'fence,garden,suburb'],
+    ['picnic_table', 'Picnic Table', 1.8, 0.75, 1.5, '#94683f', '🧺', 'A wooden table with a bench on either side.', 'table,seating,park,garden'],
+    ['cafe_table', 'Cafe Table', 0.7, 0.74, 0.7, '#d8d4c8', '☕', 'A small round table on one foot.', 'table,terrace,bistro,restaurant'],
+    ['cafe_chair', 'Cafe Chair', 0.42, 0.87, 0.48, '#9a6b3f', '🪑', 'A folding bistro chair.', 'chair,seating,terrace,bistro,restaurant'],
+    ['road', 'Road', 6, 0.014, 6.6, '#505256', '🛣️', 'Two lanes running left to right; pieces lie end to end.', 'street,asphalt,ground,lanes'],
+    ['sidewalk', 'Sidewalk', 6, 0.13, 2, '#a3a099', '🧱', 'Slabs with a curb in front, for people to stand on; pieces lie end to end.', 'pavement,curb,kerb,street,ground'],
+  ] as const
+).map(([id, name, width, height, depth, defaultColorHex, iconSymbol, description, tags]) => ({
+  id,
+  name,
+  category: 'outdoor',
+  sourceType: 'builtin',
+  dimensions: { width, height, depth },
+  defaultColorHex,
+  description,
+  tags: ['outdoor', 'exterior', ...tags.split(',')],
+  iconSymbol,
+  ...(id === 'road' || id === 'sidewalk' ? { standOn: true } : {}),
+}));
 
 const KIT_PROPS: readonly PropDefinition[] = [...APPLE_BOXES, ...PLATFORMS, ...STEPS].map(kitPropDefinition);
 
@@ -267,6 +306,7 @@ export const BUILTIN_PROPS: readonly PropDefinition[] = [
     tags: ['green screen', 'chroma', 'vfx', 'virtual production', 'grip'],
     iconSymbol: '🟩',
   },
+  ...OUTDOOR_PROPS,
   ...KIT_PROPS,
 ] as const;
 
@@ -277,15 +317,21 @@ export const PROP_CATEGORIES: Record<PropCategory, { label: string; icon: string
   grip_camera: { label: 'Grip & Camera Support', icon: '📦', order: 2 },
   architecture: { label: 'Architecture & Flats', icon: '🚪', order: 3 },
   practical_light: { label: 'Practical Lighting', icon: '💡', order: 4 },
-  set_dressing: { label: 'Set Dressing & Props', icon: '🎬', order: 5 },
-  virtual_production: { label: 'Virtual Production / VFX', icon: '🟩', order: 6 },
-  custom: { label: 'Custom Uploads', icon: '📁', order: 7 },
+  outdoor: { label: 'Outdoors & Street', icon: '🌳', order: 5 },
+  set_dressing: { label: 'Set Dressing & Props', icon: '🎬', order: 6 },
+  virtual_production: { label: 'Virtual Production / VFX', icon: '🟩', order: 7 },
+  custom: { label: 'Custom Uploads', icon: '📁', order: 8 },
 };
 
 // --- Lookup & Factory Functions ---------------------------------------------
 
 export function getBuiltinPropDefinition(assetId: string): PropDefinition | undefined {
   return BUILTIN_PROPS.find((p) => p.id === assetId);
+}
+
+/** Whether a prop is a lamp in the picture: a floor lamp, a street lamp. */
+export function isPracticalLight(prop: Pick<PropData, 'assetId' | 'category'>): boolean {
+  return prop.category === 'practical_light' || !!getBuiltinPropDefinition(prop.assetId)?.tags.includes('practical');
 }
 
 export function findPropDefinition(assetId: string, customCatalog: readonly PropDefinition[] = []): PropDefinition | undefined {

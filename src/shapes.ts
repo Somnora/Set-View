@@ -56,6 +56,26 @@ export interface RoundOptions extends Turn {
   hollow?: boolean;
 }
 
+// What things are often made of.
+export const OAK = 0xa87a48;
+export const WALNUT = 0x5c3b24;
+export const PLY = 0xc6a06c;
+export const STEEL = 0x98a1ab;
+export const IRON = 0x3c4249;
+export const BLACK = 0x1d1f23;
+export const RUBBER = 0x141517;
+export const BRASS = 0xb8954a;
+export const WHITE = 0xe9ebee;
+export const PAPER = 0xe8e1cf;
+/** The light of a lamp: a warm white. */
+export const LAMP = 0xffe9c4;
+
+/** Makes a piece in a colour. */
+export type Build = (s: Shape, tint: number) => void;
+
+/** The colour of a face of a skin, or null to leave it out: `strip` counts around it (from point to point), `span` along it. */
+export type SkinFaces = (strip: number, span: number) => number | null;
+
 type Matrix = readonly number[];
 
 /** A box that keeps light away, for the soft shade: where it is, and half its size. */
@@ -85,6 +105,8 @@ const NET_M = 0.085;
 const NET_MOST = 18;
 /** Two pieces of a turned profile meeting at less than this angle (its cosine) look round. */
 const SMOOTH_COS = 0.75;
+/** The inside of a skin lies this deep. */
+const LINING_M = 0.012;
 /** Long parts get a ring of corners about this often, so that shade near one end stays there. */
 const RING_M = 0.2;
 
@@ -341,7 +363,8 @@ export class Shape {
   /**
    * A turned piece about the upright axis at x, y, z: `profile` is [radius,
    * height, ...] up its outside (and down its inside). `colors` gives each
-   * point of the profile its own.
+   * point of the profile its own; the same point twice is where one colour
+   * ends and the next begins.
    */
   turned(color: number, profile: readonly number[], x: number, y: number, z: number, opts: RoundOptions & { sx?: number; sz?: number; colors?: readonly number[] } = {}): this {
     const outer = this.m;
@@ -359,9 +382,10 @@ export class Shape {
     const ways: [number, number][] = [];
     for (let i = 1; i < n; i++) {
       const dr = profile[i * 2] - profile[i * 2 - 2], dy = profile[i * 2 + 1] - profile[i * 2 - 1];
-      const l = Math.sqrt(dr * dr + dy * dy) || 1;
-      ways.push([dy / l, -dr / l]);
+      const l = Math.sqrt(dr * dr + dy * dy);
+      ways.push(l > 1e-9 ? [dy / l, -dr / l] : (ways[i - 2] ?? [1, 0]));
     }
+    const same = (i: number) => profile[i * 2] === profile[i * 2 - 2] && profile[i * 2 + 1] === profile[i * 2 - 1];
     const ring = (i: number, nr: number, ny: number): number => {
       if (opts.colors) this.rgb = linearRgb(opts.colors[i]);
       const at = this.pos.length / 3;
@@ -376,7 +400,7 @@ export class Shape {
       const way = ways[i - 1], next = ways[i];
       const round = next && way[0] * next[0] + way[1] * next[1] > SMOOTH_COS;
       const above = round ? ring(i, way[0] + next[0], way[1] + next[1]) : ring(i, way[0], way[1]);
-      for (let k = 0; k < sides; k++) {
+      for (let k = 0; k < sides && !same(i); k++) {
         const j = (k + 1) % sides;
         if (profile[i * 2 - 2] > 0) this.tri(below + k, below + j, above + j);
         if (profile[i * 2] > 0) this.tri(below + k, above + j, above + k);
@@ -479,6 +503,181 @@ export class Shape {
       }
     }
     this.m = outer;
+    return this;
+  }
+
+  /**
+   * A skin over cross-sections, for what is no box and no tube: the body of a
+   * car. Each section stands at its own z: [z, x, y, x, y, ...], all with as
+   * many points; the sections go from back to front, the points
+   * counterclockwise seen from the front. `mirror`: they are the half where x
+   * is over 0, from the bottom up, and the other half is made. Faces that meet
+   * at a flat angle look round. `lining` gives the skin an inside of that colour.
+   */
+  skin(faces: SkinFaces, sections: readonly (readonly number[])[], opts: { mirror?: boolean; lining?: number } = {}): this {
+    this.begin(0);
+    const strips = (sections[0].length - 1) / 2 - 1, spans = sections.length - 1;
+    const point = (i: number, j: number) => [sections[j][1 + i * 2], sections[j][2 + i * 2], sections[j][0]] as const;
+    /** Which way a face looks, as long as it is big; null where it is no face. */
+    const facing: ([number, number, number] | null)[] = [];
+    for (let j = 0; j < spans; j++) {
+      for (let i = 0; i < strips; i++) {
+        const a = point(i, j), b = point(i + 1, j), c = point(i + 1, j + 1), d = point(i, j + 1);
+        const [px, py, pz] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], [qx, qy, qz] = [d[0] - b[0], d[1] - b[1], d[2] - b[2]];
+        const n: [number, number, number] = [py * qz - pz * qy, pz * qx - px * qz, px * qy - py * qx];
+        // Folded together, or all but a line: no face.
+        const long = Math.max(px * px + py * py + pz * pz, qx * qx + qy * qy + qz * qz);
+        facing.push(n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 1e-4 * long * long + 1e-12 ? n : null);
+      }
+    }
+    const face = (i: number, j: number) => (i < 0 || i >= strips || j < 0 || j >= spans ? null : facing[j * strips + i]);
+    /** The normal at a point as face (i, j) sees it: together with the faces around that look nearly the same way. */
+    const normalAt = (p: number, q: number, i: number, j: number): [number, number, number] => {
+      const own = unit(...face(i, j)!), sum = [0, 0, 0];
+      for (const [k, l] of [[p - 1, q - 1], [p, q - 1], [p - 1, q], [p, q]]) {
+        const n = face(k, l);
+        if (!n) continue;
+        const [x, y, z] = unit(...n);
+        if (x * own[0] + y * own[1] + z * own[2] > SMOOTH_COS) n.forEach((v, axis) => (sum[axis] += v));
+      }
+      const n = unit(sum[0], sum[1], sum[2]);
+      // Over the middle line the other half goes on.
+      return opts.mirror && Math.abs(point(p, q)[0]) < 1e-6 && 1 - 2 * n[0] * n[0] > SMOOTH_COS ? unit(0, n[1], n[2]) : n;
+    };
+    const made = new Map<string, number>();
+    const corner = (p: number, q: number, i: number, j: number, side: number, out: number): number => {
+      const [x, y, z] = point(p, q), n = normalAt(p, q, i, j);
+      const key = [side, out, p, q, this.rgb, ...n.map((v) => v.toFixed(3))].join();
+      let at = made.get(key);
+      if (at === undefined) {
+        const deep = out > 0 ? 0 : LINING_M;
+        made.set(key, (at = this.corner(side * (x - n[0] * deep), y - n[1] * deep, z - n[2] * deep, side * out * n[0], out * n[1], out * n[2])));
+      }
+      return at;
+    };
+    for (const side of opts.mirror ? [1, -1] : [1]) {
+      for (let j = 0; j < spans; j++) {
+        for (let i = 0; i < strips; i++) {
+          const color = face(i, j) && faces(i, j);
+          if (color === null) continue;
+          const round = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]] as const;
+          for (const out of opts.lining === undefined ? [1] : [1, -1]) {
+            this.rgb = linearRgb(out > 0 ? color : opts.lining!);
+            const [a, b, c, d] = round.map(([p, q]) => corner(p, q, i, j, side, out)), flip = side * out < 0;
+            // Moved in by the lining's depth, a sliver can turn over.
+            for (const [k, l, m] of [[a, b, c], [a, c, d]]) if (out > 0 || this.looksOut(k, l, m, flip)) this.tri(k, l, m, flip);
+          }
+        }
+      }
+    }
+    return this;
+  }
+
+  /**
+   * Foliage that fills an egg (rx, ry, rz: half its size; its middle at x, y,
+   * z), or with `square` a trimmed block: a lumpy, mottled mass, and `count`
+   * leaves about `size` long that lie on it and break its outline.
+   */
+  leaves(color: number, count: number, size: number, x: number, y: number, z: number, rx: number, ry = rx, rz = rx, opts: { seed?: number; square?: boolean } = {}): this {
+    const r = [rx, ry, rz], middle = [x, y, z], { square } = opts;
+    let seed = opts.seed ?? 1;
+    /** 0 to 1, by chance, but the same every time. */
+    const chance = () => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return (seed >> 8) / 0x7fffff;
+    };
+    /** Sunlit on top, dark below, patchy all over. */
+    const green = (up: number, from: number) => linearRgb(tone(color, from + chance() * 0.4 + up * 0.14));
+    const wave = [chance() * 9, chance() * 9, chance() * 9];
+    /** In and out, smoothly: the same for the same place. */
+    const lump = (d: readonly number[]) => Math.sin(d[0] * 5 + wave[0]) * Math.sin(d[1] * 6 + wave[1]) + Math.sin(d[2] * 5 + wave[2]) * Math.sin(d[0] * 4 + d[1] * 3);
+    const mass = 0.9, leafy = 1 - (size * 0.5) / Math.min(rx, ry, rz);
+    this.begin(color);
+    /** A sheet of the mass: `at` gives a place on it and which way it looks. */
+    const sheet = (across: number, up: number, flip: boolean, at: (u: number, v: number) => { d: number[]; n: number[] }) => {
+      const first = this.pos.length / 3;
+      for (let j = 0; j <= up; j++) {
+        for (let i = 0; i <= across; i++) {
+          const { d, n } = at(i / across, j / up);
+          this.rgb = green(n[1], 0.42);
+          this.corner(...(d.map((v, k) => middle[k] + v * r[k] * mass) as [number, number, number]), n[0], n[1], n[2]);
+        }
+      }
+      for (let j = 0; j < up; j++) for (let i = 0; i < across; i++) {
+        const a = first + j * (across + 1) + i;
+        this.quad(a, a + 1, a + across + 2, a + across + 1, flip);
+      }
+    };
+    /** The faces of a block that show, and how much of its skin each is. */
+    const faces = [[0, 1], [0, -1], [2, 1], [2, -1], [1, 1]] as const;
+    if (square) {
+      for (const [axis, s] of faces) {
+        const u = (axis + 1) % 3, v = (axis + 2) % 3;
+        sheet(Math.max(2, Math.min(10, Math.round(r[u] * 9))), Math.max(2, Math.min(10, Math.round(r[v] * 9))), s < 0, (p, q) => {
+          const d = [0, 0, 0], n = [0, 0, 0];
+          d[axis] = s;
+          d[u] = p * 2 - 1;
+          d[v] = q * 2 - 1;
+          n[axis] = s;
+          return { d, n };
+        });
+      }
+    } else {
+      sheet(14, 8, false, (p, q) => {
+        const a = p * Math.PI * 2, b = q * Math.PI, flat = Math.sin(b);
+        const d = [Math.sin(a) * flat, -Math.cos(b), Math.cos(a) * flat];
+        const out = 0.93 + 0.055 * lump(d);
+        return { d: d.map((k) => k * out), n: unit(d[0] / rx, d[1] / ry, d[2] / rz) };
+      });
+    }
+    this.block(x, y, z, rx * 0.72, ry * 0.72, rz * 0.72);
+    this.begin(color);
+    const skin = faces.map(([axis]) => r[(axis + 1) % 3] * r[(axis + 2) % 3]), whole = skin.reduce((a, b) => a + b, 0);
+    for (let k = 0; k < count; k++) {
+      let d: number[], n: number[];
+      if (square) {
+        let pick = ((k + 0.5) / count) * whole, f = 0;
+        while (f < 4 && pick > skin[f]) pick -= skin[f++];
+        const [axis, s] = faces[f];
+        d = [chance() * 2 - 1, chance() * 2 - 1, chance() * 2 - 1];
+        d[axis] = s;
+        n = [0, 0, 0];
+        n[axis] = s;
+      } else {
+        // Spread evenly around, then a little out of place.
+        const up = 1 - (2 * k + 1) / count, flat = Math.sqrt(1 - up * up), turn = k * Math.PI * (3 - Math.sqrt(5));
+        d = unit(Math.cos(turn) * flat + chance() * 0.2 - 0.1, up + chance() * 0.2 - 0.1, Math.sin(turn) * flat + chance() * 0.2 - 0.1);
+        n = unit(d[0] / rx, d[1] / ry, d[2] / rz);
+        d = d.map((v) => v * (0.93 + 0.055 * lump(d)));
+      }
+      const out = Math.min(leafy, mass) + chance() * (1 - Math.min(leafy, mass));
+      const l = size * (0.7 + chance() * 0.6), spin = chance() * Math.PI * 2, tip = 0.12 + chance() * 0.38;
+      // It lies across `n`, its point lifted off the mass.
+      const s = unit(n[2] + 1e-4, 0, -n[0]), t = [n[1] * s[2] - n[2] * s[1], n[2] * s[0] - n[0] * s[2], n[0] * s[1] - n[1] * s[0]];
+      const place = (along: number, wide: number) => [0, 1, 2].map((i) => {
+        const a = Math.cos(spin) * along - Math.sin(spin) * wide, b = Math.sin(spin) * along + Math.cos(spin) * wide;
+        return Math.max(middle[i] - r[i], Math.min(middle[i] + r[i], middle[i] + d[i] * r[i] * out + s[i] * a + t[i] * b + n[i] * along * tip));
+      }) as [number, number, number];
+      this.rgb = green(n[1], 0.62);
+      const corner = (p: [number, number, number]) => this.corner(...p, n[0], n[1], n[2]);
+      const a = corner(place(-l * 0.4, -l * 0.33)), b = corner(place(-l * 0.4, l * 0.33)), c = corner(place(l * 0.6, 0));
+      this.tri(a, b, c, true);
+    }
+    return this;
+  }
+
+  /** Whether a triangle of three corners looks the way their normals do. */
+  private looksOut(a: number, b: number, c: number, flip: boolean): boolean {
+    const { pos: p, nor: n } = this;
+    const u = [0, 1, 2].map((k) => p[b * 3 + k] - p[a * 3 + k]), v = [0, 1, 2].map((k) => p[c * 3 + k] - p[a * 3 + k]);
+    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    return f.reduce((sum, x, k) => sum + x * n[a * 3 + k], 0) * (flip ? -1 : 1) > 0;
+  }
+
+  /** A box nobody sees that keeps light away from the parts around it: the inside of something hollow, or what is under a skin. Placed as a box is. */
+  dark(w: number, h: number, d: number, x: number, y: number, z: number): this {
+    this.begin(0);
+    this.block(x, y + h / 2, z, w / 2, h / 2, d / 2);
     return this;
   }
 

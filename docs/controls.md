@@ -89,7 +89,7 @@ While you carry a prop or kit piece (grip), a cyan ring with a heading tick show
 
 With hand tracking, snapping cannot be suspended, and a corner or piece is only committed when the ray has been steady for 150 ms (hand rays jitter).
 
-Surfaces a piece rests on: the floor, the tops of placed platforms and apple boxes, and (R10) the horizontal planes of a loaded room capture (tables, desks, counters; P1.8 plane pieces). Planes exist only where the headset reported them, and floor planes are left out because the floor is already a surface.
+Surfaces a piece rests on: the floor, the tops of placed platforms, apple boxes, roads and sidewalks, and (R10) the horizontal planes of a loaded room capture (tables, desks, counters; P1.8 plane pieces). Planes exist only where the headset reported them, and floor planes are left out because the floor is already a surface.
 
 ## Actors and cameras in AR
 
@@ -434,7 +434,7 @@ The 3D preview (**Preview** on a scene card) edits the scene with the mouse and 
 | Input | What it does |
 |---|---|
 | Click | Selects the actor, camera, prop, light or wall under the pointer. A click on the floor, the scan or the sky clears the selection |
-| Drag the selected actor, camera, prop or light | Moves it. The orbit pauses for that drag only. Actors, cameras and lights snap their position (the grid; flush with a wall face; actors also onto a riser or an apple box) and are never turned by a snap. Props get AR's release snap: flush to wall faces, onto wall ends, onto platform and apple-box tops and the scan's planes, the grid, and the heading squared to a wall within 1 m or to the 15 degree step. The grid is 1 ft (imperial) or 10 cm (metric), from the Units setting |
+| Drag the selected actor, camera, prop or light | Moves it. The orbit pauses for that drag only. Actors, cameras and lights snap their position (the grid; flush with a wall face; actors also onto a riser, an apple box or a sidewalk) and are never turned by a snap. Props get AR's release snap: flush to wall faces, onto wall ends, onto platform and apple-box tops and the scan's planes, the grid, and the heading squared to a wall within 1 m or to the 15 degree step. The grid is 1 ft (imperial) or 10 cm (metric), from the Units setting |
 | Shift during a drag | Suspends snapping, as the off-hand trigger does in AR |
 | Any other drag | Orbits, as before. Right drag pans, the middle button dollies, the wheel zooms, Shift, Ctrl or Cmd + left drag on empty space pans |
 | R held + drag, anywhere | Turns the selection about its vertical axis, 0.5 degree per pixel (dragging right turns clockwise seen from above), snapped to 15 degree headings; with Shift it turns freely. Cameras keep their tilt |
@@ -534,13 +534,14 @@ Every length prints in feet and inches and in metres; the Units setting on this 
 
 ## New Scene templates and Send to computer (P3)
 
-**+ New Scene** (or the N key) on the 2D page opens a picker with four starting points. The new scene is named Scene N, saved and opened like any new scene; it is not an undo step and is not sent to collaborators. The 2D page's keys (N, and Enter for Enter AR) do nothing while a studio or another dialog is open.
+**+ New Scene** (or the N key) on the 2D page opens a picker with five starting points. The new scene is named Scene N, saved and opened like any new scene; it is not an undo step and is not sent to collaborators. The 2D page's keys (N, and Enter for Enter AR) do nothing while a studio or another dialog is open.
 
 | Template | What the scene holds |
 |---|---|
 | Empty Passthrough Stage | Nothing: the empty scene New Scene always made |
 | 3-Wall Interview Set | Three 10 ft walls open toward the start point, two seated actors facing each other, CAM A (50 mm) and CAM B (85 mm) aimed at the subject, key, fill and back light |
 | 4-Wall Interior Room | A closed 16 x 16 ft room around the start point with a door and a window, two standing actors, CAM A (24 mm) and CAM B (35 mm), key and fill |
+| Street Exterior | Outdoors at golden hour: a brick house front with a door and windows, a sidewalk, a road, a parked car, a tree, a street lamp and a bench, two standing actors, CAM A (35 mm) and CAM B (85 mm); the sun is its only light |
 | ICVFX LED Volume | A 180 degree LED wall (5 m radius) in front of you, switched on and latched to CAM A (35 mm), one actor, a key light |
 
 The Empty card has focus when the picker opens, so N then Enter makes an empty scene as before. The arrow keys move between the cards, Enter or Space (or a click) creates, Escape or Cancel closes without creating anything. If the picker cannot load, New Scene makes an empty scene.

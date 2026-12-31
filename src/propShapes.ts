@@ -9,22 +9,8 @@
 
 import { getBuiltinPropDefinition } from './props.ts';
 import { findKitPiece, isPropKitPiece, stepBlocks, type KitPiece } from './setKit.ts';
-import { mix, Shape, tone, type ShapeMesh } from './shapes.ts';
-
-export type Build = (s: Shape, tint: number) => void;
-
-export const OAK = 0xa87a48;
-export const WALNUT = 0x5c3b24;
-export const PLY = 0xc6a06c;
-export const STEEL = 0x98a1ab;
-export const IRON = 0x3c4249;
-export const BLACK = 0x1d1f23;
-export const RUBBER = 0x141517;
-export const BRASS = 0xb8954a;
-export const WHITE = 0xe9ebee;
-export const PAPER = 0xe8e1cf;
-/** The light of a lamp: a warm white. */
-export const LAMP = 0xffe9c4;
+import { OUTDOOR } from './outdoorShapes.ts';
+import { BLACK, BRASS, IRON, LAMP, mix, OAK, PLY, RUBBER, Shape, STEEL, tone, WALNUT, WHITE, type Build, type ShapeMesh } from './shapes.ts';
 
 const TURN = Math.PI * 2;
 
@@ -99,6 +85,8 @@ export function slate(s: Shape, board: number): void {
 }
 
 const BUILTIN: Readonly<Record<string, Build>> = {
+  ...OUTDOOR,
+
   directors_chair(s, tint) {
     s.both((x) => {
       s.box(OAK, 0.034, 0.03, 0.54, x * 0.285, 0, 0, { r: 0.007 });

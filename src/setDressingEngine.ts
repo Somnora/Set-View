@@ -613,10 +613,15 @@ export function detectSemanticRegions(
   const halfW = stageDimensions.widthM * 0.5;
   const halfD = stageDimensions.depthM * 0.5;
 
-  // 1. The floor: between the walls, or the whole stage when there are none.
+  // 1. The floor: between the walls, or the whole stage when there are none. A
+  // single wall, or walls in a row, has the stage's depth on either side.
   const walls = sceneData?.architecture?.walls ?? [];
   const ends = walls.flatMap((w) => [w.start, w.end]);
-  const span = (k: 'x' | 'z', half: number) => (ends.length ? [Math.min(...ends.map((p) => p[k])), Math.max(...ends.map((p) => p[k]))] : [-half, half]);
+  const span = (k: 'x' | 'z', half: number) => {
+    if (!ends.length) return [-half, half];
+    const low = Math.min(...ends.map((p) => p[k])), high = Math.max(...ends.map((p) => p[k]));
+    return high - low < 1 ? [(low + high) / 2 - half, (low + high) / 2 + half] : [low, high];
+  };
   const [minX, maxX] = span('x', halfW), [minZ, maxZ] = span('z', halfD);
   regions.push({
     id: 'region_floor_main',

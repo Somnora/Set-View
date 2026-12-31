@@ -1,4 +1,4 @@
-// Starter scene templates (P3, D21): the New Scene picker's four starting
+// Starter scene templates (P3, D21): the New Scene picker's starting
 // points. Structure, aim (cameras, actors and lights point where the plan
 // says), normalization, and continuity cleanliness of the walled sets.
 
@@ -10,6 +10,8 @@ import { createScene, isSceneData, normalizeScene, type CameraSetupData, type Sc
 import { auditSceneContinuity } from '../../src/continuityReports.ts';
 import { aspectValue, sensorFormat } from '../../src/model.ts';
 import { bodyOf } from '../../src/people.ts';
+import { getBuiltinPropDefinition, type PropData } from '../../src/props.ts';
+import { calculateSolarEphemeris } from '../../src/solarEngine.ts';
 import { HEADS } from '../helpers/people.ts';
 
 const RAD_TO_DEG = 180 / Math.PI;
@@ -54,14 +56,14 @@ function wallBounds(scene: SceneData): { minX: number; maxX: number; minZ: numbe
   return { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) };
 }
 
-test('templates: four, in picker order, with copy free of dashes and emoji', () => {
+test('templates: five, in picker order, with copy free of dashes and emoji', () => {
   assert.deepEqual(
     SCENE_TEMPLATES.map((t) => t.id),
-    ['empty-stage', 'three-wall-interview', 'four-wall-room', 'icvfx-volume'],
+    ['empty-stage', 'three-wall-interview', 'four-wall-room', 'street-exterior', 'icvfx-volume'],
   );
   assert.deepEqual(
     SCENE_TEMPLATES.map((t) => t.name),
-    ['Empty Passthrough Stage', '3-Wall Interview Set', '4-Wall Interior Room', 'ICVFX LED Volume'],
+    ['Empty Passthrough Stage', '3-Wall Interview Set', '4-Wall Interior Room', 'Street Exterior', 'ICVFX LED Volume'],
   );
   for (const t of SCENE_TEMPLATES) {
     for (const text of [t.name, t.summary, t.contents]) {
@@ -213,6 +215,52 @@ test('templates: the ICVFX volume is on, latched to CAM A, its 180 degree arc in
   assert.ok(angleDeg(lightDirection(key.rotationY, key.rotationX), to) < 1, 'the key is aimed at the talent');
 });
 
+test('templates: the street is outdoors at golden hour, its front in the sun, everybody and everything on the sidewalk or the road', () => {
+  const scene = build('street-exterior');
+  assert.equal(scene.solar?.enabled && scene.solar.outdoors, true);
+  assert.equal(scene.lights?.length, 0, 'the sun is its light');
+  const [front] = scene.architecture!.walls;
+  assert.equal(scene.architecture!.walls.length, 1);
+  assert.deepEqual([front.finish, front.doors?.length, front.windows?.length], ['exposed_brick', 1, 3]);
+  const sun = calculateSolarEphemeris(scene.solar!);
+  assert.equal(sun.solarPhase, 'golden_hour');
+  assert.ok(sun.sunDirectionVector.z > 0.2, 'the sun shines on the side the cameras see');
+
+  // What lies under a place: the top of a sidewalk or of the road.
+  const ground = scene.props!.filter((p) => getBuiltinPropDefinition(p.assetId)!.standOn);
+  const under = (x: number, z: number) => {
+    const on = ground.filter((p) => {
+      const { width, depth } = getBuiltinPropDefinition(p.assetId)!.dimensions;
+      return Math.abs(x - p.position.x) <= width / 2 + 1e-9 && Math.abs(z - p.position.z) <= depth / 2 + 1e-9;
+    });
+    assert.ok(on.length > 0, `nothing under ${x}, ${z}`);
+    return getBuiltinPropDefinition(on[0].assetId)!.dimensions.height;
+  };
+  const things = scene.props!.filter((p) => !ground.includes(p));
+  for (const t of [...things, ...scene.actors]) assert.equal(t.position.y, under(t.position.x, t.position.z), `${t.name} stands on what is under it`);
+  for (const end of [front.start, front.end]) assert.equal(end.y, under(end.x, end.z));
+  // Nobody stands in a thing, and no two things in each other.
+  const half = (p: PropData) => {
+    const { width, depth } = getBuiltinPropDefinition(p.assetId)!.dimensions, c = Math.abs(Math.cos(p.rotationY)), n = Math.abs(Math.sin(p.rotationY));
+    return [(width * c + depth * n) / 2, (width * n + depth * c) / 2];
+  };
+  const apart = (a: { x: number; z: number }, b: { x: number; z: number }, w: number, d: number) => Math.abs(a.x - b.x) > w || Math.abs(a.z - b.z) > d;
+  for (const t of things) {
+    const [w, d] = t.assetId === 'street_tree' ? [0.3, 0.3] : half(t);
+    for (const a of scene.actors) assert.ok(apart(a.position, t.position, w + 0.3, d + 0.3), `${a.name} is clear of ${t.name}`);
+    for (const o of things) if (o !== t && o.assetId !== 'street_tree') assert.ok(apart(o.position, t.position, w + half(o)[0], d + half(o)[1]), `${t.name} is clear of ${o.name}`);
+    if (t.position.z < -5.2 && t.assetId !== 'street_tree') assert.ok(t.position.z - d > front.start.z + front.thicknessM / 2, `${t.name} is out of the wall`);
+  }
+  const [lead, partner] = scene.actors;
+  for (const [a, other] of [[lead, partner], [partner, lead]] as const) {
+    const facing = { x: Math.sin(a.rotationY), y: 0, z: Math.cos(a.rotationY) };
+    assert.ok(angleDeg(facing, { x: other.position.x - a.position.x, y: 0, z: other.position.z - a.position.z }) < 1, `${a.name} faces ${other.name}`);
+  }
+  assert.deepEqual(scene.cameras.map((c) => [c.name, c.lensFocalLength, c.focusTargetActorId]), [['CAM A', 35, lead.id], ['CAM B', 85, lead.id]]);
+  const report = auditSceneContinuity(scene);
+  assert.deepEqual(report.issues.map((i) => i.title), []);
+});
+
 test('templates: the walled sets are clean under the continuity audit and everything stands inside the walls', () => {
   for (const id of ['three-wall-interview', 'four-wall-room'] as const) {
     const scene = build(id);
@@ -239,10 +287,10 @@ test('templates: every camera has the whole head of the actor it is focused on i
       const [chin, crown] = HEADS[bodyOf(who.person!)][who.stance as 'standing' | 'seated-chair'];
       const distance = Math.hypot(who.position.x - cam.position.x, who.position.z - cam.position.z);
       const height = ((sensorFormat(cam.formatId).gateWidthMm / aspectValue(cam.aspect)) * distance) / cam.lensFocalLength;
-      const [low, high] = [cam.position.y - height / 2, cam.position.y + height / 2];
+      const feet = who.position.y, [low, high] = [cam.position.y - feet - height / 2, cam.position.y - feet + height / 2];
       assert.ok(low < chin && high > crown, `${t.id} ${cam.name}: sees ${low.toFixed(2)} to ${high.toFixed(2)} m, the head is at ${chin} to ${crown} m`);
       seen++;
     }
   }
-  assert.equal(seen, 5);
+  assert.equal(seen, 7);
 });

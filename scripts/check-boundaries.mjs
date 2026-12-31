@@ -143,6 +143,7 @@ export const PURE_MODULES = [
   // What props and dressing look like: meshes made in code
   'shapes',
   'propShapes',
+  'outdoorShapes',
   'dressingShapes',
   'atmosphere',
   'cameraGrip',
@@ -407,6 +408,7 @@ const ON_DEMAND_MODULES = [
   // What the catalog's props and the set dressing look like: loaded with the first prop or the first dressing
   'shapes',
   'propShapes',
+  'outdoorShapes',
   'dressingShapes',
   'shapeMesh',
   'dressingLayout',

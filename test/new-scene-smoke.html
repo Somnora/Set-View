@@ -46,7 +46,7 @@
           await sleep(50);
         }
       };
-      const IDS = ['empty-stage', 'three-wall-interview', 'four-wall-room', 'icvfx-volume'];
+      const IDS = ['empty-stage', 'three-wall-interview', 'four-wall-room', 'street-exterior', 'icvfx-volume'];
       const overlays = () => document.querySelectorAll('.template-picker-overlay');
       const card = (id) => document.querySelector(`button.template-picker-card[data-template-id="${id}"]`);
       const sceneCount = () => JSON.parse(localStorage.getItem('setview.sceneIndex') || '[]').length;
@@ -112,7 +112,7 @@
         if (ov1) {
           check(ov1.parentElement === document.body, 'the picker mounts on body');
           const cards = Array.from(ov1.querySelectorAll('button.template-picker-card'));
-          check(cards.map((c) => c.dataset.templateId).join() === IDS.join(), `4 cards in order: ${cards.map((c) => c.dataset.templateId).join(', ')}`);
+          check(cards.map((c) => c.dataset.templateId).join() === IDS.join(), `5 cards in order: ${cards.map((c) => c.dataset.templateId).join(', ')}`);
           check(cards.every((c) => c.type === 'button' && c.textContent.trim().length > 0), 'each card is a button with its copy');
           check(getComputedStyle(ov1).zIndex === '10000', `the overlay rule from style.css applies (z-index ${getComputedStyle(ov1).zIndex})`);
           const dialog = ov1.querySelector('.template-picker-dialog');
@@ -161,7 +161,7 @@
           check(s.name === 'Scene 3' && hook.canUndo() === false, `"${s.name}", no undo step`);
         }
 
-        // --- 4. 4-Wall Interior Room and ICVFX LED Volume ---
+        // --- 4. 4-Wall Interior Room, Street Exterior and ICVFX LED Volume ---
         let id = hook.currentSceneId();
         if (await openPicker(() => newBtn.click(), 'Room')) {
           card('four-wall-room').click();
@@ -175,6 +175,17 @@
           check(hook.canUndo() === false, 'not an undo step');
         }
         id = hook.currentSceneId();
+        if (await openPicker(() => newBtn.click(), 'Street')) {
+          card('street-exterior').click();
+          await waitFor(() => hook.currentSceneId() !== id);
+          const s = hook.sceneSnapshot();
+          check(hook.currentSceneId() !== id && s.architecture?.walls?.length === 1 && s.solar?.outdoors === true, `Street Exterior: ${s.architecture?.walls?.length} house front, outdoors ${s.solar?.outdoors}`);
+          check(s.actors.length === 2 && s.cameras.length === 2 && s.props?.length === 11, `with ${s.actors.length} actors, ${s.cameras.length} cameras, ${s.props?.length} props`);
+          const drawn = await waitFor(() => hook.renderedPropCount() === 11, 8000);
+          check(!!drawn, `every prop is drawn (${hook.renderedPropCount()})`);
+          check(hook.canUndo() === false, 'not an undo step');
+        }
+        id = hook.currentSceneId();
         if (await openPicker(() => newBtn.click(), 'ICVFX')) {
           card('icvfx-volume').click();
           await waitFor(() => hook.currentSceneId() !== id);
@@ -183,7 +194,7 @@
           check(s.actors.length === 1 && s.cameras.length === 1 && (s.lights?.length ?? 0) === 1, `with ${s.actors.length} actor, ${s.cameras.length} camera, ${s.lights?.length ?? 0} light`);
           check(hook.canUndo() === false, 'not an undo step');
         }
-        check(sceneCount() === 5, `five scenes in all (${sceneCount()})`);
+        check(sceneCount() === 6, `six scenes in all (${sceneCount()})`);
 
         // --- 5. Two quick opens: one picker ---
         newBtn.click();
@@ -201,7 +212,7 @@
         key(window, 'Enter');
         const requested = await waitFor(() => xrCalls.requestSession === 1, 3000);
         check(!!requested, `control: Enter with no picker up requests a session (${xrCalls.requestSession})`);
-        check(sceneCount() === 5, 'and creates no scene');
+        check(sceneCount() === 6, 'and creates no scene');
 
         out.textContent = `NEWSCENE-SMOKE ${failed ? 'FAIL' : 'PASS'}\n${lines.join('\n')}`;
         if (failed) out.style.color = '#f66';
