@@ -6,9 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { actorHeightM, bodyOf, cyclePerson, isPersonId, naturalHeightM, nextPerson, PEOPLE, personInfo, PLAIN_FIGURE, portraitPath, recast } from '../../src/people.ts';
 import { ACTIONS, GAITS, STANCE_MOVES } from '../../src/movement.ts';
-import { createActor, createScene, duplicateActor, isSceneData, normalizeScene, type ActorData, type SceneData } from '../../src/model.ts';
-import { updateActor } from '../../src/controllers/selection.ts';
-import type { App } from '../../src/main.ts';
+import { createActor, createScene, duplicateActor, isSceneData, normalizeScene, type SceneData } from '../../src/model.ts';
 
 const DIR = new URL('../../public/people/', import.meta.url);
 const files = readdirSync(DIR);
@@ -100,40 +98,4 @@ test('People: a scene from before there were people opens with a cast, and keeps
   assert.equal(JSON.stringify(old), once, 'opening it again changes nobody');
   (old.actors[0] as unknown as Record<string, unknown>).person = 7;
   assert.equal(isSceneData(old), false);
-});
-
-test('Editing an actor on the page: the open set is one undo step, a stored one is saved, and only what was given changes', () => {
-  const calls: string[] = [];
-  const saved: SceneData[] = [];
-  const stored = createScene('stored');
-  const open = createScene('open');
-  for (const s of [stored, open]) Object.assign(createActor(s, { x: 1, y: 0, z: 2 }, 0.5), { lookAtTargetActorId: 'somebody', animationClip: 'wave' });
-  const app = {
-    sceneData: open,
-    persistence: {
-      loadScene: (id: string) => (id === stored.id ? structuredClone(stored) : null),
-      updateScene: (s: SceneData) => saved.push(s),
-      saveNow: () => calls.push('save'),
-    },
-    actors: { get: () => null },
-    markDirty: () => calls.push('undo step'),
-    refreshWristState: () => {},
-    refreshLanding: () => calls.push('page'),
-  } as unknown as App;
-  const patch: Partial<ActorData> = { id: 'another', name: 'Ana', person: 'w-scarf', heightM: Number.NaN, lookAtTargetActorId: undefined };
-
-  updateActor(app, stored.id, stored.actors[0].id, patch);
-  const [a] = saved[0].actors;
-  assert.deepEqual([a.id, a.name, a.person, a.animationClip, a.position, a.rotationY], [stored.actors[0].id, 'Ana', 'w-scarf', 'wave', { x: 1, y: 0, z: 2 }, 0.5]);
-  assert.equal(a.heightM, naturalHeightM('w-scarf'), 'what cannot be is put right');
-  const kept = JSON.parse(JSON.stringify(saved[0])) as SceneData;
-  assert.ok(isSceneData(kept));
-  assert.equal('lookAtTargetActorId' in kept.actors[0], false, 'undefined clears a field');
-  assert.deepEqual(calls, ['page'], 'the open set is left alone');
-
-  updateActor(app, open.id, open.actors[0].id, patch);
-  assert.equal(open.actors[0].name, 'Ana');
-  assert.deepEqual(calls.slice(1), ['save', 'undo step', 'page']);
-  updateActor(app, 'gone', 'x', patch);
-  assert.equal(saved.length, 1);
 });

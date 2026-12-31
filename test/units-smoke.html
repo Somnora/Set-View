@@ -74,6 +74,8 @@
         // 1. Feet and inches.
         const unitsBtn = await until(() => buttonByText(/^Units:/));
         if (!unitsBtn) throw new Error('no units button');
+        const prep = await until(() => document.querySelector(`details.prep[data-scene-id="${scene.id}"]`));
+        if (prep) prep.open = true; // the panel is built when it is opened
         const addRoom = await until(() => buttonByText(/Add Test Room/));
         if (!addRoom) throw new Error('no Add Test Room button');
         addRoom.click();

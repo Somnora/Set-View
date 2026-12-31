@@ -16,12 +16,12 @@ import {
 import {
   auditSceneContinuity as auditSceneContinuityEngine,
   coverageFormat,
-  coverageSide,
   generateAutoShotCoverage,
   generateDirectorDeckHtml,
   generateScreenplayShotListCsv,
   parseFdxScript,
 } from '../../screenplayStudio.ts';
+import { coverageSide } from '../../setSpace.ts';
 import { createModalShell, downloadBlob } from '../modalShell.ts';
 import './styles/screenplay.css';
 

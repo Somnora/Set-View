@@ -124,6 +124,8 @@
           12000,
         );
 
+        const prep = document.querySelector('#landing .scene.current details.prep') ?? document.querySelector('#landing details.prep');
+        if (prep) prep.open = true; // the panel is built when it is opened
         const storageLine = await until(
           () => infoLines().find((t) => t.startsWith('Storage:') && !t.includes('measuring')),
           12000,

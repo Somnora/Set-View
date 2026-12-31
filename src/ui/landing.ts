@@ -4,14 +4,9 @@ import type { UnitChoice, UpAxisChoice } from '../locationImport.ts';
 import { describeSceneFileKind, sniffSceneFile, SNIFF_BYTES, type SceneFileKind } from '../sceneImport.ts';
 import { dropActionsFor, dropRefusal, propExtensionFor, type DropEntry } from '../dropBox.ts';
 import { otherUnitSystem, readUnitSystem, writeUnitSystem, type UnitSystem } from '../units.ts';
-import type {
-  ActorData,
-  CameraSetupData,
-  LightData,
-  MarkOp,
-  SceneData,
-} from '../model.ts';
-import type { StanceId } from '../pose.ts';
+import type { SceneData } from '../model.ts';
+import type { SceneHost } from '../controllers/pageEdits.ts';
+import type { StorageProblem } from '../persistence.ts';
 import { deviceStorage } from './deviceStorage.ts';
 import type { TakesHost } from './takesPanel.ts';
 
@@ -42,16 +37,12 @@ export interface LandingCallbacks {
   onImport: (file: File) => void;
   /** A PNG or JPEG floor plan for a scene (P4.6), picked or taken from the drop box. */
   onImportFloorPlan?: (sceneId: string, file: File) => void;
-  /** Removes a scene's floor plan (the Scene card's Remove plan). */
-  onRemovePlan?: (sceneId: string) => void;
   onRename: (id: string, name: string) => void;
   onExportFloorplan: (id: string) => void;
   onExportShotList: (id: string) => void;
   onExportNleTimeline?: (id: string) => void;
   onExportUe5Bridge?: (id: string) => void;
-  onExportAIPrompt?: (id: string) => void;
   onAiShotAnalysis?: (id: string) => void;
-  onRemoveScan: (id: string) => void;
   onExportScanObj?: (id: string) => void;
   onExportScanPly?: (id: string) => void;
   onExportScanUsd?: (id: string) => void;
@@ -74,26 +65,17 @@ export interface LandingCallbacks {
   takes?: TakesHost;
   /** One-line storage usage for the Scene & Environment card (may be cached). */
   getStorageSummary?: () => Promise<string>;
-  /** Turns a scene's ICVFX LED volume on or off without opening ICVFX Studio. */
-  onSetLedVolumeEnabled?: (sceneId: string, enabled: boolean) => void;
   /** Opens the desktop 3D preview (orbit + playback) for a scene. */
   onPreview: (id: string) => void;
-  /** Full scene for the inline camera editor, or null. */
+  /** A scene in full, or null when it is gone or cannot be read. */
   getScene: (id: string) => SceneData | null;
-  onUpdateCamera: (sceneId: string, cameraId: string, patch: Partial<CameraSetupData>) => void;
-  onAddCamera?: (sceneId: string) => void;
-  onDeleteCamera?: (sceneId: string, cameraId: string) => void;
-  onAddActor?: (sceneId: string) => void;
-  onUpdateActor?: (sceneId: string, actorId: string, patch: Partial<ActorData>) => void;
-  onDeleteActor?: (sceneId: string, actorId: string) => void;
-  onAddLight?: (sceneId: string) => void;
-  onUpdateLight?: (sceneId: string, lightId: string, patch: Partial<LightData>) => void;
-  onDeleteLight?: (sceneId: string, lightId: string) => void;
-  onSetPace: (sceneId: string, walkSpeed: number) => void;
-  onSetStance: (sceneId: string, actorId: string, stance: StanceId) => void;
-  onSetScale?: (sceneId: string, actorId: string, scale: number) => void;
-  /** Desktop blocking editor: one mark-list operation (see model.MarkOp). */
-  onEditMarks: (sceneId: string, actorId: string, op: MarkOp) => void;
+  /** The App, as an edit of a scene needs it (controllers/pageEdits.ts). */
+  host: SceneHost;
+  /** Why getScene has nothing for a listed scene, with what the user can do about it. */
+  whyUnreadable: (id: string) => Parameters<StorageProblem>;
+  /** The kept original of a scene that opened without its damaged parts, as a file to download; null when there is none. */
+  damaged: (id: string) => { label: string; run: () => void } | null;
+  dropDamaged: (id: string) => void;
   /** Opens the collaborative session modal (LAN Live Sync through the bridge, else this device only). */
   onCollab?: () => void;
   /** Opens the 3D Set & Prop Asset Library modal. */
@@ -543,8 +525,6 @@ export class Landing {
     });
   }
 
-  /** Shows an AR-start failure on the landing page (the wrist debug log is
-      unreachable when the session never starts). */
   /** Picks a PNG or JPEG for a scene's floor plan (asks first when it would replace one). */
   pickFloorPlan(sceneId: string, sceneName: string): void {
     const scene = this.cb.getScene(sceneId);
@@ -604,6 +584,8 @@ export class Landing {
     });
   }
 
+  /** Shows an AR-start failure on the landing page (the wrist debug log is
+      unreachable when the session never starts). */
   showStartError(message: string): void {
     const p = document.createElement('p');
     p.className = 'bad';
@@ -614,96 +596,6 @@ export class Landing {
   /** Up-axis and unit choices for the next location import (kept across re-renders). */
   locationImportUpAxis: UpAxisChoice = 'auto';
   locationImportUnit: UnitChoice = 'auto';
-
-  /**
-   * "Import location" row of the Scene & Environment card: a picker with no
-   * accept filter (pickers that drop extensions must still offer the file;
-   * the importer identifies files by content), up-axis and unit overrides,
-   * and drag and drop onto the whole card. Replacing a location asks first,
-   * since a scene holds one location (review R7).
-   */
-  buildLocationImportRow(sceneId: string, hasScan: boolean, dropTarget: HTMLElement): HTMLElement {
-    const row = document.createElement('div');
-    row.className = 'cam-edit location-import';
-    const start = (file: File) => {
-      if (hasScan && !confirm(`Replace this scene's location with "${file.name}"?`)) return;
-      this.cb.onImportLocation?.(sceneId, file, { upAxis: this.locationImportUpAxis, unit: this.locationImportUnit });
-    };
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.hidden = true;
-    input.onchange = () => {
-      const f = input.files?.[0];
-      input.value = '';
-      if (f) start(f);
-    };
-    const btn = document.createElement('button');
-    btn.className = 'small';
-    btn.textContent = hasScan ? 'Replace location...' : 'Import location...';
-    btn.title = "Use a phone scan or any mesh (GLB, OBJ, FBX or PLY mesh) as this scene's location. You can also drop the file on this card.";
-    btn.onclick = () => input.click();
-    row.append(btn, input);
-
-    const select = <T extends string>(label: string, value: T, options: [T, string][], set: (v: T) => void) => {
-      const wrap = document.createElement('label');
-      wrap.className = 'field';
-      const span = document.createElement('span');
-      span.textContent = label;
-      const sel = document.createElement('select');
-      for (const [v, text] of options) {
-        const o = document.createElement('option');
-        o.value = v;
-        o.textContent = text;
-        sel.appendChild(o);
-      }
-      sel.value = value;
-      sel.onchange = () => set(sel.value as T);
-      wrap.append(span, sel);
-      return wrap;
-    };
-    row.appendChild(
-      select<UpAxisChoice>(
-        'Up axis',
-        this.locationImportUpAxis,
-        [
-          ['auto', 'Y-up (glTF, Polycam)'],
-          ['ZUP', 'Z-up'],
-          ['RDF', 'Y-down (OpenCV)'],
-        ],
-        (v) => (this.locationImportUpAxis = v),
-      ),
-    );
-    row.appendChild(
-      select<UnitChoice>(
-        'Units',
-        this.locationImportUnit,
-        [
-          ['auto', 'Auto'],
-          ['m', 'Meters'],
-          ['cm', 'Centimetres'],
-          ['mm', 'Millimetres'],
-        ],
-        (v) => (this.locationImportUnit = v),
-      ),
-    );
-
-    // Drag and drop a file anywhere on the card.
-    const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
-    dropTarget.addEventListener('dragover', (e) => {
-      if (!hasFiles(e)) return;
-      e.preventDefault();
-      dropTarget.classList.add('drop-target');
-    });
-    dropTarget.addEventListener('dragleave', () => dropTarget.classList.remove('drop-target'));
-    dropTarget.addEventListener('drop', (e) => {
-      dropTarget.classList.remove('drop-target');
-      const f = e.dataTransfer?.files?.[0];
-      if (!f) return;
-      e.preventDefault();
-      start(f);
-    });
-    return row;
-  }
 
   /**
    * Shows a dismissible message at the top of the 2D page, over the landing or the
@@ -723,10 +615,7 @@ export class Landing {
       warn: ['rgba(120, 53, 15, 0.94)', '#fbbf24', '#fef3c7'],
       info: ['rgba(12, 74, 110, 0.94)', '#38bdf8', '#e0f2fe'],
     }[kind];
-    let banner: HTMLElement | null = null;
-    for (const child of Array.from(this.bannerEl.children)) {
-      if ((child as HTMLElement).dataset.key === key) banner = child as HTMLElement;
-    }
+    let banner = this.bannerFor(key);
     if (!banner) {
       const b = document.createElement('div');
       b.dataset.key = key;
@@ -741,10 +630,7 @@ export class Landing {
       dismiss.textContent = '✕';
       dismiss.title = 'Dismiss';
       dismiss.setAttribute('aria-label', 'Dismiss');
-      dismiss.onclick = () => {
-        b.remove();
-        if (this.bannerEl.children.length === 0) this.bannerEl.style.display = 'none';
-      };
+      dismiss.onclick = () => this.dropBanner(key);
       b.appendChild(dismiss);
       this.bannerEl.appendChild(b);
       banner = b;
@@ -777,6 +663,16 @@ export class Landing {
     this.bannerEl.style.display = 'flex';
   }
 
+  private bannerFor(key: string): HTMLElement | undefined {
+    return (Array.from(this.bannerEl.children) as HTMLElement[]).find((b) => b.dataset.key === key);
+  }
+
+  /** Takes a message away: it was dismissed, or is no longer true. */
+  dropBanner(key: string): void {
+    this.bannerFor(key)?.remove();
+    if (this.bannerEl.children.length === 0) this.bannerEl.style.display = 'none';
+  }
+
   setDiagnostics(report: SupportReport): void {
     this.enterBtn.disabled = !report.immersiveAR;
     if (report.immersiveAR) {
@@ -789,9 +685,27 @@ export class Landing {
     }
   }
 
+  /** Shows these scenes: at once, or as soon as that takes nothing out of the user's hands (ui/redraw.ts). */
   refreshScenes(scenes: SceneSummary[], currentId: string | null): void {
     this.currentSceneId = currentId;
     this.lastScenes = scenes;
+    if (this.drawing) return; // a problem found while drawing says so, and draws nothing new
+    if (landingPrep) landingPrep.redraw(this.listEl, () => this.drawScenes());
+    else this.drawScenes();
+  }
+
+  private drawing = false;
+
+  private drawScenes(): void {
+    this.drawing = true;
+    try {
+      this.drawList(this.lastScenes, this.currentSceneId);
+    } finally {
+      this.drawing = false;
+    }
+  }
+
+  private drawList(scenes: SceneSummary[], currentId: string | null): void {
     // Edits re-render the whole list; keep expanded prep panels expanded so
     // the blocking editor doesn't collapse after every field change.
     const openIds = new Set(
@@ -813,6 +727,7 @@ export class Landing {
     for (const s of scenes) {
       const row = document.createElement('div');
       row.className = 'scene' + (s.id === currentId ? ' current' : '');
+      row.dataset.id = s.id;
       if (s.unsaved) row.dataset.unsaved = 'true';
 
       const head = document.createElement('div');
@@ -826,6 +741,7 @@ export class Landing {
           ? '<span class="unsaved-note" style="color: #fbbf24;">Not saved: Export it to keep it</span>'
           : ''
       }`;
+      info.dataset.key = 'open';
       info.onclick = () => this.cb.onSelect(s.id);
       head.appendChild(info);
       for (const [label, fn] of [
@@ -835,11 +751,14 @@ export class Landing {
         ['Export', this.cb.onExport],
         ...(this.cb.onExportPackage ? ([['Package', this.cb.onExportPackage]] as const) : []),
         ...(this.cb.onImportFloorPlan ? ([['Plan', (id: string) => this.pickFloorPlan(id, s.name)]] as const) : []),
-        ['Del', this.cb.onDelete],
+        ['Del', (id: string) => {
+          if (confirm(`Delete "${s.name}" from this device? This cannot be undone.`)) this.cb.onDelete(id);
+        }],
       ] as const) {
         const b = document.createElement('button');
         b.className = 'small';
         b.textContent = label;
+        b.dataset.key = label;
         if (label === 'Package') b.title = 'Download a .setviewpkg: the scene with its scan, original files, splats and uploaded models, for another device or Unreal';
         if (label === 'Plan') b.title = 'Add a floor plan (PNG or JPEG) to lie on the floor in AR, to trace walls over';
         b.onclick = () => fn(s.id);
@@ -863,11 +782,17 @@ export class Landing {
       const det = document.createElement('details');
       det.className = 'prep';
       det.dataset.sceneId = s.id;
-      if (openIds.has(s.id)) det.open = true;
       const sum = document.createElement('summary');
       sum.textContent = 'Shots & exports';
+      sum.dataset.key = 'summary';
       det.appendChild(sum);
-      det.appendChild(this.buildPrepPanel(s.id));
+      // Built when it is opened: a closed one would read and check its whole scene for nothing.
+      const fill = () => {
+        if (det.open && !sum.nextSibling) det.appendChild(this.buildPrepPanel(s.id));
+      };
+      det.open = openIds.has(s.id);
+      fill();
+      det.addEventListener('toggle', fill);
       row.appendChild(det);
 
       this.listEl.appendChild(row);
@@ -901,24 +826,6 @@ export class Landing {
       (e: unknown) => console.error('[setview] could not load the scene prep panel', e),
     );
   }
-
-  buildLightEditor(sceneId: string, light: LightData): HTMLElement {
-    return landingPrep?.buildLightEditor(this, sceneId, light) as never;
-  }
-
-  buildActorEditor(sceneId: string, actor: ActorData): HTMLElement {
-    return landingPrep?.buildActorEditor(this, sceneId, actor) as never;
-  }
-
-  buildMarksEditor(sceneId: string, actor: ActorData): HTMLElement {
-    return landingPrep?.buildMarksEditor(this, sceneId, actor) as never;
-  }
-
-  buildCameraEditor(sceneId: string, cam: CameraSetupData, scene?: SceneData): HTMLElement {
-    return landingPrep?.buildCameraEditor(this, sceneId, cam, scene) as never;
-  }
-
-
 
   show(visible: boolean): void {
     this.root.style.display = visible ? '' : 'none';
@@ -987,7 +894,7 @@ Hands (no controllers): pinch = trigger (place / select / press); tap the palm
   needs a grab (squeeze), which is not yet verified with hand tracking.
 
 Desktop prep (no headset)
-  Rename scenes · set each actor's stance · edit each camera's lens / format /
-  aspect / T-stop / height · export a floorplan PNG, a Markdown shot list or the
-  Shot Book · Audio Cues studio · starter templates on New Scene
+  Shots & exports on a scene: add, change, aim and delete actors, cameras and
+  lights, with undo · floorplan PNG, shot list, Shot Book, animatic · studios
+  Starter templates on New Scene
   Keys: Enter = Enter AR · N = New Scene (templates)`;

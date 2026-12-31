@@ -1,41 +1,54 @@
 /**
- * The landing page's per-scene prep panel (exports, the scene and studio
- * cards, and the actor, marks, camera and light editors). Built when a scene's
- * row is rendered, but loaded after boot: landing.ts fetches this module right
- * away and re-renders the list when it arrives (a row shows a placeholder until
- * then).
+ * The panel of a scene on the landing page: its exports and studios, and its
+ * actors with their marks, its cameras with theirs, and its lights, to add,
+ * change and delete. Loaded after boot (landing.ts shows a placeholder until
+ * then), built when a scene's row is opened and again after every edit
+ * (redraw.ts keeps the user's place).
+ *
+ * Every edit is a function over the scene's data that goes through
+ * controllers/pageEdits.ts: one undo step, for the open scene and any other.
+ * Lengths are shown and typed in the device's units; scenes hold meters.
  */
 import type { Landing } from './landing.ts';
 import { AR_MOVEMENT } from '../appShared.ts';
 import { vignetteAtFullGlide } from '../comfortAudit.ts';
-import { formatDims } from '../units.ts';
 import { check180LineOfAction } from '../continuityCore.ts';
+import { editScene, stepScene, stepsAt, undoLast } from '../controllers/pageEdits.ts';
 import { cameraFormat, findCamerasInFrustums } from '../lens.ts';
 import { shotFraming } from '../cameraSubject.ts';
-import { escapeHtml } from '../escape.ts';
-import { createSolarEnvironmentConfig } from '../solarConfig.ts';
+import { createSolarEnvironmentConfig, hourMinute } from '../solarConfig.ts';
 import { calculateSolarEphemeris } from '../solarEngine.ts';
 import { createVRProfilerConfig } from '../profilerConfig.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
 import { createSetDressingConfig } from '../setDressingConfig.ts';
-import { ASPECT_NAMES, MAX_KEYFRAMES, SENSOR_FORMATS, TRIPOD_HEIGHTS, createScene, type ActorData, type CameraSetupData, type LightData, type MarkOp, type SceneData } from '../model.ts';
+import { LIGHT_MAX_CONE_DEG, LIGHT_TYPES } from '../lightRig.ts';
+import {
+  applyCameraMarkOp,
+  applyMarkOp,
+  ASPECT_NAMES,
+  cameraSpeed,
+  DEFAULT_DOLLY_SPEED_MS,
+  MAX_CAMERA_KEYFRAMES,
+  MAX_KEYFRAMES,
+  SENSOR_FORMATS,
+  TRIPOD_HEIGHTS,
+  type ActorData,
+  type AspectName,
+  type CameraMarkOp,
+  type CameraSetupData,
+  type LightData,
+  type LightType,
+  type MarkOp,
+  type SceneData,
+} from '../model.ts';
 import { actorHeightM } from '../people.ts';
 import { STANCES, type StanceId } from '../pose.ts';
+import { addActor, addCamera, addLight, aimAt, findPart, moveAlong, removePart, type PartKind } from '../sceneEdits.ts';
+import { formatDims, formatLength, parseLength } from '../units.ts';
+import type { UnitChoice, UpAxisChoice } from '../locationImport.ts';
 import { studioModals } from './lazyModals.ts';
-
-/** Shot Book: the print packet, built in the exporters chunk from a snapshot of the scene. */
-async function exportShotBook(app: Landing, sceneId: string): Promise<void> {
-  const live = app.cb.getScene(sceneId);
-  if (!live) return;
-  // Snapshot before the first await: an undo or a peer patch during the chunk load must not mix two scenes.
-  const scene = JSON.parse(JSON.stringify(live)) as SceneData;
-  try {
-    const { downloadShotBook } = await import('../exporters.ts');
-    await downloadShotBook(scene, { units: app.units, exportedAt: Date.now() });
-  } catch (e) {
-    app.showBanner(`Could not build the Shot Book: ${(e as Error)?.message ?? e}`, 'error', 'shot-book');
-  }
-}
+import { bringUp } from './redraw.ts';
+export { redraw } from './redraw.ts';
 
 /** "+ New Scene" and N (landing.ts openNewScene): the template picker, loaded on first use. */
 export function openNewScenePicker(app: Landing): void {
@@ -48,978 +61,672 @@ export function openNewScenePicker(app: Landing): void {
   );
 }
 
-/** Export buttons + responsive grid for Scene, Cast/Actors, Cameras, and Lighting. */
-export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
-  const panel = document.createElement('div');
-  panel.className = 'prep-body';
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', ...inside: (Node | string)[]): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...inside);
+  return e;
+}
 
-  const exports = document.createElement('div');
-  exports.className = 'bar';
+/** One scene's panel while it is built. */
+interface Panel {
+  readonly app: Landing;
+  readonly scene: SceneData;
+  /** One edit, one undo step. False when the change turned itself down. */
+  edit(change: (scene: SceneData) => unknown): boolean;
+}
 
-  const btn = (label: string, fn?: (id: string) => void) => {
-    if (!fn) return;
-    const b = document.createElement('button');
-    b.className = 'small primary';
-    b.textContent = label;
-    b.onclick = () => fn(sceneId);
-    exports.appendChild(b);
-  };
+type Option = readonly [value: string, label: string];
 
-  btn('⬇ Floorplan PNG', app.cb.onExportFloorplan);
-  btn('⬇ Shot List MD', app.cb.onExportShotList);
-  btn('📖 Shot Book', (id) => void exportShotBook(app, id));
-  btn('🎬 NLE & EDL Export', app.cb.onExportNleTimeline);
-  btn('🎬 Dailies Video Reel', app.cb.onOpenDailiesStudio);
-  btn('💡 DMX Bridge', app.cb.onOpenDmxBridge ? () => app.cb.onOpenDmxBridge!(sceneId) : undefined);
-  btn('🎬 ICVFX Volume', app.cb.onOpenIcvfxStudio ? () => app.cb.onOpenIcvfxStudio!(sceneId) : undefined);
-  btn('🎙️ Acoustics Studio', app.cb.onOpenAcousticsStudio ? () => app.cb.onOpenAcousticsStudio!(sceneId) : undefined);
-  btn('🔊 Audio Cues', app.cb.onOpenAudioCuesStudio ? () => app.cb.onOpenAudioCuesStudio!(sceneId) : undefined);
-  btn('☀️ Solar Studio', app.cb.onOpenSolarStudio ? () => app.cb.onOpenSolarStudio!(sceneId) : undefined);
-  btn('📜 Screenplay Breakdown', app.cb.onOpenScreenplayStudio ? () => app.cb.onOpenScreenplayStudio!(sceneId) : undefined);
-  btn('⚡ Quest 3 Profiler', app.cb.onOpenWebXRProfiler ? () => app.cb.onOpenWebXRProfiler!(sceneId) : undefined);
-  btn('🛡️ VR Comfort', app.cb.onOpenVRComfort ? () => app.cb.onOpenVRComfort!(sceneId) : undefined);
-  btn('🎲 Set Dressing', app.cb.onOpenSetDressingStudio ? () => app.cb.onOpenSetDressingStudio!(sceneId) : undefined);
-  btn('🎮 UE5 & USD Bridge', app.cb.onExportUe5Bridge);
+const cm = (m: number): number => Math.round(m * 100) / 100 + 0;
+const deg = (rad: number): number => Math.round((rad * 180) / Math.PI) + 0;
+const rad = (degrees: number): number => (degrees * Math.PI) / 180;
+const FAR_M = 100;
 
-  btn('📡 UE5 LiveLink & VCam', app.cb.onOpenLiveLink ? () => app.cb.onOpenLiveLink!() : undefined);
-  btn('✨ 3DGS Scout Studio', app.cb.onGaussianSplatStudio ? () => app.cb.onGaussianSplatStudio!(sceneId) : undefined);
-  btn('📜 AI Prompt Text', app.cb.onExportAIPrompt ?? app.cb.onExportShotList);
-  btn('🤖 AI Shot Analysis', app.cb.onAiShotAnalysis);
-  panel.appendChild(exports);
+/**
+ * A row of fields and buttons. Each has a data-key made of what the row is
+ * about and its own name, which is the same the next time the row is drawn.
+ */
+class Row {
+  readonly node: HTMLElement;
+  private readonly p: Panel;
+  private readonly key: string;
 
-  const scene = app.cb.getScene(sceneId);
-  if (!scene) return panel;
-
-  const grid = document.createElement('div');
-  grid.className = 'prep-grid';
-
-  // --- Card 1: Scene & Environment ---
-  const envCard = document.createElement('div');
-  envCard.className = 'manager-card';
-  const envTitle = document.createElement('div');
-  envTitle.className = 'card-title';
-  envTitle.innerHTML = '<span>🎬 Scene & Environment</span>';
-  envCard.appendChild(envTitle);
-
-  const paceRow = document.createElement('div');
-  paceRow.className = 'cam-edit';
-  const paceLbl = document.createElement('label');
-  paceLbl.className = 'field';
-  const paceSpan = document.createElement('span');
-  paceSpan.textContent = 'Move pace m/s';
-  const paceInput = document.createElement('input');
-  paceInput.type = 'number';
-  paceInput.value = String(scene.walkSpeed.toFixed(1));
-  paceInput.step = '0.1';
-  paceInput.min = '0.4';
-  paceInput.max = '3.0';
-  paceInput.onchange = () => {
-    const n = Number(paceInput.value);
-    if (Number.isFinite(n)) {
-      const clamped = Math.min(3, Math.max(0.4, n));
-      app.cb.onSetPace(sceneId, clamped);
-    }
-  };
-  paceLbl.appendChild(paceSpan);
-  paceLbl.appendChild(paceInput);
-  paceRow.appendChild(paceLbl);
-  envCard.appendChild(paceRow);
-
-  const scanRow = document.createElement('div');
-  scanRow.className = 'cam-edit';
-  if (scene.scan) {
-    const sc = scene.scan;
-    const size = formatDims(sc.boundsMax.x - sc.boundsMin.x, sc.boundsMax.z - sc.boundsMin.z, undefined, {
-      system: app.units,
-      fractionIn: 1,
-      decimals: 1,
-    });
-    const info = document.createElement('span');
-    info.className = 'scan-info';
-    const tris = sc.triangles < 1000 ? `${sc.triangles}` : `${Math.round(sc.triangles / 1000)}k`;
-    const from = sc.source?.fileName ? `, from ${sc.source.fileName}` : '';
-    info.textContent = `📍 Location Scan: ${tris} tris (${size}${from})`;
-    scanRow.appendChild(info);
-
-    const scanBtnWrap = document.createElement('div');
-    scanBtnWrap.className = 'bar';
-    scanBtnWrap.style.marginTop = '6px';
-
-    const addBtn = (lbl: string, fn?: (id: string) => void) => {
-      if (!fn) return;
-      const b = document.createElement('button');
-      b.className = 'small';
-      b.textContent = lbl;
-      b.onclick = () => fn(sceneId);
-      scanBtnWrap.appendChild(b);
-    };
-
-    addBtn('📦 OBJ+MTL', app.cb.onExportScanObj);
-    addBtn('📐 OpenUSD', app.cb.onExportScanUsd);
-    addBtn('🌐 PLY', app.cb.onExportScanPly);
-    addBtn('🗺️ GeoJSON', app.cb.onExportScanGeoJson);
-    addBtn('📦 All 3D', app.cb.onExportScanPackage);
-
-    if (app.cb.onConvertRoomToWalls) {
-      const conv = document.createElement('button');
-      conv.className = 'small';
-      conv.textContent = '🧱 Walls from scan';
-      conv.title =
-        "Convert room to walls: preview the scan's walls, doors and windows in 3D, then Apply them as editable walls (one undo). The scan stays.";
-      conv.onclick = () => app.cb.onConvertRoomToWalls!(sceneId);
-      scanBtnWrap.appendChild(conv);
-    }
-
-    const rm = document.createElement('button');
-    rm.className = 'small';
-    rm.textContent = 'Remove scan';
-    rm.onclick = () => app.cb.onRemoveScan(sceneId);
-    scanBtnWrap.appendChild(rm);
-
-    scanRow.appendChild(scanBtnWrap);
-  } else {
-    const info = document.createElement('span');
-    info.className = 'scan-info';
-    info.textContent = '📍 No location scan attached';
-    scanRow.appendChild(info);
-
-    if (app.cb.onAddSyntheticScan) {
-      const testBtn = document.createElement('button');
-      testBtn.className = 'small';
-      testBtn.style.marginLeft = '8px';
-      testBtn.textContent = '+ Add Test Room Scan';
-      testBtn.title = 'Generate synthetic 3D room scan (floor, walls, furniture) for desktop testing';
-      testBtn.onclick = () => app.cb.onAddSyntheticScan!(sceneId);
-      scanRow.appendChild(testBtn);
-    }
-  }
-  envCard.appendChild(scanRow);
-  if (app.cb.onImportLocation) envCard.appendChild(app.buildLocationImportRow(sceneId, !!scene.scan, envCard));
-
-  const splatRow = document.createElement('div');
-  splatRow.className = 'cam-edit';
-  if (scene.gaussianClouds && scene.gaussianClouds.length > 0) {
-    const activeCloud = scene.gaussianClouds.find((c) => c.id === scene.activeSplatCloudId) || scene.gaussianClouds[0];
-    const info = document.createElement('span');
-    info.className = 'scan-info';
-    info.textContent = `✨ 3DGS Cloud: ${activeCloud.name} (${activeCloud.splatCount.toLocaleString()} splats)`;
-    splatRow.appendChild(info);
-
-    if (app.cb.onGaussianSplatStudio) {
-      const studioBtn = document.createElement('button');
-      studioBtn.className = 'small';
-      studioBtn.style.marginLeft = '8px';
-      studioBtn.textContent = 'Open 3DGS Studio';
-      studioBtn.onclick = () => app.cb.onGaussianSplatStudio?.(sceneId);
-      splatRow.appendChild(studioBtn);
-    }
-  } else {
-    const info = document.createElement('span');
-    info.className = 'scan-info';
-    info.textContent = '✨ No 3D Gaussian Splat cloud attached';
-    splatRow.appendChild(info);
-
-    if (app.cb.onGaussianSplatStudio) {
-      const studioBtn = document.createElement('button');
-      studioBtn.className = 'small';
-      studioBtn.style.marginLeft = '8px';
-      studioBtn.textContent = '+ Open 3DGS Studio';
-      studioBtn.onclick = () => app.cb.onGaussianSplatStudio?.(sceneId);
-      splatRow.appendChild(studioBtn);
-    }
-  }
-  envCard.appendChild(splatRow);
-
-  // The floor plan (P4.6): add, replace or remove it here too (P3, D23). The 2D page has no undo, so Remove asks.
-  const planRow = document.createElement('div');
-  planRow.className = 'cam-edit';
-  const planInfo = document.createElement('span');
-  planInfo.className = 'scan-info';
-  const plan = scene.floorPlan;
-  if (plan) {
-    const size = formatDims(plan.widthPx * plan.metersPerPixel, plan.heightPx * plan.metersPerPixel, undefined, { system: app.units, fractionIn: 1, decimals: 1 });
-    planInfo.textContent = `Floor plan: ${plan.name} (${size}, ${plan.calibrated ? 'to scale' : 'not scaled yet'}, ${Math.round(plan.opacity * 100)}%)`;
-  } else {
-    planInfo.textContent = 'No floor plan';
-  }
-  planRow.appendChild(planInfo);
-  if (app.cb.onImportFloorPlan) {
-    const pick = document.createElement('button');
-    pick.className = 'small';
-    pick.style.marginLeft = '8px';
-    pick.textContent = plan ? 'Replace plan...' : 'Add plan...';
-    pick.onclick = () => app.pickFloorPlan(sceneId, scene.name);
-    planRow.appendChild(pick);
-  }
-  if (plan && app.cb.onRemovePlan) {
-    const rm = document.createElement('button');
-    rm.className = 'small';
-    rm.style.marginLeft = '8px';
-    rm.textContent = 'Remove plan';
-    rm.onclick = () => {
-      if (confirm(`Remove the floor plan "${plan.name}" from "${scene.name}"?`)) app.cb.onRemovePlan!(sceneId);
-    };
-    planRow.appendChild(rm);
-  }
-  envCard.appendChild(planRow);
-
-  // New scenes start without the LED volume; this turns an existing scene's off
-  // (or back on) without a trip through ICVFX Studio.
-  if (app.cb.onSetLedVolumeEnabled && scene.icvfx) {
-    const ledOn = scene.icvfx.enabled;
-    const ledRow = document.createElement('div');
-    ledRow.className = 'cam-edit';
-    const info = document.createElement('span');
-    info.className = 'scan-info';
-    info.textContent = ledOn
-      ? `LED volume: on (${scene.icvfx.walls.filter((w) => w.enabled).length} walls)`
-      : 'LED volume: off';
-    ledRow.appendChild(info);
-    const ledBtn = document.createElement('button');
-    ledBtn.className = 'small';
-    ledBtn.style.marginLeft = '8px';
-    ledBtn.textContent = ledOn ? 'Turn LED volume off' : 'Turn LED volume on';
-    ledBtn.setAttribute('aria-pressed', String(ledOn));
-    ledBtn.onclick = () => app.cb.onSetLedVolumeEnabled!(sceneId, !ledOn);
-    ledRow.appendChild(ledBtn);
-    envCard.appendChild(ledRow);
+  constructor(p: Panel, key: string, cls: string) {
+    this.p = p;
+    this.key = key;
+    this.node = el('div', cls);
   }
 
-  if (app.cb.getStorageSummary) {
-    const storageRow = document.createElement('div');
-    storageRow.className = 'cam-edit';
-    const info = document.createElement('span');
-    info.className = 'scan-info';
-    info.textContent = 'Storage: measuring...';
-    storageRow.appendChild(info);
-    envCard.appendChild(storageRow);
-    void app.cb.getStorageSummary().then(
-      (line) => {
-        info.textContent = line;
-      },
-      () => {
-        info.textContent = 'Storage: unavailable';
-      },
-    );
+  private keyed<T extends HTMLElement>(name: string, input: T): T {
+    input.dataset.key = `${this.key}.${name}`;
+    return input;
   }
-  grid.appendChild(envCard);
 
-  // --- Card 2: Cast & Actor Blocking ---
-  const actorCard = document.createElement('div');
-  actorCard.className = 'manager-card';
-  const actorTitle = document.createElement('div');
-  actorTitle.className = 'card-title';
-  actorTitle.innerHTML = `<span>🎭 Cast & Actor Blocking (${scene.actors.length})</span>`;
-  if (app.cb.onAddActor) {
-    const addActorBtn = document.createElement('button');
-    addActorBtn.className = 'small primary';
-    addActorBtn.textContent = '+ Add Actor';
-    addActorBtn.onclick = () => app.cb.onAddActor!(sceneId);
-    actorTitle.appendChild(addActorBtn);
+  private labelled(label: string, input: HTMLElement): void {
+    this.node.append(el('label', 'field', el('span', '', label), input));
   }
-  actorCard.appendChild(actorTitle);
 
-  if (scene.actors.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    // Only point at "+ Add Actor" when that button is actually drawn.
-    empty.textContent = app.cb.onAddActor
-      ? 'No actors yet. Click "+ Add Actor" or place actors in AR.'
-      : 'No actors yet. Place them in AR: wheel Place (or X) to Actor, then pinch the floor ring.';
-    actorCard.appendChild(empty);
-  } else {
-    for (const actor of scene.actors) {
-      actorCard.appendChild(app.buildActorEditor(sceneId, actor));
-    }
-  }
-  grid.appendChild(actorCard);
-
-  // --- Card 3: Camera System ---
-  const camCard = document.createElement('div');
-  camCard.className = 'manager-card';
-  const camTitle = document.createElement('div');
-  camTitle.className = 'card-title';
-  camTitle.innerHTML = `<span>🎥 Camera Rig & Optics (${scene.cameras.length})</span>`;
-  if (app.cb.onAddCamera) {
-    const addCamBtn = document.createElement('button');
-    addCamBtn.className = 'small primary';
-    addCamBtn.textContent = '+ Add Camera';
-    addCamBtn.onclick = () => app.cb.onAddCamera!(sceneId);
-    camTitle.appendChild(addCamBtn);
-  }
-  camCard.appendChild(camTitle);
-
-  if (scene.cameras.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = app.cb.onAddCamera
-      ? 'No cameras yet. Click "+ Add Camera" or commit one in AR.'
-      : 'No cameras yet. Place one in AR: wheel Place (or X) to Cam, then pinch to drop it at your head.';
-    camCard.appendChild(empty);
-  } else {
-    if (scene.actors.length >= 2) {
-      const axis = check180LineOfAction(scene.cameras, scene.actors[0].position, scene.actors[1].position);
-      if (axis.hasCrossing) {
-        const warn = document.createElement('div');
-        warn.style.cssText = 'background:#451a03;border:1px solid #f59e0b;padding:6px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;color:#fbbf24;';
-        warn.textContent = '⚠️ 180° Axis Crossing Detected: Camera pair crosses line of action';
-        camCard.appendChild(warn);
-      } else if (scene.cameras.length > 1) {
-        const ok = document.createElement('div');
-        ok.style.cssText = 'background:#064e3b;border:1px solid #10b981;padding:6px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;color:#34d399;';
-        ok.textContent = '✅ 180° Continuity Clean';
-        camCard.appendChild(ok);
+  /** A typed value. `read` gives null for what is not one: the field then shows the old one again. */
+  private typed<T>(name: string, label: string, shown: string, read: (text: string) => T | null, apply: (v: T) => void): HTMLInputElement {
+    const input = this.keyed(name, el('input'));
+    input.type = 'text';
+    input.defaultValue = shown;
+    input.onchange = () => {
+      const v = read(input.value);
+      if (v === null) {
+        input.value = shown;
+        return;
       }
+      input.defaultValue = input.value; // taken: nothing half typed any more
+      apply(v);
+    };
+    this.labelled(label, input);
+    return input;
+  }
+
+  text(name: string, label: string, value: string, apply: (v: string) => void): HTMLInputElement {
+    return this.typed(name, label, value, (t) => t.trim() || null, apply);
+  }
+
+  number(name: string, label: string, value: number, [min, max, step]: readonly [number, number, number], apply: (n: number) => void): void {
+    const read = (t: string) => (t.trim() && Number.isFinite(Number(t)) ? Math.min(max, Math.max(min, Number(t))) : null);
+    const input = this.typed(name, label, String(value), read, apply);
+    Object.assign(input, { type: 'number', min: String(min), max: String(max), step: String(step) });
+  }
+
+  /** Meters, shown and typed in the device's units: 5'11", 13 ft 6 in, 1.8, 180 cm. */
+  length(name: string, label: string, meters: number, [min, max]: readonly [number, number], apply: (m: number) => void): void {
+    const system = this.p.app.units;
+    const read = (t: string) => {
+      const m = parseLength(t, system);
+      return m === null ? null : Math.min(max, Math.max(min, m));
+    };
+    this.typed(name, label, formatLength(meters, { system, fractionIn: 1, decimals: 2 }), read, apply).classList.add('length');
+  }
+
+  pick(name: string, label: string, options: readonly Option[], value: string, apply: (v: string) => void): void {
+    const select = this.keyed(name, el('select', '', ...options.map(([v, text]) => new Option(text, v, v === value, v === value))));
+    select.onchange = () => apply(select.value);
+    this.labelled(label, select);
+  }
+
+  button(name: string, label: string, title: string, run: () => void, cls = 'small'): HTMLButtonElement {
+    const b = this.keyed(name, el('button', cls, label));
+    b.title = title;
+    if (label.length < 3) b.setAttribute('aria-label', title); // a sign, not a word
+    b.onclick = run;
+    this.node.append(b);
+    return b;
+  }
+
+  say(text: string, cls = 'scan-info'): HTMLElement {
+    const s = el('span', cls, text);
+    this.node.append(s);
+    return s;
+  }
+}
+
+/** The panel, or why there is none. */
+export function buildPrepPanel(app: Landing, sceneId: string): HTMLElement {
+  const panel = el('div', 'prep-body');
+  const scene = app.cb.getScene(sceneId);
+  if (!scene) {
+    const [why, fix] = app.cb.whyUnreadable(sceneId);
+    const row = el('div', 'cam-edit', el('span', 'scan-info', why));
+    if (fix) {
+      const b = el('button', 'small', fix.label);
+      b.onclick = fix.run;
+      row.append(b);
     }
-
-    const collisions = findCamerasInFrustums(scene.cameras);
-    if (collisions.length > 0) {
-      const collWarn = document.createElement('div');
-      collWarn.style.cssText = 'background:#431407;border:1px solid #ea580c;padding:6px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;color:#fdba74;';
-      collWarn.textContent = `⚠️ In-Shot: ${collisions.map((c) => `${c.observerCamName} sees ${c.observedCamName}`).join(', ')}`;
-      camCard.appendChild(collWarn);
-    }
-
-    for (const cam of scene.cameras) {
-      camCard.appendChild(app.buildCameraEditor(sceneId, cam, scene));
-    }
+    panel.append(row);
+    return panel;
   }
-  grid.appendChild(camCard);
+  const host = app.cb.host;
+  const p: Panel = {
+    app,
+    scene,
+    edit: (change) => {
+      app.dropBanner('deleted');
+      return editScene(host, sceneId, change);
+    },
+  };
 
-  // --- Card 4: Lighting Fixtures ---
-  const lightCard = document.createElement('div');
-  lightCard.className = 'manager-card';
-  const lightTitle = document.createElement('div');
-  lightTitle.className = 'card-title';
-  lightTitle.innerHTML = `<span>💡 Lighting Rig (${scene.lights?.length ?? 0})</span>`;
-  const lightBtns = document.createElement('div');
-  lightBtns.style.display = 'flex';
-  lightBtns.style.gap = '6px';
-
-  if (app.cb.onOpenDmxBridge) {
-    const dmxStudioBtn = document.createElement('button');
-    dmxStudioBtn.className = 'small';
-    dmxStudioBtn.textContent = '💡 DMX Studio';
-    dmxStudioBtn.onclick = () => app.cb.onOpenDmxBridge!(sceneId);
-    lightBtns.appendChild(dmxStudioBtn);
+  panel.append(launcher(p));
+  const steps = new Row(p, 'steps', 'bar steps');
+  const can = stepsAt(host, sceneId);
+  for (const [way, label, title] of [
+    ['undo', '↶ Undo', 'Takes back the last change to this scene'],
+    ['redo', '↷ Redo', 'Makes the change again that Undo took back'],
+  ] as const) {
+    const b = steps.button(way, label, title, () => {
+      app.dropBanner('deleted');
+      stepScene(host, sceneId, way);
+    });
+    b.dataset.key = way; // where the focus goes when what had it was deleted (redraw.ts)
+    b.disabled = !can[way];
   }
-  if (app.cb.onAddLight) {
-    const addLightBtn = document.createElement('button');
-    addLightBtn.className = 'small primary';
-    addLightBtn.textContent = '+ Add Light';
-    addLightBtn.onclick = () => app.cb.onAddLight!(sceneId);
-    lightBtns.appendChild(addLightBtn);
+  const damaged = app.cb.damaged(sceneId);
+  if (damaged) {
+    steps.say('Some of this scene could not be read and was left out.', 'mark-hint');
+    steps.button('damaged', damaged.label, 'A file with everything that was stored, readable or not', damaged.run);
+    steps.button('damaged-drop', 'Throw it away', 'The unreadable original is then gone for good', () => {
+      if (confirm(`Throw away the damaged original of "${scene.name}"? The scene itself stays.`)) app.cb.dropDamaged(sceneId);
+    });
   }
-  lightTitle.appendChild(lightBtns);
-  lightCard.appendChild(lightTitle);
-
-  if (!scene.lights || scene.lights.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = app.cb.onAddLight
-      ? 'No lights yet. Click "+ Add Light".'
-      : 'No lights yet. Add them in the 3D preview (Place) or in AR (Place: Light).';
-    lightCard.appendChild(empty);
-  } else {
-    for (const light of scene.lights) {
-      lightCard.appendChild(app.buildLightEditor(sceneId, light));
-    }
-  }
-  grid.appendChild(lightCard);
-
-  // --- Audio Cues (the Audio Cues Studio: dialogue, SFX and ambience cues, scratch takes, DAW stems) ---
-  if (app.cb.onOpenAudioCuesStudio) {
-    const cues = scene.audioCues ?? [];
-    const cueCard = document.createElement('div');
-    cueCard.className = 'manager-card';
-    const cueTitle = document.createElement('div');
-    cueTitle.className = 'card-title';
-    cueTitle.innerHTML = `<span>🔊 Audio Cues (${cues.length})</span>`;
-    cueCard.appendChild(cueTitle);
-    const ofType = (type: string) => cues.filter((c) => c.type === type).length;
-    const other = cues.length - ofType('dialogue') - ofType('sfx') - ofType('ambience');
-    const takes = cues.filter((c) => c.audioBlobId).length;
-    const cueRow = document.createElement('div');
-    cueRow.className = 'cam-edit';
-    const cueInfo = document.createElement('span');
-    cueInfo.className = 'scan-info';
-    cueInfo.textContent = `${ofType('dialogue')} dialogue, ${ofType('sfx')} SFX, ${ofType('ambience')} ambience, ${other} other; ${takes} recorded take${takes === 1 ? '' : 's'}`;
-    cueRow.appendChild(cueInfo);
-    const openCues = document.createElement('button');
-    openCues.className = 'small';
-    openCues.style.marginLeft = '8px';
-    openCues.textContent = 'Open Audio Cues Studio';
-    openCues.onclick = () => app.cb.onOpenAudioCuesStudio?.(sceneId);
-    cueRow.appendChild(openCues);
-    cueCard.appendChild(cueRow);
-    grid.appendChild(cueCard);
-  }
-
-  // --- Card 5: ICVFX LED Volume Stage ---
-  const icvfxCard = document.createElement('div');
-  icvfxCard.className = 'manager-card';
-  const icvfxTitle = document.createElement('div');
-  icvfxTitle.className = 'card-title';
-  icvfxTitle.innerHTML = `<span>🎬 ICVFX LED Volume Stage (${scene.icvfx?.walls?.length ?? 1} Walls)</span>`;
-  const icvfxBtns = document.createElement('div');
-  icvfxBtns.style.display = 'flex';
-  icvfxBtns.style.gap = '6px';
-
-  if (app.cb.onOpenIcvfxStudio) {
-    const studioBtn = document.createElement('button');
-    studioBtn.className = 'small primary';
-    studioBtn.textContent = '🎬 Configure Volume';
-    studioBtn.onclick = () => app.cb.onOpenIcvfxStudio!(sceneId);
-    icvfxBtns.appendChild(studioBtn);
-  }
-  icvfxTitle.appendChild(icvfxBtns);
-  icvfxCard.appendChild(icvfxTitle);
-
-  const icvfxInfo = document.createElement('div');
-  icvfxInfo.className = 'cam-edit';
-  icvfxInfo.innerHTML = `
-    <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px; width:100%;">
-      <div><strong>Stage:</strong> ${escapeHtml(scene.icvfx?.stageName || 'LED Volume Stage')} <span class="badge ${scene.icvfx?.enabled !== false ? 'badge-success' : 'badge-danger'}" style="margin-left:6px; font-size:10px;">${scene.icvfx?.enabled !== false ? 'ACTIVE' : 'MUTED'}</span></div>
-      <div><strong>Color Science:</strong> LUT ${escapeHtml(scene.icvfx?.lutProfile?.toUpperCase() || 'REC709')} | White Point ${escapeHtml(scene.icvfx?.targetWhitePoint?.toUpperCase() || 'D65')}</div>
-      <div><strong>Frustum Overscan:</strong> ${scene.icvfx?.cameraOverscanPercent ?? 10}% margin</div>
-    </div>
-  `;
-  icvfxCard.appendChild(icvfxInfo);
-  grid.appendChild(icvfxCard);
-
-  // --- Card 6: Soundstage Acoustics & Multi-Track Dialogue ---
-  const acousticsCard = document.createElement('div');
-  acousticsCard.className = 'manager-card';
-  const acousticsTitle = document.createElement('div');
-  acousticsTitle.className = 'card-title';
-  acousticsTitle.innerHTML = `<span>🎙️ Soundstage Acoustics & Dialogue (${(scene.acoustics?.boomMics?.length ?? 1) + (scene.acoustics?.lavalierMics?.length ?? 0)} Tracks)</span>`;
-  const acousticsBtns = document.createElement('div');
-  acousticsBtns.style.display = 'flex';
-  acousticsBtns.style.gap = '6px';
-
-  if (app.cb.onOpenAcousticsStudio) {
-    const studioBtn = document.createElement('button');
-    studioBtn.className = 'small primary';
-    studioBtn.textContent = '🎙️ Acoustics Studio';
-    studioBtn.onclick = () => app.cb.onOpenAcousticsStudio!(sceneId);
-    acousticsBtns.appendChild(studioBtn);
-  }
-  acousticsTitle.appendChild(acousticsBtns);
-  acousticsCard.appendChild(acousticsTitle);
-
-  const acousticsInfo = document.createElement('div');
-  acousticsInfo.className = 'cam-edit';
-  const boomCount = scene.acoustics?.boomMics?.length ?? 1;
-  const lavCount = scene.acoustics?.lavalierMics?.length ?? 0;
-  const noiseFloor = scene.acoustics?.ambientNoiseFloorDba ?? 35;
-  acousticsInfo.innerHTML = `
-    <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px; width:100%;">
-      <div><strong>Rigging:</strong> ${boomCount} Boom Mic(s) | ${lavCount} Lavalier(s) <span class="badge ${scene.acoustics?.enabled !== false ? 'badge-success' : 'badge-danger'}" style="margin-left:6px; font-size:10px;">${scene.acoustics?.enabled !== false ? 'SIMULATION ACTIVE' : 'MUTED'}</span></div>
-      <div><strong>Acoustic Noise:</strong> ${noiseFloor} dBA Ambient Floor | ${scene.acoustics?.airTemperatureC ?? 20}°C / ${scene.acoustics?.relativeHumidityPercent ?? 50}% RH</div>
-      <div><strong>BWF Sound Report:</strong> Ready for Sound Devices / Aaton Cantar / Pro Tools export</div>
-    </div>
-  `;
-  acousticsCard.appendChild(acousticsInfo);
-  grid.appendChild(acousticsCard);
-
-  // --- Card 7: Natural Sky & Physical Solar Ephemeris ---
-  const solarCard = document.createElement('div');
-  solarCard.className = 'manager-card';
-  const solarTitle = document.createElement('div');
-  solarTitle.className = 'card-title';
-  const solarConfig = scene.solar ?? createSolarEnvironmentConfig('golden_hour_sunset');
-  const solarEph = calculateSolarEphemeris(solarConfig);
-  solarTitle.innerHTML = `<span>☀️ Natural Sky & Solar Ephemeris (${solarEph.elevationDeg.toFixed(1)}° Elev | ${solarEph.colorTemperatureKelvin}K)</span>`;
-  const solarBtns = document.createElement('div');
-  solarBtns.style.display = 'flex';
-  solarBtns.style.gap = '6px';
-
-  if (app.cb.onOpenSolarStudio) {
-    const studioBtn = document.createElement('button');
-    studioBtn.className = 'small primary';
-    studioBtn.textContent = '☀️ Solar Studio';
-    studioBtn.onclick = () => app.cb.onOpenSolarStudio!(sceneId);
-    solarBtns.appendChild(studioBtn);
-  }
-  solarTitle.appendChild(solarBtns);
-  solarCard.appendChild(solarTitle);
-
-  const solarInfo = document.createElement('div');
-  solarInfo.className = 'cam-edit';
-  const hours = Math.floor(solarConfig.timeOfDayHours);
-  const mins = Math.floor((solarConfig.timeOfDayHours - hours) * 60);
-  const timeStr = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
-  solarInfo.innerHTML = `
-    <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px; width:100%;">
-      <div><strong>Time & Location:</strong> ${timeStr} Local | ${escapeHtml(solarConfig.location.locationName || 'Custom')} (${solarConfig.location.latitude.toFixed(2)}°, ${solarConfig.location.longitude.toFixed(2)}°) <span class="badge ${solarConfig.enabled ? 'badge-success' : 'badge-danger'}" style="margin-left:6px; font-size:10px;">${solarConfig.enabled ? 'SUN ACTIVE' : 'DISABLED'}</span></div>
-      <div><strong>Solar Position:</strong> Azimuth ${solarEph.azimuthDeg.toFixed(1)}° | Elevation ${solarEph.elevationDeg.toFixed(1)}° | Direct ${Math.round(solarEph.directSunIlluminanceLux).toLocaleString()} Lux</div>
-      <div><strong>Natural Windows:</strong> Sunrise ${escapeHtml(solarEph.sunriseTime)} | Sunset ${escapeHtml(solarEph.sunsetTime)} | Solar Noon ${escapeHtml(solarEph.solarNoonTime)}</div>
-    </div>
-  `;
-  solarCard.appendChild(solarInfo);
-  grid.appendChild(solarCard);
-
-  // --- Card 8: Quest 3 Frame Profiler ---
-  const profilerCard = document.createElement('div');
-  profilerCard.className = 'manager-card';
-  const profilerTitle = document.createElement('div');
-  profilerTitle.className = 'card-title';
-  const profConfig = scene.profiler ?? createVRProfilerConfig(72);
-  profilerTitle.innerHTML = `<span>⚡ Quest 3 Profiler (${profConfig.targetFps} FPS | ${(1000 / profConfig.targetFps).toFixed(2)}ms Budget)</span>`;
-  const profBtns = document.createElement('div');
-  profBtns.style.display = 'flex';
-  profBtns.style.gap = '6px';
-
-  if (app.cb.onOpenWebXRProfiler) {
-    const studioBtn = document.createElement('button');
-    studioBtn.className = 'small primary';
-    studioBtn.textContent = '⚡ Profiler Studio';
-    studioBtn.onclick = () => app.cb.onOpenWebXRProfiler!(sceneId);
-    profBtns.appendChild(studioBtn);
-  }
-  profilerTitle.appendChild(profBtns);
-  profilerCard.appendChild(profilerTitle);
-
-  const profInfo = document.createElement('div');
-  profInfo.className = 'cam-edit';
-  profInfo.innerHTML = `
-    <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px; width:100%;">
-      <div><strong>VR Hardware Target:</strong> Meta Quest 3 (${profConfig.targetFps} Hz) <span class="badge ${profConfig.enabled ? 'badge-success' : 'badge-danger'}" style="margin-left:6px; font-size:10px;">${profConfig.enabled ? 'PROFILER ACTIVE' : 'DISABLED'}</span></div>
-      <div><strong>Standalone Budgets:</strong> Max ${profConfig.thresholds.maxDrawCallsPerFrame} Draw Calls | Max ${(profConfig.thresholds.maxTrianglesPerFrame / 1000).toFixed(0)}k Triangles | P95 &lt; ${profConfig.thresholds.maxP95FrameTimeMs}ms</div>
-      <div><strong>Measured:</strong> every AR session keeps its own report on the device that ran it, under Headset sessions on this page and in Profiler Studio.</div>
-    </div>
-  `;
-  profilerCard.appendChild(profInfo);
-  grid.appendChild(profilerCard);
-
-  // --- Card 9: VR Comfort ---
-  const comfortCard = document.createElement('div');
-  comfortCard.className = 'manager-card';
-  const comfortTitle = document.createElement('div');
-  comfortTitle.className = 'card-title';
-  const comfConfig = scene.comfort ?? createVRComfortConfig();
-  const gliding = vignetteAtFullGlide(comfConfig.vignette, AR_MOVEMENT);
-  comfortTitle.innerHTML = `<span>🛡️ VR Comfort (Vignette: ${comfConfig.vignette.enabled ? 'ON' : 'OFF'})</span>`;
-  const comfBtns = document.createElement('div');
-  comfBtns.style.display = 'flex';
-  comfBtns.style.gap = '6px';
-
-  if (app.cb.onOpenVRComfort) {
-    const studioBtn = document.createElement('button');
-    studioBtn.className = 'small primary';
-    studioBtn.textContent = '🛡️ Comfort Studio';
-    studioBtn.onclick = () => app.cb.onOpenVRComfort!(sceneId);
-    comfBtns.appendChild(studioBtn);
-  }
-  comfortTitle.appendChild(comfBtns);
-  comfortCard.appendChild(comfortTitle);
-
-  const comfInfo = document.createElement('div');
-  comfInfo.className = 'cam-edit';
-  comfInfo.innerHTML = `
-    <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px; width:100%;">
-      <div><strong>Moving in AR:</strong> glides at up to ${AR_MOVEMENT.glideMPerSec} m/s and turns ${AR_MOVEMENT.turnDeg}° a push</div>
-      <div>${gliding.warn ? '⚠️ ' : ''}${escapeHtml(gliding.text)}</div>
-    </div>
-  `;
-  comfortCard.appendChild(comfInfo);
-  grid.appendChild(comfortCard);
-
-  // --- Card 10: Virtual Set Dressing, Generative Scatter & Gemini AI Director ---
-  const dressingCard = document.createElement('div');
-  dressingCard.className = 'manager-card';
-  const dressingTitle = document.createElement('div');
-  dressingTitle.className = 'card-title';
-  const dressingConfig = scene.setDressing ?? createSetDressingConfig();
-  dressingTitle.innerHTML = `<span>🎲 Virtual Set Dressing & Gemini AI Director (${dressingConfig.activeTheme.replace(/_/g, ' ').toUpperCase()} | Props: ${dressingConfig.settledItems.length})</span>`;
-  const dressingBtns = document.createElement('div');
-  dressingBtns.style.display = 'flex';
-  dressingBtns.style.gap = '6px';
-
-  if (app.cb.onOpenSetDressingStudio) {
-    const studioBtn = document.createElement('button');
-    studioBtn.className = 'small primary';
-    studioBtn.textContent = '🎲 Set Dressing Studio';
-    studioBtn.onclick = () => app.cb.onOpenSetDressingStudio!(sceneId);
-    dressingBtns.appendChild(studioBtn);
-  }
-  dressingTitle.appendChild(dressingBtns);
-  dressingCard.appendChild(dressingTitle);
-
-  const dressingInfo = document.createElement('div');
-  dressingInfo.className = 'cam-edit';
-  dressingInfo.innerHTML = `
-    <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px; width:100%;">
-      <div><strong>Active Theme:</strong> ${dressingConfig.activeTheme} | <strong>Density:</strong> ${dressingConfig.scatterConfig.density} <span class="badge ${dressingConfig.enabled ? 'badge-success' : 'badge-danger'}" style="margin-left:6px; font-size:10px;">${dressingConfig.enabled ? 'DRESSING ACTIVE' : 'DISABLED'}</span></div>
-      <div><strong>Procedural Scatter:</strong> ${dressingConfig.settledItems.length} settled prop(s) | Regions: ${dressingConfig.regions.length} detected | Physics Settling: <span style="color:#10b981; font-weight:bold;">${dressingConfig.scatterConfig.enablePhysicsSettling ? 'Enabled' : 'Disabled'}</span></div>
-      <div><strong>Gemini AI Model:</strong> <em>${escapeHtml(dressingConfig.aiConfig.model)}</em> | System Prompt: Director Mode Ready</div>
-    </div>
-  `;
-  dressingCard.appendChild(dressingInfo);
-  grid.appendChild(dressingCard);
-
-  panel.appendChild(grid);
+  const column = (...cards: HTMLElement[]): HTMLElement => el('div', 'prep-column', ...cards);
+  panel.append(
+    steps.node,
+    el('div', 'prep-grid', column(sceneCard(p), lightCard(p)), column(castCard(p), cueCard(p)), column(cameraCard(p))),
+    el('div', 'prep-grid', ...studioCards(p)),
+  );
   return panel;
 }
 
-export function buildLightEditor(app: Landing, sceneId: string, light: LightData): HTMLElement {
-  const row = document.createElement('div');
-  row.className = 'cam-edit light-edit';
+// --- exports and studios ---------------------------------------------------------
 
-  const patch = (p: Partial<LightData>) => {
-    if (app.cb.onUpdateLight) app.cb.onUpdateLight(sceneId, light.id, p);
-  };
-
-  const nameInput = document.createElement('input');
-  nameInput.type = 'text';
-  nameInput.value = light.name;
-  nameInput.style.fontWeight = 'bold';
-  nameInput.style.width = '100px';
-  nameInput.onchange = () => {
-    if (nameInput.value.trim()) patch({ name: nameInput.value.trim() });
-  };
-  row.appendChild(nameInput);
-
-  const typeSelect = document.createElement('select');
-  typeSelect.className = 'small';
-  for (const t of ['spot', 'point', 'area'] as const) {
-    const opt = document.createElement('option');
-    opt.value = t;
-    opt.textContent = t.toUpperCase();
-    if (light.type === t) opt.selected = true;
-    typeSelect.appendChild(opt);
+/** Builds a file in the exporters chunk from the scene as it is now: an edit while the chunk loads must not mix two scenes. */
+async function exportNow(p: Panel, what: string, write: (m: typeof import('../exporters.ts'), scene: SceneData) => void | Promise<void>): Promise<void> {
+  const scene = JSON.parse(JSON.stringify(p.scene)) as SceneData;
+  try {
+    await write(await import('../exporters.ts'), scene);
+  } catch (e) {
+    p.app.showBanner(`Could not build the ${what}: ${(e as Error)?.message ?? e}`, 'error', what);
   }
-  typeSelect.onchange = () => patch({ type: typeSelect.value as LightData['type'] });
-  row.appendChild(typeSelect);
-
-  const kelvinBtn = document.createElement('button');
-  kelvinBtn.className = 'small mark-btn';
-  kelvinBtn.textContent = `${light.colorKelvin}K`;
-  const temps = [3200, 4300, 5600, 6500];
-  kelvinBtn.onclick = () => {
-    const idx = temps.indexOf(light.colorKelvin);
-    const next = temps[(idx + 1) % temps.length];
-    patch({ colorKelvin: next });
-  };
-  row.appendChild(kelvinBtn);
-
-  const intInput = document.createElement('input');
-  intInput.type = 'number';
-  intInput.style.width = '55px';
-  intInput.step = '0.1';
-  intInput.min = '0.1';
-  intInput.max = '10.0';
-  intInput.value = light.intensity.toFixed(1);
-  intInput.title = 'Intensity multiplier';
-  intInput.onchange = () => {
-    const v = parseFloat(intInput.value);
-    if (!isNaN(v) && v > 0) patch({ intensity: v });
-  };
-  row.appendChild(intInput);
-
-  if (app.cb.onDeleteLight) {
-    const delBtn = document.createElement('button');
-    delBtn.className = 'small danger';
-    delBtn.textContent = '✕';
-    delBtn.title = 'Delete light';
-    delBtn.onclick = () => app.cb.onDeleteLight!(sceneId, light.id);
-    row.appendChild(delBtn);
-  }
-
-  return row;
 }
 
-/** A per-actor blocking editor with name, color, stance, height, resting place and keyframe marks. */
-export function buildActorEditor(app: Landing, sceneId: string, actor: ActorData): HTMLElement {
-  const row = document.createElement('div');
-  row.className = 'cam-edit actor-edit';
-
-  const patch = (p: Partial<ActorData>) => app.cb.onUpdateActor?.(sceneId, actor.id, p);
-
-  const nameInput = document.createElement('input');
-  nameInput.type = 'text';
-  nameInput.value = actor.name;
-  nameInput.style.fontWeight = 'bold';
-  nameInput.style.color = actor.color;
-  nameInput.style.width = '100px';
-  nameInput.onchange = () => patch({ name: nameInput.value.trim() || actor.name });
-  row.appendChild(nameInput);
-
-  const colorInput = document.createElement('input');
-  colorInput.type = 'color';
-  colorInput.value = actor.color;
-  colorInput.title = 'Actor color badge';
-  colorInput.onchange = () => patch({ color: colorInput.value });
-  row.appendChild(colorInput);
-
-  const field = (label: string, input: HTMLElement) => {
-    const l = document.createElement('label');
-    l.className = 'field';
-    const span = document.createElement('span');
-    span.textContent = label;
-    l.appendChild(span);
-    l.appendChild(input);
-    row.appendChild(l);
-  };
-
-  const stanceSel = document.createElement('select');
-  for (const p of STANCES) {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.name;
-    if (p.id === (actor.stance ?? 'standing')) opt.selected = true;
-    stanceSel.appendChild(opt);
-  }
-  stanceSel.onchange = () => app.cb.onSetStance(sceneId, actor.id, stanceSel.value as StanceId);
-  field('Stance', stanceSel);
-
-  const numIn = (val: number, step: number, min: number, max: number, fn: (n: number) => void) => {
-    const i = document.createElement('input');
-    i.type = 'number';
-    i.value = String(val);
-    i.step = String(step);
-    i.min = String(min);
-    i.max = String(max);
-    i.onchange = () => {
-      const n = Number(i.value);
-      if (Number.isFinite(n)) fn(Math.min(max, Math.max(min, n)));
-    };
-    return i;
-  };
-
-  field('Height (m)', numIn(Number(actorHeightM(actor).toFixed(2)), 0.05, 0.5, 3.0, (n) => patch({ heightM: n, scale: 1 })));
-  field('Rest X', numIn(actor.position.x, 0.1, -20, 20, (x) => patch({ position: { ...actor.position, x } })));
-  field('Rest Z', numIn(actor.position.z, 0.1, -20, 20, (z) => patch({ position: { ...actor.position, z } })));
-
-  if (app.cb.onDeleteActor) {
-    const delBtn = document.createElement('button');
-    delBtn.className = 'small';
-    delBtn.textContent = '✕';
-    delBtn.title = 'Delete Actor';
-    delBtn.onclick = () => app.cb.onDeleteActor!(sceneId, actor.id);
-    row.appendChild(delBtn);
-  }
-
-  const studioBtn = document.createElement('button');
-  studioBtn.className = 'small primary';
-  studioBtn.textContent = '🎭 Studio';
-  studioBtn.title = 'Who plays this actor, what they do and who they look at';
-  studioBtn.onclick = () => {
-    const scene = app.cb.getScene(sceneId);
-    if (scene) {
-      void studioModals.openActorStudioModal(actor, scene, patch);
-    }
-  };
-  row.appendChild(studioBtn);
-
-  row.appendChild(app.buildMarksEditor(sceneId, actor));
-  return row;
-}
-
-/** The mark list under an actor row. */
-export function buildMarksEditor(app: Landing, sceneId: string, actor: ActorData): HTMLElement {
-  const wrap = document.createElement('div');
-  wrap.className = 'marks';
-  const op = (o: MarkOp) => app.cb.onEditMarks(sceneId, actor.id, o);
-
-  const numCell = (value: string, title: string, apply: (n: number) => void): HTMLInputElement => {
-    const i = document.createElement('input');
-    i.type = 'number';
-    i.step = '0.1';
-    i.value = value;
-    i.title = title;
-    i.onchange = () => {
-      const n = Number(i.value);
-      if (i.value.trim() === '' || !Number.isFinite(n)) {
-        i.value = value;
-        return;
-      }
-      apply(n);
-    };
-    return i;
-  };
-
-  actor.keyframes.forEach((kf, i) => {
-    const line = document.createElement('div');
-    line.className = 'mark-row';
-    const idx = document.createElement('span');
-    idx.className = 'mark-idx';
-    idx.textContent = String(i + 1);
-    line.appendChild(idx);
-
-    line.appendChild(
-      numCell(kf.position.x.toFixed(1), 'X (m)', (n) => op({ kind: 'update', index: i, position: { x: n } })),
+function launcher(p: Panel): HTMLElement {
+  const { cb } = p.app;
+  const id = p.scene.id;
+  const bar = (label: string, cls: string, ...buttons: (readonly [string, (() => void) | undefined])[]): HTMLElement =>
+    el(
+      'div',
+      'bar',
+      el('span', 'bar-label', label),
+      ...buttons.flatMap(([text, run]) => {
+        if (!run) return [];
+        const b = el('button', `small ${cls}`.trim(), text);
+        b.dataset.key = `open.${text}`;
+        b.onclick = run;
+        return [b];
+      }),
     );
-    line.appendChild(
-      numCell(kf.position.z.toFixed(1), 'Z (m)', (n) => op({ kind: 'update', index: i, position: { z: n } })),
-    );
-    line.appendChild(
-      numCell(((kf.rotationY * 180) / Math.PI).toFixed(0), 'Facing (°)', (n) =>
-        op({ kind: 'update', index: i, rotationY: (n * Math.PI) / 180 }),
-      ),
-    );
-
-    const stanceSel = document.createElement('select');
-    const rest = document.createElement('option');
-    rest.value = '';
-    rest.textContent = '(rest stance)';
-    if (kf.stance === undefined) rest.selected = true;
-    stanceSel.appendChild(rest);
-    for (const p of STANCES) {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = p.name;
-      if (p.id === kf.stance) opt.selected = true;
-      stanceSel.appendChild(opt);
-    }
-    stanceSel.onchange = () =>
-      op({ kind: 'update', index: i, stance: stanceSel.value === '' ? null : (stanceSel.value as StanceId) });
-    line.appendChild(stanceSel);
-
-    const btn = (label: string, title: string, disabled: boolean, fn: () => void) => {
-      const b = document.createElement('button');
-      b.className = 'small mark-btn';
-      b.textContent = label;
-      b.title = title;
-      b.disabled = disabled;
-      b.onclick = fn;
-      line.appendChild(b);
-    };
-    btn('↑', 'Move earlier', i === 0, () => op({ kind: 'move', index: i, dir: -1 }));
-    btn('↓', 'Move later', i === actor.keyframes.length - 1, () => op({ kind: 'move', index: i, dir: 1 }));
-    btn('✕', 'Delete mark', false, () => op({ kind: 'remove', index: i }));
-    wrap.appendChild(line);
-  });
-
-  const foot = document.createElement('div');
-  foot.className = 'mark-row mark-foot';
-  const add = document.createElement('button');
-  add.className = 'small';
-  add.textContent = '+ Mark';
-  add.disabled = actor.keyframes.length >= MAX_KEYFRAMES;
-  add.onclick = () => app.cb.onEditMarks(sceneId, actor.id, { kind: 'add' });
-  foot.appendChild(add);
-  const hint = document.createElement('span');
-  hint.className = 'mark-hint';
-  hint.textContent =
-    actor.keyframes.length === 0
-      ? 'no marks'
-      : `${actor.keyframes.length}/${MAX_KEYFRAMES} marks`;
-  foot.appendChild(hint);
-  wrap.appendChild(foot);
-  return wrap;
-}
-
-export function buildCameraEditor(app: Landing, sceneId: string, cam: CameraSetupData, scene?: SceneData): HTMLElement {
-  const row = document.createElement('div');
-  row.className = 'cam-edit';
-
-  const patch = (p: Partial<CameraSetupData>) => app.cb.onUpdateCamera(sceneId, cam.id, p);
-
-  const nameInput = document.createElement('input');
-  nameInput.type = 'text';
-  nameInput.value = cam.name;
-  nameInput.style.fontWeight = 'bold';
-  nameInput.style.width = '80px';
-  nameInput.onchange = () => patch({ name: nameInput.value.trim() || cam.name });
-  row.appendChild(nameInput);
-
-  if (scene) {
-    const framing = shotFraming(cam, scene.actors);
-    const badge = document.createElement('span');
-    badge.style.cssText = 'background:#1e3a8a;color:#93c5fd;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;align-self:center;margin-right:6px;';
-    badge.title = framing.shotSizeLabel;
-    badge.textContent = framing.shotSize;
-    row.appendChild(badge);
-  }
-
-  const field = (label: string, input: HTMLElement) => {
-    const l = document.createElement('label');
-    l.className = 'field';
-    const span = document.createElement('span');
-    span.textContent = label;
-    l.appendChild(span);
-    l.appendChild(input);
-    row.appendChild(l);
-  };
-
-  const num = (value: number, step: number, min: number, max: number, apply: (n: number) => void) => {
-    const i = document.createElement('input');
-    i.type = 'number';
-    i.value = String(value);
-    i.step = String(step);
-    i.min = String(min);
-    i.max = String(max);
-    i.onchange = () => {
-      const n = Number(i.value);
-      if (Number.isFinite(n)) apply(Math.min(max, Math.max(min, n)));
-    };
-    return i;
-  };
-  const select = (opts: readonly { value: string; label: string }[], value: string, apply: (v: string) => void) => {
-    const sel = document.createElement('select');
-    for (const o of opts) {
-      const opt = document.createElement('option');
-      opt.value = o.value;
-      opt.textContent = o.label;
-      if (o.value === value) opt.selected = true;
-      sel.appendChild(opt);
-    }
-    sel.onchange = () => apply(sel.value);
-    return sel;
-  };
-
-  field('Lens mm', num(Math.round(cam.lensFocalLength), 1, 8, 400, (n) => patch({ lensFocalLength: n })));
-  field(
-    'Format',
-    select(
-      SENSOR_FORMATS.map((f) => ({ value: f.id, label: f.short })),
-      cam.formatId,
-      (v) => patch({ formatId: v }),
+  /** A callback that takes the scene's id, if the app has it. */
+  const on = (fn: ((sceneId: string) => void) | undefined) => fn && (() => fn(id));
+  return el(
+    'div',
+    'launcher',
+    bar(
+      'Download',
+      'primary',
+      ['⬇ Floorplan PNG', on(cb.onExportFloorplan)],
+      ['⬇ Shot List MD', on(cb.onExportShotList)],
+      ['📖 Shot Book', () => void exportNow(p, 'Shot Book', (m, s) => m.downloadShotBook(s, { units: p.app.units, exportedAt: Date.now() }))],
+      ['📜 AI Prompt Text', () => void exportNow(p, 'AI prompts', (m, s) => m.downloadAiPrompts(s))],
+      ['🎬 NLE & EDL Export', on(cb.onExportNleTimeline)],
+      ['🎬 Dailies Video Reel', on(cb.onOpenDailiesStudio)],
+      ['🎮 UE5 & USD Bridge', on(cb.onExportUe5Bridge)],
     ),
-  );
-  field(
-    'Aspect',
-    select(
-      ASPECT_NAMES.map((a) => ({ value: a, label: a })),
-      cam.aspect,
-      (v) => patch({ aspect: v as CameraSetupData['aspect'] }),
-    ),
-  );
-  field('T-stop', num(cam.tStop, 0.1, 0.7, 32, (n) => patch({ tStop: n })));
-  field('Height m', num(Number(cam.position.y.toFixed(2)), 0.1, 0, 4, (n) => patch({ position: { ...cam.position, y: n } })));
-
-  field(
-    'Preset',
-    select(
-      [{ value: '', label: '—' }, ...TRIPOD_HEIGHTS.map((t) => ({ value: String(t.y), label: t.name }))],
+    bar(
+      'Studios',
       '',
-      (v) => {
-        if (v) patch({ position: { ...cam.position, y: Number(v) } });
-      },
+      ['📜 Screenplay Breakdown', on(cb.onOpenScreenplayStudio)],
+      ['🤖 AI Shot Analysis', on(cb.onAiShotAnalysis)],
+      ['💡 DMX Bridge', on(cb.onOpenDmxBridge)],
+      ['🔊 Audio Cues', on(cb.onOpenAudioCuesStudio)],
+      ['🎙️ Acoustics Studio', on(cb.onOpenAcousticsStudio)],
+      ['☀️ Solar Studio', on(cb.onOpenSolarStudio)],
+      ['🎬 ICVFX Volume', on(cb.onOpenIcvfxStudio)],
+      ['🎲 Set Dressing', on(cb.onOpenSetDressingStudio)],
+      ['✨ 3DGS Scout Studio', on(cb.onGaussianSplatStudio)],
+      ['📡 UE5 LiveLink & VCam', cb.onOpenLiveLink && (() => cb.onOpenLiveLink!())],
+      ['⚡ Quest 3 Profiler', on(cb.onOpenWebXRProfiler)],
+      ['🛡️ VR Comfort', on(cb.onOpenVRComfort)],
     ),
   );
+}
 
-  // Grip Rig & Cinema Lens Studio Button
-  const gripBtn = document.createElement('button');
-  gripBtn.className = 'btn-ghost';
-  gripBtn.style.cssText = 'padding: 4px 8px; font-size: 11px; font-weight: bold; background: #0f172a; border: 1px solid #38bdf8; color: #38bdf8; border-radius: 4px; cursor: pointer; margin-left: 4px; align-self: center;';
-  const rigLabel = cam.gripRig ? cam.gripRig.type.replace(/_/g, ' ') : 'free';
-  const { squeeze } = cameraFormat(cam);
-  const lensLabel = squeeze > 1 ? `${squeeze}× anamorphic` : 'spherical';
-  gripBtn.title = `Grip: ${rigLabel} · Lens: ${lensLabel}`;
-  gripBtn.textContent = `🎥 Grip / Lens (${rigLabel})`;
-  gripBtn.onclick = (e) => {
-    e.stopPropagation();
-    void studioModals.openCameraGripModal(
-      cam,
-      scene ?? createScene('Default Scene'),
-      (updated) => {
-        patch(updated);
-      },
-    );
+/** A card with its title and what stands beside it. */
+function card(title: string, buttons: readonly Node[], ...rows: readonly Node[]): HTMLElement {
+  return el('div', 'manager-card', el('div', 'card-title', el('span', '', title), ...(buttons.length ? [el('div', 'card-buttons', ...buttons)] : [])), ...rows);
+}
+
+// --- the scene itself --------------------------------------------------------------
+
+function sceneCard(p: Panel): HTMLElement {
+  const { app, scene } = p;
+  const { cb, units } = app;
+  const id = scene.id;
+  const dims = (w: number, d: number): string => formatDims(w, d, undefined, { system: units, fractionIn: 1, decimals: 1 });
+  const rows: HTMLElement[] = [];
+  const row = (key: string): Row => {
+    const r = new Row(p, key, 'cam-edit');
+    rows.push(r.node);
+    return r;
   };
-  row.appendChild(gripBtn);
 
+  row('scene').number('pace', 'Move pace m/s', Number(scene.walkSpeed.toFixed(2)), [0.4, 3, 0.1], (n) => p.edit((s) => void (s.walkSpeed = n)));
+
+  const scan = row('scan');
+  if (scene.scan) {
+    const sc = scene.scan;
+    const tris = sc.triangles < 1000 ? `${sc.triangles}` : `${Math.round(sc.triangles / 1000)}k`;
+    const from = sc.source?.fileName ? `, from ${sc.source.fileName}` : '';
+    scan.say(`📍 Location Scan: ${tris} tris (${dims(sc.boundsMax.x - sc.boundsMin.x, sc.boundsMax.z - sc.boundsMin.z)}${from})`);
+    const files = new Row(p, 'scan-files', 'bar tight');
+    scan.node.append(files.node);
+    for (const [label, run] of [
+      ['📦 OBJ+MTL', cb.onExportScanObj],
+      ['📐 OpenUSD', cb.onExportScanUsd],
+      ['🌐 PLY', cb.onExportScanPly],
+      ['🗺️ GeoJSON', cb.onExportScanGeoJson],
+      ['📦 All 3D', cb.onExportScanPackage],
+    ] as const) {
+      if (run) files.button(label, label, `Download the scan: ${label}`, () => run(id));
+    }
+    if (cb.onConvertRoomToWalls) {
+      files.button(
+        'walls',
+        '🧱 Walls from scan',
+        "Convert room to walls: preview the scan's walls, doors and windows in 3D, then Apply them as editable walls (one undo). The scan stays.",
+        () => cb.onConvertRoomToWalls!(id),
+      );
+    }
+    files.button('remove', 'Remove scan', 'Takes the scan out of this scene', () => takeOut(p, 'Location scan removed', (s) => void (s.scan = null)));
+  } else {
+    scan.say('📍 No location scan attached');
+    if (cb.onAddSyntheticScan) {
+      scan.button('test', '+ Add Test Room Scan', 'Generate synthetic 3D room scan (floor, walls, furniture) for desktop testing', () => cb.onAddSyntheticScan!(id));
+    }
+  }
+  const importRow = cb.onImportLocation ? row('import') : null;
+
+  const splat = row('splat');
+  const cloud = scene.gaussianClouds?.find((c) => c.id === scene.activeSplatCloudId) ?? scene.gaussianClouds?.[0];
+  splat.say(cloud ? `✨ 3DGS Cloud: ${cloud.name} (${cloud.splatCount.toLocaleString()} splats)` : '✨ No 3D Gaussian Splat cloud attached');
+  if (cb.onGaussianSplatStudio) {
+    splat.button('open', cloud ? 'Open 3DGS Studio' : '+ Open 3DGS Studio', 'Splat clouds of the location', () => cb.onGaussianSplatStudio!(id));
+  }
+
+  // The floor plan (P4.6): add, replace or remove it here too (P3, D23).
+  const plan = scene.floorPlan;
+  const planRow = row('plan');
+  planRow.say(
+    plan
+      ? `Floor plan: ${plan.name} (${dims(plan.widthPx * plan.metersPerPixel, plan.heightPx * plan.metersPerPixel)}, ${plan.calibrated ? 'to scale' : 'not scaled yet'}, ${Math.round(plan.opacity * 100)}%)`
+      : 'No floor plan',
+  );
+  if (cb.onImportFloorPlan) {
+    planRow.button('pick', plan ? 'Replace plan...' : 'Add plan...', 'A PNG or JPEG to lie on the floor, to trace walls over', () => app.pickFloorPlan(id, scene.name));
+  }
+  if (plan) {
+    planRow.button('remove', 'Remove plan', 'Takes the plan out of this scene', () => takeOut(p, `Floor plan "${plan.name}" removed`, (s) => delete s.floorPlan));
+  }
+
+  // New scenes start without the LED volume; this turns an existing scene's off
+  // (or back on) without a trip through ICVFX Studio.
+  if (scene.icvfx) {
+    const on = scene.icvfx.enabled;
+    const led = row('led');
+    led.say(on ? `LED volume: on (${scene.icvfx.walls.filter((w) => w.enabled).length} walls)` : 'LED volume: off');
+    led
+      .button('toggle', on ? 'Turn LED volume off' : 'Turn LED volume on', 'The LED walls of a virtual production stage', () => p.edit((s) => void (s.icvfx!.enabled = !on)))
+      .setAttribute('aria-pressed', String(on));
+  }
+
+  if (cb.getStorageSummary) {
+    const info = row('storage').say('Storage: measuring...');
+    void cb.getStorageSummary().then(
+      (line) => (info.textContent = line),
+      () => (info.textContent = 'Storage: unavailable'),
+    );
+  }
+  const box = card('🎬 Scene & Environment', [], ...rows);
+  if (importRow) fillImportRow(p, importRow, box);
+  return box;
+}
+
+/**
+ * "Import location": a picker with no accept filter (pickers that drop
+ * extensions must still offer the file; the importer identifies files by
+ * content), up-axis and unit overrides, and drag and drop onto the whole card.
+ * Replacing a location asks first, since a scene holds one location (review R7).
+ */
+function fillImportRow(p: Panel, row: Row, dropTarget: HTMLElement): void {
+  const { app, scene } = p;
+  row.node.classList.add('location-import');
+  const start = (file: File | undefined) => {
+    if (!file) return;
+    if (scene.scan && !confirm(`Replace this scene's location with "${file.name}"?`)) return;
+    app.cb.onImportLocation?.(scene.id, file, { upAxis: app.locationImportUpAxis, unit: app.locationImportUnit });
+  };
+  const input = el('input');
+  input.type = 'file';
+  input.hidden = true;
+  input.onchange = () => {
+    const file = input.files?.[0];
+    input.value = '';
+    start(file);
+  };
+  row.button(
+    'file',
+    scene.scan ? 'Replace location...' : 'Import location...',
+    "Use a phone scan or any mesh (GLB, OBJ, FBX or PLY mesh) as this scene's location. You can also drop the file on this card.",
+    () => input.click(),
+  );
+  row.node.append(input);
+  const axes: [UpAxisChoice, string][] = [
+    ['auto', 'Y-up (glTF, Polycam)'],
+    ['ZUP', 'Z-up'],
+    ['RDF', 'Y-down (OpenCV)'],
+  ];
+  const unit: [UnitChoice, string][] = [
+    ['auto', 'Auto'],
+    ['m', 'Meters'],
+    ['cm', 'Centimeters'],
+    ['mm', 'Millimeters'],
+  ];
+  row.pick('axis', 'Up axis', axes, app.locationImportUpAxis, (v) => (app.locationImportUpAxis = v as UpAxisChoice));
+  row.pick('unit', 'Units', unit, app.locationImportUnit, (v) => (app.locationImportUnit = v as UnitChoice));
+
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+  dropTarget.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dropTarget.classList.add('drop-target');
+  });
+  dropTarget.addEventListener('dragleave', () => dropTarget.classList.remove('drop-target'));
+  dropTarget.addEventListener('drop', (e) => {
+    dropTarget.classList.remove('drop-target');
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    start(e.dataTransfer.files[0]);
+  });
+}
+
+// --- what is in the set --------------------------------------------------------------
+
+/** "+ Add ...": the new row is brought into view. */
+function adder(p: Panel, kind: PartKind, label: string, title: string, add: (s: SceneData) => { id: string }): HTMLElement {
+  return new Row(p, 'add', '').button(kind, label, title, () => p.edit((s) => bringUp(`${kind}.${add(s).id}`)), 'small primary');
+}
+
+/** Takes something out of the scene and says so, with a button that brings it back. Files it needs are kept until the next launch. */
+function takeOut(p: Panel, done: string, change: (scene: SceneData) => unknown): void {
+  const { app, scene } = p;
+  if (!p.edit(change)) return;
+  const undo = undoLast(app.cb.host, scene.id);
+  app.showBanner(`${done} from "${scene.name}".`, 'info', 'deleted', {
+    label: 'Undo',
+    run: () => {
+      app.dropBanner('deleted');
+      if (!undo()) app.showBanner(`"${scene.name}" has changed since. Undo at the top of its panel takes the changes back one by one.`, 'info', 'deleted');
+    },
+  });
+}
+
+/** A row about an actor, a camera or a light: its name, and a button that deletes it. */
+function partRow(p: Panel, kind: PartKind, part: ActorData | CameraSetupData | LightData): Row {
+  const key = `${kind}.${part.id}`;
+  const row = new Row(p, key, `cam-edit ${kind}-edit`);
+  row.node.dataset.row = key;
+  row.text('name', 'Name', part.name, (name) => p.edit((s) => change(s, kind, part.id, { name }))).classList.add('name');
+  row.button('delete', '✕', `Delete ${part.name}`, () => takeOut(p, `"${part.name}" deleted`, (s) => removePart(s, kind, part.id)), 'small delete');
   return row;
+}
+
+/** Changes some fields of an actor, camera or light; undefined clears one. False when it is not there any more. */
+function change(scene: SceneData, kind: PartKind, id: string, fields: object): boolean {
+  const part = findPart(scene, kind, id);
+  if (!part) return false;
+  Object.assign(part, fields, { id });
+  return true;
+}
+
+/** Where it stands: an axis a field. */
+function placeField(p: Panel, row: Row, kind: PartKind, id: string, axis: 'x' | 'y' | 'z', label: string, at: number): void {
+  row.length(axis, label, at, axis === 'y' ? [0, 20] : [-FAR_M, FAR_M], (m) => p.edit((s) => moveAlong(s, kind, id, axis, m)));
+}
+
+const people = (scene: SceneData): Option[] => scene.actors.map((a) => [a.id, a.name] as const);
+/** "Aim at": a choice that is done at once, not a setting. */
+function aimField(p: Panel, row: Row, id: string): void {
+  const cast = people(p.scene);
+  if (!cast.length) return;
+  const all: Option[] = cast.length > 1 ? [['*', 'Everybody']] : [];
+  row.pick('aim', 'Aim at', [['', '...'], ...all, ...cast], '', (v) => v && p.edit((s) => aimAt(s, id, v === '*' ? null : v)));
+}
+
+const STANCE_OPTIONS: readonly Option[] = STANCES.map((s) => [s.id, s.name] as const);
+
+function castCard(p: Panel): HTMLElement {
+  const { actors } = p.scene;
+  return card(
+    `🎭 Cast & Actor Blocking (${actors.length})`,
+    [adder(p, 'actor', '+ Add Actor', 'Somebody new, facing the others', addActor)],
+    ...(actors.length ? actors.map((a) => actorRow(p, a)) : [el('p', 'empty', 'No actors yet. Add one here, or in AR: wheel Place (or X) to Actor, then pinch the floor ring.')]),
+  );
+}
+
+function actorRow(p: Panel, actor: ActorData): HTMLElement {
+  const row = partRow(p, 'actor', actor);
+  const patch = (fields: Partial<ActorData>) => p.edit((s) => change(s, 'actor', actor.id, fields));
+  const color = el('input');
+  color.type = 'color';
+  color.defaultValue = actor.color;
+  color.title = 'The color of the name tag, path and marks';
+  color.dataset.key = `actor.${actor.id}.color`;
+  color.onchange = () => patch({ color: color.value });
+  row.node.append(el('label', 'field', el('span', '', 'Color'), color));
+  row.pick('stance', 'Stance', STANCE_OPTIONS, actor.stance ?? 'standing', (v) => patch({ stance: v as StanceId }));
+  row.length('height', 'Height', actorHeightM(actor), [0.5, 3], (heightM) => patch({ heightM, scale: 1 }));
+  placeField(p, row, 'actor', actor.id, 'x', 'Rest X', actor.position.x);
+  placeField(p, row, 'actor', actor.id, 'z', 'Rest Z', actor.position.z);
+  row.number('facing', 'Facing °', deg(actor.rotationY), [-360, 360, 15], (n) => patch({ rotationY: rad(n) }));
+  row.button(
+    'studio',
+    '🎭 Studio',
+    'Who plays this actor, what they do and who they look at',
+    () => void studioModals.openActorStudioModal(actor, p.scene, (fields) => void patch(fields)),
+    'small primary',
+  );
+
+  const marks = el('div', 'marks');
+  const op = (o: MarkOp) => p.edit((s) => applyMarkOp(findPart(s, 'actor', actor.id) as ActorData, o));
+  actor.keyframes.forEach((kf, i) => {
+    const line = markLine(p, marks, `actor.${actor.id}`, i);
+    line.length('x', 'X', kf.position.x, [-FAR_M, FAR_M], (x) => op({ kind: 'update', index: i, position: { x } }));
+    line.length('z', 'Z', kf.position.z, [-FAR_M, FAR_M], (z) => op({ kind: 'update', index: i, position: { z } }));
+    line.number('facing', 'Facing °', deg(kf.rotationY), [-360, 360, 15], (n) => op({ kind: 'update', index: i, rotationY: rad(n) }));
+    line.pick('stance', 'Stance', [['', '(rest stance)'], ...STANCE_OPTIONS], kf.stance ?? '', (v) => op({ kind: 'update', index: i, stance: (v as StanceId) || null }));
+    markButtons(line, i, actor.keyframes.length, op);
+  });
+  markFoot(p, marks, `actor.${actor.id}`, actor.keyframes.length, MAX_KEYFRAMES, op);
+  row.node.append(marks);
+  return row.node;
+}
+
+type SharedMarkOp = { kind: 'add' } | { kind: 'remove'; index: number } | { kind: 'move'; index: number; dir: 1 | -1 };
+
+function markLine(p: Panel, marks: HTMLElement, key: string, i: number): Row {
+  const line = new Row(p, `${key}.mark${i}`, 'mark-row');
+  line.say(String(i + 1), 'mark-idx');
+  marks.append(line.node);
+  return line;
+}
+
+function markButtons(line: Row, i: number, of: number, op: (o: SharedMarkOp) => void): void {
+  line.button('up', '↑', 'Move earlier', () => op({ kind: 'move', index: i, dir: -1 }), 'small mark-btn').disabled = i === 0;
+  line.button('down', '↓', 'Move later', () => op({ kind: 'move', index: i, dir: 1 }), 'small mark-btn').disabled = i === of - 1;
+  line.button('delete', '✕', `Delete mark ${i + 1}`, () => op({ kind: 'remove', index: i }), 'small mark-btn');
+}
+
+function markFoot(p: Panel, marks: HTMLElement, key: string, count: number, max: number, op: (o: SharedMarkOp) => void): Row {
+  const foot = new Row(p, `${key}.marks`, 'mark-row mark-foot');
+  foot.button('add', '+ Mark', 'The first mark is where it is now, the next ones a step further', () => op({ kind: 'add' })).disabled = count >= max;
+  foot.say(count === 0 ? 'no marks' : `${count}/${max} marks`, 'mark-hint');
+  marks.append(foot.node);
+  return foot;
+}
+
+function cameraCard(p: Panel): HTMLElement {
+  const { actors, cameras } = p.scene;
+  const notes: HTMLElement[] = [];
+  if (actors.length >= 2 && cameras.length) {
+    const axis = check180LineOfAction(cameras, actors[0].position, actors[1].position);
+    if (axis.hasCrossing) notes.push(el('div', 'note warn', '⚠️ 180° Axis Crossing Detected: Camera pair crosses line of action'));
+    else if (cameras.length > 1) notes.push(el('div', 'note ok', '✅ 180° Continuity Clean'));
+  }
+  const seen = findCamerasInFrustums(cameras);
+  if (seen.length) notes.push(el('div', 'note warn', `⚠️ In-Shot: ${seen.map((c) => `${c.observerCamName} sees ${c.observedCamName}`).join(', ')}`));
+  return card(
+    `🎥 Camera Rig & Optics (${cameras.length})`,
+    [adder(p, 'camera', '+ Add Camera', 'A camera on the cast, from an angle that cuts with the others', addCamera)],
+    ...notes,
+    ...(cameras.length ? cameras.map((c) => cameraRow(p, c)) : [el('p', 'empty', 'No cameras yet. Add one here, or in AR: wheel Place (or X) to Cam, then pinch to drop it at your head.')]),
+  );
+}
+
+function cameraRow(p: Panel, cam: CameraSetupData): HTMLElement {
+  const { scene } = p;
+  const row = partRow(p, 'camera', cam);
+  const patch = (fields: Partial<CameraSetupData>) => p.edit((s) => change(s, 'camera', cam.id, fields));
+  const framing = shotFraming(cam, scene.actors);
+  row.say(framing.shotSize, 'shot-size').title = framing.shotSizeLabel;
+  row.number('lens', 'Lens mm', Math.round(cam.lensFocalLength), [8, 400, 1], (lensFocalLength) => patch({ lensFocalLength }));
+  row.pick('format', 'Format', SENSOR_FORMATS.map((f) => [f.id, f.short] as const), cam.formatId, (formatId) => patch({ formatId }));
+  row.pick('aspect', 'Aspect', ASPECT_NAMES.map((a) => [a, a] as const), cam.aspect, (v) => patch({ aspect: v as AspectName }));
+  row.number('stop', 'T-stop', cam.tStop, [0.7, 32, 0.1], (tStop) => patch({ tStop }));
+  placeField(p, row, 'camera', cam.id, 'x', 'X', cam.position.x);
+  placeField(p, row, 'camera', cam.id, 'z', 'Z', cam.position.z);
+  placeField(p, row, 'camera', cam.id, 'y', 'Height', cam.position.y);
+  row.pick('preset', 'Preset', [['', '...'], ...TRIPOD_HEIGHTS.map((t) => [String(t.y), t.name] as const)], '', (v) => v && p.edit((s) => moveAlong(s, 'camera', cam.id, 'y', Number(v))));
+  aimField(p, row, cam.id);
+  const rig = cam.gripRig ? cam.gripRig.type.replace(/_/g, ' ') : 'free';
+  const { squeeze } = cameraFormat(cam);
+  row.button(
+    'grip',
+    `🎥 Grip / Lens (${rig})`,
+    `Grip: ${rig} · Lens: ${squeeze > 1 ? `${squeeze}× anamorphic` : 'spherical'}`,
+    () => void studioModals.openCameraGripModal(cam, scene, (fields) => void patch(fields)),
+  );
+
+  const marks = el('div', 'marks');
+  const kfs = cam.keyframes ?? [];
+  const op = (o: CameraMarkOp) => p.edit((s) => applyCameraMarkOp(findPart(s, 'camera', cam.id) as CameraSetupData, o));
+  kfs.forEach((kf, i) => {
+    const line = markLine(p, marks, `camera.${cam.id}`, i);
+    line.length('x', 'X', kf.position.x, [-FAR_M, FAR_M], (x) => op({ kind: 'update', index: i, position: { x } }));
+    line.length('z', 'Z', kf.position.z, [-FAR_M, FAR_M], (z) => op({ kind: 'update', index: i, position: { z } }));
+    line.length('height', 'Height', kf.position.y, [0, 20], (y) => op({ kind: 'update', index: i, position: { y } }));
+    line.number('lens', 'Lens mm', Math.round(kf.lensFocalLength), [8, 400, 1], (n) => op({ kind: 'update', index: i, lensFocalLength: n }));
+    line.number('hold', 'Hold s', kf.holdDurationS ?? 0, [0, 120, 0.5], (n) => op({ kind: 'update', index: i, holdDurationS: n }));
+    markButtons(line, i, kfs.length, op);
+  });
+  const foot = markFoot(p, marks, `camera.${cam.id}`, kfs.length, MAX_CAMERA_KEYFRAMES, op);
+  if (kfs.length > 1) {
+    foot.number('speed', 'Speed m/s', cm(cam.moveSpeedMs ?? DEFAULT_DOLLY_SPEED_MS), [0.05, 10, 0.05], (n) => patch({ moveSpeedMs: cameraSpeed(n) }));
+  }
+  if (scene.actors.length) {
+    foot.pick('follow', 'Follows', [['', 'Nobody'], ...people(scene)], cam.lookAtTargetActorId ?? '', (v) => patch({ lookAtTargetActorId: v || undefined }));
+  }
+  row.node.append(marks);
+  return row.node;
+}
+
+const LIGHT_TYPE_OPTIONS: readonly Option[] = LIGHT_TYPES.map((t) => [t, t[0].toUpperCase() + t.slice(1)] as const);
+
+function lightCard(p: Panel): HTMLElement {
+  const lights = p.scene.lights ?? [];
+  const { cb } = p.app;
+  const buttons = [adder(p, 'light', '+ Add Light', 'The key, the fill or the back light on the cast, whichever is missing, then others', addLight)];
+  if (cb.onOpenDmxBridge) buttons.unshift(new Row(p, 'lights', '').button('dmx', '💡 DMX Studio', 'Patch these lights to real fixtures', () => cb.onOpenDmxBridge!(p.scene.id)));
+  return card(
+    `💡 Lighting Rig (${lights.length})`,
+    buttons,
+    ...(lights.length ? lights.map((l) => lightRow(p, l)) : [el('p', 'empty', 'No lights yet. Add them here, in the 3D preview (Place) or in AR (Place: Light).')]),
+  );
+}
+
+function lightRow(p: Panel, light: LightData): HTMLElement {
+  const row = partRow(p, 'light', light);
+  const patch = (fields: Partial<LightData>) => p.edit((s) => change(s, 'light', light.id, fields));
+  const [x, y, z] = light.position;
+  row.pick('type', 'Type', LIGHT_TYPE_OPTIONS, light.type, (v) => patch({ type: v as LightType }));
+  row.number('kelvin', 'Color K', Math.round(light.colorKelvin), [1000, 12000, 100], (colorKelvin) => patch({ colorKelvin }));
+  row.number('level', 'Level x', cm(light.intensity), [0.1, 10, 0.1], (intensity) => patch({ intensity }));
+  if (light.type === 'spot') row.number('beam', 'Beam °', Math.round(light.coneAngleDeg), [10, LIGHT_MAX_CONE_DEG, 5], (coneAngleDeg) => patch({ coneAngleDeg }));
+  placeField(p, row, 'light', light.id, 'x', 'X', x);
+  placeField(p, row, 'light', light.id, 'z', 'Z', z);
+  placeField(p, row, 'light', light.id, 'y', 'Height', y);
+  aimField(p, row, light.id);
+  return row.node;
+}
+
+// --- what the studios have set up -----------------------------------------------------
+
+function cueCard(p: Panel): HTMLElement {
+  const cues = p.scene.audioCues ?? [];
+  const ofType = (type: string) => cues.filter((c) => c.type === type).length;
+  const other = cues.length - ofType('dialogue') - ofType('sfx') - ofType('ambience');
+  const takes = cues.filter((c) => c.audioBlobId).length;
+  const row = new Row(p, 'cues', 'cam-edit');
+  row.say(`${ofType('dialogue')} dialogue, ${ofType('sfx')} SFX, ${ofType('ambience')} ambience, ${other} other; ${takes} recorded take${takes === 1 ? '' : 's'}`);
+  row.button('open', 'Open Audio Cues Studio', 'Dialogue, sound effects and ambience: when, where and how loud', () => p.app.cb.onOpenAudioCuesStudio?.(p.scene.id));
+  return card(`🔊 Audio Cues (${cues.length})`, [], row.node);
+}
+
+type Fact = readonly [label: string, text: string] | string;
+
+function studioCards(p: Panel): HTMLElement[] {
+  const { scene } = p;
+  const { cb } = p.app;
+  const studio = (title: string, open: string, run: ((id: string) => void) | undefined, facts: readonly Fact[]): HTMLElement =>
+    card(
+      title,
+      run ? [new Row(p, title, '').button('open', open, `Opens the ${open.replace(/^\S+ /, '')}`, () => run(scene.id))] : [],
+      el('div', 'cam-edit facts', ...facts.map((f) => (typeof f === 'string' ? el('div', '', f) : el('div', '', el('strong', '', `${f[0]}:`), ` ${f[1]}`)))),
+    );
+
+  const led = scene.icvfx;
+  const sound = scene.acoustics;
+  const sun = scene.solar ?? createSolarEnvironmentConfig('golden_hour_sunset');
+  const sky = calculateSolarEphemeris(sun);
+  const clock = hourMinute(sun.timeOfDayHours);
+  const profiler = scene.profiler ?? createVRProfilerConfig(72);
+  const budget = profiler.thresholds;
+  const { vignette } = scene.comfort ?? createVRComfortConfig();
+  const gliding = vignetteAtFullGlide(vignette, AR_MOVEMENT);
+  const dressing = scene.setDressing ?? createSetDressingConfig();
+  const booms = sound?.boomMics?.length ?? 0;
+  const lavs = sound?.lavalierMics?.length ?? 0;
+
+  return [
+    studio(`🎬 LED Volume Stage (${led?.enabled ? `${led.walls.filter((w) => w.enabled).length} walls` : 'off'})`, '🎬 Configure Volume', cb.onOpenIcvfxStudio, [
+      ['Stage', led?.stageName || 'LED Volume Stage'],
+      ['Color', `LUT ${(led?.lutProfile ?? 'rec709').toUpperCase()}, white point ${(led?.targetWhitePoint ?? 'D65').toUpperCase()}`],
+      ['Frustum overscan', `${led?.cameraOverscanPercent ?? 10}%`],
+    ]),
+    studio(`🎙️ Acoustics (${sound?.enabled ? 'on' : 'off'})`, '🎙️ Acoustics Studio', cb.onOpenAcousticsStudio, [
+      ['Microphones', `${booms} boom${booms === 1 ? '' : 's'}, ${lavs} lavalier${lavs === 1 ? '' : 's'}`],
+      ['Stage', `noise floor ${sound?.ambientNoiseFloorDba ?? 35} dBA, ${sound?.airTemperatureC ?? 20} °C, ${sound?.relativeHumidityPercent ?? 50}% humidity`],
+    ]),
+    studio(`☀️ Sun & Sky (${sun.enabled ? 'on' : 'off'})`, '☀️ Solar Studio', cb.onOpenSolarStudio, [
+      ['Where and when', `${clock}, ${sun.location.locationName || 'Custom'} (${sun.location.latitude.toFixed(2)}°, ${sun.location.longitude.toFixed(2)}°)`],
+      ['Sun', `azimuth ${sky.azimuthDeg.toFixed(1)}°, elevation ${sky.elevationDeg.toFixed(1)}°, ${sky.colorTemperatureKelvin} K, ${Math.round(sky.directSunIlluminanceLux).toLocaleString()} lux direct`],
+      ['Day', `sunrise ${sky.sunriseTime}, solar noon ${sky.solarNoonTime}, sunset ${sky.sunsetTime}`],
+    ]),
+    studio(`⚡ Quest 3 Profiler (${profiler.targetFps} fps)`, '⚡ Profiler Studio', cb.onOpenWebXRProfiler, [
+      ['Budget', `${(1000 / profiler.targetFps).toFixed(2)} ms a frame, ${budget.maxDrawCallsPerFrame} draw calls, ${(budget.maxTrianglesPerFrame / 1000).toFixed(0)}k triangles`],
+      ['Measured', 'every AR session keeps its own report on the device that ran it, under Headset sessions on this page and in Profiler Studio.'],
+    ]),
+    studio(`🛡️ VR Comfort (Vignette: ${vignette.enabled ? 'ON' : 'OFF'})`, '🛡️ Comfort Studio', cb.onOpenVRComfort, [
+      ['Moving in AR', `glides at up to ${AR_MOVEMENT.glideMPerSec} m/s and turns ${AR_MOVEMENT.turnDeg}° a push`],
+      `${gliding.warn ? '⚠️ ' : ''}${gliding.text}`,
+    ]),
+    studio(`🎲 Set Dressing (${dressing.settledItems.length} props)`, '🎲 Set Dressing Studio', cb.onOpenSetDressingStudio, [
+      ['Theme', `${dressing.activeTheme.replace(/_/g, ' ')}, ${dressing.scatterConfig.density} density`],
+      ['AI set director', dressing.aiConfig.model],
+    ]),
+  ];
 }

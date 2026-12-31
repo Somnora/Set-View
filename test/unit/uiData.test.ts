@@ -67,6 +67,7 @@ test("P0 integration: saving another scene writes the live scene's pending autos
   withP0MemoryStorage(() => {
     withP0iFakeTimers((runTimers) => {
       const p = new Persistence();
+      const stored = (id: string) => (JSON.parse(localStorage.getItem('setview.scene.' + id) ?? 'null') as SceneData | null)?.name;
       const live = createScene('Live');
       const other = createScene('Other');
       assert.equal(p.saveNow(live), true);
@@ -75,11 +76,12 @@ test("P0 integration: saving another scene writes the live scene's pending autos
       // A prop placed on the live scene (debounced), then another scene's card saves.
       live.name = 'Live edited';
       p.markDirty(live);
-      assert.equal(p.loadScene(live.id)?.name, 'Live', 'not written until the timer fires');
+      assert.equal(stored(live.id), 'Live', 'not written until the timer fires');
+      assert.equal(p.loadScene(live.id)?.name, 'Live edited', 'but nobody is given the older copy meanwhile');
       other.name = 'Other edited';
       assert.equal(p.updateScene(other), true);
-      assert.equal(p.loadScene(live.id)?.name, 'Live edited');
-      assert.equal(p.loadScene(other.id)?.name, 'Other edited');
+      assert.equal(stored(live.id), 'Live edited');
+      assert.equal(stored(other.id), 'Other edited');
       const names = p.listScenes().map((e) => e.name);
       assert.ok(names.includes('Live edited') && names.includes('Other edited'));
       assert.equal(runTimers(), 0, 'the flushed save does not run again');
@@ -91,17 +93,17 @@ test("P0 integration: saving another scene writes the live scene's pending autos
       restored.name = 'After undo';
       assert.equal(p.saveNow(restored), true);
       assert.equal(runTimers(), 0);
-      assert.equal(p.loadScene(live.id)?.name, 'After undo');
+      assert.equal(stored(live.id), 'After undo');
 
       // A scene switch inside the window: the previous scene's pending save is written.
       const next = createScene('Next');
       restored.name = 'Live before switch';
       p.markDirty(restored);
       p.markDirty(next);
-      assert.equal(p.loadScene(live.id)?.name, 'Live before switch');
-      assert.equal(p.loadScene(next.id), null, 'the new scene is still debounced');
+      assert.equal(stored(live.id), 'Live before switch');
+      assert.equal(stored(next.id), undefined, 'the new scene is still debounced');
       assert.equal(runTimers(), 1);
-      assert.equal(p.loadScene(next.id)?.name, 'Next');
+      assert.equal(stored(next.id), 'Next');
 
       // Deleting the scene with the pending save cancels it, so no later save brings it back.
       p.markDirty(next);

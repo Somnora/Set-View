@@ -18,12 +18,12 @@ import {
 import {
   auditSceneContinuity as auditSceneContinuityEngine,
   checkEyelineMatch as checkEyelineMatchEngine,
-  coverageSide,
   generateAutoShotCoverage,
   generateDirectorDeckHtml,
   generateScreenplayShotListCsv,
   parseFdxScript,
 } from '../../src/screenplayStudio.ts';
+import { coverageSide } from '../../src/setSpace.ts';
 import {
   SYNTHETIC_VR_SCENARIOS,
   calculateBenchmarkSummary,

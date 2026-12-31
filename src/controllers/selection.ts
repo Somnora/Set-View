@@ -9,7 +9,7 @@ import { propNudgeDeltaInto, propNudgeStepM } from '../props.ts';
 import * as THREE from 'three';
 import { globalSpatialFeedback } from '../spatialFeedback.ts';
 import { PROP_SPAWN_AHEAD_M, _radialPos } from '../appShared.ts';
-import { addNote, applyMarkOp, duplicateActor as cloneActor, duplicateCameraSetup, normalizeScene, type ActorData, type MarkOp, type Vec3 } from '../model.ts';
+import { addNote, duplicateActor as cloneActor, duplicateCameraSetup, normalizeScene, type ActorData, type Vec3 } from '../model.ts';
 import { actorHeightM } from '../people.ts';
 import { propSpawnHitUsable } from '../props.ts';
 import { cycleStance, isLying, poseFor, type StanceId } from '../pose.ts';
@@ -379,92 +379,29 @@ export function setSelectedActorHeight(app: App, metres: number): void {
 }
 
 /**
- * Applies edits to an actor from the landing page or the Character Studio (in-
- * or out-of-session): only the fields given; undefined clears one. One undo
- * step, and it reaches the other people in a live session.
+ * Applies what the Character Studio changed about an actor of the open scene:
+ * only the fields given; undefined clears one. One undo step, and it reaches
+ * the other people in a live session. (The scene page edits any scene, through
+ * pageEdits.ts.)
  */
-export function updateActor(app: App, sceneId: string, actorId: string, patch: Partial<ActorData>): void {
-  const live = sceneId === app.sceneData.id;
-  const scene = live ? app.sceneData : app.persistence.loadScene(sceneId);
-  const a = scene?.actors.find((x) => x.id === actorId);
-  if (!scene || !a) return;
+export function updateActor(app: App, actorId: string, patch: Partial<ActorData>): void {
+  const a = app.sceneData.actors.find((x) => x.id === actorId);
+  if (!a) return;
   Object.assign(a, patch, { id: a.id });
-  normalizeScene(scene); // repairs what is out of range
-  if (live) {
-    const obj = app.actors.get(actorId);
-    if (obj) {
-      app.actors.refreshLook(obj);
-      app.actors.setScale(obj, a.scale);
-      if ('name' in patch || 'color' in patch) app.keyframes.rebuildForActor(a); // on its path and marks too
-      if (!obj.overridden) {
-        app.actors.applyPose(obj, a.position, a.rotationY);
-        app.actors.applyStance(obj);
-      }
+  normalizeScene(app.sceneData); // repairs what is out of range
+  const obj = app.actors.get(actorId);
+  if (obj) {
+    app.actors.refreshLook(obj);
+    app.actors.setScale(obj, a.scale);
+    if ('name' in patch || 'color' in patch) app.keyframes.rebuildForActor(a); // on its path and marks too
+    if (!obj.overridden) {
+      app.actors.applyPose(obj, a.position, a.rotationY);
+      app.actors.applyStance(obj);
     }
-    app.persistence.saveNow(app.sceneData);
-    app.markDirty();
-    app.refreshWristState();
-  } else app.persistence.updateScene(scene);
-  app.refreshLanding();
-}
-
-/** Applies actor scale from the landing-page editor (in- or out-of-session). */
-export function setActorScale(app: App, sceneId: string, actorId: string, scale: number): void {
-  if (sceneId === app.sceneData.id) {
-    const obj = app.actors.get(actorId);
-    if (obj) app.actors.setScale(obj, scale);
-    else {
-      const a = app.sceneData.actors.find((x) => x.id === actorId);
-      if (a) a.scale = Math.min(3.0, Math.max(0.2, scale));
-    }
-    app.persistence.saveNow(app.sceneData);
-    app.refreshWristState();
-  } else {
-    const scene = app.persistence.loadScene(sceneId);
-    const a = scene?.actors.find((x) => x.id === actorId);
-    if (!scene || !a) return;
-    a.scale = Math.min(3.0, Math.max(0.2, scale));
-    app.persistence.updateScene(scene);
   }
-  app.refreshLanding();
-}
-
-/** Applies a stance from the landing-page editor (in- or out-of-session). */
-export function setActorStance(app: App, sceneId: string, actorId: string, stance: StanceId): void {
-  if (sceneId === app.sceneData.id) {
-    const obj = app.actors.get(actorId);
-    if (obj) app.actors.setStance(obj, stance);
-    else {
-      const a = app.sceneData.actors.find((x) => x.id === actorId);
-      if (a) a.stance = stance;
-    }
-    app.persistence.saveNow(app.sceneData);
-    app.refreshWristState();
-  } else {
-    const scene = app.persistence.loadScene(sceneId);
-    const a = scene?.actors.find((x) => x.id === actorId);
-    if (!scene || !a) return;
-    a.stance = stance;
-    app.persistence.updateScene(scene);
-  }
-  app.refreshLanding();
-}
-
-/** Applies a blocking-editor mark op from the landing page (mirrors setActorStance). */
-export function editActorMarks(app: App, sceneId: string, actorId: string, op: MarkOp): void {
-  if (sceneId === app.sceneData.id) {
-    const a = app.sceneData.actors.find((x) => x.id === actorId);
-    if (!a || !applyMarkOp(a, op)) return;
-    app.keyframes.refreshActor(a);
-    app.persistence.saveNow(app.sceneData);
-    app.refreshWristState();
-  } else {
-    const scene = app.persistence.loadScene(sceneId);
-    const a = scene?.actors.find((x) => x.id === actorId);
-    if (!scene || !a || !applyMarkOp(a, op)) return;
-    app.persistence.updateScene(scene);
-  }
-  app.refreshLanding();
+  app.persistence.saveNow(app.sceneData);
+  app.markDirty();
+  app.refreshWristState();
 }
 
 export function openNoteEditor(app: App): void {

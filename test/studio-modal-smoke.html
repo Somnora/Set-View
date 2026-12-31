@@ -156,6 +156,9 @@
           if (det) det.open = true;
           return det ? buttonByText(det, text) : undefined;
         };
+        // A panel is built when its row is opened.
+        for (const name of ['smoke A', 'smoke B']) rowFor(name).querySelector('details.prep').open = true;
+        await waitFor(() => landing.querySelectorAll('.prep-body').length === 2, 4000);
 
         // --- P0.1 landing: toolbar 3DGS + Prop Library, scene-card ICVFX + Set Dressing ---
         buttonByText(landing, '✨ 3DGS Studio')?.click();

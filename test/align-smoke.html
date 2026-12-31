@@ -93,7 +93,8 @@
 
         // 1. Textured import, through the landing card.
         const glb = await new GLTFExporter().parseAsync(group, { binary: true });
-        const btn = [...document.querySelectorAll('button')].find((b) => /^Import location/.test(b.textContent));
+        document.querySelector(`details.prep[data-scene-id="${scene.id}"]`).open = true; // the panel is built when it is opened
+        const btn = await until(() => [...document.querySelectorAll('button')].find((b) => /^Import location/.test(b.textContent)));
         const input = btn.parentElement.querySelector('input[type=file]');
         const dt = new DataTransfer();
         dt.items.add(new File([glb], 'room.glb'));

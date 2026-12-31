@@ -7,11 +7,12 @@
 // (loaded on demand) pulls this in.
 // ---------------------------------------------------------------------------
 
-import { LINE_OF_ACTION_MIN_LENGTH_M, LINE_OF_ACTION_ON_LINE_M, lineOfActionSignedDistance, screenRightFromForward } from './continuityCore.ts';
+import { LINE_OF_ACTION_MIN_LENGTH_M, lineOfActionSignedDistance, screenRightFromForward } from './continuityCore.ts';
 import { escapeCsvField, escapeHtml } from './escape.ts';
 import { cameraFormat } from './lens.ts';
 import type { SensorFormat } from './model.ts';
 import { actorAPos, check180LineOfActionPair } from './screenplayEngine.ts';
+import { OFF_WALL_M, wallAhead } from './setSpace.ts';
 import {
   ACTION_WORDS_PER_SEC,
   DIALOGUE_WORDS_PER_SEC,
@@ -219,52 +220,6 @@ export interface CoverageActor {
   readonly eyes: Vec3;
 }
 
-/** How far it is over the floor from one point toward another until a wall stands in the way (a doorway counts as wall). */
-function wallAhead(walls: readonly WallData[], from: Vec3, to: Vec3): number {
-  const dx = to.x - from.x;
-  const dz = to.z - from.z;
-  const far = Math.hypot(dx, dz);
-  let nearest = Infinity;
-  for (const w of walls) {
-    if (w.wild) continue; // out of every shot
-    const wx = w.end.x - w.start.x;
-    const wz = w.end.z - w.start.z;
-    const cross = dx * wz - dz * wx;
-    if (Math.abs(cross) < 1e-6) continue; // alongside
-    const sx = w.start.x - from.x;
-    const sz = w.start.z - from.z;
-    const t = (sx * wz - sz * wx) / cross;
-    const u = (sx * dz - sz * dx) / cross;
-    if (t > 0 && u >= 0 && u <= 1 && from.y + (to.y - from.y) * t < w.start.y + w.heightM) nearest = Math.min(nearest, t * far);
-  }
-  return nearest;
-}
-
-/**
- * Which side of the line between two people the coverage goes on: where the
- * scene's cameras already are, else where the two turn their faces, else where
- * the set has more room. 1 is to the right of somebody at `a` who faces `b`,
- * as in the continuity core.
- */
-export function coverageSide(
-  a: Vec3,
-  b: Vec3,
-  cameras: readonly { readonly position: Vec3 }[],
-  headings: readonly number[],
-  walls: readonly WallData[] = [],
-): 1 | -1 {
-  let votes = 0;
-  for (const cam of cameras) {
-    const off = lineOfActionSignedDistance(cam.position, a, b);
-    if (Math.abs(off) > LINE_OF_ACTION_ON_LINE_M) votes += Math.sign(off);
-  }
-  if (votes === 0) for (const h of headings) votes += lineOfActionSignedDistance({ x: a.x + Math.sin(h), z: a.z + Math.cos(h) }, a, b);
-  if (Math.abs(votes) > 0.01) return votes < 0 ? -1 : 1;
-  const middle = { x: (a.x + b.x) / 2, y: Math.min(a.y, b.y), z: (a.z + b.z) / 2 };
-  const off = (side: number) => ({ x: middle.x - (b.z - a.z) * side, y: middle.y, z: middle.z + (b.x - a.x) * side });
-  return wallAhead(walls, middle, off(-1)) > wallAhead(walls, middle, off(1)) ? -1 : 1;
-}
-
 /** The format of a coverage camera: they go into the scene at 16:9. */
 export function coverageFormat(formatId: string): SensorFormat {
   return cameraFormat({ formatId, aspect: '16:9' });
@@ -280,8 +235,6 @@ const CUTS_ANGLE = (32 * Math.PI) / 180;
 const CLOSE_UP_M = 2.4;
 /** No lower than a camera on a low hat. */
 const LOWEST_M = 0.3;
-/** From the middle of a wall to a camera with its back against it. */
-const OFF_WALL_M = 0.4;
 /** The widest lens a shot gets when the room is too small for its own. */
 const WIDEST_MM = 14;
 

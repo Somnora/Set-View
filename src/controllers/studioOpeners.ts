@@ -20,7 +20,7 @@ export function openActorStudio(app: App): void {
       app.sceneData,
       (updated) => {
         // Re-resolve: an undo while the studio was open replaces the scene's objects.
-        updateActor(app, app.sceneData.id, actor.id, updated);
+        updateActor(app, actor.id, updated);
       },
       host,
     );
@@ -58,11 +58,7 @@ export function openCameraGripStudio(app: App): void {
 export function openDailiesStudio(app: App, sceneId = app.sceneData.id): void {
   const host = app.studios.studioHost('Dailies Studio');
   if (!host) return;
-  if (sceneId !== app.sceneData.id) {
-    const data = app.persistence.loadScene(sceneId);
-    if (!data) return;
-    app.loadScene(data);
-  }
+  if (!app.openScene(sceneId)) return;
   void studioModals.openDailiesVideoStudioModal(
     app.sceneData,
     async (options, onProgress, signal) => {
@@ -123,11 +119,7 @@ export function loadPreview(app: App): Promise<DesktopPreview> {
 
 /** Opens the desktop orbit preview for a scene (loading it if needed). */
 export function openPreview(app: App, id: string, convertRoom = false): void {
-  if (id !== app.sceneData.id) {
-    const data = app.persistence.loadScene(id);
-    if (!data) return;
-    app.loadScene(data);
-  }
+  if (!app.openScene(id)) return;
   app.loadPreview().then(
     (preview) => {
       // An AR start that began while the module loaded owns the loop now.

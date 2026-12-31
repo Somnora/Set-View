@@ -1,12 +1,8 @@
 /**
- * Landing-page actions loaded on first use (P3), never at boot: Send to
- * computer (the LAN drop box) and the Scene card's Remove plan.
- * controllers/sceneFiles.ts keeps one-line delegates, so main.ts is
- * unchanged.
- *
- * Send to computer posts the scene's .setview.json, or a .setviewpkg when the
- * scene holds files the JSON cannot carry (sceneNeedsPackage). The package is
- * built through Persistence.exportPackage (persistence's own lazy packageIo
+ * Send to computer (the LAN drop box), loaded on first use (P3), never at
+ * boot: controllers/sceneFiles.ts has the delegate. It posts the scene's
+ * .setview.json, or a .setviewpkg when the scene holds files the JSON cannot
+ * carry (sceneNeedsPackage). The package is built through Persistence.exportPackage (persistence's own lazy packageIo
  * loader): this module imports neither packageIo.ts nor bundle.ts at runtime,
  * so bundle.ts keeps its single importer and no shared chunk is split off.
  */
@@ -85,32 +81,4 @@ export async function postToDropBox(app: App, name: string, body: Blob, label: s
     app.reportDataIssue(`Could not send "${label}" to the computer: ${(e as Error).message}`, 'drop');
     return false;
   }
-}
-
-/**
- * The 2D Scene card's Remove plan. The open scene: one undo step and one
- * floor_plan_update { plan: null }, saved at once (the landing's other edits
- * save immediately too); another scene: saved. The image stays in storage
- * until the next launch, so an undo in AR can still bring the plan back.
- */
-export function removePlan(app: App, sceneId: string): void {
-  if (sceneId === app.sceneData.id) {
-    if (!app.sceneData.floorPlan) return;
-    delete app.sceneData.floorPlan;
-    app.planPick = null; // a half-picked Plan > Scale goes with it
-    app.layers.refresh('floorPlan');
-    app.contentVersion++;
-    app.collab.broadcast({ type: 'floor_plan_update', plan: null });
-    app.markDirty();
-    app.persistence.saveNow(app.sceneData);
-    app.refreshLanding();
-    app.landing.showBanner(`Floor plan removed from "${app.sceneData.name}".`, 'info', 'plan');
-    return;
-  }
-  const scene = app.persistence.loadScene(sceneId);
-  if (!scene?.floorPlan) return;
-  delete scene.floorPlan;
-  app.persistence.updateScene(scene);
-  app.refreshLanding();
-  app.landing.showBanner(`Floor plan removed from "${scene.name}".`, 'info', 'plan');
 }

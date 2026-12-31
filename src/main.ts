@@ -5,7 +5,7 @@
 
 import './style.css';
 import * as THREE from 'three';
-import { createScene, normalizeScene, type CameraSetupData, type MarkOp, type SceneData } from './model.ts';
+import { createScene, type SceneData } from './model.ts';
 import { cloudHasInlineSplats } from './gaussianSplat.ts';
 import { History } from './history.ts';
 import type { StanceId } from './pose.ts';
@@ -460,12 +460,10 @@ export class App {
         this.persistence.saveNow(this.sceneData);
         this.newScene(`Scene ${this.persistence.listScenes().length + 1}`, make);
       },
-      onSelect: (id) => {
-        const data = this.persistence.loadScene(id);
-        if (data) this.loadScene(data);
-      },
+      onSelect: (id) => void this.openScene(id),
       onDuplicate: (id) => {
         // Save and scan-copy failures report themselves (onError); the copy still opens.
+        if (!this.sceneFor(id)) return;
         void this.persistence.duplicateScene(id).then((dup) => {
           if (dup) this.loadScene(dup.scene);
         });
@@ -478,32 +476,25 @@ export class App {
       onExport: (id) => this.exportSceneFile(id),
       onExportPackage: (id) => sceneFilesCtl.exportScenePackage(this, id),
       onImportFloorPlan: (id, file) => void sceneFilesCtl.importFloorPlanFile(this, id, file, file.name),
-      onRemovePlan: (id) => sceneFilesCtl.removePlan(this, id),
       onImport: (file) => void sceneFilesCtl.importSceneFile(this, file),
       onRename: (id, name) => {
-        this.persistence.renameScene(id, name);
-        if (this.sceneData.id === id) this.sceneData.name = name;
+        if (id === this.sceneData.id) {
+          this.sceneData.name = name;
+          this.persistence.saveNow(this.sceneData);
+          this.markDirty();
+        } else if (this.sceneFor(id)) this.persistence.renameScene(id, name);
         this.refreshLanding();
       },
-      onExportFloorplan: (id) => void this.persistence.exportFloorplan(id),
-      onExportShotList: (id) => void this.persistence.exportShotList(id),
+      onExportFloorplan: (id) => {
+        if (this.sceneFor(id)) void this.persistence.exportFloorplan(id);
+      },
+      onExportShotList: (id) => {
+        if (this.sceneFor(id)) void this.persistence.exportShotList(id);
+      },
       // Landing entries only run outside a session, where modalHost() is body.
-      onExportNleTimeline: (id) =>
-        void studioModals.openNleExportModal(
-          id === this.sceneData.id ? this.sceneData : (this.persistence.loadScene(id) ?? this.sceneData),
-          this.modalHost() ?? document.body,
-        ),
-      onExportUe5Bridge: (id) =>
-        void studioModals.openUe5ExportModal(
-          id === this.sceneData.id ? this.sceneData : (this.persistence.loadScene(id) ?? this.sceneData),
-          this.modalHost() ?? document.body,
-        ),
-      onAiShotAnalysis: (id) =>
-        void studioModals.openAiAnalysisModal(
-          id === this.sceneData.id ? this.sceneData : (this.persistence.loadScene(id) ?? this.sceneData),
-          this.modalHost() ?? document.body,
-        ),
-      onRemoveScan: (id) => this.removeScan(id),
+      onExportNleTimeline: (id) => this.withScene(id, (s) => void studioModals.openNleExportModal(s, this.modalHost() ?? document.body)),
+      onExportUe5Bridge: (id) => this.withScene(id, (s) => void studioModals.openUe5ExportModal(s, this.modalHost() ?? document.body)),
+      onAiShotAnalysis: (id) => this.withScene(id, (s) => void studioModals.openAiAnalysisModal(s, this.modalHost() ?? document.body)),
       onExportScanObj: (id) => void this.persistence.exportScanObj(id),
       onExportScanPly: (id) => void this.persistence.exportScanPly(id),
       onExportScanUsd: (id) => void this.persistence.exportScanUsd(id),
@@ -516,7 +507,7 @@ export class App {
           // The scan was attached to the live scene object itself. Replacing
           // this.sceneData with a reloaded copy (as before) left actors, props and
           // cameras editing the old object while autosave wrote the new one.
-          // Mirrors removeScan: show it and make it undoable.
+          // Show it and make it undoable.
           if (res && res.scene === this.sceneData) {
             this.locationSync.sync();
             this.history.record(res.scene);
@@ -534,82 +525,34 @@ export class App {
         sendToComputer: (shot) => sendShotToComputer(this, shot),
       },
       getStorageSummary: () => this.persistence.storageReport().then(formatStorageLine),
-      onSetLedVolumeEnabled: (sceneId, enabled) => this.setLedVolumeEnabled(sceneId, enabled),
       onPreview: (id) => this.openPreview(id),
       onConvertRoomToWalls: (id) => this.openPreview(id, true),
       getScene: (id) =>
         id === this.sceneData.id ? this.sceneData : this.persistence.loadScene(id),
-      onUpdateCamera: (sceneId, cameraId, patch) => this.updateCamera(sceneId, cameraId, patch),
-      onSetPace: (sceneId, walkSpeed) => this.setScenePace(sceneId, walkSpeed),
-      onSetStance: (sceneId, actorId, stance) => this.setActorStance(sceneId, actorId, stance),
-      onSetScale: (sceneId, actorId, scale) => this.setActorScale(sceneId, actorId, scale),
-      onUpdateActor: (sceneId, actorId, patch) => selectionCtl.updateActor(this, sceneId, actorId, patch),
-      onEditMarks: (sceneId, actorId, op) => this.editActorMarks(sceneId, actorId, op),
+      host: this,
+      whyUnreadable: (id) => this.persistence.whyUnreadable(id),
+      damaged: (id) => {
+        const raw = this.persistence.damagedOriginal(id);
+        return raw ? this.persistence.damagedFile(this.persistence.findScene(id)?.name ?? 'scene', raw) : null;
+      },
+      dropDamaged: (id) => {
+        this.persistence.setDamaged(id, null);
+        this.refreshLanding();
+      },
       onCollab: () => this.collab.openDialog(),
       onPropsLibrary: () => void this.studios.openPropsLibrary(),
       onOpenLiveLink: () => this.studios.openLiveLink(),
-      onGaussianSplatStudio: (sceneId) => {
-        const sc = sceneId === this.sceneData.id ? this.sceneData : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openSplatStudio(sc);
-      },
+      onGaussianSplatStudio: (id) => this.withScene(id || this.sceneData.id, (s) => this.studios.openSplatStudio(s)),
       onOpenDailiesStudio: (sceneId) => studioOpenersCtl.openDailiesStudio(this, sceneId),
-      onOpenDmxBridge: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openDmxBridge(sc);
-      },
-      onOpenIcvfxStudio: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openIcvfxStudio(sc);
-      },
-      onOpenAcousticsStudio: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openAcousticsStudio(sc);
-      },
-      onOpenAudioCuesStudio: (id) => void studioModals.openAudioCuesStudio(this, id),
-      onOpenSolarStudio: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openSolarStudio(sc);
-      },
-      onOpenScreenplayStudio: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openScreenplayStudio(sc);
-      },
-      onOpenWebXRProfiler: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openWebXRProfiler(sc);
-      },
-      onOpenVRComfort: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openVRComfort(sc);
-      },
-      onOpenSetDressingStudio: (sceneId) => {
-        const sc =
-          sceneId === this.sceneData.id
-            ? this.sceneData
-            : (this.persistence.loadScene(sceneId) ?? this.sceneData);
-        this.studios.openSetDressing(sc);
-      },
+      onOpenDmxBridge: (id) => this.withScene(id, (s) => this.studios.openDmxBridge(s)),
+      onOpenIcvfxStudio: (id) => this.withScene(id, (s) => this.studios.openIcvfxStudio(s)),
+      onOpenAcousticsStudio: (id) => this.withScene(id, (s) => this.studios.openAcousticsStudio(s)),
+      onOpenAudioCuesStudio: (id) => this.withScene(id, () => void studioModals.openAudioCuesStudio(this, id)),
+      onOpenSolarStudio: (id) => this.withScene(id, (s) => this.studios.openSolarStudio(s)),
+      onOpenScreenplayStudio: (id) => this.withScene(id, (s) => this.studios.openScreenplayStudio(s)),
+      onOpenWebXRProfiler: (id) => this.withScene(id, (s) => this.studios.openWebXRProfiler(s)),
+      onOpenVRComfort: (id) => this.withScene(id, (s) => this.studios.openVRComfort(s)),
+      onOpenSetDressingStudio: (id) => this.withScene(id, (s) => this.studios.openSetDressing(s)),
     });
 
 
@@ -624,8 +567,8 @@ export class App {
     // (in AR the hidden landing is not rebuilt per failed autosave; session end
     // re-lists it). Failures raised before this point (the first-run save in
     // loadCurrentOrCreate) were held by Persistence and are delivered here.
-    this.persistence.onError = (m) => {
-      this.reportDataIssue(m);
+    this.persistence.onError = (m, fix) => {
+      this.reportDataIssue(m, undefined, fix);
       if (!this.renderer.xr.isPresenting) this.refreshLanding();
     };
     globalPropStore.onError = (m) => this.reportDataIssue(m);
@@ -693,47 +636,27 @@ export class App {
     this.loadScene(scene);
   }
 
-  /** Applies a camera edit from the landing-page editor (out-of-session). */
-  updateCamera(sceneId: string, cameraId: string, patch: Partial<CameraSetupData>): void {
-    if (sceneId === this.sceneData.id) {
-      const cam = this.sceneData.cameras.find((c) => c.id === cameraId);
-      if (!cam) return;
-      Object.assign(cam, patch);
-      normalizeScene(this.sceneData); // repair any out-of-range value before it's used
-      this.cams.refreshCamera(cameraId); // targeted visual sync; keeps active camera
-      this.persistence.saveNow(this.sceneData);
-    } else {
-      const scene = this.persistence.loadScene(sceneId);
-      const cam = scene?.cameras.find((c) => c.id === cameraId);
-      if (!scene || !cam) return;
-      Object.assign(cam, patch);
-      this.persistence.updateScene(scene); // updateScene normalizes
+  /** A listed scene: the open one or a stored one. Null, and the user is told why, when it is gone or cannot be read. */
+  sceneFor(id: string): SceneData | null {
+    if (id === this.sceneData.id) return this.sceneData;
+    const scene = this.persistence.loadScene(id);
+    if (!scene) {
+      const [why, fix] = this.persistence.whyUnreadable(id);
+      this.reportDataIssue(why, `scene-${id}`, fix);
     }
-    this.refreshLanding();
+    return scene;
   }
 
-  /** Sets a scene's move pace from the landing-page editor (out-of-session). */
-  setScenePace(sceneId: string, walkSpeed: number): void {
-    if (sceneId === this.sceneData.id) {
-      this.sceneData.walkSpeed = walkSpeed;
-      this.keyframes.setWalkSpeed();
-      this.refreshWristState();
-      this.persistence.saveNow(this.sceneData);
-    } else {
-      const scene = this.persistence.loadScene(sceneId);
-      if (!scene) return;
-      scene.walkSpeed = walkSpeed;
-      this.persistence.updateScene(scene);
-    }
-    this.refreshLanding();
+  private withScene(id: string, use: (scene: SceneData) => void): void {
+    const scene = this.sceneFor(id);
+    if (scene) use(scene);
   }
 
-  setLedVolumeEnabled(sceneId: string, enabled: boolean): void {
-    sceneFilesCtl.setLedVolumeEnabled(this, sceneId, enabled);
-  }
-
-  removeScan(sceneId: string): void {
-    sceneFilesCtl.removeScan(this, sceneId);
+  /** Makes a listed scene the open one. False when it cannot be read. */
+  openScene(id: string): boolean {
+    const scene = this.sceneFor(id);
+    if (scene && scene !== this.sceneData) this.loadScene(scene);
+    return !!scene;
   }
 
   /**
@@ -1198,18 +1121,6 @@ export class App {
 
   setSelectedActorHeight(metres: number): void {
     selectionCtl.setSelectedActorHeight(this, metres);
-  }
-
-  setActorScale(sceneId: string, actorId: string, scale: number): void {
-    selectionCtl.setActorScale(this, sceneId, actorId, scale);
-  }
-
-  setActorStance(sceneId: string, actorId: string, stance: StanceId): void {
-    selectionCtl.setActorStance(this, sceneId, actorId, stance);
-  }
-
-  editActorMarks(sceneId: string, actorId: string, op: MarkOp): void {
-    selectionCtl.editActorMarks(this, sceneId, actorId, op);
   }
 
   openNoteEditor(): void {

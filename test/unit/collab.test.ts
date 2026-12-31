@@ -1412,3 +1412,29 @@ test('P2 fix (INT-2): a peer patch never leaves a scene a load would refuse, and
     }
   }
 });
+
+test('Live sync: a scene that gets another name or another pace tells the others, only what changed, and once', () => {
+  const mine = createScene('Kitchen');
+  const theirs = JSON.parse(JSON.stringify(mine)) as typeof mine;
+  let base = p4Collab.blockingBaseline(mine);
+  const send = (): p4Collab.CollabScenePatch[] => {
+    const { patches, next } = p4Collab.diffBlocking(base, mine);
+    base = next;
+    for (const patch of patches) {
+      assert.ok(p4Collab.applyScenePatch(theirs, patch), JSON.stringify(patch));
+    }
+    return patches;
+  };
+  assert.deepEqual(send(), []);
+  mine.name = 'Kitchen, night';
+  assert.deepEqual(send(), [{ type: 'scene_metadata', name: 'Kitchen, night' }]);
+  mine.walkSpeed = 1.1;
+  assert.deepEqual(send(), [{ type: 'scene_metadata', walkSpeed: 1.1 }]);
+  assert.deepEqual([theirs.name, theirs.walkSpeed, send()], ['Kitchen, night', 1.1, []]);
+
+  // One received is not sent back.
+  const patch = { type: 'scene_metadata', name: 'Attic', walkSpeed: 2 } as const;
+  p4Collab.applyScenePatch(mine, patch);
+  p4Collab.refreshBaselineFor(base, mine, patch);
+  assert.deepEqual(send(), []);
+});

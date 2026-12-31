@@ -195,6 +195,8 @@
         if (!t) throw new Error('no __setviewTest hooks (not the dev server?)');
         if (t.currentSceneId() !== scene.id) throw new Error('the seeded scene is not current');
         window.confirm = () => true; // "Replace this scene's location?" in step 2
+        document.querySelector(`details.prep[data-scene-id="${scene.id}"]`).open = true; // the panel is built when it is opened
+        await until(() => [...document.querySelectorAll('button')].find((b) => /^Import location/.test(b.textContent)));
 
         // 1. Textured GLB.
         const glb = await texturedGlb();

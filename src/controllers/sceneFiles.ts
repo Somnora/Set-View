@@ -10,7 +10,7 @@ import { sniffSceneFile } from '../sceneImport.ts';
 import { looksLikePackage } from '../packageSniff.ts';
 import { migrateEmbeddedGeminiKey } from '../geminiKeyMigration.ts';
 
-/** Send to computer and the Scene card's Remove plan (P3): loaded on first use. */
+/** Send to computer (P3): loaded on first use. */
 const loadLandingActions = () => import('./landingActions.ts');
 
 /** Downloads a scene as .setview.json. The live scene is passed so Export hands out
@@ -46,7 +46,7 @@ export async function importFloorPlanFile(app: App, sceneId: string, file: Blob,
   }
   const put = await app.persistence.blobs.putBlob({ data: file, format: kind, name: fileName });
   const live = sceneId === app.sceneData.id;
-  const scene = live ? app.sceneData : app.persistence.loadScene(sceneId);
+  const scene = app.sceneFor(sceneId);
   if (!scene) return false;
   const plan = createFloorPlanData({ blobId: put.id, format: kind, name: fileName, widthPx: width, heightPx: height });
   if (scene.floorPlan) {
@@ -276,14 +276,6 @@ export function sendSceneToComputer(app: App, sceneId: string): Promise<boolean>
   );
 }
 
-/** The 2D Scene card's Remove plan (landingActions.ts, loaded on first use). */
-export function removePlan(app: App, sceneId: string): void {
-  void loadLandingActions().then(
-    (m) => m.removePlan(app, sceneId),
-    (e: unknown) => app.reportDataIssue(`Could not remove the floor plan: ${(e as Error)?.message ?? e}`, 'plan'),
-  );
-}
-
 /** On the first heavy import, asks once for persistent storage and says what the browser decided. */
 export function requestPersistentStorage(app: App): void {
   void app.persistence.requestPersistentStorage().then((outcome) => {
@@ -304,27 +296,6 @@ export function requestPersistentStorage(app: App): void {
     }
     if (outcome !== 'already-asked') app.refreshLanding();
   });
-}
-
-/** Drops a scene's scan summary (landing page). The geometry blob is kept
- *  until the next launch so an in-session undo can restore it. */
-export function removeScan(app: App, sceneId: string): void {
-  if (sceneId === app.sceneData.id) {
-    app.sceneData.scan = null;
-    app.locationSync.sync();
-    // Record the undo snapshot, then flush immediately: a debounced save here
-    // would be silently cancelled by any other landing op's saveNow (shared
-    // timer), leaving the scan on disk for a subsequent export/duplicate to
-    // re-embed. Every sibling landing mutation saves immediately; match them.
-    app.history.record(app.sceneData);
-    app.persistence.saveNow(app.sceneData);
-  } else {
-    const scene = app.persistence.loadScene(sceneId);
-    if (!scene) return;
-    scene.scan = null;
-    app.persistence.updateScene(scene);
-  }
-  app.refreshLanding();
 }
 
 /**
@@ -349,23 +320,4 @@ export function migrateGeminiKeyOnce(app: App): void {
   if (migrateEmbeddedGeminiKey(store, sceneKeys)) {
     app.debug.log('Gemini API key moved from scene data to a per-device setting');
   }
-}
-
-/** Turns a scene's LED volume on or off from the landing Scene card. */
-export function setLedVolumeEnabled(app: App, sceneId: string, enabled: boolean): void {
-  if (sceneId === app.sceneData.id) {
-    const icvfx = app.sceneData.icvfx;
-    if (!icvfx) return; // normalizeScene always fills it
-    icvfx.enabled = enabled;
-    app.layers.refresh('icvfx');
-    app.collab.broadcast({ type: 'icvfx_update', config: icvfx });
-    app.history.record(app.sceneData);
-    app.persistence.saveNow(app.sceneData);
-  } else {
-    const scene = app.persistence.loadScene(sceneId);
-    if (!scene?.icvfx) return;
-    scene.icvfx.enabled = enabled;
-    app.persistence.updateScene(scene);
-  }
-  app.refreshLanding();
 }

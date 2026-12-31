@@ -8,6 +8,7 @@ import {
   createScene,
   isSceneData,
   normalizeScene,
+  rescueScene,
   uid,
   type LocationDisplayMode,
   type SceneData,
@@ -56,6 +57,8 @@ export type SceneFile = SceneData & {
   splatData?: Record<string, string>;
 };
 
+/** What was stored of a scene before its unreadable parts were left out, until the user throws it away. */
+const DAMAGED_PREFIX = 'setview.damaged.';
 const INDEX_KEY = 'setview.sceneIndex';
 const CURRENT_KEY = 'setview.currentScene';
 const SCENE_PREFIX = 'setview.scene.';
@@ -113,6 +116,8 @@ export interface ParsedSceneFile {
   scan: LocationScan | null;
   /** The file had a scan summary but no decodable geometry, so it was dropped. */
   scanDropped: boolean;
+  /** What of a damaged file cannot be read and was left out, by name. */
+  lost: string[];
   /** Embedded .splat bytes by blob id, to write to the blob store (only ids a cloud references). */
   splats: Map<string, Uint8Array>;
 }
@@ -131,7 +136,8 @@ export function parseSceneFile(text: string): ParsedSceneFile | null {
   } catch {
     return null;
   }
-  if (!isSceneData(data)) return null;
+  const lost = isSceneData(data) ? [] : rescueScene(data);
+  if (!lost) return null;
   normalizeScene(data);
   data.id = uid();
   data.name = `${data.name} (imported)`;
@@ -155,7 +161,7 @@ export function parseSceneFile(text: string): ParsedSceneFile | null {
     scanDropped = !!data.scan;
     data.scan = null;
   }
-  return { scene: data, scan: embedded, scanDropped, splats };
+  return { scene: data, scan: embedded, scanDropped, lost, splats };
 }
 
 export type SceneImportResult =
@@ -230,15 +236,18 @@ function isIndexEntry(v: unknown): v is SceneIndexEntry {
   return !!e && typeof e === 'object' && typeof e.id === 'string' && e.id.length > 0;
 }
 
-/** Scene ids that have a stored record, read from the keys themselves. Throws when storage does. */
-function sceneIdsFromKeys(): string[] {
+/** What follows a prefix in the stored keys that start with it. Throws when storage does. */
+function keysWith(prefix: string): string[] {
   const ids: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (key && key.startsWith(SCENE_PREFIX) && key.length > SCENE_PREFIX.length) ids.push(key.slice(SCENE_PREFIX.length));
+    if (key && key.startsWith(prefix) && key.length > prefix.length) ids.push(key.slice(prefix.length));
   }
   return ids;
 }
+
+/** Scene ids that have a stored record, read from the keys themselves. Throws when storage does. */
+const sceneIdsFromKeys = (): string[] => keysWith(SCENE_PREFIX);
 
 /** Result of duplicateScene: the copy, and whether it and its scan reached storage. */
 export interface DuplicateSceneResult {
@@ -319,6 +328,20 @@ function indexEntryFor(scene: SceneData): SceneIndexEntry {
   };
 }
 
+/** Told that something could not be stored or read, with what the user can do about it, if anything. */
+export type StorageProblem = (message: string, fix?: { label: string; run: () => void }) => void;
+
+function downloadText(fileName: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+const fileNameOf = (sceneName: string): string => sceneName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
 export class Persistence {
   /** Scan geometry blobs (IndexedDB) — scene JSON carries only the summary. */
   readonly scans: ScanStore;
@@ -333,9 +356,11 @@ export class Persistence {
   /** The scene the pending debounced save is for. A save of another scene writes it
    *  first instead of dropping it along with the timer. */
   private pendingScene: SceneData | null = null;
-  private errorHandler: ((msg: string) => void) | null = null;
+  private errorHandler: StorageProblem | null = null;
   /** Errors raised before a handler was attached, delivered when one is. */
-  private pendingErrors: string[] = [];
+  private pendingErrors: Parameters<StorageProblem>[] = [];
+  /** Damaged scenes the user has been told about. */
+  private toldDamaged = new Set<string>();
   /** Scenes whose last save failed, so reopening, the landing list and Export still
    *  hand out what the user did (localStorage holds an older copy, or none at all). */
   private unsaved = new Map<string, SceneData>();
@@ -367,18 +392,18 @@ export class Persistence {
    * raised before a handler is attached (the first-run save in loadCurrentOrCreate
    * runs before the app wires this up) is held and delivered on assignment.
    */
-  get onError(): (msg: string) => void {
+  get onError(): StorageProblem {
     return this.reportError;
   }
 
-  set onError(fn: (msg: string) => void) {
+  set onError(fn: StorageProblem) {
     this.errorHandler = fn;
-    for (const m of this.pendingErrors.splice(0)) fn(m);
+    for (const m of this.pendingErrors.splice(0)) fn(...m);
   }
 
-  private reportError = (msg: string): void => {
-    if (this.errorHandler) this.errorHandler(msg);
-    else if (this.pendingErrors.length < 8) this.pendingErrors.push(msg);
+  private reportError: StorageProblem = (...problem) => {
+    if (this.errorHandler) this.errorHandler(...problem);
+    else if (this.pendingErrors.length < 8) this.pendingErrors.push(problem);
   };
 
   /**
@@ -419,6 +444,8 @@ export class Persistence {
       // A corrupt index and no scene keys: nothing left to trust.
       if (!index.ok && keyed.length === 0) return null;
       ids = new Set([...index.entries.map((e) => e.id), ...keyed]);
+      // A scene that lost its damaged parts may have lost the reference to a scan with them.
+      if (keysWith(DAMAGED_PREFIX).length) return null;
     } catch {
       return null;
     }
@@ -506,19 +533,74 @@ export class Persistence {
     return [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  /** A stored scene, or the in-memory copy when its last save failed, which is newer. */
+  /**
+   * A stored scene, or the in-memory copy when its last save failed or is still due, which is newer. A damaged one
+   * comes without the parts that cannot be read, which the user is told once. Null when there is none, or nothing of
+   * it can be read.
+   */
   loadScene(id: string): SceneData | null {
-    const pending = this.unsaved.get(id);
+    const pending = this.unsaved.get(id) ?? (this.pendingScene?.id === id ? this.pendingScene : undefined);
     // A clone, as a load from storage would be: the caller may edit it freely.
     if (pending) return normalizeScene(JSON.parse(JSON.stringify(pending)) as SceneData);
+    const raw = this.storedText(id);
+    if (!raw) return null;
     try {
-      const raw = localStorage.getItem(SCENE_PREFIX + id);
-      if (!raw) return null;
-      const data = JSON.parse(raw);
-      return isSceneData(data) ? normalizeScene(data) : null;
+      const data = JSON.parse(raw) as SceneData;
+      if (isSceneData(data)) return normalizeScene(data);
+      const lost = rescueScene(data);
+      if (!lost) return null;
+      const scene = normalizeScene(data);
+      scene.id = id;
+      if (!this.toldDamaged.has(id)) {
+        this.toldDamaged.add(id);
+        this.setDamaged(id, raw); // the next save writes the scene without them
+        this.onError(`"${scene.name}" was damaged in storage. Left out, because it cannot be read: ${lost.join(', ')}. The rest is here.`, this.damagedFile(scene.name, raw));
+      }
+      return scene;
     } catch {
       return null;
     }
+  }
+
+  /** The damaged original of a scene that opened without some of its parts, if it is still kept. */
+  damagedOriginal(id: string): string | null {
+    try {
+      return localStorage.getItem(DAMAGED_PREFIX + id);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Keeps a damaged original, or throws it away. */
+  setDamaged(id: string, raw: string | null): void {
+    try {
+      if (raw === null) localStorage.removeItem(DAMAGED_PREFIX + id);
+      else localStorage.setItem(DAMAGED_PREFIX + id, raw);
+    } catch {
+      // Full: the message about it still offers it as a file.
+    }
+  }
+
+  /** A button that downloads what was stored, as it was. */
+  damagedFile(name: string, raw: string): { label: string; run: () => void } {
+    return { label: 'Download what was stored', run: () => downloadText(`${fileNameOf(name)}.damaged.setview.json`, raw) };
+  }
+
+  /** What is stored of a scene, readable or not. */
+  storedText(id: string): string | null {
+    try {
+      return localStorage.getItem(SCENE_PREFIX + id);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Why loadScene has nothing for an id, for the user, with what is left of the scene to keep. */
+  whyUnreadable(id: string): Parameters<StorageProblem> {
+    const raw = this.storedText(id);
+    if (!raw) return ['That scene is no longer stored on this device (deleted, maybe in another tab).'];
+    const name = this.findScene(id)?.name ?? 'A scene';
+    return [`"${name}" cannot be opened: what is stored of it is damaged.`, this.damagedFile(name, raw)];
   }
 
   /** Loads the current scene, or creates a fresh one. */
@@ -530,6 +612,7 @@ export class Persistence {
     if (id) {
       const scene = this.loadScene(id);
       if (scene) return scene;
+      if (this.storedText(id)) this.onError(...this.whyUnreadable(id)); // not a word when it was deleted
     }
     const n = this.listScenes().length + 1;
     const scene = createScene(`Scene ${n}`);
@@ -645,7 +728,9 @@ export class Persistence {
     if (this.pendingScene?.id === id) this.takePendingSave();
     // Read before forgetting the in-memory copy: a scene whose every save failed
     // exists only there, and its scan was left behind when this ran after.
+    this.toldDamaged.add(id); // no news of one that goes
     const scene = this.loadScene(id);
+    this.setDamaged(id, null);
     this.unsaved.delete(id);
     if (scene?.scan) void this.scans.deleteScan(scene.scan.id);
     if (scene) this.deleteOriginalsOnlyIn(scene);
@@ -733,13 +818,7 @@ export class Persistence {
   async exportScene(id: string, live?: SceneData | null): Promise<boolean> {
     const file = await this.sceneFileText(id, live);
     if (!file) return false;
-    const blob = new Blob([file.text], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${file.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.setview.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    downloadText(`${fileNameOf(file.name)}.setview.json`, file.text);
     return true;
   }
 
@@ -1048,6 +1127,7 @@ export class Persistence {
     }
     if (parsed.scan) await this.scans.putScan(parsed.scan);
     if (parsed.scanDropped) this.onError('imported scene had an unreadable scan (geometry dropped)');
+    if (parsed.lost.length) this.onError(`"${file.name}" is damaged. Left out, because it cannot be read: ${parsed.lost.join(', ')}. The rest is imported.`);
     for (const [blobId, bytes] of parsed.splats) {
       if (await this.blobs.hasBlob(blobId)) continue;
       await this.blobs.putBlob({ id: blobId, data: bytes, format: 'splat', name: 'splats.splat' });

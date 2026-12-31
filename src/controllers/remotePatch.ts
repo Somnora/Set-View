@@ -216,6 +216,12 @@ export function refreshForRemotePatch(app: App, patch: CollabScenePatch): void {
       }
       return;
     }
+    case 'scene_metadata': {
+      app.keyframes.setWalkSpeed();
+      app.refreshWristState();
+      if (!app.inXRSession()) app.refreshLanding(); // hidden in AR, and drawn again after it
+      return;
+    }
     case 'set_dressing_ai_mutate': {
       app.layers.refresh('setDressing');
       // An AI mutation changes the prop list itself, not just the config.

@@ -230,6 +230,12 @@ body {
   background: var(--accent-blue-hover);
 }
 
+#landing button.small:disabled {
+  opacity: 0.35;
+  box-shadow: none;
+  cursor: default;
+}
+
 /* Scene List */
 
 #landing .scenes h2 {
@@ -332,12 +338,47 @@ body {
   padding-top: 12px;
 }
 
+/* What to download and which studios to open, then undo and redo. */
+
+#landing .launcher {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#landing .launcher .bar,
+#landing .bar.steps,
+#landing .bar.tight {
+  gap: 6px 8px;
+}
+
+#landing .bar-label {
+  flex: 0 0 72px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#landing .launcher button.small,
+#landing .steps button.small,
+#landing .manager-card button.small {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
 /* Responsive Grid for Prep Managers */
 
 .prep-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
   gap: 16px;
+}
+
+.prep-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
 .manager-card {
@@ -457,12 +498,35 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-family: var(--font-heading);
   font-size: 15px;
   font-weight: 700;
   color: #cbd5e1;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   padding-bottom: 8px;
+}
+
+.manager-card .card-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+#landing .note {
+  padding: 6px 10px;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.08);
+  color: #fbbf24;
+  font-size: 12px;
+}
+
+#landing .note.ok {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.08);
+  color: #34d399;
 }
 
 /* Editor Row / Field Styles */
@@ -480,13 +544,50 @@ body {
   border-radius: 10px;
 }
 
-#landing .cam-edit > b,
-#landing .actor-edit > b,
-#landing .light-edit > b {
+/* An actor, a camera, a light: its delete button is in the corner. */
+
+#landing .actor-edit,
+#landing .camera-edit,
+#landing .light-edit {
+  position: relative;
+  padding-right: 48px;
+  align-items: flex-end;
+}
+
+#landing button.small.delete {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+
+#landing .just-added {
+  animation: just-added 2s ease-out;
+}
+
+@keyframes just-added {
+  from {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 0 3px var(--accent-blue-glow);
+  }
+}
+
+#landing .shot-size {
+  margin-bottom: 4px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
   color: #93c5fd;
-  font-family: var(--font-heading);
-  font-size: 14px;
-  min-width: 60px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+#landing .cam-edit.facts {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 13px;
 }
 
 #landing .field {
@@ -523,6 +624,15 @@ body {
   width: 72px;
 }
 
+#landing .field input.name {
+  width: 132px;
+  font-weight: 600;
+}
+
+#landing .field input.length {
+  width: 84px;
+}
+
 #landing .field input[type='color'] {
   width: 38px;
   height: 32px;
@@ -553,9 +663,14 @@ body {
 
 #landing .mark-row {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+#landing .mark-row .mark-idx,
+#landing .mark-row .mark-hint {
+  align-self: center;
 }
 
 #landing .mark-idx {
@@ -571,23 +686,14 @@ body {
   width: 64px;
 }
 
-#landing .mark-row input,
-#landing .mark-row select {
-  background: var(--bg-input);
-  color: var(--text-primary);
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
+#landing .mark-row input.length {
+  width: 76px;
+}
+
+#landing .mark-row .field input,
+#landing .mark-row .field select {
   padding: 5px 6px;
   font-size: 12px;
-}
-
-#landing .mark-btn {
-  padding: 4px 8px;
-}
-
-#landing .mark-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
 }
 
 #landing .mark-hint {

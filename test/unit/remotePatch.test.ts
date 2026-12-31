@@ -131,6 +131,9 @@ function harness(withAtmosphere = false) {
     },
     applySceneToSubsystems: spy('applySceneToSubsystems'),
     syncDmxFromScene: spy('syncDmxFromScene'),
+    refreshWristState: spy('refreshWristState'),
+    refreshLanding: spy('refreshLanding'),
+    inXRSession: () => app.session.session !== null,
     selectActor: spy('selectActor'),
     debug: { log: spy('debug.log') },
     noteStatus: spy('noteStatus'),
@@ -171,6 +174,20 @@ test('remotePatch camera_move: one camera refreshed, the active camera kept, re-
   g.app.session.session = null;
   g.receive({ type: 'camera_move', cameraId: g.scene.cameras[0].id, position: { x: 1, y: 1, z: 1 }, rotation: { x: 0, y: 0, z: 0, w: 1 } });
   assert.equal(g.app.pendingReanchorCams.length, 0);
+});
+
+test("remotePatch scene_metadata: a peer's name and pace count here at once; the scene list is drawn only outside AR", () => {
+  const h = harness();
+  h.receive({ type: 'scene_metadata', name: 'Attic', walkSpeed: 1.1 });
+  assert.equal(h.scene.name, 'Attic');
+  assert.equal(h.scene.walkSpeed, 1.1);
+  assert.deepEqual(h.names(), ['keyframes.setWalkSpeed', 'refreshWristState'], 'in AR');
+  assert.equal(h.app.contentVersion, 0, 'nothing is built again');
+
+  const g = harness();
+  g.app.session.session = null;
+  g.receive({ type: 'scene_metadata', name: 'Attic' });
+  assert.equal(g.count('refreshLanding'), 1);
 });
 
 test('remotePatch camera_add: rebuilt once, then the previous active camera is restored', () => {

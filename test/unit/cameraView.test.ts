@@ -20,7 +20,7 @@ import {
   type CameraSetupData,
 } from '../../src/model.ts';
 import { check180LineOfAction } from '../../src/continuityCore.ts';
-import {
+import { lookAtQuat,
   classifyShotSize,
   findCamerasInFrustums,
   isPointInFrustum,
@@ -390,6 +390,13 @@ test('CameraKeyframe validation, addCameraKeyframe, and applyCameraMarkOp', () =
   applyCameraMarkOp(cam, { kind: 'add' });
   assert.equal(cam.keyframes!.length, 2);
   assert.deepEqual(cam.keyframes![1].position, { x: 0, y: 1.6, z: 3 });
+
+  // The way the camera looks, over the floor: here to its left (+Y turn), and a little down.
+  const turned: CameraSetupData = { ...cam, keyframes: [], rotation: lookAtQuat({ x: 0, y: 1.6, z: 0 }, { x: -3, y: 0.6, z: 0 }) };
+  applyCameraMarkOp(turned, { kind: 'add' });
+  applyCameraMarkOp(turned, { kind: 'add' });
+  const step = turned.keyframes![1].position;
+  assert.ok(Math.abs(step.x + 1) < 1e-9 && Math.abs(step.z - 4) < 1e-9 && step.y === 1.6, JSON.stringify(step));
 
   // Update mark 1
   const updateOk = applyCameraMarkOp(cam, {

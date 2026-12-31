@@ -37,6 +37,7 @@ import {
   type ArchitecturalSet,
   createArchitecturalSet,
   isArchitecturalSet,
+  isWallData,
   normalizeArchitecturalSet,
 } from './architecture.ts';
 import { type LiveLinkConfig, createLiveLinkConfig, isLiveLinkConfig, normalizeLiveLinkConfig } from './livelinkConfig.ts';
@@ -1089,10 +1090,16 @@ export function applyCameraMarkOp(cam: CameraSetupData, op: CameraMarkOp): boole
           cam.focusTargetActorId,
         );
       }
+      // A meter further the way the last mark looks, level: an easy push in to start from.
       const last = list[list.length - 1];
+      const q = last.rotation;
+      const fx = -2 * (q.x * q.z + q.w * q.y);
+      const fz = 2 * (q.x * q.x + q.y * q.y) - 1;
+      const level = Math.hypot(fx, fz);
+      const [dx, dz] = level > 0.05 ? [fx / level, fz / level] : [0, -1];
       return addCameraKeyframe(
         cam,
-        { x: last.position.x, y: last.position.y, z: last.position.z - 1.0 },
+        { x: last.position.x + dx, y: last.position.y, z: last.position.z + dz },
         last.rotation,
         last.lensFocalLength,
         last.focusDistanceM,
@@ -1348,9 +1355,38 @@ function isScanSummary(v: unknown): v is ScanSummary {
   );
 }
 
+type Check = (v: unknown) => boolean;
+
+/** What a scene holds lists of: how each entry is told from rubbish, and what one is called. */
+const LISTS: readonly (readonly [key: keyof SceneData, ok: Check, name: string])[] = [
+  ['actors', isActorData, 'actor'],
+  ['cameras', isCameraData, 'camera'],
+  ['lights', isLightData, 'light'],
+  ['props', isPropData, 'prop'],
+  ['audioCues', isAudioCueData, 'audio cue'],
+  ['gaussianClouds', isGaussianCloud, 'splat cloud'],
+  ['dmxPatches', isDmxPatchEntry, 'DMX patch'],
+  ['dmxCues', isDmxCue, 'DMX cue'],
+];
+
+/** What it has one of, or none. */
+const PARTS: typeof LISTS = [
+  ['architecture', isArchitecturalSet, 'the walls'],
+  ['atmosphere', isAtmosphereConfig, 'the haze'],
+  ['icvfx', isLedVolumeConfig, 'the LED volume'],
+  ['acoustics', isAcousticsConfig, 'the sound set-up'],
+  ['solar', isSolarEnvironmentConfig, 'the sun'],
+  ['screenplay', isScreenplayConfig, 'the script'],
+  ['setDressing', isSetDressingConfig, 'the set dressing'],
+  ['dmxBridge', isDmxBridgeConfig, 'the DMX settings'],
+  ['livelink', isLiveLinkConfig, 'the LiveLink settings'],
+  ['profiler', isVRProfilerConfig, 'the profiler settings'],
+  ['comfort', isVRComfortConfig, 'the comfort settings'],
+];
+
 /**
- * Deep shape check used when importing scene JSON from disk — validates every
- * actor and camera so a malformed file can't crash the renderer on load.
+ * Deep shape check for scene JSON from disk, storage or a peer: validates every
+ * part, so a malformed file can't crash the renderer on load.
  * Note: tStop/formatId are intentionally NOT required (older exports lack
  * them); normalizeScene() fills their defaults.
  */
@@ -1363,31 +1399,52 @@ export function isSceneData(v: unknown): v is SceneData {
     typeof s.id === 'string' &&
     typeof s.name === 'string' &&
     Array.isArray(s.actors) &&
-    s.actors.every(isActorData) &&
     Array.isArray(s.cameras) &&
-    s.cameras.every(isCameraData) &&
-    (s.lights === undefined || (Array.isArray(s.lights) && s.lights.every(isLightData))) &&
-    (s.audioCues === undefined || (Array.isArray(s.audioCues) && s.audioCues.every(isAudioCueData))) &&
-    (s.props === undefined || (Array.isArray(s.props) && s.props.every(isPropData))) &&
-    (s.atmosphere === undefined || isAtmosphereConfig(s.atmosphere)) &&
-    (s.architecture === undefined || isArchitecturalSet(s.architecture)) &&
-    (s.livelink === undefined || isLiveLinkConfig(s.livelink)) &&
-    (s.gaussianClouds === undefined || (Array.isArray(s.gaussianClouds) && s.gaussianClouds.every(isGaussianCloud))) &&
+    LISTS.every(([key, ok]) => {
+      const list = s[key] as unknown;
+      return list === undefined || (Array.isArray(list) && list.every((x) => ok(x)));
+    }) &&
+    PARTS.every(([key, ok]) => s[key] === undefined || ok(s[key])) &&
     (s.activeSplatCloudId === undefined || typeof s.activeSplatCloudId === 'string') &&
-    (s.dmxBridge === undefined || isDmxBridgeConfig(s.dmxBridge)) &&
-    (s.dmxPatches === undefined || (Array.isArray(s.dmxPatches) && s.dmxPatches.every(isDmxPatchEntry))) &&
-    (s.dmxCues === undefined || (Array.isArray(s.dmxCues) && s.dmxCues.every(isDmxCue))) &&
-    (s.icvfx === undefined || isLedVolumeConfig(s.icvfx)) &&
-    (s.acoustics === undefined || isAcousticsConfig(s.acoustics)) &&
-    (s.solar === undefined || isSolarEnvironmentConfig(s.solar)) &&
-    (s.screenplay === undefined || isScreenplayConfig(s.screenplay)) &&
-    (s.profiler === undefined || isVRProfilerConfig(s.profiler)) &&
-    (s.comfort === undefined || isVRComfortConfig(s.comfort)) &&
-    (s.setDressing === undefined || isSetDressingConfig(s.setDressing)) &&
     (s.scan == null || isScanSummary(s.scan)) &&
     // A plan that cannot be drawn is dropped by normalizeScene, not a reason to refuse the scene.
     (s.floorPlan == null || typeof s.floorPlan === 'object')
   );
+}
+
+/**
+ * Takes out of a scene that isSceneData refuses what cannot be read, and names
+ * it: one bad number in one actor must not cost the whole set. Null when there
+ * is no scene in it. What is left passes isSceneData.
+ */
+export function rescueScene(v: unknown): string[] | null {
+  const s = v as Record<string, unknown> | null;
+  if (!s || typeof s !== 'object' || !Array.isArray(s.actors) || !Array.isArray(s.cameras)) return null;
+  const lost: string[] = [];
+  const sift = (of: Record<string, unknown>, key: string, ok: Check, name: string): void => {
+    if (of[key] === undefined) return;
+    const all: unknown[] = Array.isArray(of[key]) ? (of[key] as unknown[]) : [of[key]];
+    const good = Array.isArray(of[key]) ? all.filter((x) => ok(x)) : [];
+    const bad = all.length - good.length;
+    if (bad) lost.push(`${bad} ${name}${bad > 1 ? 's' : ''}`);
+    of[key] = good;
+  };
+  for (const [key, ok, name] of LISTS) sift(s, key, ok, name);
+  if (s.architecture && typeof s.architecture === 'object') sift(s.architecture as Record<string, unknown>, 'walls', isWallData, 'wall');
+  for (const [key, ok, name] of PARTS) {
+    if (s[key] === undefined || ok(s[key])) continue;
+    delete s[key];
+    lost.push(name);
+  }
+  if (s.scan != null && !isScanSummary(s.scan)) {
+    s.scan = null;
+    lost.push('the location scan');
+  }
+  if (typeof s.id !== 'string') s.id = uid();
+  if (typeof s.name !== 'string') s.name = 'Rescued scene';
+  if (typeof s.activeSplatCloudId !== 'string') delete s.activeSplatCloudId;
+  if (typeof s.floorPlan !== 'object') delete s.floorPlan;
+  return isSceneData(s) ? lost : null;
 }
 
 /** Fills defaults for fields absent from older scene JSON. Mutates + returns. */

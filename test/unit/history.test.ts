@@ -214,3 +214,18 @@ test('History.amend (amendment 11.2): a received architecture_patch, then Align 
   const back = h.undo();
   assert.deepEqual(back?.architecture?.walls, beforeAlign, 'undo restores the pre-Align walls exactly');
 });
+
+test('History: a save in between is no step, and does not take away what can be done again', () => {
+  const { live, actorId, h } = setup();
+  live.updatedAt = 1000;
+  h.record(live);
+  assert.equal(h.canUndo, false);
+  moveActor(live, actorId, 1);
+  h.record(live);
+  const back = h.undo()!;
+  assert.equal(actorX(back, actorId), 0);
+  back.updatedAt = 2000; // restoreScene saves what it shows
+  h.record(back);
+  assert.deepEqual([h.canUndo, h.canRedo], [false, true]);
+  assert.equal(actorX(h.redo(), actorId), 1);
+});

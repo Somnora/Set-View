@@ -282,7 +282,7 @@ On the 2D page, the scene card's **Plan** button (or **Use as floor plan** on a 
 | Bring here | Centres the plan on the floor ring (a quick first placement before Align plan) |
 | Remove plan | Takes the plan off the scene (P3). The image stays on the device until the next launch, so Undo brings the plan back. Without a plan the wrist says how to add one |
 
-On the 2D page (P3) the scene's Shots & exports panel has a plan row on the Scene & Environment card: the plan's name, size, whether it is to scale and its opacity, with **Add plan...** or **Replace plan...**, and **Remove plan**. The 2D page has no undo, so Remove plan asks first; for the open scene it is still one step on the AR undo stack and reaches collaborators.
+On the 2D page (P3) the scene's Shots & exports panel has a plan row on the Scene & Environment card: the plan's name, size, whether it is to scale and its opacity, with **Add plan...** or **Replace plan...**, and **Remove plan**. Remove plan does not ask: the message has **Undo** (see [The scene page](#the-scene-page-no-headset)).
 
 **Across devices.** Every change to the open scene's plan (an import, a Plan ring change, Remove plan) reaches collaborators, but the image itself does not travel in the patch: a collaborator whose device does not hold it sees the notice "the floor plan ... is not stored on this device" instead of the plan. In the same way a collaborator without a recorded cue take hears that cue's synth tone (Audio Cues Studio, below). Send to computer (a `.setviewpkg` for such a scene) or Package carries both.
 
@@ -338,6 +338,31 @@ It runs offline by default (no network). Choosing Gemini uses the key and model 
 Phrases it understands: sizes (`14 by 12`, `14' x 12'6"`, `4m x 5m`), wall height ("10 ft walls", "3m walls"), "three-wall", "box set", "corner set", "open stage left", doors and windows with their wall ("door stage left", "window upstage", "door upstage left", "double door SR", "3 ft door camera left", "two windows upstage"), and furniture and kit ("desk and two chairs", "sofa, coffee table and a lamp", "4x8 platform at 16 in and steps", "two apple boxes"). Upstage is away from camera, stage left is camera right; plain "left" and "right" mean camera left and right. Bare numbers are feet unless the text uses metres.
 
 Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors and windows keep their minimum sizes and 6 in of wall to corners and each other; furniture stays inside, apart and clear of doors; the set is fitted inside the scanned room when there is one. Anything changed or left out is listed under the candidates. Accept is one undo step for the walls, the kit pieces and the props together.
+
+## The scene page (no headset)
+
+**Shots & exports** on a scene's row opens its panel: what it can download, its studios, and a card each for the scene, the cast, the cameras and the lights. Everything on the cards can be changed there, for the open scene and for any other.
+
+| On the cards | What it does |
+|---|---|
+| + Add Actor | Somebody new: two meters ahead of the start in an empty scene, face to face with somebody alone, else joining the circle. Never in a wall, a prop or another actor |
+| + Add Camera | A camera level with the eyes of the cast that has everybody in frame, from an angle that cuts with the cameras there are and on their side of the line of action. It takes the format, aspect and T-stop of the last camera, and a wider lens where a wall leaves no room to step back |
+| + Add Light | The key, the fill or the back light on the cast, whichever is missing; after those, one from where there is none |
+| Name, colour, stance, height, lens, format, aspect, T-stop, type, Color K, level, beam | Take effect when you leave the field or press Enter. What is not a number is not taken, and the field shows the old one again |
+| Rest X, Rest Z, X, Z, Height | Where it stands, in the units of this device: `5 ft 11 in`, `5'11"`, `1.8 m` and `180 cm` all work; a bare number is feet, or meters when the device shows meters |
+| Aim at | Turns a camera or a light, where it stands, to somebody's face or to everybody. Done once: it does not follow them (a camera's **Follows** does) |
+| + Mark | The next mark of an actor's or a camera's move, a step past the last one. Each mark has its fields, with arrows to change the order |
+| ✕ | Deletes it, with what refers to it. The message has **Undo** |
+| Undo, Redo | One step per change, above the cards. The open scene shares its steps with AR and the 3D preview; another scene keeps 20, until the page is reloaded |
+
+- **The keyboard works through the fields.** Tab goes to the next field and stays in place when the page draws a change; a press on a button counts even when the field you leave with it changes the page.
+- **A live session** gets every change to the open scene, its name and its pace included.
+- **Removing** the scan, the floor plan, an actor, a camera or a light does not ask: Undo brings it back. **Del** on a scene's row does ask, because a deleted scene is gone.
+- **A scene damaged in storage** opens without the parts that cannot be read, and a message names them. What was stored is kept until you press **Throw it away** in the panel; **Download what was stored** saves it as a file. A scene of which nothing can be read stays on the list, says so, and offers the same download.
+
+**AI Prompt Text** downloads `<scene-name>-ai-prompts.txt`: one description for each camera, in plain words, for a program that makes pictures or video. It says the shot size and the angle, who is where in the frame, what they look like, how they stand and what they do, the walls and furniture in the frame, the light as that camera sees it, the lens, the depth of field, the move and the aspect ratio. What SetView cannot know stands in [brackets].
+
+**Time of day.** The presets of the Solar Studio go by the sun, not by the clock: golden hour is when the sun stands 3 degrees above the horizon at the scene's place and date, blue hour when it is 5 degrees below, high noon when it is highest. A preset keeps the place, the date and north. In AR, Golden Hour and High Noon on the sun's pop-up do the same.
 
 ## Desktop 3D preview toolbar (P3.3 upgrade)
 
@@ -431,7 +456,7 @@ Every length prints in feet and inches and in metres; the Units setting on this 
 | DAW stem CSV | Saves `<scene_name>_audio_edl.csv` (spaces become underscores), the Pro Tools / Reaper cue sheet (one row per cue, text fields quoted) |
 | ● Record take / ■ Stop | Records a scratch take from the browser's microphone onto the selected cue, up to 120 s; the cue then lasts as long as the take. **Clear take** goes back to the synth tone (for another scene it asks first); **↩ Restore take** on the status line puts the recording back until the app is reloaded, after which an unused recording is deleted |
 
-- **Undo and collaborators.** For the open scene every change (an add, a field, a delete, a take) is one undo step and reaches collaborators. For another scene the change is saved to that scene; there is no undo there, so a delete asks first.
+- **Undo and collaborators.** For the open scene every change (an add, a field, a delete, a take) is one undo step and reaches collaborators. For another scene the change is saved to that scene; the studio has no undo for it, so a delete asks first.
 - **Takes are kept.** A take is stored on the device (like a scan's original file), survives a reload and plays instead of the synth tone. Package (`.setviewpkg`) and Send to computer (which sends a scene with takes as a `.setviewpkg`) carry the takes; a `.setview.json` export carries only the scene, and its cues play their synth tones on another device.
 - **Across devices.** A collaborator whose device does not hold a recorded take hears that cue's synth tone. Send them the scene with Send to computer or Package to carry the take.
 - **The microphone.** The browser asks the first time; it works on `https://` and `localhost` only. When it is refused the studio says so and nothing is recorded. Closing the studio during a take discards the take and frees the microphone.

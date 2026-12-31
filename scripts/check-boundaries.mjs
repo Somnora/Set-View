@@ -76,10 +76,15 @@ export const PURE_MODULES = [
   'snapContext',
   // Scanned room to editable walls (P3.3)
   'planeConvert',
+  // What each camera sees, in words
+  'aiPrompts',
   // Whom a camera is about, and its focus
   'cameraMove',
   'sceneFrames',
   'cameraSubject',
+  // Room in a set, and what the scene page adds to one
+  'setSpace',
+  'sceneEdits',
   // Set blockout solver and offline grammar (P4.7)
   'layoutSolver',
   // What a headset session measured and logged
@@ -377,6 +382,11 @@ const ON_DEMAND_MODULES = [
   'ui/modals/audioCuesStudio',
   'templates',
   'controllers/landingActions',
+  'controllers/pageEdits',
+  'sceneEdits',
+  'setSpace',
+  'aiPrompts',
+  'ui/redraw',
   'ui/modals/templatePicker',
   'ui/landingPrep',
   // People: loaded with the first actor that is one

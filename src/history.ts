@@ -23,6 +23,9 @@ function fold(snapshot: string, fns: readonly Amend[]): string {
   return JSON.stringify(scene);
 }
 
+/** A scene as a string. When it was last saved is left out: a save in between is not a step to undo. */
+const snapshotOf = (scene: SceneData): string => JSON.stringify({ ...scene, updatedAt: 0 });
+
 export class History {
   private past: string[] = [];
   private future: string[] = [];
@@ -39,7 +42,7 @@ export class History {
 
   /** Start (or restart) history from a baseline scene. Clears the stacks. */
   reset(scene: SceneData): void {
-    this.present = JSON.stringify(scene);
+    this.present = snapshotOf(scene);
     this.past = [];
     this.future = [];
     this.amendNow = [];
@@ -49,7 +52,7 @@ export class History {
   /** Record a committed mutation. No-op if nothing actually changed. */
   record(scene: SceneData): void {
     this.settle();
-    const snap = JSON.stringify(scene);
+    const snap = snapshotOf(scene);
     if (snap === this.present) return;
     this.past.push(this.present);
     if (this.past.length > this.limit) this.past.shift();
@@ -63,7 +66,7 @@ export class History {
    * store (the scene shows the same, but the snapshot drops megabytes).
    */
   replacePresent(scene: SceneData): void {
-    this.present = JSON.stringify(scene);
+    this.present = snapshotOf(scene);
     this.amendNow = []; // the live scene already holds them
   }
 
@@ -80,8 +83,7 @@ export class History {
     const prev = this.past.pop();
     if (prev === undefined) return null;
     this.future.push(this.present);
-    this.present = prev;
-    return normalizeScene(JSON.parse(prev));
+    return this.show(prev);
   }
 
   /** Step forward one mutation, or null if there's nothing to redo. */
@@ -90,8 +92,14 @@ export class History {
     const next = this.future.pop();
     if (next === undefined) return null;
     this.past.push(this.present);
-    this.present = next;
-    return normalizeScene(JSON.parse(next));
+    return this.show(next);
+  }
+
+  /** The scene of a snapshot, which is the present from now on: with what normalizing added, or that would be a step. */
+  private show(snapshot: string): SceneData {
+    const scene = normalizeScene(JSON.parse(snapshot) as SceneData);
+    this.present = snapshotOf(scene);
+    return scene;
   }
 
   /**

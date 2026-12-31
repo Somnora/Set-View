@@ -4,6 +4,7 @@
 // text come from the pure plan.ts and shotBook.ts.
 // ---------------------------------------------------------------------------
 
+import { aiPrompts } from './aiPrompts.ts';
 import { isWallWildAnywhere } from './architecture.ts';
 import type { FurniturePlacement, SceneData } from './model.ts';
 import { poseFor } from './pose.ts';
@@ -581,51 +582,9 @@ export async function downloadShotBook(scene: SceneData, opts?: ShotBookOptions)
   download(`${slug(scene.name)}-shotbook.html`, new Blob([html], { type: 'text/html;charset=utf-8' }));
 }
 
-/** Generates a detailed cinematic AI prompt for Midjourney / Sora / Flux based on scene blocking & camera optics. */
-export function buildAIPrompt(scene: SceneData): string {
-  const parts: string[] = [];
-  parts.push(`Cinematic movie still from scene "${scene.name}".`);
-
-  if (scene.cameras.length > 0) {
-    const cam = scene.cameras[0];
-    const fmt = cameraFormat(cam);
-    parts.push(
-      `Filmed on ${cam.name} (${Math.round(cam.lensFocalLength)}mm lens, ${fmt.name} format, T${cam.tStop.toFixed(1)} aperture, aspect ratio ${cam.aspect}, camera height ${cam.position.y.toFixed(1)}m).`,
-    );
-  } else {
-    parts.push(`Cinematic wide framing, aspect ratio 2.39:1, 35mm lens.`);
-  }
-
-  if (scene.actors.length > 0) {
-    const actorDescs = scene.actors.map((a, i) => {
-      const stance = a.stance ?? 'standing';
-      const pos = `X:${a.position.x.toFixed(1)}m Z:${a.position.z.toFixed(1)}m`;
-      const marks = a.keyframes.length ? ` (${a.keyframes.length} keyframe marks)` : '';
-      return `Actor ${i + 1} "${a.name}" holding ${stance} posture at [${pos}]${marks}`;
-    });
-    parts.push(`Blocking & Cast: ${actorDescs.join('; ')}.`);
-  }
-
-  if (scene.lights && scene.lights.length > 0) {
-    const lightDescs = scene.lights.map(
-      (l) => `${l.name} (${l.type.toUpperCase()}, ${l.colorKelvin}K, intensity ${l.intensity.toFixed(1)})`,
-    );
-    parts.push(`Lighting Key: ${lightDescs.join('; ')}.`);
-  } else {
-    parts.push(`Lighting: Cinematic key light, subtle rim light, soft fill.`);
-  }
-
-  if (scene.scan) {
-    parts.push(`Environment: Detailed location scan interior set.`);
-  } else {
-    parts.push(`Environment: Architectural studio set.`);
-  }
-
-  parts.push(
-    `Atmosphere & Quality: Photorealistic 8k, volumetric light shafts, fine film grain, shallow depth of field, master color grading, highly detailed. --ar 16:9`,
-  );
-
-  return parts.join(' ');
+/** What each camera sees, as prompts for a program that makes pictures or video (aiPrompts.ts). */
+export function downloadAiPrompts(scene: SceneData): void {
+  download(`${slug(scene.name)}-ai-prompts.txt`, new Blob([aiPrompts(scene)], { type: 'text/plain;charset=utf-8' }));
 }
 
 import {

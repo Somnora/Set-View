@@ -770,6 +770,9 @@ function assignChecked<T extends object>(target: T, updates: unknown, idKey: str
 
 /** The last broadcast state of each actor and camera, as comparable strings (entries are replaced, never mutated). */
 export interface BlockingBaseline {
+  name: string;
+  /** The pace everybody walks at: playback runs by it on every device. */
+  walkSpeed: number;
   actors: Map<string, ActorSig>;
   cameras: Map<string, CameraSig>;
 }
@@ -833,6 +836,8 @@ function changedLensFields(wasLens: string, nowLens: string, c: CameraSetupData)
 /** The baseline of a scene as it is now. Pure. */
 export function blockingBaseline(scene: SceneData): BlockingBaseline {
   return {
+    name: scene.name,
+    walkSpeed: scene.walkSpeed,
     actors: new Map(scene.actors.map((a) => [a.id, actorSig(a)])),
     cameras: new Map(scene.cameras.map((c) => [c.id, cameraSig(c)])),
   };
@@ -844,7 +849,7 @@ export function blockingBaseline(scene: SceneData): BlockingBaseline {
  * camera pose and lens), and their whole mark lists. Main calls it from
  * markDirty, the one path every blocking edit takes, so drags, stance picks,
  * mark edits and undo all reach the other tabs, and what an actor is like
- * (actor_set: who plays it, what it does). A move carries the pose plus
+ * (actor_set: who plays it, what it does), the scene's name and its pace. A move carries the pose plus
  * only the other fields that changed (actor stance and scale, each camera lens
  * field), so it never overwrites a peer's change to a field this device did not
  * touch (review protocol-1: D31's holder patches, concurrent edits of different
@@ -853,6 +858,9 @@ export function blockingBaseline(scene: SceneData): BlockingBaseline {
 export function diffBlocking(prev: BlockingBaseline, scene: SceneData): { patches: CollabScenePatch[]; next: BlockingBaseline } {
   const next = blockingBaseline(scene);
   const patches: CollabScenePatch[] = [];
+  const renamed = prev.name !== next.name;
+  const repaced = prev.walkSpeed !== next.walkSpeed;
+  if (renamed || repaced) patches.push({ type: 'scene_metadata', ...(renamed ? { name: next.name } : {}), ...(repaced ? { walkSpeed: next.walkSpeed } : {}) });
   for (const a of scene.actors) {
     const was = prev.actors.get(a.id);
     const now = next.actors.get(a.id)!;
@@ -923,6 +931,10 @@ export function refreshBaselineFor(baseline: BlockingBaseline, scene: SceneData,
     const c = scene.cameras.find((x) => x.id === cameraId);
     if (c) baseline.cameras.set(cameraId, cameraSig(c));
     else baseline.cameras.delete(cameraId);
+  }
+  if (patch.type === 'scene_metadata') {
+    baseline.name = scene.name;
+    baseline.walkSpeed = scene.walkSpeed;
   }
   if (patch.type === 'screenplay_apply_coverage') {
     for (const c of scene.cameras) baseline.cameras.set(c.id, cameraSig(c));
