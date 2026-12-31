@@ -259,6 +259,58 @@ export function ledSurface(wall: LedVolumeWall, viewPoint: Vec3D): { points: Vec
   return { points, uv, faces: panels.map((_, i) => [2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1]) };
 }
 
+/** Where a picture lies round the stage, for whoever stands in the middle of it. */
+export interface LedPictureMap {
+  /** Sine and cosine of the heading of its middle, clockwise from ahead (-Z). */
+  turn: [number, number];
+  /** Null: a panorama, all the way round. Else what it covers: from here, left of its middle (radians) and up (a tangent), so far. */
+  span: [number, number, number, number] | null;
+}
+
+/** A picture twice as wide as high goes all the way round. Any other lies over the standing walls, no larger than it must be. */
+export function ledPictureMap(walls: readonly LedVolumeWall[], shape: number): LedPictureMap {
+  if (Math.abs(shape - 2) < 0.02) return { turn: [0, 1], span: null };
+  const on = walls.filter((w) => w.enabled);
+  const eye = ledViewPoint(on);
+  const standing = on.filter((w) => !liesFlat(w));
+  const ways: number[] = [];
+  let low = Infinity;
+  let high = -Infinity;
+  for (const wall of standing.length ? standing : on) {
+    // In narrow pieces: what is between two of them is no gap.
+    for (const { center: c, right, up, widthM, heightM } of ledPanels(wall, eye, 7.5, 16)) {
+      for (const [s, t] of [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]]) {
+        const x = c.x + right.x * widthM * s + up.x * heightM * t - eye.x;
+        const y = c.y + up.y * heightM * t - eye.y;
+        const z = c.z + right.z * widthM * s + up.z * heightM * t - eye.z;
+        ways.push(Math.atan2(x, -z));
+        const steep = y / Math.max(0.1, Math.hypot(x, z));
+        low = Math.min(low, steep);
+        high = Math.max(high, steep);
+      }
+    }
+  }
+  if (!(high > low)) return { turn: [0, 1], span: [-1, -1, 2, 2] };
+  // The walls take the circle without its widest gap; where they leave none, all of it.
+  ways.sort((a, b) => a - b);
+  let first = 0;
+  let gap = ways[0] + 2 * Math.PI - ways[ways.length - 1];
+  for (let i = 1; i < ways.length; i++) if (ways[i] - ways[i - 1] > gap) [gap, first] = [ways[i] - ways[i - 1], i];
+  const round = gap < 0.3;
+  const across = 2 * Math.PI - (round ? 0 : gap);
+  const middle = round ? 0 : ways[first] + across / 2;
+  const wide = Math.max(across, (high - low) * shape);
+  return { turn: [Math.sin(middle), Math.cos(middle)], span: [-wide / 2, (low + high - wide / shape) / 2, wide, wide / shape] };
+}
+
+/** Where in the picture a direction from the middle of the stage is: 0 to 1 from the left and from the bottom, past that beside it. */
+export function ledPicturePlace({ turn: [sin, cos], span }: LedPictureMap, { x, y, z }: Vec3D): [number, number] {
+  const way = Math.atan2(x * cos + z * sin, x * sin - z * cos);
+  const flat = Math.hypot(x, z);
+  if (!span) return [0.5 + way / (2 * Math.PI), 0.5 + Math.atan2(y, flat) / Math.PI];
+  return [(way - span[0]) / span[2], (y / Math.max(1e-4, flat) - span[1]) / span[3]];
+}
+
 /**
  * The first LED wall a ray meets, or null. `ray` holds where it starts (0 to 2) and its unit direction (3 to 5),
  * and gets how far the wall is (6).

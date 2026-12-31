@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { type LedPicture, type LedVolumeConfig, createLedVolumeConfig, createLedVolumeWall } from '../../src/icvfxConfig.ts';
-import { ledHit, ledPanels, ledViewPoint } from '../../src/icvfxEngine.ts';
+import { ledHit, ledPanels, ledPictureMap, ledPicturePlace, ledViewPoint } from '../../src/icvfxEngine.ts';
 import { LedVolumeRenderer } from '../../src/icvfxRenderer.ts';
 import { quatFromYawPitch } from '../../src/previewEdit.ts';
 import { SetLight } from '../../src/setLight.ts';
@@ -242,12 +242,14 @@ test('led wall: a picture lies over all the standing walls, no larger than it mu
     const eye = ledViewPoint(walls);
     for (const shape of [6, 1.6, 0.5]) {
       r.setConfig(show(picture('wide', 1000 * shape, 1000), 'horseshoe_270'));
-      const span = wallsOf(r)[0].material.uniforms.uSpan.value as THREE.Vector4;
-      assert.ok(near(span.z / span.w, shape), 'not stretched');
-      const spots = walls.filter((w) => w.type !== 'ceiling_canopy').flatMap((w) => ledPanels(w, eye)).flatMap((p) =>
+      const map = ledPictureMap(walls, shape);
+      const { uSpan, uTurn } = wallsOf(r)[0].material.uniforms;
+      assert.deepEqual([uTurn.value.toArray(), uSpan.value.toArray()], [map.turn, map.span]);
+      assert.ok(near(uSpan.value.z / uSpan.value.w, shape), 'not stretched');
+      const spots = walls.filter((w) => w.type !== 'ceiling_canopy').flatMap((w) => ledPanels(w, eye, 7.5, 16)).flatMap((p) =>
         [-0.5, 0.5].flatMap((s) => [-0.5, 0.5].map((t) => {
           const at = new THREE.Vector3(p.center.x, p.center.y, p.center.z).addScaledVector(p.right as THREE.Vector3, s * p.widthM).addScaledVector(p.up as THREE.Vector3, t * p.heightM).sub(eye as THREE.Vector3);
-          return [(Math.atan2(at.x, -at.z) - span.x) / span.z, (at.y / Math.hypot(at.x, at.z) - span.y) / span.w];
+          return ledPicturePlace(map, at);
         })),
       );
       const range = [0, 1].map((k) => [Math.min(...spots.map((q) => q[k])), Math.max(...spots.map((q) => q[k]))]);
@@ -265,6 +267,32 @@ test('led wall: a picture lies over all the standing walls, no larger than it mu
     assert.equal(wallsOf(r)[0].material.uniforms.uPicture.value, null, 'the picture is let go');
     r.dispose();
   });
+});
+
+test('led wall: a picture turns with the stage, and lies all round a closed one', () => {
+  const places = (deg: number, stage: Parameters<typeof createLedVolumeConfig>[0], shape: number) => {
+    const turn = (v: { x: number; y: number; z: number }) => {
+      const a = (deg * Math.PI) / 180;
+      return { x: v.x * Math.cos(a) + v.z * Math.sin(a), y: v.y, z: v.z * Math.cos(a) - v.x * Math.sin(a) };
+    };
+    const walls = createLedVolumeConfig(stage).walls.map((w) => ({ ...w, center: turn(w.center), rotationY: w.rotationY + (deg * Math.PI) / 180 }));
+    const map = ledPictureMap(walls, shape);
+    return { map, at: [[0, 0, -1], [-0.6, 0.2, -1], [0.5, -0.1, -0.7]].map(([x, y, z]) => ledPicturePlace(map, turn({ x, y, z }))) };
+  };
+  for (const [stage, shape] of [['commercial_180', 3], ['horseshoe_270', 1.5], ['flat_backdrop', 1.78]] as const) {
+    const as = places(0, stage, shape);
+    assert.ok(near(as.at[0][0], 0.5, 1e-3), `${stage}: ahead is its middle`);
+    assert.ok(as.at[1][0] < 0.5 && as.at[2][0] > 0.5 && as.at[1][1] > as.at[2][1]);
+    for (const deg of [90, 180, 200, -135]) {
+      const turned = places(deg, stage, shape);
+      turned.at.forEach((at, i) => assert.ok(near(at[0], as.at[i][0], 1e-6) && near(at[1], as.at[i][1], 1e-6), `${stage} turned by ${deg}: ${at} for ${as.at[i]}`));
+    }
+  }
+  const { map } = places(180, 'mega_360', 3);
+  assert.ok(near(map.span![2], 2 * Math.PI), 'once round');
+  assert.deepEqual(map.turn, [0, 1], 'and its middle is ahead');
+  assert.deepEqual(ledPicturePlace(ledPictureMap([], 2), { x: 0, y: 0, z: -1 }), [0.5, 0.5]);
+  assert.deepEqual(ledPicturePlace(ledPictureMap([], 2), { x: 0, y: 1, z: 0 })[1], 1);
 });
 
 test('led wall: the last picture asked for wins, and one that is not there says so and leaves the sky', async () => {

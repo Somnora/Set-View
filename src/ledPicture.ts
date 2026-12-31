@@ -12,7 +12,7 @@
 
 import * as THREE from 'three';
 import type { LedPicture, LedVolumeConfig, LedVolumeWall } from './icvfxConfig.ts';
-import { ledHeightM, ledPanels, ledViewPoint, ledWidthM } from './icvfxEngine.ts';
+import { type LedPictureMap, ledHeightM, ledPanels, ledPictureMap, ledPicturePlace, ledViewPoint, ledWidthM } from './icvfxEngine.ts';
 import { planTextureSize } from './registration.ts';
 import { Sky, SKY_GLSL } from './sky.ts';
 import type { SolarEnvironmentConfig } from './solarConfig.ts';
@@ -89,9 +89,10 @@ ${SKY_GLSL}
 
 #if defined(PANORAMA) || defined(PLATE)
 uniform sampler2D uPicture;
-uniform vec4 uSpan; // where a plate begins, round the stage and upwards, and how far it goes
-vec2 spot(vec3 dir) {
-  float way = atan(dir.x, -dir.z);
+uniform vec2 uTurn; // where it lies: ledPictureMap in icvfxEngine.ts
+uniform vec4 uSpan;
+vec2 spot(vec3 dir) { // ledPicturePlace there
+  float way = atan(dir.x * uTurn.y + dir.z * uTurn.x, dir.x * uTurn.x - dir.z * uTurn.y);
   #ifdef PANORAMA
   return vec2(0.5 + way / PI2, 0.5 + asin(clamp(dir.y, -1.0, 1.0)) / PI);
   #else
@@ -190,6 +191,7 @@ export class LedPictureSource {
     uFree: { value: true },
     uCutaway: { value: 0 },
     uPicture: { value: null as THREE.Texture | null },
+    uTurn: { value: new THREE.Vector2(0, 1) },
     uSpan: { value: new THREE.Vector4(-1, -1, 2, 2) },
   };
   private readonly materials: THREE.ShaderMaterial[] = [];
@@ -202,6 +204,7 @@ export class LedPictureSource {
   /** The stage's own camera, while nobody films. */
   private readonly stage = { on: false, at: new THREE.Vector3(), frame: new THREE.Matrix4() };
   private file: LedPicture | null = null;
+  private map: LedPictureMap = { turn: [0, 1], span: null };
   /** Bumped with every picture asked for: one that comes after a newer one is dropped. */
   private token = 0;
   private loading: Promise<void> = Promise.resolve();
@@ -363,42 +366,16 @@ export class LedPictureSource {
   private cover(picture: LedPicture): void {
     const texture = this.shared.uPicture.value;
     if (!texture) return; // still on its way
-    const shape = picture.widthPx / picture.heightPx;
-    const panorama = Math.abs(shape - 2) < 0.02;
+    this.map = ledPictureMap(this.walls, picture.widthPx / picture.heightPx);
+    const panorama = !this.map.span;
     if ((texture.wrapS === THREE.RepeatWrapping) !== panorama) {
       texture.wrapS = panorama ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
       texture.needsUpdate = true;
     }
-    if (!panorama) this.plate(shape, this.shared.uSpan.value);
+    this.shared.uTurn.value.fromArray(this.map.turn);
+    if (this.map.span) this.shared.uSpan.value.fromArray(this.map.span);
     this.show(panorama ? 'PANORAMA' : 'PLATE');
     this.glow = null;
-  }
-
-  /** The least plate of this shape that covers the standing walls, seen from the middle of the stage. */
-  private plate(shape: number, out: THREE.Vector4): void {
-    const eye = this.shared.uEye.value;
-    const standing = this.walls.filter((w) => w.type !== 'ceiling_canopy' && w.type !== 'floor_panel');
-    let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
-    for (const wall of standing.length ? standing : this.walls) {
-      for (const p of ledPanels(wall, eye)) {
-        for (const s of [-0.5, 0.5]) {
-          for (const t of [-0.5, 0.5]) {
-            const x = p.center.x + p.right.x * p.widthM * s + p.up.x * p.heightM * t - eye.x;
-            const y = p.center.y + p.right.y * p.widthM * s + p.up.y * p.heightM * t - eye.y;
-            const z = p.center.z + p.right.z * p.widthM * s + p.up.z * p.heightM * t - eye.z;
-            const way = Math.atan2(x, -z);
-            left = Math.min(left, way);
-            right = Math.max(right, way);
-            const steep = y / Math.max(0.1, Math.hypot(x, z));
-            low = Math.min(low, steep);
-            high = Math.max(high, steep);
-          }
-        }
-      }
-    }
-    if (!(right > left && high > low)) return void out.set(-1, -1, 2, 2);
-    const wide = Math.max(right - left, (high - low) * shape);
-    out.set((left + right - wide) / 2, (low + high - wide / shape) / 2, wide, wide / shape);
   }
 
   private drop(): void {
@@ -416,10 +393,7 @@ export class LedPictureSource {
   private colorAt(dir: THREE.Vector3, out: THREE.Color): THREE.Color {
     if (this.mode === 'SKY') return this.sky.colorAt(dir, out);
     if (!this.few) return out.setRGB(0, 0, 0);
-    const way = Math.atan2(dir.x, -dir.z);
-    const { x, y, z, w } = this.shared.uSpan.value;
-    const u = this.mode === 'PANORAMA' ? 0.5 + way / (2 * Math.PI) : (way - x) / z;
-    const v = this.mode === 'PANORAMA' ? 0.5 + Math.asin(dir.y) / Math.PI : (dir.y / Math.max(1e-4, Math.hypot(dir.x, dir.z)) - y) / w;
+    const [u, v] = ledPicturePlace(this.map, dir);
     const at = (t: number) => Math.min(FEW - 1, Math.max(0, Math.floor(t * FEW)));
     const i = 4 * (at(1 - v) * FEW + at(u));
     return out.setRGB(this.few[i] / 255, this.few[i + 1] / 255, this.few[i + 2] / 255, THREE.SRGBColorSpace);

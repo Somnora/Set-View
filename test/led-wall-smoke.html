@@ -163,6 +163,11 @@
         shoot(camera([eye.x, 1.8, 0], 0, 0, 90), false, 'a plate');
         check([[-0.3, 0.45, '#ff0000'], [0.3, 0.45, '#00ff00'], [-0.3, -0.2, '#0000ff'], [0.3, -0.2, '#ffff00']].every(([x, y, c]) => is(at(x, y), c)), `its corners are where they belong: ${[at(-0.3, 0.45), at(0.3, 0.45), at(-0.3, -0.2), at(0.3, -0.2)].join(' | ')}`);
 
+        // The same stage turned round, its wall behind.
+        await show('commercial_180', picture('plate', 900, 300), { walls: createLedVolumeConfig('commercial_180').walls.map((w) => ({ ...w, center: { x: -w.center.x, y: w.center.y, z: -w.center.z }, rotationY: w.rotationY + Math.PI })) });
+        shoot(camera([-eye.x, 1.8, 0], 180, 0, 90), false, 'a plate behind');
+        check([[-0.3, 0.45, '#ff0000'], [0.3, 0.45, '#00ff00'], [-0.3, -0.2, '#0000ff'], [0.3, -0.2, '#ffff00']].every(([x, y, c]) => is(at(x, y), c)), `and on a stage turned round: ${[at(-0.3, 0.45), at(0.3, 0.45), at(-0.3, -0.2), at(0.3, -0.2)].join(' | ')}`);
+
         // --- the sky, the grid, and a file that is not there; all of it in haze too
         scene.fog = new THREE.FogExp2(0x808080, 0.01);
         await show('commercial_180', picture('lost', 900, 300));
