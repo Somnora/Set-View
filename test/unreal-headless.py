@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-Headless Unreal ground truth for the SetView importer: three imports with
+Headless Unreal ground truth for the SetView importer: four imports with
 UnrealEditor-Cmd, each checked with test/check-import-report.py against the
 import_report.json it wrote, to which test/unreal-play.py adds what the cameras
 and actors do when Unreal plays the sequence:
   1. the sample scene (test/sample_scene.setview.json);
-  2. a .setviewpkg of it whose location original is a textured GLB;
-  3. a .setviewpkg of it whose original is a vertex-coloured PLY.
-Both packages are built by test/make-sample-package.ts: they carry the set and
-three acting people as models (the first with the people's pictures, which
-macOS's sips makes readable for Unreal), and on top of the scene a two-mesh GLB
-with a picture and some glass placed twice, an OBJ upload, and the Photo original
-registered by a centimetre Z-up conversion and an Align.
+  2. a .setviewpkg of a stage with LED walls that show a picture;
+  3. a .setviewpkg of the sample scene whose location original is a textured GLB;
+  4. a .setviewpkg of it whose original is a vertex-coloured PLY.
+The packages are built by test/make-sample-package.ts. The last two carry the
+set and three acting people as models (the first with the people's pictures,
+which macOS's sips makes readable for Unreal), and on top of the scene a
+two-mesh GLB with a picture and some glass placed twice, an OBJ upload, and the
+Photo original registered by a centimetre Z-up conversion and an Align.
 
   npm run verify:unreal
   python3 test/unreal-headless.py [--engine <UnrealEditor-Cmd>] [--project <.uproject>]
@@ -38,7 +39,7 @@ An editor that crashes unattended sends its log (file paths, the project's
 name) and a memory dump to Epic by itself: that is Unreal's default, and these
 imports switch it off (NOTHING_SENT). The crash still counts as a failure here.
 
-Exit 0 when all three imports match, 1 otherwise, 2 when Unreal is not found.
+Exit 0 when all four imports match, 1 otherwise, 2 when Unreal is not found.
 """
 import argparse
 import json
@@ -153,6 +154,9 @@ def report_summary(report_path):
     whole = r.get('set')
     people = [a['person'] for a in r.get('spawned') or [] if a.get('person')]
     set_text = 'none' if not whole else f"{len(whole['things'])} things" if whole.get('imported') else f"not imported ({whole.get('error')})"
+    leds = [t['led'] for t in (whole or {}).get('things') or [] if t.get('led')]
+    if leds:
+        set_text += f" ({len(leds)} LED walls, {sum(bool(led.get('shows')) for led in leds)} with the picture right for every camera)"
     return (f"set: {set_text}; people: {', '.join(p['person'] for p in people) or 'none'} ({sum(p.get('textures') or 0 for p in people)} pictures); "
             f"props {len(props)} ({kinds.count('set')} of the set, {kinds.count('model')} models, {kinds.count('steps')} steps, {kinds.count('proxy')} proxies); "
             f"models: {model_text}; photo: {photo_text}; scan visible: {scan.get('visible')}; "
@@ -173,15 +177,17 @@ def main():
     report = os.path.join(os.path.dirname(args.project), 'Saved', 'SetViewTemp', 'import_report.json')
     ok = True
     with tempfile.TemporaryDirectory() as tmp:
-        scenes = [os.path.join(REPO, 'test', 'sample_scene.setview.json')]
-        for name, extra in (('sample.setviewpkg', ['--pictures'] if shutil.which('sips') else []), ('sample-ply.setviewpkg', ['--photo-format', 'ply'])):
-            pkg = os.path.join(tmp, name)
-            res = subprocess.run(['node', '--experimental-strip-types', '--no-warnings', os.path.join(REPO, 'test', 'make-sample-package.ts'), pkg] + extra,
-                                 capture_output=True, text=True, cwd=REPO)
-            if res.returncode != 0:
-                print(f'make-sample-package.ts failed ({name}):', res.stdout, res.stderr)
+        scenes, making = [os.path.join(REPO, 'test', 'sample_scene.setview.json')], []
+        for name, extra in (('sample-led.setviewpkg', ['--leds', 'picture']), ('sample.setviewpkg', ['--pictures'] if shutil.which('sips') else []),
+                            ('sample-ply.setviewpkg', ['--photo-format', 'ply'])):
+            scenes.append(os.path.join(tmp, name))
+            making.append(subprocess.Popen(['node', '--experimental-strip-types', '--no-warnings', os.path.join(REPO, 'test', 'make-sample-package.ts'), scenes[-1]] + extra,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=REPO))
+        said = [run.communicate()[0] for run in making]
+        for run, text in zip(making, said):
+            if run.returncode != 0:
+                print(f'make-sample-package.ts failed ({os.path.basename(run.args[4])}):', text)
                 sys.exit(1)
-            scenes.append(pkg)
         for folder in delete_fixture_model_folders(args.project):
             print(f'deleted {folder}: the fixture models import afresh in this run')
         for scene in scenes:

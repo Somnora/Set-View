@@ -9,6 +9,7 @@
     <pre id="out">LED-WALL-SMOKE running</pre>
     <script type="module">
       import * as THREE from 'three';
+      import { isBarePicture } from '../src/barePicture.ts';
       import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
       import { ledViewPoint } from '../src/icvfxEngine.ts';
       import { LedVolumeRenderer } from '../src/icvfxRenderer.ts';
@@ -215,6 +216,42 @@
             }
           }
           check(bitmap.width === 4096 && bitmap.height === 2048 && file.mimeType === 'image/jpeg' && worst < 9, `${preset} as a file of ${Math.round(file.bytes.length / 1024)} kB: in ${seen} directions no more than ${worst.toFixed(1)} of 255 beside the wall`);
+          forUnreal.dispose();
+        }
+
+        // --- a phone's photo, which lies on its side and says so, in a phone's wider colors: for Unreal, which minds neither, it is upright and plain
+        {
+          const colors = [[200, 60, 60], [60, 200, 60], [60, 60, 200], [200, 200, 60]];
+          const lying = document.createElement('canvas');
+          [lying.width, lying.height] = [300, 900];
+          const g = lying.getContext('2d', { colorSpace: 'display-p3' });
+          g.translate(0, 900);
+          g.rotate(-Math.PI / 2);
+          colors.forEach((c, i) => {
+            g.fillStyle = `rgb(${c})`;
+            g.fillRect((i % 2) * 450, Math.floor(i / 2) * 150, 450, 150);
+          });
+          const jpeg = await (await new Promise((done) => lying.toBlob(done, 'image/jpeg', 1))).arrayBuffer();
+          const note = [0xff, 0xe1, 0, 34, ...[...'Exif\0\0MM'].map((c) => c.charCodeAt(0)), 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
+          files.photo = new Blob([jpeg.slice(0, 2), Uint8Array.from(note), jpeg.slice(2)], { type: 'image/jpeg' });
+          const own = { ...picture('photo', 900, 300), format: 'jpeg' };
+          /** How far the four corners' colors are off, at most, in the bare pixels of a file. */
+          const bare = async (blob) => {
+            const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none' }), { width, height } = bitmap;
+            const flat = new OffscreenCanvas(width, height).getContext('2d');
+            flat.drawImage(bitmap, 0, 0);
+            return { width, height, off: Math.max(...colors.flatMap((c, i) => c.map((v, k) => Math.abs(v - flat.getImageData(width * (i % 2 ? 0.75 : 0.25), height * (i > 1 ? 0.75 : 0.25), 1, 1).data[k])))) };
+          };
+          await show('commercial_180', own);
+          shoot(front, false, 'a photo');
+          const seen = [at(-0.4, 0.45), at(0.4, 0.45), at(-0.4, -0.05), at(0.4, -0.05)];
+          const wrong = Math.max(...seen.flatMap((c, i) => c.map((v, k) => Math.abs(v - colors[i][k]))));
+          check(wrong < 8, `a photo from a phone stands upright on the wall, in its own colors: ${wrong} off`);
+          const forUnreal = await ledStage({ icvfx: leds.getConfig() }, async (id) => files[id] ?? null);
+          const file = forUnreal.walls[0].object.children[0].material.map;
+          const was = await bare(files.photo), is = await bare(new Blob([file.bytes], { type: file.mimeType }));
+          check(!isBarePicture(new Uint8Array(await files.photo.arrayBuffer())) && was.off > 10, `the file itself needs a browser: ${was.off} off without its profile`);
+          check(isBarePicture(file.bytes) && is.width === 900 && is.height === 300 && is.off < 8 && file.mimeType === 'image/jpeg', `for Unreal it is ${is.width} x ${is.height}, ${is.off} off`);
           forUnreal.dispose();
         }
 

@@ -14,17 +14,21 @@ Features:
     attached to their walls; every person a skeletal mesh with an animation of
     all they do, from the sequence's first frame to its last. Imported to
     /Game/SetView/<scene>/Set and /People, replaced on each import.
+  - The LED walls of a .setviewpkg, lit: they show the sky, the test grid or
+    the picture they show in SetView, drawn for every camera as the frame on an
+    LED stage is that follows it (<scene>/LED/LED_Wall), and light the set with
+    a light of its own. Lumen does not take their light a second time.
   - Without them (a .setview.json, an older package, a file Unreal does not
     take): walls with their window and door openings, catalog props and kit
     boxes as sized boxes, steps (steps_8, steps_16, steps_24) as stepped
-    geometry, and a cylinder for each actor, of their height, at their mark,
-    in all 18 stances of src/pose.ts.
+    geometry, a cylinder for each actor, of their height, at their mark, in
+    all 18 stances of src/pose.ts, and dark boxes for LED walls.
   - A LevelSequence that plays what SetView plays, frame for frame: walks, camera
     moves, zooms, focus pulls, cameras that follow an actor, and a camera cut.
   - Spot / Point / Rect lights from SetView lights ([x, y, z] position,
     rotationY / rotationX aim, intensity, colour temperature, cone angle).
   - The light around the set as SetView shows it: a stage with a floor and its
-    lamps' bounce, or with no lamp on an even work light; outdoors the ground,
+    lamps' bounce, or with nothing on an even work light; outdoors the ground,
     the sun or the moon at the scene's place, date and hour, and Unreal's sky
     with as much haze as lets the sun through as in SetView (clouds make it
     white, they are not drawn). A volume fixes the exposure and the white
@@ -76,7 +80,7 @@ import argparse
 import zipfile
 import urllib.parse
 from array import array
-from typing import Dict, List, Any, Optional, Tuple, BinaryIO, Callable
+from typing import Dict, List, Any, Optional, Sequence, Tuple, BinaryIO, Callable
 
 # Try importing Unreal Engine Python module
 try:
@@ -168,6 +172,7 @@ WARN_PACKAGE_INDEX = "package index: {problem}"
 WARN_SET_PROBLEM = "the set {entry} was not imported ({problem}): boxes stand for the walls and furniture"
 WARN_SET_IMPORT_FAILED = "Unreal did not import the set {entry} ({error}): boxes stand for the walls and furniture"
 WARN_SET_PLACE_FAILED = "Unreal imported the set {entry} but could not place it ({error}): boxes stand for the walls and furniture"
+WARN_LED_LOOK = "the LED walls show their picture as it looks from the middle of the stage, not right for every camera ({error})"
 WARN_PERSON_PROBLEM = "actor '{name}': {entry} not imported ({problem}): a cylinder stands for them"
 WARN_PERSON_IMPORT_FAILED = "actor '{name}': Unreal did not import {entry} ({error}): a cylinder stands for them"
 WARN_PERSON_PLACE_FAILED = "actor '{name}': Unreal imported {entry} but could not place it ({error}): a cylinder stands for them"
@@ -967,6 +972,75 @@ def wall_box_transforms(wall: Dict[str, Any]) -> List[Tuple[Tuple[float, float, 
     return out
 
 
+LED_CABINET, LED_DEPTH_M = '#17191d', 0.1  # src/ledModels.ts
+
+
+def led_boxes(scene: Dict[str, Any]) -> List[Tuple[Dict[str, Any], str, List[Tuple[Vec3, Rot, Vec3]]]]:
+    """
+    The LED walls of a scene that are on, dark, for an import without their models: (wall, the engine mesh that
+    stands for it, [(location cm, rotator, scale)]). Boxes behind the lit side, for a curved wall one every 15 degrees
+    at most (ledPanels and ledViewPoint in src/icvfxEngine.ts), and a flat cylinder for a round ceiling.
+    """
+    config = scene.get('icvfx')
+    walls = [w for w in _list(config.get('walls')) if isinstance(w, dict) and w.get('enabled')] if isinstance(config, dict) and config.get('enabled') is True else []
+
+    def size(w: Dict[str, Any], key: str) -> float:
+        return max(0.0, _number(w.get(key), 0.0))
+
+    def curved(w: Dict[str, Any]) -> bool:
+        return w.get('type') == 'curved_perimeter' and size(w, 'radiusM') > 0
+
+    def flat(w: Dict[str, Any]) -> bool:
+        return w.get('type') in ('ceiling_canopy', 'floor_panel')
+
+    def arc(w: Dict[str, Any]) -> float:
+        return math.radians(min(360.0, size(w, 'arcAngleDeg')))
+
+    standing = sorted((w for w in walls if not flat(w)), key=lambda w: -(arc(w) * size(w, 'radiusM') if curved(w) else size(w, 'widthM')))
+    main = next((w for w in standing if curved(w)), standing[0] if standing else walls[0] if walls else {})
+    middle, way = sv_vec(main.get('center')), _number(main.get('rotationY'), 0.0)
+    ahead = size(main, 'widthM') / 2 if main and not flat(main) and not curved(main) else 0.0
+    eye = (middle['x'] + math.sin(way) * ahead, 1.6, middle['z'] + math.cos(way) * ahead)
+
+    out = []
+    for w in walls:
+        c, turn = sv_vec(w.get('center')), _number(w.get('rotationY'), 0.0)
+        s, k = math.sin(turn), math.cos(turn)
+        wide, high = size(w, 'widthM'), size(w, 'heightM')
+        mesh, boxes = CUBE_ASSET, []
+
+        def box(x: float, z: float, normal: Vec3, up: Vec3, across: float, along: float) -> None:
+            at = {'x': x - normal[0] * LED_DEPTH_M / 2, 'y': c['y'] - normal[1] * LED_DEPTH_M / 2, 'z': z - normal[2] * LED_DEPTH_M / 2}
+            boxes.append((sv_to_ue_location(at), ue_basis_to_rotator(sv_direction_to_ue(normal), None, sv_direction_to_ue(up)), (LED_DEPTH_M, across, along)))
+        if curved(w):
+            radius, whole = size(w, 'radiusM'), arc(w)
+            n = max(1, math.ceil(math.degrees(whole) / 15 - 1e-9))
+            for i in range(n):
+                a = turn + math.pi / 2 + whole * (0.5 - (i + 0.5) / n)
+                far = radius * math.cos(whole / n / 2)
+                box(c['x'] + math.sin(a) * far, c['z'] + math.cos(a) * far, (-math.sin(a), 0.0, -math.cos(a)), (0.0, 1.0, 0.0),
+                    2 * radius * math.sin(whole / n / 2), high)
+        elif flat(w):
+            over = eye[1] < c['y']
+            radius = size(w, 'radiusM') if w.get('type') == 'ceiling_canopy' else 0.0
+            if radius > 0:
+                mesh = CYLINDER_ASSET
+                boxes.append((sv_to_ue_location({'x': c['x'], 'y': c['y'] + (LED_DEPTH_M if over else -LED_DEPTH_M) / 2, 'z': c['z']}), (0.0, 0.0, 0.0),
+                              (2 * radius, 2 * radius, LED_DEPTH_M)))
+            else:
+                box(c['x'], c['z'], (0.0, -1.0 if over else 1.0, 0.0), (s, 0.0, k) if over else (-s, 0.0, -k), wide, wide if w.get('type') == 'ceiling_canopy' else high)
+        else:
+            front = 1.0 if (eye[0] - c['x']) * s + (eye[2] - c['z']) * k >= 0 else -1.0
+            box(c['x'], c['z'], (s * front, 0.0, k * front), (0.0, 1.0, 0.0), wide, high)
+        out.append((w, mesh, boxes))
+    return out
+
+
+def led_light(plan: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The light that the LED walls of a package's set (package_set) throw on it; None without any, or when nobody can tell."""
+    return plan['leds']['light'] if plan and plan['leds'] and not plan['problem'] else None
+
+
 def prop_proxy_transform(
     prop: Dict[str, Any], dims_by_asset: Dict[str, Dict[str, float]],
     dims: Optional[Dict[str, float]] = None,
@@ -1184,6 +1258,7 @@ FLOOR_WIDE, LAND_WIDE = 180.0, 4000.0
 # The work light (src/main.ts): all around, darker from below, and some more from above without a shadow.
 WORK_LIGHT, WORK_LIGHT_BELOW, WORK_LIGHT_ABOVE, WORK_LIGHT_FROM = 1.6, '#3a4152', 1.0, (1.5, 3.0, 1.0)
 MOST_LAMPS = 8  # that light the bounce, the strongest first (src/setLight.ts)
+KEY_LUX = 1.6  # what a lamp at level 1 throws on a wall, in units (src/setLight.ts)
 WORK_LIGHT_K, DAYLIGHT_K = 6500.0, 5600.0
 # The even sky of a stage is a picture of Unreal's, gray all over: so bright, of 1.
 GRAY_SKY, GRAY_SKY_IS = '/Engine/EngineResources/GrayLightTextureCube', 198 / 255
@@ -1379,30 +1454,51 @@ def lit_lamps(scene: Dict[str, Any], share: float = 1.0) -> List[Tuple[float, fl
     return sorted((l for l in lamps if l[0] > (0.02 / share if share < 1 else 0)), key=lambda l: -l[0])[:MOST_LAMPS]
 
 
-def _stage_light(lamps: List[Tuple[float, float]]) -> Tuple[float, List[Tuple[str, str, Dict[str, Any], Rot]]]:
-    """What a stage has besides its lamps: their bounce, or with none on the work light. With the kelvin of the picture's white."""
+def _shines(v: Vec3) -> Rot:
+    """The rotation of a light that shines this way (SetView's axes)."""
+    x, y, z = sv_direction_to_ue(v)
+    return math.degrees(math.atan2(z, math.hypot(x, y))), math.degrees(math.atan2(y, x)), 0.0
+
+
+def _stage_light(lamps: List[Tuple[float, float]], leds: Optional[Dict[str, Any]]) -> Tuple[float, Vec3, List[Tuple[str, str, Dict[str, Any], Rot]]]:
+    """
+    What a stage has besides its lamps: their bounce and the light of the LED walls (package_set), or with neither
+    of them on the work light. Before it, the kelvin of the picture's white, and its color.
+    """
+    kelvin, white = WORK_LIGHT_K, (1.0, 1.0, 1.0)
     if lamps:
-        total = sum(level for level, _k in lamps)
-        units, kelvin = min(0.7, 0.22 + 0.1 * total), white_balance_k(lamps[0][1])
+        kelvin = white_balance_k(lamps[0][1])
         white = temperature_rgb(kelvin)
-        r, g, b = ((w + sum(temperature_rgb(k)[c] * level for level, k in lamps) / total) / 2 for c, w in enumerate(white))
+    shine = [(temperature_rgb(k), level) for level, k in lamps]
+    if leds:
+        # Their white is the picture's.
+        glow, around = tuple(w * c for w, c in zip(white, leds['color'])), leds['around']
+        shine.append((glow, (leds['level'] + around) / KEY_LUX))
+    if shine:
+        total = sum(level for _c, level in shine)
+        units = min(0.7, 0.22 + 0.1 * total)
+        r, g, b = ((w + sum(rgb[c] * level for rgb, level in shine) / (total or 1)) / 2 for c, w in enumerate(white))
+        if leds:
+            r, g, b = ((units * c + around * w) / (units + around) for c, w in zip((r, g, b), glow))
+            units += around
     else:
-        units, kelvin, white, (r, g, b) = WORK_LIGHT, WORK_LIGHT_K, (1.0, 1.0, 1.0), (1.0, 1.0, 1.0)
+        units, (r, g, b) = WORK_LIGHT, white
     most = max(r, g, b)
-    lights: List[Tuple[str, str, Dict[str, Any], Rot]] = [('SetView Bounce' if lamps else 'SetView Work Light', 'SkyLight', {
+    lights: List[Tuple[str, str, Dict[str, Any], Rot]] = [('SetView Bounce' if shine else 'SetView Work Light', 'SkyLight', {
         'mobility': 'ComponentMobility.MOVABLE', 'source_type': 'SkyLightSourceType.SLS_SPECIFIED_CUBEMAP', 'cubemap': GRAY_SKY,
         'real_time_capture': False, 'intensity': units * LUX_PER_UNIT / math.pi / GRAY_SKY_IS * most,
         'light_color': color_bytes((r / most, g / most, b / most)), 'lower_hemisphere_is_black': True,
         # Of the picture's white, not of the lamps' color, and as a share of the gray sky in its place.
         'lower_hemisphere_color': tuple(GRAY_SKY_IS * d * w / c for d, w, c in zip(linear_rgb(WORK_LIGHT_BELOW), white, (r, g, b))),
     }, (0.0, 0.0, 0.0))]
-    if not lamps:
-        x, y, z = sv_direction_to_ue((-WORK_LIGHT_FROM[0], -WORK_LIGHT_FROM[1], -WORK_LIGHT_FROM[2]))
-        lights.append(('SetView Work Light Above', 'DirectionalLight', {
-            'mobility': 'ComponentMobility.MOVABLE', 'intensity': WORK_LIGHT_ABOVE * LUX_PER_UNIT, 'use_temperature': False,
-            'cast_shadows': False, 'atmosphere_sun_light': False,
-        }, (math.degrees(math.atan2(z, math.hypot(x, y))), math.degrees(math.atan2(y, x)), 0.0)))
-    return kelvin, lights
+    if leds or not shine:
+        rgb, level, to = (glow, leds['level'], leds['to']) if leds else (white, WORK_LIGHT_ABOVE, WORK_LIGHT_FROM)
+        most = max(rgb)
+        lights.append(('SetView LED Light' if leds else 'SetView Work Light Above', 'DirectionalLight', {
+            'mobility': 'ComponentMobility.MOVABLE', 'intensity': level * LUX_PER_UNIT * most, 'use_temperature': False,
+            'light_color': color_bytes(tuple(c / most for c in rgb)), 'cast_shadows': False, 'atmosphere_sun_light': False,
+        }, _shines((-to[0], -to[1], -to[2]))))
+    return kelvin, white, lights
 
 
 def _daylight(solar: Dict[str, Any], height: float, compass: float, day: Dict[str, float], white: float,
@@ -1447,13 +1543,14 @@ def _daylight(solar: Dict[str, Any], height: float, compass: float, day: Dict[st
     ]
 
 
-def surroundings(scene: Dict[str, Any], scan_low_m: Optional[float] = None) -> Dict[str, Any]:
+def surroundings(scene: Dict[str, Any], scan_low_m: Optional[float] = None, leds: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     What is around the set of a scene, in plain values. `things`: a label, an Unreal class, a place (cm), a
     rotation (pitch, yaw, roll) and the settings of its component (ue_setting says how they are written).
     `floor`: boxes of the engine's 1 m cube, and their linear color; under a scanned room, whose
-    lowest point is `scan_low_m`, a little lower than that. `whiteNits` and `whiteKelvin`: what the picture
-    takes for white. `sunDeg`: how high the sun stands, outdoors.
+    lowest point is `scan_low_m`, a little lower than that. `whiteNits`, `whiteKelvin` and `white` (cd/m2 of red,
+    green and blue): what the picture takes for white. `sunDeg`: how high the sun stands, outdoors. `leds`: the
+    light of the package's LED walls (package_set); outdoors it is nothing beside the sun.
     """
     solar = scene.get('solar') if isinstance(scene.get('solar'), dict) else {}
     outdoors = solar.get('enabled') is True and solar.get('outdoors') is True
@@ -1462,12 +1559,13 @@ def surroundings(scene: Dict[str, Any], scan_low_m: Optional[float] = None) -> D
         day = outdoor_levels(height, solar)
         lamps, white = lit_lamps(scene, day['lamps']), LUX_PER_UNIT / day['lamps']
         kelvin = white_balance_k(lamps[0][1], day['lamps']) if lamps else DAYLIGHT_K
+        color = temperature_rgb(kelvin)
         albedo = max(0.0, min(1.0, _number(solar.get('groundAlbedo'), 0.2)))
         ground = (1.04 * albedo, albedo, 0.93 * albedo)
         lights = _daylight(solar, height, compass, day, white, ground)
     else:
         lamps, white, ground = lit_lamps(scene), LUX_PER_UNIT, linear_rgb(STAGE_FLOOR)
-        kelvin, lights = _stage_light(lamps)
+        kelvin, color, lights = _stage_light(lamps, leds)
     lights.append(('SetView Exposure', 'PostProcessVolume', {
         'auto_exposure_method': 'AutoExposureMethod.AEM_MANUAL', 'auto_exposure_bias': -math.log2(white),
         'auto_exposure_apply_physical_camera_exposure': False,
@@ -1478,8 +1576,8 @@ def surroundings(scene: Dict[str, Any], scan_low_m: Optional[float] = None) -> D
     floor = [{'label': 'SetView Floor', 'loc': (0.0, 0.0, top - 50), 'scale': (FLOOR_WIDE, FLOOR_WIDE, 1.0), 'color': ground}]
     if outdoors:
         floor.append({'label': 'SetView Land', 'loc': (0.0, 0.0, top - 1 - 5000), 'scale': (LAND_WIDE, LAND_WIDE, 100.0), 'color': ground})
-    return {'outdoors': outdoors, 'sunDeg': height if outdoors else None, 'lamps': len(lamps),
-            'whiteNits': white, 'whiteKelvin': kelvin, 'floor': floor,
+    return {'outdoors': outdoors, 'sunDeg': height if outdoors else None, 'lamps': len(lamps), 'leds': bool(leds) and not outdoors,
+            'whiteNits': white, 'whiteKelvin': kelvin, 'white': tuple(white * c for c in color), 'floor': floor,
             'things': [{'label': label, 'class': cls, 'loc': (0.0, 0.0, 300.0 + 50 * i), 'rot': rot, 'settings': settings}
                        for i, (label, cls, settings, rot) in enumerate(lights)]}
 
@@ -1487,7 +1585,8 @@ def surroundings(scene: Dict[str, Any], scan_low_m: Optional[float] = None) -> D
 def surroundings_text(around: Dict[str, Any]) -> str:
     lamps = f"{around['lamps']} lamp{'' if around['lamps'] == 1 else 's'}"
     if not around['outdoors']:
-        return f"a stage in the light of {lamps}" if around['lamps'] else 'a stage in an even work light'
+        lit = [lamps] * (around['lamps'] > 0) + ['its LED walls'] * around['leds']
+        return f"a stage in the light of {' and '.join(lit)}" if lit else 'a stage in an even work light'
     if around['sunDeg'] < -8:
         return f'outdoors, by moonlight, {lamps}'
     return f"outdoors, the sun {abs(around['sunDeg']):.0f} degrees {'high' if around['sunDeg'] > 0 else 'below the horizon'}, {lamps}"
@@ -1663,7 +1762,7 @@ def _utf8(s: str) -> bytes:
 
 _SAFE_PACKAGE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
 PROP_FILE_TYPES = ('glb', 'gltf', 'obj', 'usdz', 'unknown')
-SET_THINGS = ('wall', 'door', 'prop', 'dressing')
+SET_THINGS = ('wall', 'door', 'prop', 'dressing', 'led')
 
 
 def package_path_id(id_: str) -> str:
@@ -1738,22 +1837,45 @@ def _thing_problem(thing: Any) -> Optional[str]:
     if (not _numbers(thing.get('position'), 3) or not _numbers(thing.get('scale'), 3) or not _numbers(turn, 4)
             or 0 in thing['scale'] or abs(sum(v * v for v in turn) - 1) > 1e-3):
         return f"the manifest has no place for {thing['mesh']}"
+    if thing['what'] == 'led' and not _numbers([thing.get('level')], 1):
+        return f"the manifest does not say how bright {thing['mesh']} is"
     return None
+
+
+def _leds_problem(leds: Any) -> Optional[str]:
+    """Why nobody can tell what the LED walls show, and what light they throw (src/bundle.ts PackageLeds)."""
+    if isinstance(leds, dict):
+        picture, light = leds.get('picture'), leds.get('light')
+        span = picture.get('span') if isinstance(picture, dict) else None
+        if ((picture is None or isinstance(picture, dict) and isinstance(picture.get('name'), str) and _numbers(picture.get('turn'), 2)
+             and (span is None or _numbers(span, 4) and span[2] > 0 and span[3] > 0))
+                and (light is None or isinstance(light, dict) and _numbers(light.get('to'), 3) and _numbers(light.get('color'), 3)
+                     and max(light['color']) > 0 and _numbers([light.get('level'), light.get('around')], 2))):
+            return None
+    return 'the manifest does not say what the LED walls show'
 
 
 def package_set(index: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """
-    The set a package carries as models (src/packageModels.ts): {'entry', 'things', 'problem'}, None without one.
-    A thing (src/bundle.ts PlacedModel) is {'what', 'id', 'name', 'mesh', 'position' (m), 'rotation' (x, y, z, w), 'scale'},
-    and a door names the wall it hangs in, which comes before it, as 'on'.
+    The set a package carries as models (src/packageModels.ts): {'entry', 'things', 'leds', 'problem'}, None without one.
+    A thing (src/bundle.ts PlacedModel) is {'what', 'id', 'name', 'mesh', 'position' (m), 'rotation' (x, y, z, w), 'scale'};
+    a door names the wall it hangs in, which comes before it, as 'on', and an LED wall has the 'level' of its white, of the
+    picture's. 'leds' says what the LED walls show, and the light they throw on the set (PackageLeds); None without any.
     """
     for item in _manifest_items(index):
         if item.get('kind') == 'model' and item.get('role') == 'set':
             entry, things = item.get('path'), _list(item.get('things'))
             there = isinstance(entry, str) and entry in index['names']
             problem = next((p for p in map(_thing_problem, things) if p), None) if there else 'not in the package'
-            return {'entry': entry, 'things': things, 'problem': problem}
+            has_leds = any(isinstance(t, dict) and t.get('what') == 'led' for t in things)
+            leds = item.get('leds') if has_leds else None
+            return {'entry': entry, 'things': things, 'leds': leds, 'problem': problem or (_leds_problem(leds) if has_leds else None)}
     return None
+
+
+def set_things(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The things of a package's set that are wanted: without props (INCLUDE_PROPS) what is built stays."""
+    return [t for t in plan['things'] if INCLUDE_PROPS or t['what'] not in ('prop', 'dressing')]
 
 
 def package_people(index: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -4224,6 +4346,106 @@ def ue_draw_exactly(mesh: Any, always: bool = False) -> None:
         unreal.EditorAssetLibrary.save_loaded_asset(mesh)
 
 
+# What an LED wall shows whoever looks at it: its picture, as far away as its horizon, so that only the direction
+# counts in which they look. On an LED stage the frame that follows a camera shows just that (src/ledPicture.ts);
+# here the whole wall does, for every camera. The code of a Custom node. Toward goes from the wall to the eye, Turn is
+# the sine and cosine of the heading of the picture's middle, and Span is where a picture that does not go all the way
+# round begins, left of its middle (radians) and up (a tangent), and how far it reaches. Unreal's axes: x ahead, y
+# right, z up. Compiled with Unreal's own ShaderConductor and compared with SetView's wall, 2026-12-31.
+LED_WALL_CODE = """float3 d = -normalize(Toward);
+float way = atan2(d.y * Turn.y - d.x * Turn.x, d.y * Turn.x + d.x * Turn.y);
+float along = length(d.xy);
+float2 at = Span.z > 0
+    ? float2((way - Span.x) / Span.z, 1 - (d.z / max(along, 0.0001) - Span.y) / Span.w)
+    : float2(0.5 + way / 6.2831853, 0.5 - atan2(d.z, along) / 3.1415927);
+float2 across = ddx(at), down = ddy(at);
+across.x -= round(across.x); // where the circle closes
+down.x -= round(down.x);
+return Texture2DSampleGrad(Picture, PictureSampler, at, across, down).rgb;"""
+LED_MATERIAL = 'LED_Wall'
+
+
+def ue_led_picture(folder: str, name: str, all_round: bool) -> Any:
+    """The picture on the LED walls, as the set's import left it, read as LED_WALL_CODE needs it: whole, smooth, and closed where it goes round."""
+    eal = unreal.EditorAssetLibrary
+    picture = next((a for a in map(eal.load_asset, map(str, eal.list_assets(folder, recursive=True, include_folder=False)))
+                    if isinstance(a, unreal.Texture2D) and _mesh_asset_name(a.get_path_name()).lower() == name.lower()), None)
+    if picture is None:
+        raise RuntimeError(f'the set has no picture {name}')
+    settings = [
+        # A project with virtual textures makes one of a large picture, which a Custom node cannot read.
+        ('virtual_texture_streaming', False),
+        ('never_stream', True),
+        # Unreal leaves the smaller versions out for a picture whose sides are no powers of two.
+        ('mip_gen_settings', unreal.TextureMipGenSettings.TMGS_SIMPLE_AVERAGE),
+        ('compression_settings', unreal.TextureCompressionSettings.TC_BC7),  # the usual one draws steps into a sky
+        ('address_y', unreal.TextureAddress.TA_CLAMP),
+        ('address_x', unreal.TextureAddress.TA_WRAP if all_round else unreal.TextureAddress.TA_CLAMP),
+    ]
+    for i, (key, value) in enumerate(settings):
+        # Unreal builds the picture anew after a change: once is enough.
+        last = i == len(settings) - 1
+        picture.set_editor_property(key, value, unreal.PropertyAccessChangeNotifyMode.ALWAYS if last else unreal.PropertyAccessChangeNotifyMode.NEVER)
+    eal.save_loaded_asset(picture)
+    return picture
+
+
+def ue_led_material(asset_tools: Any, folder: str, picture: Any, leds: Dict[str, Any], white: Vec3) -> Any:
+    """The material of the LED walls: `picture` as LED_WALL_CODE lays it, times the parameter Light (cd/m2, `white` unless told otherwise)."""
+    lib = unreal.MaterialEditingLibrary
+    material = asset_tools.create_asset(LED_MATERIAL, folder, unreal.Material, unreal.MaterialFactoryNew())
+
+    def node(kind: str, x: int, y: int, **settings: Any) -> Any:
+        made = lib.create_material_expression(material, getattr(unreal, 'MaterialExpression' + kind), x, y)
+        for key, value in settings.items():
+            made.set_editor_property(key, value)
+        return made
+
+    def numbers(name: str, y: int, *values: float) -> Any:
+        return node('VectorParameter', -900, y, parameter_name=name, default_value=unreal.LinearColor(*values))
+    given = {
+        'Toward': (node('CameraVectorWS', -900, 0), ''),
+        'Picture': (node('TextureObjectParameter', -900, 150, parameter_name='Picture', texture=picture), ''),
+        'Turn': (numbers('Turn', 400, *leds['turn'], 0.0, 0.0), 'RGBA'),
+        'Span': (numbers('Span', 650, *(leds['span'] or (0.0, 0.0, 0.0, 0.0))), 'RGBA'),
+    }
+    inputs = []
+    for name in given:
+        slot = unreal.CustomInput()
+        slot.set_editor_property('input_name', name)
+        inputs.append(slot)
+    look = node('Custom', -500, 100, description='LED wall', code=LED_WALL_CODE, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs=inputs)
+    glow = node('Multiply', -200, 100)
+    wired = [lib.connect_material_expressions(made, pin, look, name) for name, (made, pin) in given.items()]
+    wired += [lib.connect_material_expressions(look, '', glow, 'A'),
+              lib.connect_material_expressions(numbers('Light', 900, *white, 1.0), '', glow, 'B'),
+              lib.connect_material_property(glow, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)]
+    if not all(wired):
+        raise RuntimeError(f'{LED_MATERIAL} could not be wired')
+    # Last: with Substrate, older versions convert the material at this moment, with what is wired.
+    material.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    errors = [str(e) for e in lib.recompile_material(material) or []]
+    if errors:
+        raise RuntimeError(f'{LED_MATERIAL}: {errors[0]}')
+    unreal.EditorAssetLibrary.save_loaded_asset(material)
+    return material
+
+
+def ue_instance(asset_tools: Any, folder: str, name: str, parent: Any, colors: Dict[str, Sequence[float]], numbers: Dict[str, float]) -> Any:
+    """A saved instance of a material, with these parameters of its own. One that is there already gets them, too."""
+    eal, lib = unreal.EditorAssetLibrary, unreal.MaterialEditingLibrary
+    made = eal.load_asset(f'{folder}/{name}') if eal.does_asset_exist(f'{folder}/{name}') else asset_tools.create_asset(
+        name, folder, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+    lib.set_material_instance_parent(made, parent)
+    for key, rgb in colors.items():
+        lib.set_material_instance_vector_parameter_value(made, key, unreal.LinearColor(*rgb, 1.0))
+    for key, value in numbers.items():
+        lib.set_material_instance_scalar_parameter_value(made, key, value)
+    lib.update_material_instance(made)
+    eal.save_loaded_asset(made)
+    return made
+
+
 def ue_import_into(asset_tools: Any, file_path: str, folder: str) -> List[Any]:
     """
     One automated Interchange import into a folder (no destination name:
@@ -4259,9 +4481,9 @@ class UeOps:
     The only Unreal calls the glue for the set, people, models, steps and the
     Photo original makes (import_set, place_person, place_model_prop,
     import_photo_original), so CI can drive that glue with a fake that has the
-    same methods: import_into, static_meshes_in, draw_exactly, delete_folder,
-    spawn_mesh_actor, spawn_person, destroy, set_visible, mesh_path, readback,
-    read_person.
+    same methods: import_into, static_meshes_in, draw_exactly, show_on_leds,
+    delete_folder, spawn_mesh_actor, spawn_person, destroy, set_visible,
+    mesh_path, readback, read_person, read_led.
     readback(mesh, actor) returns what Unreal holds: the actor's 'label',
     'loc', 'rot' ({pitch, yaw, roll}), 'scale', 'visible', 'actorBounds', the
     mesh's world 'stats' (mesh_world_stats placed by that transform; None
@@ -4307,6 +4529,27 @@ class UeOps:
         except Exception as e:
             self.warnings.append(WARN_MESH_LOOK.format(mesh=self.mesh_path(mesh), error=_runtime_error_text(e)))
 
+    def show_on_leds(self, walls: List[Tuple[Any, float]], leds: Dict[str, Any], white: Vec3, set_folder: str, folder: str) -> None:
+        """The LED walls ((mesh, level of its white)) show their picture right for every camera, not only from the middle of the stage."""
+        try:
+            name = leds['name']
+            material = ue_led_material(self.asset_tools, folder, ue_led_picture(set_folder, name, leds['span'] is None), leds, white)
+            looks: Dict[float, Any] = {}
+            for _mesh, level in walls:
+                if level not in looks:
+                    looks[level] = ue_instance(self.asset_tools, folder, f'{LED_MATERIAL}_{len(looks) + 1}', material,
+                                               {'Light': [level * c for c in white]}, {})
+            for mesh, level in walls:
+                # The lit side has the picture's material, or a brother of it at another brightness; the cabinets keep theirs.
+                lit = [i for i, m in enumerate(ue_looks(mesh)) if _mesh_asset_name(self.mesh_path(m)).lower().startswith(name.lower())]
+                if not lit:
+                    raise RuntimeError(f'{_mesh_asset_name(self.mesh_path(mesh))} does not show {name}')
+                for i in lit:
+                    mesh.set_material(i, looks[level])
+                unreal.EditorAssetLibrary.save_loaded_asset(mesh)
+        except Exception as e:
+            self.warnings.append(WARN_LED_LOOK.format(error=_runtime_error_text(e)))
+
     def delete_folder(self, folder: str) -> None:
         eal = unreal.EditorAssetLibrary
         self._folder_info.pop(folder, None)
@@ -4314,9 +4557,12 @@ class UeOps:
             eal.delete_directory(folder)
 
     def spawn_mesh_actor(self, mesh: Any, loc: Vec3, rot: Rot, scale: Vec3, label: str, attach_to: Any = None,
-                         movable: bool = False) -> Any:
+                         movable: bool = False, led: bool = False) -> Any:
         def dress(actor: Any) -> None:
             actor.static_mesh_component.set_static_mesh(mesh)
+            if led:
+                # What it throws on the set is a light of its own (surroundings): a project with Lumen must not add it again.
+                actor.static_mesh_component.set_editor_property('affect_dynamic_indirect_lighting', False)
             if movable:
                 actor.static_mesh_component.set_mobility(unreal.ComponentMobility.MOVABLE)
             actor.set_actor_scale3d(unreal.Vector(*scale))
@@ -4348,15 +4594,8 @@ class UeOps:
         try:
             made = self._colors.get(name)
             if made is None:
-                eal, lib, folder = unreal.EditorAssetLibrary, unreal.MaterialEditingLibrary, f'/Game/{self.outliner_folder}/Materials'
-                made = eal.load_asset(f'{folder}/{name}') if eal.does_asset_exist(f'{folder}/{name}') else self.asset_tools.create_asset(
-                    name, folder, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
-                lib.set_material_instance_parent(made, unreal.load_asset(COLOR_MATERIAL))
-                lib.set_material_instance_vector_parameter_value(made, 'Color', unreal.LinearColor(*rgb, 1.0))
-                lib.set_material_instance_scalar_parameter_value(made, 'Roughness', 1.0)
-                lib.update_material_instance(made)
-                eal.save_loaded_asset(made)
-                self._colors[name] = made
+                made = self._colors[name] = ue_instance(self.asset_tools, f'/Game/{self.outliner_folder}/Materials', name, unreal.load_asset(COLOR_MATERIAL),
+                                                        {'Color': rgb}, {'Roughness': 1.0})
             actor.static_mesh_component.set_material(0, made)
         except Exception as e:
             self.warnings.append(WARN_COLOR.format(label=actor.get_actor_label(), error=_runtime_error_text(e)))
@@ -4416,6 +4655,32 @@ class UeOps:
         return {'mesh': path, 'animation': self.mesh_path(anim), 'seconds': anim.get_play_length(), 'joints': ue_joints(actor),
                 'textures': self._folder(path.rsplit('/', 2)[0]).get('textures'),
                 'cutOut': sorted(_mesh_asset_name(self.mesh_path(m)) for m in ue_looks(mesh) if m.get_blend_mode() == unreal.BlendMode.BLEND_MASKED)}
+
+    def read_led(self, actor: Any) -> Dict[str, Any]:
+        """
+        What Unreal has an LED wall show: the materials of its slots, whether Lumen takes its light, and of
+        LED_MATERIAL, where a slot has it, the parameters, the picture and how that is read. It never raises.
+        """
+        try:
+            lib, part = unreal.MaterialEditingLibrary, actor.static_mesh_component
+            looks = ue_looks(part.static_mesh)
+            out = {'materials': [self.mesh_path(m) for m in looks], 'lumen': bool(part.get_editor_property('affect_dynamic_indirect_lighting')), 'shows': None}
+            for look in looks:
+                parent = look.get_editor_property('parent')
+                if not isinstance(parent, unreal.Material) or _mesh_asset_name(self.mesh_path(parent)) != LED_MATERIAL:
+                    continue
+                picture = lib.get_material_instance_texture_parameter_value(look, 'Picture')
+                turn, span, light = (lib.get_material_instance_vector_parameter_value(look, name) for name in ('Turn', 'Span', 'Light'))
+                out['shows'] = {
+                    'parent': self.mesh_path(parent), 'shading': str(parent.get_editor_property('shading_model')),
+                    'turn': [turn.r, turn.g], 'span': [span.r, span.g, span.b, span.a], 'light': [light.r, light.g, light.b],
+                    'picture': self.mesh_path(picture), 'size': [picture.blueprint_get_size_x(), picture.blueprint_get_size_y()],
+                    **{key: (value if isinstance(value, bool) else str(value)) for key, value in (
+                        (key, picture.get_editor_property(key)) for key in ('srgb', 'virtual_texture_streaming', 'never_stream', 'mip_gen_settings',
+                                                                            'compression_settings', 'address_x', 'address_y'))}}
+            return out
+        except Exception as e:
+            return {'error': _runtime_error_text(e)}
 
     def readback(self, mesh: Any, actor: Any, stats: bool = True) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
@@ -4555,8 +4820,9 @@ def import_set(ops: 'UeOps', plan: Optional[Dict[str, Any]], ctx: Dict[str, Any]
     The set a package carries (package_set): its file goes into <scene>/Set
     (replaced each run), and every thing in it becomes an actor of its own,
     named and placed as SetView has it. A door hangs in its wall and can be
-    moved. Returns (report.set, the actors by wall, prop and dressing id; a
-    wall's doors with it). Never raises: after a failure everything it placed
+    moved, and LED walls show their picture (<scene>/LED). Returns (report.set,
+    the actors by wall, prop, dressing and LED wall id; a wall's doors with
+    it). Never raises: after a failure everything it placed
     goes again, one warning says why, and the caller builds the set of boxes,
     as it does for a .setview.json.
     """
@@ -4568,13 +4834,15 @@ def import_set(ops: 'UeOps', plan: Optional[Dict[str, Any]], ctx: Dict[str, Any]
     if plan['problem']:
         ctx['warnings'].append(WARN_SET_PROBLEM.format(**plan))
         return rep, {}
-    things = [t for t in plan['things'] if INCLUDE_PROPS or t['what'] in ('wall', 'door')]
+    things = set_things(plan)
     folder = f"{ctx['package_path']}/Set"
     temp = os.path.join(ctx['temp_root'], 'set', 'set.glb')
     meshes: List[Any] = []
     placed: List[Tuple[Dict[str, Any], Any, Any]] = []
     try:
         extract_package_entry(ctx['scene_package'], entry, temp)
+        led_folder = f"{ctx['package_path']}/LED"
+        ops.delete_folder(led_folder)
         ops.delete_folder(folder)
         imported = ops.import_into(temp, folder)
         meshes = list(ops.static_meshes_in(folder))
@@ -4594,16 +4862,19 @@ def import_set(ops: 'UeOps', plan: Optional[Dict[str, Any]], ctx: Dict[str, Any]
                 raise ModelFormatError(f"no mesh {t['mesh']} in it")
             wall = standing.get(t.get('on')) if t['what'] == 'door' else None
             actor = ops.spawn_mesh_actor(mesh, *thing_actor_transform(t), str(t.get('name') or t['mesh']),
-                                         attach_to=wall[0] if wall else None, movable=t['what'] == 'door')
+                                         attach_to=wall[0] if wall else None, movable=t['what'] == 'door', led=t['what'] == 'led')
             placed.append((t, mesh, actor))
             standing.setdefault(t['on'] if wall else t['id'], []).append(actor)
+        if plan['leds'] and plan['leds']['picture']:
+            ops.show_on_leds([(mesh, t['level']) for t, mesh, _actor in placed if t['what'] == 'led'], plan['leds']['picture'], ctx['white'], folder, led_folder)
         seen = set()  # a mesh is read back once, however many show it
         for t, mesh, actor in placed:
             path = ops.mesh_path(mesh)
             rb = ops.readback(mesh, actor, stats=path not in seen)
             seen.add(path)
             rep['things'].append({'what': t['what'], 'id': t['id'], 'mesh': path, **{
-                k: rb.get(k) for k in ('label', 'on', 'loc', 'rot', 'scale', 'stats', 'actorBounds', 'vertexColors', 'nanite')}})
+                k: rb.get(k) for k in ('label', 'on', 'loc', 'rot', 'scale', 'stats', 'actorBounds', 'vertexColors', 'nanite')},
+                **({'led': ops.read_led(actor)} if t['what'] == 'led' else {})})
             rep.update({k: rb.get(k) for k in ('textures', 'materials')})
         rep.update({'imported': True, 'folder': folder, 'meshes': [ops.mesh_path(m) for m in meshes]})
         return rep, standing
@@ -4988,9 +5259,9 @@ def ue_sun_on_ground(sun: Any, air: Any) -> Optional[List[float]]:
         return None
 
 
-def place_surroundings(ops: 'UeOps', scene: Dict[str, Any], scan_low_m: Optional[float], ctx: Dict[str, Any]) -> Dict[str, Any]:
+def place_surroundings(ops: 'UeOps', scene: Dict[str, Any], scan_low_m: Optional[float], leds: Optional[Dict[str, Any]], ctx: Dict[str, Any]) -> Dict[str, Any]:
     """Lights the scene's level as SetView does and lays its floor. What does not work is a warning, not a failed import."""
-    around = surroundings(scene, scan_low_m)
+    around = surroundings(scene, scan_low_m, leds)
     report: Dict[str, Any] = {'text': surroundings_text(around), **{k: around[k] for k in ('outdoors', 'whiteNits', 'whiteKelvin')},
                               'things': [], 'floor': [], 'sunOnGround': None}
     placed: Dict[str, Any] = {}
@@ -5199,6 +5470,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
               f"{'shown' if photo_report.get('visible') else 'hidden'} beside the scan.")
 
     # 2c. The set as the package has it. Where that does not work, 5b builds it of boxes.
+    ctx['white'] = surroundings(scene_data)['white']
     set_report, set_actors = import_set(ops, (pkg_index or {}).get('set'), ctx)
     has_set = bool(set_report and set_report['imported'])
     if has_set:
@@ -5290,7 +5562,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
             print(f"[SetView] Placed Actor '{actor_name}' at {loc} stance={stance}")
 
     # 5. The light around the set and its floor, then the scene's lamps
-    around_report = place_surroundings(ops, scene_data, scan_low_m, ctx) if INCLUDE_SURROUNDINGS else None
+    around_report = place_surroundings(ops, scene_data, scan_low_m, led_light((pkg_index or {}).get('set')) if has_set else None, ctx) if INCLUDE_SURROUNDINGS else None
     spawned_lights = 0
     light_actors: List[Tuple[Any, str]] = []
     for idx, l_data in enumerate(lights_data):
@@ -5355,6 +5627,17 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
 
     def _vec_of(v: Any) -> List[float]:
         return [v.x, v.y, v.z]
+
+    # LED walls the package does not have as models: dark
+    led_boxes_report: List[Dict[str, Any]] = []
+    for wall, mesh, boxes in led_boxes(scene_data):
+        if wall.get('id') in set_actors:
+            continue
+        for i, (loc, rot, scale) in enumerate(boxes):
+            led_actor = ops.spawn_mesh_actor(unreal.EditorAssetLibrary.load_asset(mesh), loc, rot, scale, f"{wall.get('name', 'LED wall')}_{i + 1}")
+            ops.color(led_actor, linear_rgb(LED_CABINET))
+            led_boxes_report.append({'id': wall.get('id'), 'label': str(led_actor.get_actor_label()), 'mesh': mesh, 'loc': _vec_of(led_actor.get_actor_location()),
+                                     'rot': _rot_dict(led_actor.get_actor_rotation()), 'scale': _vec_of(led_actor.get_actor_scale3d()), 'color': ops.color_of(led_actor)})
 
     def _actor_box(actor: Any) -> Optional[Dict[str, List[float]]]:
         try:
@@ -5694,6 +5977,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
             'scanImported': scan_actor is not None,
             'removedFromPreviousImport': removed_previous,
             'setThings': len((set_report or {}).get('things') or []),
+            'ledWalls': len({b['id'] for b in led_boxes_report}) + sum(1 for t in (set_report or {}).get('things') or [] if t['what'] == 'led'),
             'propsOfSet': len(set_props),
             'propModels': n_models,
             'propSteps': n_steps,
@@ -5707,6 +5991,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         'surroundings': around_report,
         'walls': walls_report,
         'set': set_report,
+        'ledBoxes': led_boxes_report,
         'props': props_report,
         'models': models_report,
         'kit': kit_report,
@@ -5723,7 +6008,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     # Display-severity Python prints are filtered out.
     unreal.log_warning(
         f"[SetView] Imported '{scene_name}': {len(spawned_actors)} actors ({len(performers)} people), "
-        f"{len(spawned_cameras)} cameras, {spawned_lights} lights, {spawned_walls} wall pieces, "
+        f"{len(spawned_cameras)} cameras, {spawned_lights} lights, {spawned_walls} wall pieces, {report['counts']['ledWalls']} LED walls, "
         f"{spawned_props} props ({len(set_props)} of the set, {n_models} models, {n_steps} steps), "
         f"photo {'imported' if photo_imported else 'none'}, {around_report['text'] if around_report else 'no light around the set'}, "
         f"{removed_previous} replaced, {len(warnings)} warnings, "
@@ -5748,19 +6033,19 @@ def verify_scene_json(file_path: str, verbose: bool = True) -> bool:
     except Exception as e:
         print(f"[SetView Error] Failed to read scene file '{file_path}': {e}")
         return False
-    ok = verify_scene_data(data, verbose=verbose)
-    if ok and is_scene_package(file_path):
-        verify_package_contents(data, file_path)
+    index = read_package_index(file_path) if is_scene_package(file_path) else None
+    ok = verify_scene_data(data, verbose=verbose, whole=(index or {}).get('set'))
+    if ok and index:
+        verify_package_contents(data, index)
     return ok
 
 
-def verify_package_contents(data: Dict[str, Any], package_path: str) -> None:
+def verify_package_contents(data: Dict[str, Any], index: Dict[str, Any]) -> None:
     """
     The `[Package]` lines: which uploaded models the props use, what happens to
     the Photo original, and every warning a clean Unreal import will give
     (expected_static_warnings). Never raises on a corrupt model or original.
     """
-    index = read_package_index(package_path)
     keys: List[str] = []
     uses: Dict[str, int] = {}
     types: Dict[str, str] = {}
@@ -5782,8 +6067,12 @@ def verify_package_contents(data: Dict[str, Any], package_path: str) -> None:
         print('[Package] prop models: none')
     whole = index['set']
     kinds = [t.get('what') for t in whole['things'] if isinstance(t, dict)] if whole else []
-    print('[Package] set: ' + (f"{whole['entry']} ({', '.join(f'{kinds.count(k)} {k}(s)' for k in SET_THINGS)})" if whole else
+    found = ', '.join(f"{kinds.count(k)} {'LED wall' if k == 'led' else k}(s)" for k in SET_THINGS if k in kinds)
+    print('[Package] set: ' + (f"{whole['entry']} ({found})" if whole else
                                'none, boxes stand for the walls and furniture'))
+    if whole and whole['leds'] and not whole['problem']:
+        picture = whole['leds']['picture']
+        print('[Package] LED walls show: ' + (f"{picture['name']}, {'over the standing walls' if picture['span'] else 'all the way round'}" if picture else 'a test grid'))
     cast = [(a.get('name', 'Actor'), index['people'].get(a.get('id'))) for a in data.get('actors') or [] if isinstance(a, dict)]
     print('[Package] people: ' + (', '.join(f"{name} ({p['person'] if p else 'a cylinder'})" for name, p in cast) or 'none'))
     photo = photo_import_plan(data, index, enabled=True)
@@ -5805,8 +6094,8 @@ def verify_package_contents(data: Dict[str, Any], package_path: str) -> None:
         print(f'[Package] Warning: {text}')
 
 
-def verify_scene_data(data: Dict[str, Any], verbose: bool = True) -> bool:
-    """verify_scene_json on an already-parsed scene (SetView's UE5 Python export embeds one)."""
+def verify_scene_data(data: Dict[str, Any], verbose: bool = True, whole: Optional[Dict[str, Any]] = None) -> bool:
+    """verify_scene_json on an already-parsed scene (SetView's UE5 Python export embeds one). `whole`: the set of its package (package_set)."""
     if not isinstance(data, dict):
         print("[SetView Error] The scene is not a JSON object.")
         return False
@@ -5899,9 +6188,13 @@ def verify_scene_data(data: Dict[str, Any], verbose: bool = True) -> bool:
     dims = data.get('propDimensionsM') or {}
     unsized = sum(1 for pr in props if isinstance(pr, dict) and not prop_proxy_transform(pr, dims)[3])
     if INCLUDE_SURROUNDINGS:
-        around = surroundings(data)
+        around = surroundings(data, leds=led_light(whole))
         print(f"[Light] {surroundings_text(around)}; white is {around['whiteNits']:.0f} cd/m2 at {around['whiteKelvin']:.0f} K")
     print(f"[Set] {len(walls)} walls -> {pieces} wall pieces; {len(props)} props ({unsized} without a catalog size)")
+    led_walls = led_boxes(data)
+    if led_walls:
+        lit = bool(whole and not whole['problem'] and whole['leds'])
+        print(f"[LED] {len(led_walls)} LED walls" + ('' if lit else f" -> {sum(len(boxes) for _w, _m, boxes in led_walls)} dark boxes (a .setviewpkg brings them lit)"))
     # Steps are imported as stepped geometry (a .setview.json as well as a package).
     kit_ids = [plan['kitId'] for plan in (prop_import_plan(pr, dims, None) for pr in _visible_props(data))
                if plan['kind'] == 'steps']

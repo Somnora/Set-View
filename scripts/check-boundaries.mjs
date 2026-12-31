@@ -72,6 +72,7 @@ export const PURE_MODULES = [
   // The file formats of the models a package carries for other programs
   'glb',
   'png',
+  'barePicture',
   'packageSniff',
   'sceneFileKind',
   'sceneImport',
@@ -458,6 +459,7 @@ const ON_DEMAND_MODULES = [
   'packageModels',
   'glbModels',
   'ledModels',
+  'barePicture',
   'peopleGlb',
   'glb',
   'png',

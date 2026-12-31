@@ -556,7 +556,60 @@ def _check_shape(c: Checker, got: Dict[str, Any], meshes: List[Mesh], place: Any
     c.contains(got.get('actorBounds'), stats.get('bounds'), f'{what}: Unreal actor bounds')
 
 
-def _check_set(c: Checker, got: Any, want: Optional[Dict[str, Any]], package_path: Optional[str], safe: str) -> None:
+def picture_size(data: bytes) -> List[int]:
+    """How many pixels a PNG or a JPEG has across and down."""
+    if data[:8] == b'\x89PNG\r\n\x1a\n':
+        return [int.from_bytes(data[at:at + 4], 'big') for at in (16, 20)]
+    at = 2
+    while data[at] == 0xFF:
+        if 0xC0 <= data[at + 1] <= 0xCF and data[at + 1] not in (0xC4, 0xC8, 0xCC):
+            return [int.from_bytes(data[at + k:at + k + 2], 'big') for k in (7, 5)]
+        at += 2 + int.from_bytes(data[at + 2:at + 4], 'big')
+    raise StatsUnavailable('neither a PNG nor a JPEG')
+
+
+def _check_led(c: Checker, got: Any, thing: Dict[str, Any], picture: Optional[Dict[str, Any]], size: Optional[List[int]], white: Vec3,
+               safe: str, what: str) -> None:
+    """An LED wall shows the package's picture where SetView has it, right for every camera, as bright as SetView shows it."""
+    home = f'/Game/SetView/{safe}'
+    if not isinstance(got, dict) or got.get('error'):
+        c.eq(got, 'what it shows', f'{what}: read back')
+        return
+    c.eq(got.get('lumen'), False, f'{what}: its light is a light of its own, Lumen does not add it')
+    c.eq(len(got.get('materials') or []), 2, f'{what}: a lit side and cabinets')
+    c.eq([p for p in got['materials'] if m._mesh_asset_name(p) == 'led_cabinet' and p.startswith(f'{home}/Set/')] != [], True, f"{what}: dark cabinets ({got['materials']})")
+    shows = got.get('shows')
+    if picture is None:
+        c.eq(shows, None, f'{what}: shows a test grid')
+        return
+    if not isinstance(shows, dict):
+        c.eq(shows, picture['name'], f'{what}: shows')
+        return
+    c.eq(str(shows.get('parent')).split('.')[0], f'{home}/LED/{m.LED_MATERIAL}', f'{what}: material')
+    c.eq('UNLIT' in str(shows.get('shading')), True, f"{what}: glows and takes no light ({shows.get('shading')})")
+    c.vec(shows.get('turn'), picture['turn'], 1e-6, f'{what}: where the middle of the picture is')
+    c.vec(shows.get('span'), picture['span'] or [0.0] * 4, 1e-5, f'{what}: how far the picture reaches')
+    c.vec(shows.get('light'), [thing['level'] * k for k in white], 1e-5 * max(white), f'{what}: brightness (cd/m2)')
+    path = str(shows.get('picture'))
+    c.eq((path.startswith(f'{home}/Set/'), m._mesh_asset_name(path).lower()), (True, picture['name'].lower()), f'{what}: picture {path}')
+    c.eq(shows.get('size'), size, f'{what}: the picture is whole')
+    for key, value in (('srgb', True), ('virtual_texture_streaming', False), ('never_stream', True)):
+        c.eq(shows.get(key), value, f'{what}: {key}')
+    for key, value in (('mip_gen_settings', 'TMGS_SIMPLE_AVERAGE'), ('compression_settings', 'TC_BC7'), ('address_y', 'TA_CLAMP'),
+                       ('address_x', 'TA_CLAMP' if picture['span'] else 'TA_WRAP')):
+        c.eq(value in str(shows.get(key)), True, f'{what}: {key} is {value}, got {shows.get(key)}')
+
+
+def _check_led_boxes(c: Checker, got: Any, scene: Dict[str, Any], lit: List[str]) -> None:
+    """Dark boxes stand where SetView has the LED walls that no package brings."""
+    want = [(w, f"{w.get('name', 'LED wall')}_{i + 1}", mesh, box) for w, mesh, boxes in m.led_boxes(scene) if w.get('id') not in lit for i, box in enumerate(boxes)]
+    c.eq([(g.get('id'), g.get('label'), g.get('mesh')) for g in got or []], [(w.get('id'), label, mesh) for w, label, mesh, _box in want], 'dark LED walls')
+    for g, (_w, label, _mesh, box) in zip(got or [], want):
+        c.transform(g, box, f'dark LED wall {label}')
+        c.vec(g.get('color'), m.linear_rgb(m.LED_CABINET), COLOR_TOL, f'dark LED wall {label}: color')
+
+
+def _check_set(c: Checker, got: Any, want: Optional[Dict[str, Any]], package_path: Optional[str], safe: str, white: Vec3) -> None:
     """The set of a package: every thing in it an actor of its own where SetView has it, showing the shape SetView draws."""
     if want is None or package_path is None:
         c.eq(got, None, 'set: none expected')
@@ -567,7 +620,7 @@ def _check_set(c: Checker, got: Any, want: Optional[Dict[str, Any]], package_pat
     c.eq(got.get('entry'), want['entry'], 'set package entry')
     c.eq(got.get('error'), want['problem'], 'set error')
     c.eq(got.get('imported'), want['problem'] is None, 'set imported')
-    things = [t for t in want['things'] if m.INCLUDE_PROPS or t['what'] in ('wall', 'door')] if got.get('imported') and not want['problem'] else []
+    things = m.set_things(want) if got.get('imported') and not want['problem'] else []
     c.eq([(g.get('what'), g.get('id')) for g in got.get('things') or []], [(t['what'], t['id']) for t in things], 'things of the set')
     if not things:
         return
@@ -585,6 +638,11 @@ def _check_set(c: Checker, got: Any, want: Optional[Dict[str, Any]], package_pat
     c.eq(len(got.get('meshes') or []), len(shapes), 'set: a StaticMesh for each shape')
     c.eq(got.get('textures'), m.gltf_image_count(doc), 'set textures')
     names = {t['id']: t['name'] for t in things if t['what'] == 'wall'}
+    picture, pixels = (want['leds'] or {}).get('picture'), None
+    for image in doc.get('images') or []:
+        if picture and image.get('name') == picture['name']:
+            view = doc['bufferViews'][image['bufferView']]
+            pixels = picture_size(buffers[view['buffer']][view.get('byteOffset', 0):][:view['byteLength']])
     seen: Dict[str, Any] = {}
     for t, g in zip(things, got['things']):
         what = f"{t['what']} {t['name']} of the set"
@@ -598,11 +656,14 @@ def _check_set(c: Checker, got: Any, want: Optional[Dict[str, Any]], package_pat
         c.eq(str(g.get('mesh')).startswith(folder + '/'), True, f"{what}: mesh {g.get('mesh')} inside {folder}")
         c.eq(g.get('nanite'), False, f"{what}: Unreal draws every triangle{', and its glass as glass' if t['mesh'] in glass else ''} (no Nanite)")
         c.eq(g.get('vertexColors'), t['mesh'] in colored, f'{what}: keeps its colours')
+        if t['what'] == 'led':
+            _check_led(c, g.get('led'), t, picture, pixels, white, safe, what)
         if t['mesh'] in seen:
             c.eq(g.get('mesh'), seen[t['mesh']], f'{what}: shares its mesh')
             continue
         seen[t['mesh']] = g.get('mesh')
-        _check_shape(c, g, shapes[t['mesh']], place, m.GLTF_IMPORT_CM_PER_M, what)
+        # One mesh in Unreal, whatever it is made of: only together are the parts of an LED wall closed.
+        _check_shape(c, g, [_concat(shapes[t['mesh']])], place, m.GLTF_IMPORT_CM_PER_M, what)
 
 
 def _check_model(c: Checker, p: Dict[str, Any], got: Dict[str, Any], plan: Dict[str, Any], package_path: Optional[str],
@@ -810,7 +871,7 @@ def _check_photo(c: Checker, scene: Dict[str, Any], report: Dict[str, Any], plan
         c.eq(gs.get('visible'), not photo_mode, 'scan hidden exactly when the Photo original stands in for it')
 
 
-def _check_surroundings(c: Checker, got: Any, scene: Dict[str, Any], scan_low_m: Optional[float]) -> None:
+def _check_surroundings(c: Checker, got: Any, want: Dict[str, Any], solar: Any) -> None:
     """
     The light around the set, the floor and the exposure: every setting as the importer meant it, a volume
     that holds everywhere, and by day as much sun on the ground, by Unreal's own word, as SetView shows.
@@ -818,7 +879,6 @@ def _check_surroundings(c: Checker, got: Any, scene: Dict[str, Any], scan_low_m:
     c.eq(isinstance(got, dict), m.INCLUDE_SURROUNDINGS, 'the light around the set is reported')
     if not isinstance(got, dict):
         return
-    want = m.surroundings(scene, scan_low_m)
     c.eq(got.get('outdoors'), want['outdoors'], 'outdoors')
     c.near(got.get('whiteNits', -1), want['whiteNits'], 1e-3 * want['whiteNits'], 'white of the picture')
     c.eq([t.get('label') for t in got.get('things') or []], [t['label'] for t in want['things']], 'lights around the set')
@@ -830,7 +890,9 @@ def _check_surroundings(c: Checker, got: Any, scene: Dict[str, Any], scan_low_m:
             c.eq(there.get('applies'), True, f'{what}: holds in the whole level')
         for key, value in thing['settings'].items():
             back = there['settings'].get(key)
-            if isinstance(value, tuple):
+            if back is None:
+                c.eq(back, value, f'{what}: {key}')
+            elif isinstance(value, tuple):
                 for k in range(3):
                     c.near(back[k], value[k], 0.5 if isinstance(value[k], int) else 1e-5 + 1e-5 * abs(value[k]), f'{what}: {key}[{k}]')
             elif isinstance(value, bool):
@@ -846,7 +908,7 @@ def _check_surroundings(c: Checker, got: Any, scene: Dict[str, Any], scan_low_m:
         c.vec(there['color'], slab['color'], COLOR_TOL, f'{slab["label"]}: color')
     if want['outdoors'] and want['sunDeg'] > 2:
         sun = want['things'][0]['settings']['intensity']
-        levels = m.outdoor_levels(want['sunDeg'], scene['solar'])
+        levels = m.outdoor_levels(want['sunDeg'], solar)
         c.near(m.brightness(tuple(got.get('sunOnGround') or (0, 0, 0))) * sun / want['whiteNits'], levels['key'], 0.02 + 0.05 * levels['key'],
                'as much sun on what faces it as in SetView')
 
@@ -963,13 +1025,16 @@ def check(scene, report, package_path=None):
 
     scan = m.decode_scan_data(scene['scanData']) if scene.get('scanData') else None
     low = scan_aabb(m.apply_furniture(scan, (scene.get('scan') or {}).get('furniture')))[0][2] / 100 if scan else None
-    _check_surroundings(c, report.get('surroundings'), scene, low)
-
     whole = (idx or {}).get('set')
-    _check_set(c, report.get('set'), whole, package_path, safe)
+    around = m.surroundings(scene, low, m.led_light(whole))
+    _check_surroundings(c, report.get('surroundings'), around, scene.get('solar'))
+
+    _check_set(c, report.get('set'), whole, package_path, safe, around['white'])
     has_set = bool(whole and not whole['problem'])
-    of_set = [t['what'] for t in whole['things'] if m.INCLUDE_PROPS or t['what'] in ('wall', 'door')] if has_set else []
+    of_set = m.set_things(whole) if has_set else []
     c.eq(counts.get('setThings'), len(of_set), 'things of the set in counts')
+    _check_led_boxes(c, report.get('ledBoxes'), scene, [t['id'] for t in of_set if t['what'] == 'led'])
+    c.eq(counts.get('ledWalls'), len(m.led_boxes(scene)), 'LED walls in counts')
 
     gw = report.get('walls') or {}
     boxes_of = [[piece_aabb(*t) for t in m.wall_box_transforms(w)] for w in walls]

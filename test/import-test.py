@@ -27,6 +27,7 @@ import zipfile
 import itertools
 import contextlib
 import subprocess
+import functools
 import importlib.util
 from array import array
 
@@ -714,17 +715,18 @@ def actor_entries(label, mesh_paths, transform):
 
 
 def build_packages(tmp):
-    """The two sample packages (test/make-sample-package.ts), built once, or None without node."""
+    """The sample packages (test/make-sample-package.ts), built once: the two of the sample scene, and two of a stage with LED walls. None without node."""
     if not shutil.which("node"):
-        return None
-    out = {}
-    for kind, name, extra in (("glb", "sample.setviewpkg", []), ("ply", "sample-ply.setviewpkg", ["--photo-format", "ply"])):
-        path = os.path.join(tmp, name)
-        res = subprocess.run(["node", "--experimental-strip-types", "--no-warnings", os.path.join(REPO_ROOT, "test", "make-sample-package.ts"), path] + extra,
-                             capture_output=True, text=True, cwd=REPO_ROOT)
-        assert res.returncode == 0, "make-sample-package.ts failed: " + res.stdout + res.stderr
-        out[kind] = path
-    return out
+        return None, None
+    runs = {}
+    for kind, extra in (("glb", []), ("ply", ["--photo-format", "ply"]), ("picture", ["--leds", "picture"]), ("sky", ["--leds", "sky"])):
+        path = os.path.join(tmp, f"sample-{kind}.setviewpkg")
+        runs[kind] = path, subprocess.Popen(["node", "--experimental-strip-types", "--no-warnings", os.path.join(REPO_ROOT, "test", "make-sample-package.ts"), path] + extra,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=REPO_ROOT)
+    for _path, run in runs.values():
+        said, _ = run.communicate()
+        assert run.returncode == 0, "make-sample-package.ts failed: " + said
+    return tuple({kind: runs[kind][0] for kind in kinds} for kinds in (("glb", "ply"), ("picture", "sky")))
 
 
 def older_packages(pkgs, tmp):
@@ -1016,7 +1018,7 @@ def run_models_of_a_package_tests(tmp):
         return m.read_package_index(path)
 
     good = index(a_set, person)
-    assert good["set"] == {"entry": "models/set.glb", "things": [wall], "problem": None}, good["set"]
+    assert good["set"] == {"entry": "models/set.glb", "things": [wall], "leds": None, "problem": None}, good["set"]
     assert good["people"] == {"a": {"entry": "models/actor-1.glb", "person": "m-suit", "scale": 1.05, "problem": None}}, good["people"]
     assert index()["set"] is None and index()["people"] == {}
     no_name, no_place = "the manifest lists something without a kind, an id or a mesh", "the manifest has no place for wall_1"
@@ -1026,6 +1028,22 @@ def run_models_of_a_package_tests(tmp):
         got = index(dict(a_set, things=[wall, dict(wall, **change)]))["set"]["problem"]
         assert got == problem, (change, got)
     assert index(dict(a_set, things=[7]))["set"]["problem"] == no_name
+    led, light = dict(wall, what="led", level=0.6), {"to": [0, 0, -1], "color": [1, 1, 1], "level": 0.5, "around": 0}
+    picture = {"name": "led_picture", "turn": [0, 1], "span": [-1, -1, 2, 2]}
+    for things, leds, problem in (
+        ([led], {"picture": picture, "light": light}, None),
+        ([led], {"picture": dict(picture, span=None), "light": light}, None),
+        ([led], {"picture": None, "light": None}, None),
+        ([wall], None, None),  # a set without LED walls has nothing to say about them
+        ([dict(led, level=None)], {"picture": None, "light": None}, "the manifest does not say how bright wall_1 is"),
+        *(([led], leds, "the manifest does not say what the LED walls show") for leds in (
+            None, 5, [], {"picture": 5, "light": light}, {"picture": picture, "light": 5}, {"picture": dict(picture, name=None), "light": light},
+            {"picture": dict(picture, turn=[0]), "light": light}, {"picture": dict(picture, span=[0, 0, 0, 1]), "light": light}, {"picture": dict(picture, span=[0, 0, 1]), "light": light},
+            {"picture": picture, "light": dict(light, color=[0, 0, 0])}, {"picture": picture, "light": dict(light, level=None)}, {"picture": picture, "light": dict(light, to=[0, 1])})),
+    ):
+        got = index(dict(a_set, things=things, leds=leds))["set"]
+        assert got["problem"] == problem, (things, leds, got["problem"])
+        assert m.led_light(got) == (leds["light"] if problem is None and leds else None), got
     for path in ("models/other.glb", None, 5, ["models/set.glb"]):
         assert index(dict(a_set, path=path))["set"]["problem"] == "not in the package", path
         assert index(dict(person, path=path))["people"]["a"]["problem"] == "not in the package", path
@@ -1364,7 +1382,7 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     SimUnreal's measured maps. A glTF gives one StaticMesh per mesh node,
     <folder>/<file stem>/StaticMeshes/<node> (named after the file when there is one), a
     MaterialInstanceConstant per material (unlit ones parented to MI_Unlit_Opaque -> M_Unlit), a
-    Texture2D per image and vertex colours for COLOR_0, with Nanite on; one with a skeleton gives a
+    Texture2D per image, named after it, and vertex colours for COLOR_0, with Nanite on; one with a skeleton gives a
     SkeletalMesh and an AnimSequence, both named after the file, and a SkeletalMeshActor's sockets
     are where the file has the joints at the moment it shows; an OBJ gives <folder>/<destination
     name or file stem>; an asset that exists is never imported over. A LevelSequence keeps its
@@ -1446,6 +1464,10 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
             self.points, self.tris, self.normals, self.colours, self.nanite = points, tris, normals, colours, True
             self.static_materials = [types.SimpleNamespace(material_interface=mat) for mat in materials]
 
+        def set_material(self, slot, material):
+            assert isinstance(material, MaterialInterface)
+            self.static_materials[slot].material_interface = material
+
         def get_num_vertices(self, lod):
             return len(self.points)
 
@@ -1470,10 +1492,86 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
             super().__init__(anim_to_play=None, saved_looping=True, saved_playing=True, saved_position=0.0)
 
     class Texture2D(_Asset):
-        pass
+        """A picture as the import of a glTF leaves it in a project with virtual textures (read in the 5.8 source, 2026-12-31). `built`: how often it was made anew."""
+        def __init__(self, path, data):
+            super().__init__(path)
+            self.size, self.built = load_checker().picture_size(data), 0
+            odd = any(n & (n - 1) for n in self.size)
+            self.props = {"srgb": True, "virtual_texture_streaming": True, "never_stream": odd, "address_x": u.TextureAddress.TA_WRAP, "address_y": u.TextureAddress.TA_WRAP,
+                          "mip_gen_settings": u.TextureMipGenSettings.TMGS_NO_MIPMAPS if odd else u.TextureMipGenSettings.TMGS_FROM_TEXTURE_GROUP,
+                          "compression_settings": u.TextureCompressionSettings.TC_EDITOR_ICON if any(n % 4 for n in self.size) else u.TextureCompressionSettings.TC_DEFAULT}
+
+        def get_editor_property(self, key):
+            return self.props[key]
+
+        def set_editor_property(self, key, value, notify_mode="<PropertyAccessChangeNotifyMode.DEFAULT>"):
+            assert key in self.props, key
+            self.props[key] = value
+            self.built += "NEVER" not in notify_mode
+
+        def blueprint_get_size_x(self):
+            return self.size[0]
+
+        def blueprint_get_size_y(self):
+            return self.size[1]
 
     class MaterialInterface(_Asset):
         pass
+
+    class Material(MaterialInterface):
+        """A graph of expressions: `wires` says what goes into each input. A Custom node's inputs are those it was given."""
+        def __init__(self, path):
+            super().__init__(path)
+            self.nodes, self.wires, self.shading, self.errors = [], {}, "<MaterialShadingModel.MSM_DEFAULT_LIT>", None
+
+        def get_blend_mode(self):
+            return u.BlendMode.BLEND_OPAQUE
+
+        def get_editor_property(self, key):
+            assert key == "shading_model", key
+            return self.shading
+
+        def set_editor_property(self, key, value):
+            assert key == "shading_model" and self.wires, "older versions with Substrate convert the material here, with what is wired"
+            self.shading = value
+
+        def default(self, name):
+            """What a parameter is where no instance says otherwise."""
+            node = next(n for n in self.nodes if n.props.get("parameter_name") == name)
+            return node.props["texture" if isinstance(node, MaterialExpressionTextureObjectParameter) else "default_value"]
+
+    class _Expression:
+        known, inputs, outputs = (), (), ("",)
+
+        def __init__(self):
+            self.props = {}
+
+        def set_editor_property(self, key, value):
+            assert key in self.known, f"{type(self).__name__} has no {key}"
+            self.props[key] = value
+
+    class MaterialExpressionCameraVectorWS(_Expression):
+        pass
+
+    class MaterialExpressionTextureObjectParameter(_Expression):
+        known = ("parameter_name", "texture")
+
+    class MaterialExpressionVectorParameter(_Expression):
+        known, outputs = ("parameter_name", "default_value"), ("", "RGB", "R", "G", "B", "A", "RGBA")
+
+    class MaterialExpressionMultiply(_Expression):
+        inputs = ("A", "B")
+
+    class MaterialExpressionCustom(_Expression):
+        known = ("code", "description", "output_type", "inputs")
+
+        @property
+        def inputs(self):
+            return [i.fields["input_name"] for i in self.props["inputs"]]
+
+    class CustomInput(_Struct):
+        def __init__(self):
+            super().__init__(input_name="")
 
     class MaterialInstanceConstant(MaterialInterface):
         """`alpha`: the glTF material's alphaMode, where Substrate draws it."""
@@ -1493,7 +1591,8 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
                 return _Struct(**self.base_property_overrides.fields)
             if key != "parent":
                 raise RuntimeError(f"no property {key}")
-            return MaterialInstanceConstant(self.parents[0], self.parents[1:]) if self.parents else None
+            made = self.parents and store.get(package_of(self.parents[0]))
+            return made if isinstance(made, Material) else MaterialInstanceConstant(self.parents[0], self.parents[1:]) if self.parents else None
 
         def set_editor_property(self, key, value):
             assert key == "base_property_overrides", key
@@ -1521,7 +1620,8 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         # The setters say False even when they worked (measured 2026-12-31): nothing to go by.
         @staticmethod
         def set_material_instance_vector_parameter_value(material, name, value):
-            assert name == "Color" and isinstance(value, LinearColor) and material.parents == [PLAIN_MATERIAL]
+            of = material.get_editor_property("parent")
+            assert isinstance(value, LinearColor) and (of.default(name) if isinstance(of, Material) else name == "Color" and material.parents == [PLAIN_MATERIAL])
             material.values[name] = value
             return False
 
@@ -1533,7 +1633,37 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
 
         @staticmethod
         def get_material_instance_vector_parameter_value(material, name):
-            return material.values.get(name) or LinearColor()
+            of = material.get_editor_property("parent")
+            return material.values.get(name) or (of.default(name) if isinstance(of, Material) else LinearColor())
+
+        @staticmethod
+        def get_material_instance_texture_parameter_value(material, name):
+            return material.get_editor_property("parent").default(name)
+
+        @staticmethod
+        def create_material_expression(material, cls, x, y):
+            assert issubclass(cls, _Expression) and isinstance(material, Material)
+            material.nodes.append(cls())
+            return material.nodes[-1]
+
+        @staticmethod
+        def connect_material_expressions(source, pin, target, slot):
+            material = next(a for a in store.values() if isinstance(a, Material) and source in a.nodes and target in a.nodes)
+            if pin not in source.outputs or slot not in target.inputs:
+                return False
+            material.wires[id(target), slot] = source, pin
+            return True
+
+        @staticmethod
+        def connect_material_property(source, pin, prop):
+            material = next(a for a in store.values() if isinstance(a, Material) and source in a.nodes)
+            material.wires[prop] = source, pin
+            return pin in source.outputs
+
+        @staticmethod
+        def recompile_material(material):
+            open_ends = [f"{type(n).__name__} has nothing in {slot}" for n in material.nodes for slot in n.inputs if (id(n), slot) not in material.wires]
+            return [Name(e) for e in (material.errors or open_ends or [])]
 
         @staticmethod
         def update_material_instance(material):
@@ -1803,8 +1933,10 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
                         made.append(add(StaticMesh(f"{folder}/{stem}/StaticMeshes/{name}.{name}", pts, tris, nrm,
                                                    any("COLOR_0" in p["attributes"] for p in prims),
                                                    [looks[p["material"]] for p in prims if "material" in p])))
-            for i in range(len(doc.get("images") or [])):
-                made.append(add(Texture2D(f"{folder}/{stem}/Textures/T_{stem}_{i}.T_{stem}_{i}")))
+            for i, image in enumerate(doc.get("images") or []):
+                name, view = image.get("name") or f"T_{stem}_{i}", doc["bufferViews"][image["bufferView"]]
+                pixels = _buffers[view["buffer"]][view.get("byteOffset", 0):][:view["byteLength"]]
+                made.append(add(Texture2D(f"{folder}/{stem}/Textures/{name}.{name}", pixels)))
         task.props["imported_object_paths"] = [a.path for a in made]
 
     class _AssetTools:
@@ -1862,7 +1994,7 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
             super().set_editor_property(key, value)
 
     class DirectionalLightComponent(_Known):
-        known = ("mobility", "intensity", "use_temperature", "temperature", "cast_shadows", "atmosphere_sun_light")
+        known = ("mobility", "intensity", "use_temperature", "temperature", "light_color", "cast_shadows", "atmosphere_sun_light")
 
     class SkyLightComponent(_Known):
         known = ("mobility", "source_type", "cubemap", "real_time_capture", "intensity", "light_color", "lower_hemisphere_is_black", "lower_hemisphere_color")
@@ -1879,6 +2011,11 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         def __init__(self, owner):
             super().__init__(owner)
             self.static_mesh, self.visible, self.material = None, True, None
+            self.props["affect_dynamic_indirect_lighting"] = True
+
+        def set_editor_property(self, key, value):
+            assert key in self.props, key
+            super().set_editor_property(key, value)
 
         def set_material(self, slot, material):
             assert slot == 0 and isinstance(material, MaterialInterface)
@@ -2105,8 +2242,12 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     class MaterialInstanceConstantFactoryNew:
         pass
 
+    class MaterialFactoryNew:
+        pass
+
     for value in (Color, DirectionalLight, DirectionalLightComponent, SkyLight, SkyLightComponent, SkyAtmosphere, SkyAtmosphereComponent, PostProcessVolume,
-                  MaterialInstanceConstantFactoryNew, Vector, Rotator, Name, LinearColor, Paths, StaticMesh, SkeletalMesh, AnimSequence, SingleAnimationPlayData, Texture2D, MaterialInterface, MaterialInstanceConstant,
+                  MaterialInstanceConstantFactoryNew, Material, MaterialFactoryNew, CustomInput, MaterialExpressionCustom, MaterialExpressionCameraVectorWS,
+                  MaterialExpressionTextureObjectParameter, MaterialExpressionVectorParameter, MaterialExpressionMultiply, Vector, Rotator, Name, LinearColor, Paths, StaticMesh, SkeletalMesh, AnimSequence, SingleAnimationPlayData, Texture2D, MaterialInterface, MaterialInstanceConstant,
                   MaterialEditingLibrary, LevelSequence, LevelSequenceFactoryNew, EditorAssetLibrary, AssetImportTask, AssetToolsHelpers,
                   ProceduralMeshLibrary, StaticMeshEditorSubsystem, LightComponent, AudioComponent, StaticMeshActor, SkeletalMeshActor, SpotLight,
                   PointLight, RectLight, AmbientSound, CineCameraActor, EditorActorSubsystem, LevelEditorSubsystem, UnrealEditorSubsystem,
@@ -2114,7 +2255,9 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
                   MovieSceneSkeletalAnimationTrack, MovieSceneSequencePlaybackSettings, MovieSceneSequencePlaybackParams, LevelSequencePlayer):
         setattr(u, value.__name__, value)
     for name in ("AnimationMode", "AttachmentRule", "BlendMode", "ComponentMobility", "LightUnits", "CameraFocusMethod", "MovieSceneKeyInterpolation",
-                 "MovieSceneObjectBindingSpace", "MovieScenePositionType", "UpdatePositionMethod", "SkyLightSourceType", "AutoExposureMethod", "TemperatureMethod"):
+                 "MovieSceneObjectBindingSpace", "MovieScenePositionType", "UpdatePositionMethod", "SkyLightSourceType", "AutoExposureMethod", "TemperatureMethod",
+                 "TextureAddress", "TextureMipGenSettings", "TextureCompressionSettings", "PropertyAccessChangeNotifyMode", "MaterialShadingModel",
+                 "CustomMaterialOutputType", "MaterialProperty"):
         setattr(u, name, _Enum(name))
     u.get_editor_subsystem, u.load_asset = get_editor_subsystem, EditorAssetLibrary.load_asset
     u.log_warning = u.LOG.append
@@ -2144,6 +2287,28 @@ def load_importer_in(fake):
     return mod
 
 
+def fake_project(tmp, sim, name, **failures):
+    """An empty Unreal project of the fake: its `unreal`, the importer in it, and its Saved folder."""
+    saved = os.path.join(tmp, name, "Saved") + os.sep
+    fake = make_fake_unreal(saved, sim, **failures)
+    return fake, load_importer_in(fake), saved
+
+
+def import_file(ue, saved, path):
+    """The report of an import and of playing what it made; its temp files are gone."""
+    report_path = os.path.join(saved, "SetViewTemp", "import_report.json")
+    if os.path.exists(report_path):
+        os.remove(report_path)
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert ue.import_scene_to_unreal_from_file(path, verbose=False) is True, path
+    load_in(ue.unreal, "test", "unreal-play.py").add_played()
+    with open(report_path, encoding="utf-8") as fh:
+        report = json.load(fh)
+    left = [os.path.join(d, f) for d, _s, fs in os.walk(os.path.join(saved, "SetViewTemp")) for f in fs if f != "import_report.json"]
+    assert not left, f"{os.path.basename(path)}: temp files left behind: {left}"
+    return report
+
+
 def run_real_import_tests(tmp, pkgs, older, sample_json):
     """
     The real import_scene_to_unreal, UeOps and the ue_* helpers in a second copy of the importer,
@@ -2162,24 +2327,7 @@ def run_real_import_tests(tmp, pkgs, older, sample_json):
         return
     chk = load_checker()
     sim = SimUnreal(tmp)
-
-    def project(name, **failures):
-        saved = os.path.join(tmp, name, "Saved") + os.sep
-        fake = make_fake_unreal(saved, sim, **failures)
-        return fake, load_importer_in(fake), saved
-
-    def import_file(ue, saved, path):
-        report_path = os.path.join(saved, "SetViewTemp", "import_report.json")
-        if os.path.exists(report_path):
-            os.remove(report_path)
-        with contextlib.redirect_stdout(io.StringIO()):
-            assert ue.import_scene_to_unreal_from_file(path, verbose=False) is True, path
-        load_in(ue.unreal, "test", "unreal-play.py").add_played()
-        with open(report_path, encoding="utf-8") as fh:
-            report = json.load(fh)
-        left = [os.path.join(d, f) for d, _s, fs in os.walk(os.path.join(saved, "SetViewTemp")) for f in fs if f != "import_report.json"]
-        assert not left, f"{os.path.basename(path)}: temp files left behind: {left}"
-        return report
+    project = functools.partial(fake_project, tmp, sim)
 
     fake, ue, saved = project("fake-unreal")
     runs = []
@@ -2312,7 +2460,7 @@ def run_real_import_tests(tmp, pkgs, older, sample_json):
 
     # The set and the people: what an import could get wrong about them is caught.
     glb_scene, idx = m.load_scene_file(pkgs["glb"]), m.read_package_index(pkgs["glb"])
-    walls, doors, props, dressing = ([i for i, t in enumerate(idx["set"]["things"]) if t["what"] == what] for what in m.SET_THINGS)
+    walls, doors, props, dressing, _leds = ([i for i, t in enumerate(idx["set"]["things"]) if t["what"] == what] for what in m.SET_THINGS)
     steps = next(i for i in props if idx["set"]["things"][i]["mesh"] == "steps_16")
     assert (len(walls), len(doors), len(props), len(dressing)) == (3, 1, 4, 2)
 
@@ -2456,6 +2604,158 @@ def run_real_import_tests(tmp, pkgs, older, sample_json):
     print("  [ok] injected failures through the real importer: a failed steps import gives a box of the catalog size; a model "
           "that imports but cannot attach leaves no actor and says it was not placed; a Photo original that imports but cannot "
           "be shown keeps its assets and the scan; a damaged manifest.json is one warning (check() passes)")
+
+
+def run_led_tests(tmp, pkgs):
+    """
+    A stage with LED walls of every kind, turned, one dimmer than the others: with a picture whose
+    sides are odd, and with the sky. The walls show it right for every camera, their light is a light
+    of its own, and where the package has no models of them, dark boxes stand there.
+    """
+    print("\n--- LED walls: what they show, their light, and dark boxes without a package ---")
+    if not pkgs:
+        print("  (node not found: skipped)")
+        return
+    chk = load_checker()
+    project = functools.partial(fake_project, tmp, SimUnreal(tmp))
+
+    def fails_of(report, path):
+        return chk.check(m.load_scene_file(path), report, path).fails
+
+    def changed(name, path, change):
+        return with_models(path, os.path.join(tmp, f"led-{name}.setviewpkg"), lambda models: change(models[0]) or models)
+
+    fake, ue, saved = project("led-stage")
+    home, reports = "/Game/SetView/Unreal_Handoff_Verification_Scene", {}
+    for kind in ("sky", "picture", "picture"):  # twice: the second import replaces the first
+        reports[kind] = report = import_file(ue, saved, pkgs[kind])
+        assert not fails_of(report, pkgs[kind]) and not report["warnings"], (kind, fails_of(report, pkgs[kind]), report["warnings"])
+        assert report["safeName"] == home.rsplit("/", 1)[-1] and report["counts"]["ledWalls"] == report["counts"]["setThings"] == 4 and not report["ledBoxes"]
+        assert "LED walls" in report["surroundings"]["text"] and "4 LED walls" in fake.LOG[-1], report["surroundings"]["text"]
+        made = {p[len(home):].split(".")[0]: a for p, a in ((a.path, a) for a in fake.STORE.values()) if "/LED/" in p or "/Textures/" in p}
+        assert sorted(made) == ["/LED/LED_Wall", "/LED/LED_Wall_1", "/LED/LED_Wall_2", "/LED/LED_Wall_3", f"/Set/set/Textures/led_{kind}"], sorted(made)
+        assert made[f"/Set/set/Textures/led_{kind}"].built == 1, "six settings, but Unreal makes the picture anew once"
+        assert next(n for n in made["/LED/LED_Wall"].nodes if "code" in n.props).props["code"] == m.LED_WALL_CODE
+
+    def wall(r, i=0):
+        return r["set"]["things"][i]["led"]["shows"]
+
+    def light(r):
+        return next(t for t in r["surroundings"]["things"] if t["label"] == "SetView LED Light")
+    assert [round(wall(reports["picture"], i)["light"][1] / wall(reports["picture"])["light"][1], 6) for i in range(4)] == [1, 0.6, 0.8, 1]
+    ways = [
+        (lambda r: wall(r).update(turn=wall(r)["turn"][::-1]), "where the middle of the picture is"),
+        (lambda r: wall(r)["span"].__setitem__(1, 0.0), "how far the picture reaches[1]"),
+        (lambda r: wall(r, 1).update(light=wall(r, 0)["light"]), "led LED wild wall of the set: brightness"),
+        (lambda r: wall(r).update(light=[1.0, 1.0, 1.0]), "led LED curved perimeter of the set: brightness"),
+        (lambda r: wall(r).update(size=[256, 128]), "the picture is whole"),
+        (lambda r: wall(r).update(picture=f"{home}/Set/set/Textures/other.other"), "of the set: picture"),
+        (lambda r: wall(r).update(virtual_texture_streaming=True), "virtual_texture_streaming"),
+        (lambda r: wall(r).update(srgb=False), "srgb"),
+        (lambda r: wall(r).update(address_x="<TextureAddress.TA_WRAP: 0>"), "address_x is TA_CLAMP"),
+        (lambda r: wall(r).update(mip_gen_settings="<TextureMipGenSettings.TMGS_NO_MIPMAPS: 1>"), "mip_gen_settings"),
+        (lambda r: wall(r).update(compression_settings="<TextureCompressionSettings.TC_DEFAULT: 0>"), "compression_settings"),
+        (lambda r: wall(r).update(shading="<MaterialShadingModel.MSM_DEFAULT_LIT: 1>"), "glows and takes no light"),
+        (lambda r: wall(r).update(parent=f"{home}/Set/set/Materials/led_picture.led_picture"), "of the set: material"),
+        (lambda r: r["set"]["things"][2]["led"].update(shows=None), "led LED ceiling canopy of the set: shows"),
+        (lambda r: r["set"]["things"][3]["led"].update(lumen=True), "Lumen does not add it"),
+        (lambda r: r["set"]["things"][3].update(led={"error": "RuntimeError: gone"}), "led LED floor panel of the set: read back"),
+        (lambda r: light(r)["rot"].update(yaw=light(r)["rot"]["yaw"] + 180), "SetView LED Light forward"),
+        (lambda r: light(r)["settings"].update(light_color=[255, 255, 255]), "SetView LED Light: light_color[1]"),
+        (lambda r: light(r)["settings"].update(cast_shadows=True), "SetView LED Light: cast_shadows"),
+        (lambda r: r["surroundings"]["things"].remove(light(r)), "lights around the set"),
+        (lambda r: r["counts"].update(ledWalls=5), "LED walls in counts"),
+    ]
+    for edit, needle in ways:
+        r = copy.deepcopy(reports["picture"])
+        edit(r)
+        fails = fails_of(r, pkgs["picture"])
+        assert any(needle in f for f in fails), f"{needle!r} not caught: {fails}"
+
+    # A test grid: the walls keep the look they came with, and nothing is said about it.
+    grid = changed("grid", pkgs["sky"], lambda whole: whole.update(leds={"picture": None, "light": None}))
+    report = import_file(ue, saved, grid)
+    assert not fails_of(report, grid) and not report["warnings"] and wall(report) is None and "LED" not in report["surroundings"]["text"], report["warnings"]
+    assert not [p for p in fake.STORE if "/LED/" in p], "what the walls showed before is gone"
+
+    # Outdoors nobody sees the light of LED walls beside the sun; the picture is as bright as the day.
+    scene = json.loads(m.read_package_bytes(pkgs["sky"], "scene.json"))
+    scene["solar"].update(enabled=True, outdoors=True, timeOfDayHours=12.0)
+    noon = repackage(pkgs["sky"], os.path.join(tmp, "led-noon.setviewpkg"), {"scene.json": json.dumps(scene).encode()})
+    report = import_file(ue, saved, noon)
+    assert not fails_of(report, noon) and not [t for t in report["surroundings"]["things"] if "LED" in t["label"]], fails_of(report, noon)
+    assert wall(report)["light"][1] > 5 * wall(reports["sky"])["light"][1]
+
+    # Without the models dark boxes stand there, and the lamp lights the stage alone.
+    bare = with_models(pkgs["picture"], os.path.join(tmp, "led-bare.setviewpkg"), lambda models: [])
+    fake, ue, saved = project("led-boxes")
+    report = import_file(ue, saved, bare)
+    assert not fails_of(report, bare) and not report["warnings"] and report["counts"]["ledWalls"] == 4 and "LED" not in report["surroundings"]["text"], fails_of(report, bare)
+    assert [b["id"] for b in report["ledBoxes"]].count("led-curved_perimeter") == 11 and len(report["ledBoxes"]) == 14
+    more = [
+        (lambda r: r["ledBoxes"].pop(), "dark LED walls"),
+        (lambda r: r["ledBoxes"][0]["rot"].update(yaw=r["ledBoxes"][0]["rot"]["yaw"] + 180), "dark LED wall LED curved perimeter_1 forward"),
+        (lambda r: r["ledBoxes"][12]["loc"].__setitem__(2, 0.0), "dark LED wall LED ceiling canopy_1 location"),
+        (lambda r: r["ledBoxes"][13].update(color=[1.0, 1.0, 1.0]), "dark LED wall LED floor panel_1: color"),
+    ]
+    for edit, needle in more:
+        r = copy.deepcopy(report)
+        edit(r)
+        assert any(needle in f for f in fails_of(r, bare)), f"{needle!r} not caught: {fails_of(r, bare)}"
+    # So it is, too, when Unreal does not take the file: dark walls throw no light.
+    fake, ue, saved = project("led-no-set", fail_import=lambda path, folder: folder.endswith("/Set"))
+    report = import_file(ue, saved, pkgs["picture"])
+    assert report["warnings"] == [m.WARN_SET_IMPORT_FAILED.format(entry="models/set.glb", error="no StaticMesh")], report["warnings"]
+    assert not fails_of(dict(report, set=None, warnings=[]), bare), fails_of(dict(report, set=None, warnings=[]), bare)
+
+    # What Unreal does not take leaves the walls as they came: the picture right from the middle of the stage. One warning says so.
+    def lost(fake):
+        listed = fake.EditorAssetLibrary.list_assets
+        fake.EditorAssetLibrary.list_assets = lambda *a, **k: [p for p in listed(*a, **k) if "/Textures/" not in p]
+
+    def refused(fake):
+        fake.MaterialEditingLibrary.recompile_material = lambda material: ["error X3004: undeclared identifier"]
+
+    def unwired(fake):
+        fake.MaterialEditingLibrary.connect_material_property = lambda *a: False
+    for spoil, error in ((lost, "RuntimeError: the set has no picture led_picture"), (refused, "RuntimeError: LED_Wall: error X3004: undeclared identifier"),
+                         (unwired, "RuntimeError: LED_Wall could not be wired")):
+        fake, ue, saved = project(f"led-{spoil.__name__}")
+        spoil(fake)
+        report = import_file(ue, saved, pkgs["picture"])
+        assert report["warnings"] == [m.WARN_LED_LOOK.format(error=error)] and report["set"]["imported"] is True, report["warnings"]
+        assert [m._mesh_asset_name(p) for p in report["set"]["things"][0]["led"]["materials"]] == ["led_picture", "led_cabinet"], report["set"]["things"][0]
+        fails = fails_of(dict(report, warnings=[]), pkgs["picture"])
+        assert len([f for f in fails if "shows" in f]) == 4 and len(fails) == 4 + (spoil is lost), fails  # the lost picture is missed, too
+
+    # The command line says the same without Unreal.
+    for path, lines in (
+        (pkgs["picture"], ("[Light] a stage in the light of 1 lamp and its LED walls; white is 1000 cd/m2 at 4073 K\n", "[LED] 4 LED walls\n",
+                           "[Package] set: models/set.glb (4 LED wall(s))\n", "[Package] LED walls show: led_picture, over the standing walls\n")),
+        (pkgs["sky"], ("[Package] LED walls show: led_sky, all the way round\n",)),
+        (grid, ("[Light] a stage in the light of 1 lamp; white", "[Package] LED walls show: a test grid\n")),
+        (bare, ("[Light] a stage in the light of 1 lamp; white", "[LED] 4 LED walls -> 14 dark boxes (a .setviewpkg brings them lit)\n", "[Package] set: none")),
+    ):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            assert m.verify_scene_json(path) is True
+        assert all(line in said.getvalue() for line in lines), (lines, said.getvalue())
+
+    # A manifest that does not say what it must: boxes for the whole set, and a warning.
+    says_nothing = "the manifest does not say what the LED walls show"
+    for name, change, problem in (
+        ("no-leds", lambda whole: whole.pop("leds") and None, says_nothing),
+        ("no-span", lambda whole: whole["leds"]["picture"]["span"].__setitem__(2, 0), says_nothing),
+        ("no-turn", lambda whole: whole["leds"]["picture"].update(turn=[0]), says_nothing),
+        ("black", lambda whole: whole["leds"]["light"].update(color=[0, 0, 0]), says_nothing),
+        ("no-level", lambda whole: whole["things"][1].pop("level") and None, "the manifest does not say how bright led_wall_2 is"),
+    ):
+        bad = changed(name, pkgs["picture"], change)
+        fake, ue, saved = project(f"led-{name}")
+        report = import_file(ue, saved, bad)
+        assert report["warnings"] == [m.WARN_SET_PROBLEM.format(entry="models/set.glb", problem=problem)] and len(report["ledBoxes"]) == 14, (name, report["warnings"])
+        assert not fails_of(report, bad), (name, fails_of(report, bad))
+    print(f"  [ok] a picture and the sky on walls of every kind, each as bright as it is, with a light of their own; {len(ways) + len(more)} ways of getting "
+          "them wrong are caught; a grid, daylight, dark boxes, a material that Unreal refuses and a damaged manifest each end as they should")
 
 
 # --- 3. glTF ------------------------------------------------------------------------
@@ -3238,10 +3538,11 @@ def base_report(chk, scene):
         sv_area = [a + b for a, b in zip(sv_area, m.vector_area(pts, list(mesh["indices"])))]
     return {
         "counts": {"cameras": len(scene["cameras"]), "actors": len(scene["actors"]), "people": 0, "lights": len(lights), "wallPieces": len(all_boxes),
-                   "setThings": 0, "propsOfSet": 0},
+                   "setThings": 0, "propsOfSet": 0, "ledWalls": 0},
         "spawned": spawned,
         "lights": lights,
         "surroundings": around_report(scene, slo[2] / 100),
+        "ledBoxes": [],
         "walls": {"count": len(walls), "pieces": len(all_boxes), "openings": sum(w["openings"] for w in per_wall), "bounds": {"min": lo, "max": hi}, "walls": per_wall},
         "scan": {"imported": True, "bounds": {"min": slo, "max": shi}, "facing": {"vectorArea": [0, 0, 0], "normalSum": list(m.sv_direction_to_ue(tuple(sv_area)))}, "visible": True},
         "furniture": m.furniture_ground_truth(moved, placements),
@@ -3970,13 +4271,14 @@ def run_all_tests():
     assert all(isinstance(l["position"], list) and len(l["position"]) == 3 for l in sample["lights"]), "lights must be [x, y, z]"
 
     with tempfile.TemporaryDirectory() as tmp:
-        # Both sample packages are built once and shared by every test below.
-        pkgs = build_packages(tmp)
+        # The sample packages are built once and shared by every test below.
+        pkgs, led_pkgs = build_packages(tmp)
         older = older_packages(pkgs, tmp)
         run_package_helper_tests(tmp)
         run_models_of_a_package_tests(tmp)
         run_exception_boundary_tests(tmp, older)
         run_real_import_tests(tmp, pkgs, older, sample_json)
+        run_led_tests(tmp, led_pkgs)
         run_gltf_tests(pkgs)
         run_node_transform_tests()
         run_obj_and_steps_tests(tmp)

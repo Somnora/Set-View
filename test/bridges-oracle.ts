@@ -19,6 +19,7 @@ import { encodeArtDmxPacket, encodeSacnPacket, exportDmxPatchListCsv, mapDmxChan
 import { DMX_FIXTURE_PROFILES, type DmxPatchEntry } from '../src/dmxConfig.ts';
 import { createAcousticsConfig, createBoomMicEntity } from '../src/acousticsConfig.ts';
 import { createLedVolumeConfig, STOCK_LED_VOLUMES, type LedVolumePresetId } from '../src/icvfxConfig.ts';
+import { ledPanels, ledViewPoint } from '../src/icvfxEngine.ts';
 import { generateNDisplayConfig } from '../src/icvfxExports.ts';
 import { STANCES } from '../src/pose.ts';
 import { GLOW_UP } from '../src/daylight.ts';
@@ -580,25 +581,47 @@ const daylight = Object.keys(CURATED_FILMING_LOCATIONS).flatMap((place, p) =>
   }),
 );
 
-const stageLight = [[], [[1, 5600]], [[2, 3200], [0.4, 6500]], Array.from({ length: 11 }, (_, i) => [0.2 + i * 0.13, 2700 + i * 400])].map((lamps) => {
+const ledLights = [
+  null,
+  { to: new THREE.Vector3(0.36, 0.48, -0.8), color: new THREE.Color(1.45, 0.84, 1.29), level: 0.57, around: 0.12 },
+  { to: new THREE.Vector3(0, 1, 0), color: new THREE.Color(0.45, 0.95, 3.1), level: 2.2, around: 1.3 },
+];
+const stageLight = [[], [[1, 5600]], [[2, 3200], [0.4, 6500]], Array.from({ length: 11 }, (_, i) => [0.2 + i * 0.13, 2700 + i * 400])].flatMap((lamps) => ledLights.map((leds) => {
   const scene3 = new THREE.Scene();
   const root = new THREE.Group();
   const [all, above] = [new THREE.HemisphereLight(0xffffff, 0x3a4152, 1.6), new THREE.DirectionalLight(0xffffff, 1)];
+  above.position.set(1.5, 3, 1); // as main.ts hangs it
   scene3.add(all, above, root);
   const renderer = { shadowMap: {}, info: { render: {} } } as unknown as THREE.WebGLRenderer;
   const lights = lamps.map(([intensity, colorKelvin], i) => ({ id: `l${i}`, name: '', type: 'spot' as const, position: [0, 2, 2] as [number, number, number], rotationX: 0, rotationY: 0, intensity, colorKelvin, coneAngleDeg: 40 }));
   let row = {};
-  new SetLight(renderer, scene3, root).shoot({ lamps: lights }, () => {
-    const c = all.color;
-    row = { lights, all: all.intensity * (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b), above: above.intensity };
+  new SetLight(renderer, scene3, root).shoot({ lamps: lights, leds }, () => {
+    row = {
+      lights, leds: leds && { ...leds, to: leds.to.toArray(), color: leds.color.toArray() },
+      all: all.color.toArray().map((c) => c * all.intensity), above: above.color.toArray().map((c) => c * above.intensity), from: above.position.toArray(),
+    };
   });
   return row;
-});
+}));
+
+// The LED walls of every stock stage, as it stands and turned, with a floor and one that is off.
+const ledStages = (Object.keys(STOCK_LED_VOLUMES) as LedVolumePresetId[]).flatMap((id) => [0, 0.7, -2.2].map((turn) => {
+  const icvfx = createLedVolumeConfig(id, { enabled: true });
+  icvfx.walls.push({ ...icvfx.walls[0], id: 'floor', type: 'floor_panel', center: { x: 1, y: 0.02, z: -1 }, rotationY: 0.4, widthM: 5, heightM: 3 }, { ...icvfx.walls[0], id: 'off', enabled: false });
+  for (const w of icvfx.walls) {
+    const { x, z } = w.center;
+    w.center = { ...w.center, x: x * Math.cos(turn) + z * Math.sin(turn), z: z * Math.cos(turn) - x * Math.sin(turn) };
+    w.rotationY += turn;
+  }
+  const on = icvfx.walls.filter((w) => w.enabled);
+  return { icvfx, walls: on.map((w) => ({ id: w.id, panels: ledPanels(w, ledViewPoint(icvfx.walls)) })) };
+}));
 
 process.stdout.write(
   `${JSON.stringify({
     daylight,
     stageLight,
+    ledStages,
     stageFloor: `#${new StageFloor(0).material.color.getHexString()}`,
     whiteBalance: [2700, 3200, 5600, 7000].flatMap((k) => [0, 0.3, 1].map((share) => ({ k, share, white: whiteBalanceK(k, share) }))),
     dmxProfiles: DMX_FIXTURE_PROFILES.map((p) => ({

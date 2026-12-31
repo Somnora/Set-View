@@ -426,13 +426,52 @@ def importer_light_matches_ts():
     assert T["stageFloor"] == imp.STAGE_FLOOR
     for r in T["whiteBalance"]:
         close(imp.white_balance_k(r["k"], r["share"]), r["white"], 1e-6, f"white balance {r}")
+    assert len(T["stageLight"]) == 4 * 3
     for r in T["stageLight"]:
-        around = imp.surroundings({"lights": r["lights"]})
+        around, what = imp.surroundings({"lights": r["lights"]}, leds=r["leds"]), f'{len(r["lights"])} lamps, LED walls {r["leds"]}'
+        # A color of 8 bits is a color of SetView's times the white of the picture.
+        white = [c / around["whiteNits"] for c in around["white"]]
+
+        def seen(settings, of_white):
+            return [settings["intensity"] * of_white / imp.LUX_PER_UNIT * imp.srgb_to_linear(c / 255) / w for c, w in zip(settings.get("light_color", (255,) * 3), white)]
         gray = around["things"][0]["settings"]
-        shown = tuple(imp.srgb_to_linear(c / 255) for c in gray["light_color"])
-        close(gray["intensity"] * imp.GRAY_SKY_IS * math.pi / imp.LUX_PER_UNIT * imp.brightness(shown), r["all"], 0.01 * r["all"], "light from all around a stage")
-        above = [t["settings"]["intensity"] / imp.LUX_PER_UNIT for t in around["things"] if t["class"] == "DirectionalLight"]
-        assert above == ([] if r["lights"] else [r["above"]]), (above, r["above"])
+        got = seen(gray, imp.GRAY_SKY_IS * math.pi)
+        close(imp.brightness(tuple(got)), imp.brightness(tuple(r["all"])), 0.01 * imp.brightness(tuple(r["all"])), f"{what}: light from all around a stage")
+        vec_close(got, r["all"], 0.03 * max(r["all"]), f"{what}: its color")  # Unreal's lamps are as bright as their level before the white balance, SetView's after it
+        above = [t for t in around["things"] if t["class"] == "DirectionalLight"]
+        assert len(above) == (0 if r["lights"] and not r["leds"] else 1), (what, above)
+        for light in above:
+            vec_close(seen(light["settings"], 1), r["above"], 0.01 * max(r["above"]), f"{what}: light from one side")
+            far = math.sqrt(sum(c * c for c in r["from"]))
+            vec_close([-c for c in imp.ue_rotation_axes(light["rot"])[0]], imp.sv_direction_to_ue(tuple(c / far for c in r["from"])), 1e-6, f"{what}: where it comes from")
+        assert [t["label"] for t in above] == (["SetView LED Light"] if r["leds"] else ["SetView Work Light Above"])[:len(above)], (what, above)
+
+
+def importer_led_walls_match_ts():
+    """The dark boxes for LED walls: their fronts are where SetView has the lit side, facing the stage."""
+    assert len(T["ledStages"]) == 5 * 3
+    kinds = set()
+    for r in T["ledStages"]:
+        got = imp.led_boxes({"icvfx": r["icvfx"]})
+        assert [w["id"] for w, _mesh, _boxes in got] == [w["id"] for w in r["walls"]], r["icvfx"]["stageName"]
+        for (wall, mesh, boxes), want in zip(got, r["walls"]):
+            disc, what = wall["type"] == "ceiling_canopy" and wall["radiusM"] > 0, f'{r["icvfx"]["stageName"]}, {wall["id"]}'
+            kinds.add((wall["type"], disc))
+            assert mesh == (imp.CYLINDER_ASSET if disc else imp.CUBE_ASSET) and len(boxes) == len(want["panels"]), (what, len(boxes), len(want["panels"]))
+            for (loc, rot, scale), p in zip(boxes, want["panels"]):
+                normal, up, front = (imp.sv_direction_to_ue((p[k]["x"], p[k]["y"], p[k]["z"])) for k in ("normal", "up", "center"))
+                ahead, _right, top = imp.ue_rotation_axes(rot)
+                if disc:  # a cylinder stands on its flat side
+                    vec_close([abs(c) for c in top], [abs(c) for c in normal], 1e-6, f"{what}: lies flat")
+                    size = (p["widthM"], p["heightM"], imp.LED_DEPTH_M)
+                else:
+                    vec_close(ahead, normal, 1e-6, f"{what}: faces")
+                    vec_close(top, up, 1e-6, f"{what}: stands")
+                    size = (imp.LED_DEPTH_M, p["widthM"], p["heightM"])
+                vec_close(scale, size, 1e-9, f"{what}: size")
+                vec_close([c + 50 * imp.LED_DEPTH_M * n for c, n in zip(loc, normal)], [100 * c for c in front], 1e-6, f"{what}: front")
+    assert kinds == {("curved_perimeter", False), ("ceiling_canopy", True), ("ceiling_canopy", False), ("wild_wall", False), ("flat_wall", False), ("floor_panel", False)}, kinds
+    assert imp.led_boxes({}) == [] == imp.led_boxes({"icvfx": {"enabled": False, "walls": r["icvfx"]["walls"]}})
 
 
 def importer_walls_and_furniture_match_ts():
@@ -822,7 +861,8 @@ if __name__ == "__main__":
         ("importer filmbacks equal cameraFormat (4 formats, 3 aspects, with and without a lens)", importer_filmbacks_match_ts),
         ("importer subject and focus of a camera equal cameraSubject.ts (160 shots, 18 stances)", importer_shots_match_ts),
         ("importer walks, camera moves, zooms, focus pulls and follows equal sceneFrames.ts, frame by frame (36 scenes)", importer_moves_match_ts),
-        ("importer sun, sky, moon, bounce and floor equal solarEngine.ts, sky.ts, setLight.ts, stageFloor.ts (216 hours, 9 places)", importer_light_matches_ts),
+        ("importer sun, sky, moon, bounce and floor equal solarEngine.ts, sky.ts, setLight.ts, stageFloor.ts (216 hours, 9 places; a stage with and without LED walls)", importer_light_matches_ts),
+        ("importer's dark boxes stand where icvfxEngine.ts has the LED walls (5 stages, 3 ways round, every kind of wall)", importer_led_walls_match_ts),
         ("importer wall pieces and furniture equal architecture.ts / scan.ts", importer_walls_and_furniture_match_ts),
         ("set-dressing rotator equals the importer basis solver", setdressing_rotator_matches_importer),
         ("set-dressing boxes hold the pieces as SetView draws them", setdressing_boxes_hold_the_drawn_pieces),

@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
+import { isBarePicture } from './barePicture.ts';
 import type { PackageLeds } from './bundle.ts';
 import { FilePicture } from './glbModels.ts';
 import type { LedVolumeWall } from './icvfxConfig.ts';
@@ -54,7 +55,7 @@ export async function ledStage(scene: SceneData, openBlob: (blobId: string) => P
   const name = `led_${what}`;
   const blob = file && (await openBlob(file.blobId));
   const picture = keep(
-    blob ? new FilePicture(new Uint8Array(await blob.arrayBuffer()), file!.format === 'png' ? 'image/png' : 'image/jpeg', map.span ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping)
+    blob ? await ownPicture(blob, file!.format === 'png' ? 'image/png' : 'image/jpeg', map.span ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping)
       : what === 'grid' ? gridTile() : await skyPicture(source),
   );
   const light = source.light();
@@ -86,6 +87,26 @@ export async function ledStage(scene: SceneData, openBlob: (blobId: string) => P
 
 const round = (v: number) => Math.round(v * 1e6) / 1e6;
 const short = (v: THREE.Vector3 | THREE.Color): [number, number, number] => v.toArray().map(round) as [number, number, number];
+
+/** The user's file as it is, unless only a browser shows it right (barePicture.ts): then it is drawn once more, as the walls show it. */
+async function ownPicture(blob: Blob, mimeType: FilePicture['mimeType'], wrap: THREE.Wrapping): Promise<FilePicture> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (!isBarePicture(bytes)) {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement('canvas');
+      [canvas.width, canvas.height] = [bitmap.width, bitmap.height];
+      canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const drawn = await new Promise<Blob | null>((done) => canvas.toBlob(done, mimeType, 0.95));
+      if (!drawn) throw new Error('too large to draw');
+      return new FilePicture(new Uint8Array(await drawn.arrayBuffer()), mimeType, wrap);
+    } catch (e) {
+      console.warn('[setview] the picture on the LED walls goes as it is: other programs may show it turned, or in other colors', e);
+    }
+  }
+  return new FilePicture(bytes, mimeType, wrap);
+}
 
 /** The sky once round as a file; without its clouds and hills where there is no WebGL. */
 async function skyPicture(source: LedPictureSource): Promise<THREE.Texture> {
