@@ -40,7 +40,6 @@ import { ViewfinderRig } from '../viewfinder.ts';
 import { DirectorSmartwatch } from '../smartwatch.ts';
 import { wristRows } from '../ui/wristPanel.ts';
 import { askForPanel, createWristGlance, panelStandsAside } from '../wristGlance.ts';
-import { studioModals } from '../ui/lazyModals.ts';
 import { syncDimensionCard } from './dimensionCard.ts';
 import { LET_GO_FIRST, activeLight, aimHeldLight, beginLightAim, endLightAim, lightAimActive, onLightPress, placeLight, selectLight } from './arLights.ts';
 import { beginActorCarry, carryActor, carrySitters, endActorCarry, endSittersCarry, pointsAtSeat, sceneRay, sitDownAt } from './seating.ts';
@@ -1752,8 +1751,7 @@ export function installWristHud(app: XrApp): void {
     } else if (id === 'wheel') {
       app.toggleMenuInFront();
     } else if (id === 'ai') {
-      const host = app.studios.studioHost('AI Shot Analysis');
-      if (host) void studioModals.openAiAnalysisModal(app.sceneData, host);
+      app.openAiAnalysis();
     } else if (id === 'props') {
       void app.studios.openPropsLibrary();
     }

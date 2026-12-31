@@ -1,4 +1,5 @@
 import { escapeHtml, trustedHtml } from '../../escape.ts';
+import type { ShotStills } from '../../continuity.ts';
 import type { SceneData } from '../../model.ts';
 import { exportAiPromptPackage, exportStoryboardHtml, exportStoryboardSvg } from '../../exporters.ts';
 import {
@@ -6,11 +7,13 @@ import {
   buildAiContinuityPromptPackage,
   generateScriptBreakdownFromScene,
   generateStoryboard,
+  panelVisualHtml,
   simulateAiContinuityBreakdown,
 } from '../../continuityReports.ts';
 import { GEMINI_DEFAULT_MODEL } from '../../setDressingConfig.ts';
 import { readDeviceGeminiKey, writeDeviceGeminiKey } from '../../geminiKeyMigration.ts';
 import { buildGeminiRequest, GEMINI_REQUEST_TIMEOUT_MS } from '../../setDressingAi.ts';
+import { readUnitSystem } from '../../units.ts';
 import { deviceStorage } from '../deviceStorage.ts';
 import { createModalShell } from '../modalShell.ts';
 import './styles/ai.css';
@@ -21,11 +24,13 @@ export function simulateAiShotAnalysis(scene: SceneData): string {
   return simulateAiContinuityBreakdown(scene);
 }
 
-export function openAiAnalysisModal(scene: SceneData, overlayRoot?: HTMLElement): void {
+/** `shotStills` draws what each camera sees; until it has, and without it, the frames show a figure at the right size. */
+export function openAiAnalysisModal(scene: SceneData, overlayRoot?: HTMLElement, shotStills?: (signal: AbortSignal) => Promise<ShotStills>): void {
   const promptText = buildAiContinuityPromptPackage(scene);
   const audit = auditSceneContinuity(scene);
   const script = generateScriptBreakdownFromScene(scene);
-  const storyboard = generateStoryboard(scene, script);
+  const units = readUnitSystem(deviceStorage(), navigator.language);
+  let storyboard = generateStoryboard(scene, script, { units });
   const container = overlayRoot ?? document.body;
 
   // The wheel and wrist menus are 3D and stay live while a DOM overlay is up, so
@@ -41,26 +46,26 @@ export function openAiAnalysisModal(scene: SceneData, overlayRoot?: HTMLElement)
       ? 'ai-badge-critical'
       : 'ai-badge-warning';
 
-  // Build Storyboard Grid HTML
-  const storyboardGridHtml = storyboard.panels
-    .map(
-      (p) => `
-    <div class="ai-storyboard-panel">
+  const panelsHtml = (): string =>
+    storyboard.panels
+      .map(
+        (p) => `
+    <div class="ai-storyboard-panel${p.still?.last ? ' ai-panel-moves' : ''}">
       <div class="ai-panel-visual">
-        ${trustedHtml(p.svgVisual)}
+        ${trustedHtml(panelVisualHtml(p))}
       </div>
       <div class="ai-panel-details">
         <div class="ai-panel-badge-row">
           <span class="ai-badge-shot">SHOT ${p.panelIndex}: ${escapeHtml(p.camera.name)}</span>
           <span class="ai-badge-scale">${escapeHtml(p.shotSizeLabel)}</span>
         </div>
-        <div class="ai-panel-snippet">"${escapeHtml(p.dialogueOrAction)}"</div>
-        <div class="ai-panel-notes">${escapeHtml(p.directorNote)}</div>
+        <div class="ai-panel-snippet">${escapeHtml(p.dialogueOrAction)}</div>
+        <div class="ai-panel-notes">${escapeHtml(p.timecodeIn)} to ${escapeHtml(p.timecodeOut)} | ${escapeHtml(p.directorNote)}</div>
       </div>
     </div>
   `,
-    )
-    .join('');
+      )
+      .join('');
 
   // Build Continuity Issues HTML
   const issuesHtml =
@@ -102,8 +107,11 @@ export function openAiAnalysisModal(scene: SceneData, overlayRoot?: HTMLElement)
     </div>
     <div class="ai-modal-body">
       <!-- Tab 1: Storyboards -->
-      <div id="ai-tab-storyboard" class="ai-storyboard-grid">
-        ${storyboardGridHtml || '<p style="color: #64748b; padding: 20px;">No cameras defined in scene. Place cameras to generate visual storyboards.</p>'}
+      <div id="ai-tab-storyboard">
+        <p id="ai-stills-note" class="ai-stills-note" role="status" hidden></p>
+        <div id="ai-storyboard-panels" class="ai-storyboard-grid">
+          ${panelsHtml() || '<p style="color: #64748b; padding: 20px;">No cameras defined in scene. Place cameras to generate visual storyboards.</p>'}
+        </div>
       </div>
 
       <!-- Tab 2: Continuity Audit -->
@@ -152,7 +160,12 @@ export function openAiAnalysisModal(scene: SceneData, overlayRoot?: HTMLElement)
 
   tabPromptEl.value = promptText;
 
-  const close = () => shell.close();
+  const drawing = new AbortController();
+  const close = () => {
+    drawing.abort();
+    shell.close();
+  };
+  shell.onRequestClose(close);
   overlay.onclick = (e) => {
     if (e.target === overlay) close();
   };
@@ -165,8 +178,37 @@ export function openAiAnalysisModal(scene: SceneData, overlayRoot?: HTMLElement)
     writeDeviceGeminiKey(deviceStorage(), keyInput.value);
   };
 
-  exportHtmlBtn.onclick = () => exportStoryboardHtml(scene);
-  exportSvgBtn.onclick = () => exportStoryboardSvg(scene);
+  // The real pictures come in a moment later; the two files wait for them.
+  let stills: ShotStills | undefined;
+  if (shotStills && storyboard.panels.length) {
+    const note = dialog.querySelector<HTMLElement>('#ai-stills-note')!;
+    const panels = dialog.querySelector<HTMLElement>('#ai-storyboard-panels')!;
+    const wait = (on: boolean): void => {
+      exportHtmlBtn.disabled = exportSvgBtn.disabled = on;
+      panels.classList.toggle('ai-drawing', on);
+    };
+    const say = (text: string): void => {
+      note.textContent = text;
+      note.hidden = !text;
+    };
+    wait(true);
+    say('Drawing what each camera sees...');
+    void shotStills(drawing.signal)
+      .then(
+        (drawn) => {
+          stills = drawn;
+          storyboard = generateStoryboard(scene, script, { units, stills });
+          panels.innerHTML = panelsHtml();
+          say(drawn.size ? '' : 'Real pictures are drawn of the open scene only, and another one cannot be opened during a live session: these frames show a figure at the right size.');
+        },
+        (e: unknown) => {
+          if (!drawing.signal.aborted) say(`No real pictures: ${(e as Error)?.message ?? String(e)}. These frames show a figure at the right size.`);
+        },
+      )
+      .finally(() => wait(false));
+  }
+  exportHtmlBtn.onclick = () => exportStoryboardHtml(scene, { units, stills });
+  exportSvgBtn.onclick = () => exportStoryboardSvg(scene, { units, stills });
   exportPromptBtn.onclick = () => exportAiPromptPackage(scene);
 
   copyBtn.onclick = () => {
@@ -192,7 +234,7 @@ export function openAiAnalysisModal(scene: SceneData, overlayRoot?: HTMLElement)
     [tabStoryboardBtn, tabContinuityBtn, tabOutputBtn, tabPromptBtn].forEach((b) => b.classList.remove('active'));
     [tabStoryboardEl, tabContinuityEl, tabOutputEl, tabPromptEl].forEach((e) => (e.style.display = 'none'));
     activeBtn.classList.add('active');
-    activeEl.style.display = activeEl === tabStoryboardEl ? 'grid' : activeEl === tabContinuityEl ? 'flex' : 'block';
+    activeEl.style.display = activeEl === tabContinuityEl ? 'flex' : 'block';
   }
 
   tabStoryboardBtn.onclick = () => switchTab(tabStoryboardBtn, tabStoryboardEl);

@@ -191,6 +191,16 @@ function stanceWords(scene: SceneData, actor: ActorData): string {
   return seat ? words.replace(/^(sitting|lounging)( on a chair| in a seat)?/, `$1 ${seat}`) : words;
 }
 
+/** "sitting on a chair, listening": what somebody does, whoever looks. */
+export function doingWords(scene: SceneData, actor: ActorData): string {
+  const marks = actor.keyframes ?? [];
+  let pathM = 0;
+  for (let i = 1; i < marks.length; i++) pathM += vecDistance(marks[i - 1].position, marks[i].position);
+  const act = ACTION_WORDS[actor.animationClip ?? ''] ?? '';
+  const stance = actor.animationClip === 'crouch' ? '' : stanceWords(scene, actor);
+  return [pathM > 0.5 ? 'walking' : '', stance, act].filter(Boolean).join(', ') || 'standing';
+}
+
 function personWords(view: View, scene: SceneData, actor: ActorData, spot: FrameSpot, subjectAhead: number): string {
   const depth = spot.ahead - subjectAhead;
   const place = [spot.across < -0.33 ? 'on the left' : spot.across > 0.33 ? 'on the right' : 'in the middle', depth > 1.5 ? 'in the background' : depth < -0.6 ? 'in the foreground' : ''];

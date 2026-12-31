@@ -546,19 +546,29 @@ Selects and number fields act when you change them; the sliders and colors previ
 
 ## Shot Book (P3)
 
-**Shot Book** on a scene's Shots & exports bar, or **Shot Book (HTML)** in the NLE & EDL Export dialog, downloads `<scene-name>-shotbook.html` (the scene name in lower case, dashes for spaces and symbols): one self-contained page (no scripts, no web fonts, no links) to open in any browser and print or save as PDF. Each section starts a new printed page:
+**Shot Book** on a scene's Shots & exports bar, or **Shot Book (HTML)** in the NLE & EDL Export dialog, downloads `<scene-name>-shotbook.html` (the scene name in lower case, dashes for spaces and symbols): one self-contained page (no scripts, no web fonts, no links) to open in any browser and print or save as PDF. It takes a second or two: every camera's picture is drawn first. Each section starts a new printed page:
 
 | Section | What it holds |
 |---|---|
 | Cover | Scene name, export date (UTC), the room scan's size and file, the set walls' extent, the floor plan, running time, counts of cameras, actors, lights, walls, props and cues, and the multi-camera continuity audit score with its top issues |
 | Blocking plan | Walls with doors, windows and dashed wild walls, props, actors with numbered marks and stances, camera field-of-view wedges and move paths, lights, a north arrow and scale bars |
 | Lighting plot | The set greyed out, each light's beam to where it meets the floor, its Kelvin colour, name, type, level and DMX address, and the fixture schedule |
-| Shot breakdown | A card per camera: format, lens, T-stop, aspect, height, focus distance and where it comes from, depth of field, field size, shot size, the camera move, continuity warnings for that camera, the subject's notes, director note cues attached to the camera, and three ruled lines for notes by hand (cameras have no notes field of their own) |
+| Shot breakdown | A card per camera: what it sees as its shot begins, and as it ends where the camera or somebody has moved, then format, lens, T-stop, aspect, height, focus distance and where it comes from, depth of field, field size, shot size, the camera move, continuity warnings for that camera, the subject's notes, director note cues attached to the camera, and three ruled lines for notes by hand (cameras have no notes field of their own) |
 | Grip and set kit pull list | Kit flats, built walls, platforms, steps and apple boxes, catalog props and uploaded props, grouped and counted with sizes in both systems, then the lighting package |
 | Sun and ephemeris | Only when the scene's sun is on: the sun's position for the scene's date, time and place, and "below the horizon" at night |
 | Audio cues and DAW stems | Only when the scene has cues: each stem's cues with timecode in and out, type, volume, source and transcript |
 
 Every length prints in feet and inches and in metres; the Units setting on this device picks which comes first. The scene is read when you press the button, so a later edit does not change a book already building. Uploaded props print the size their model reports in the Prop Library, or "size from model" when the library does not answer within 1.5 s.
+
+## Storyboards
+
+**AI Shot Analysis** on a scene's Studios bar, or **Storyboards & Continuity** in the 3D preview, opens on the storyboards: a frame for each camera, in the order of the cut.
+
+- **Real pictures.** Each frame is what that camera sees at the first picture of its shot, drawn like the animatic: the set in its own light, with the camera's lens and shape. Where the camera or somebody moves during the shot, its last picture stands beside the first (**Start**, **End**). Until they are drawn (a second or two) a figure at the right size stands in.
+- **Under each frame:** its time in the animatic and the edit lists, the lens height and tilt, how far away the subject is, the camera's move, and what is said while the camera is on, or what the person in the frame does.
+- **Storyboard HTML** saves one page to print, two shots a row; **Storyboard SVG** one drawing for a layout program. Both carry the pictures.
+- **Another scene.** Pictures are drawn of the open scene, so asking for the storyboards or the Shot Book of another one opens it, as an animatic does. During a live session nothing is opened, and the frames and cards of other scenes stay without pictures.
+- **Continuity Audit** scores the 180 degree line, jump cuts, eyelines, screen direction and shot sizes between the cameras. The two other tabs hold a written report and a prompt for a language model; without a Gemini key nothing leaves this device.
 
 ## Audio Cues Studio (P3)
 

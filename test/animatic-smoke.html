@@ -1,8 +1,9 @@
 <!doctype html>
 <!-- Animatic smoke: the real app makes videos of a real set in the Dailies Studio, and the browser then plays them back.
      Every frame has to be in the file once and at its own time (the picture shown at a frame's time is compared with all
-     that were drawn), sounds have to be where the scene has them, and the open set has to be as it was. Then the studio
-     itself: render, download, cancel, and a render that fails.
+     that were drawn), sounds have to be where the scene has them, and the open set has to be as it was. Then what each
+     camera sees, in the storyboards and the Shot Book, and the studio itself: render, download, cancel, and a render
+     that fails.
 
        npm run smoke:headless -- animatic
 
@@ -147,7 +148,60 @@
         const recorded = await play(webm.url);
         check(/webm/.test(webm.blob.type) && Math.abs(recorded.duration - 1) < 0.25, `${webm.filename}: ${webm.blob.type}, lasts ${recorded.duration.toFixed(2)} of 1 s`);
 
-        // --- 3. The studio ---
+        // --- 3. What each camera sees, for the storyboards and the Shot Book ---
+        const { shotStills } = await import('../src/controllers/filmSet.ts');
+        const stills = await shotStills(app, app.sceneData.id);
+        const load = async (url) => {
+          const picture = new Image();
+          picture.src = url;
+          await picture.decode();
+          return picture;
+        };
+        const [wide, narrow] = app.sceneData.cameras.map((c) => stills.get(c.id));
+        const pictures = await Promise.all([wide.first, wide.last ?? wide.first, narrow.first].map(load));
+        check(pictures.map((p) => `${p.naturalWidth}x${p.naturalHeight}`).join() === '960x540,960x540,960x402', `one picture a camera, in its own shape: ${pictures.map((p) => `${p.naturalWidth}x${p.naturalHeight}`)}`);
+        const [start, end, other] = pictures.map((p) => pixels(p).slice());
+        check(wide.last && apart(start, end) > 2, `the walker's shot has its end, too (${apart(start, end).toFixed(1)})`);
+        check(apart(start, other) > 4, `the other camera sees something else (${apart(start, other).toFixed(1)})`);
+        const plain = [];
+        await renderAnimatic({ scene: app.sceneData, set: animaticSet(app), options: { ...options, durationOverrideS: 0.2, bitc: { enabled: false, showWatermark: false, showSceneShotTake: false, showCameraLensData: false } }, onProgress: (n, total, eta, picture) => (plain[n - 1] = pixels(picture).slice()) });
+        check(apart(start, plain[0]) < 4, `it is the first frame of the animatic (off by ${apart(start, plain[0]).toFixed(2)} of 255)`);
+        check(state() === before, 'the open set is as it was');
+        check((await shotStills(app, 'no such scene')).size === 0 && app.sceneData.id === scene.id, 'no pictures of a scene that is not there');
+
+        const files = [];
+        const { createObjectURL } = URL;
+        URL.createObjectURL = (blob) => (files.push(blob), createObjectURL.call(URL, blob));
+        const saves = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (!this.download) saves.call(this);
+        };
+        app.openAiAnalysis();
+        const boards = await until(() => document.querySelector('#ai-storyboard-panels'));
+        check(/Drawing what each camera sees/.test(document.querySelector('#ai-stills-note').textContent), 'the storyboard page says that it is drawing');
+        await until(() => !boards.classList.contains('ai-drawing'));
+        check([...boards.querySelectorAll('.ai-storyboard-panel')].map((p) => p.querySelectorAll('img').length).join() === '2,1', 'then its frames are the pictures');
+        const save = async (id) => {
+          const had = files.length;
+          document.querySelector(id).click();
+          return (await until(() => files[had]))?.text();
+        };
+        const sheet = new DOMParser().parseFromString(await save('#ai-export-svg-btn'), 'image/svg+xml');
+        check(!sheet.querySelector('parsererror') && sheet.querySelectorAll('image').length === 3, 'the SVG sheet opens, with its 3 pictures');
+        const page = new DOMParser().parseFromString(await save('#ai-export-html-btn'), 'text/html');
+        check(page.querySelectorAll('.storyboard-card img').length === 3, 'and so does the HTML sheet');
+        document.querySelector('.ai-modal-close').click();
+        document.querySelectorAll('details').forEach((d) => (d.open = true));
+        const bookButton = await until(() => document.querySelector('[data-key="open.📖 Shot Book"]'));
+        const had = files.length;
+        bookButton?.click();
+        const book = new DOMParser().parseFromString((await (await until(() => files[had]))?.text()) ?? '', 'text/html');
+        const said = [...document.querySelectorAll('.banner-text')].map((b) => b.textContent);
+        check(book.querySelectorAll('.card img').length === 3 && !said.some((t) => /Shot Book/.test(t)), `the Shot Book has them on its cards (${book.querySelectorAll('.card img').length} pictures; ${said.join(' / ') || 'no message left'})`);
+        URL.createObjectURL = createObjectURL;
+        HTMLAnchorElement.prototype.click = saves;
+
+        // --- 4. The studio ---
         const downloads = [];
         const { click } = HTMLAnchorElement.prototype;
         HTMLAnchorElement.prototype.click = function () {

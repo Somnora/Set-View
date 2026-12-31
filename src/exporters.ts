@@ -21,7 +21,7 @@ import {
 import { cameraFormat, depthOfFieldFor, frameSizeAtDistance, hFovDeg, vFovDeg } from './lens.ts';
 import { moveStats } from './timeline.ts';
 import { subjectDistance } from './cameraSubject.ts';
-import { escapeHtml, sanitizeCssColor } from './escape.ts';
+import { escapeXml, sanitizeCssColor } from './escape.ts';
 import { buildShotBookHtml, type ShotBookOptions } from './shotBook.ts';
 import { globalPropStore } from './propStore.ts';
 import type { PropDimensions } from './props.ts';
@@ -134,7 +134,7 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
   for (const lt of set.lights) {
     if (lt.aims) elements.push(`<line x1="${n(lt.x)}" y1="${n(lt.y)}" x2="${n(lt.ax)}" y2="${n(lt.ay)}" stroke="${LIGHT_COLOR}" stroke-width="3" />`);
     elements.push(`<circle cx="${n(lt.x)}" cy="${n(lt.y)}" r="9" fill="${LIGHT_COLOR}" stroke="#0d1016" stroke-width="2" />`);
-    elements.push(`<text x="${n(lt.x + 13)}" y="${n(lt.y + 20)}" fill="${LIGHT_COLOR}" font-family="monospace" font-size="14" font-weight="600">${escapeHtml(lt.label)}</text>`);
+    elements.push(`<text x="${n(lt.x + 13)}" y="${n(lt.y + 20)}" fill="${LIGHT_COLOR}" font-family="monospace" font-size="14" font-weight="600">${escapeXml(lt.label)}</text>`);
   }
 
   // Keyframe paths + numbered marks per actor.
@@ -159,7 +159,7 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
       if (k.stance && k.stance !== 'standing') {
         const poseLabel = poseFor(k.stance).short;
         elements.push(
-          `<text x="${p.x.toFixed(1)}" y="${(p.y + 22).toFixed(1)}" fill="${sanitizeCssColor(a.color)}" font-family="monospace" font-size="13" font-weight="600" text-anchor="middle">${escapeHtml(poseLabel)}</text>`,
+          `<text x="${p.x.toFixed(1)}" y="${(p.y + 22).toFixed(1)}" fill="${sanitizeCssColor(a.color)}" font-family="monospace" font-size="13" font-weight="600" text-anchor="middle">${escapeXml(poseLabel)}</text>`,
         );
       }
     });
@@ -177,7 +177,7 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
       `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="${sanitizeCssColor(a.color)}" stroke-width="5" />`,
     );
     elements.push(
-      `<text x="${(p.x + 22).toFixed(1)}" y="${(p.y - 12).toFixed(1)}" fill="#e8ecf3" font-family="sans-serif" font-size="20" font-weight="600">${escapeHtml(a.name)}</text>`,
+      `<text x="${(p.x + 22).toFixed(1)}" y="${(p.y - 12).toFixed(1)}" fill="#e8ecf3" font-family="sans-serif" font-size="20" font-weight="600">${escapeXml(a.name)}</text>`,
     );
   }
 
@@ -189,13 +189,13 @@ export function renderFloorplanSvg(scene: SceneData, sizePx = 1000): string {
     elements.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="10" fill="#66ccff" />`);
     const fmt = cameraFormat(c);
     elements.push(
-      `<text x="${(p.x + 14).toFixed(1)}" y="${(p.y + 6).toFixed(1)}" fill="#bfe6ff" font-family="monospace" font-size="18" font-weight="700">${escapeHtml(c.name)} ${Math.round(c.lensFocalLength)}mm ${escapeHtml(fmt.short)}</text>`,
+      `<text x="${(p.x + 14).toFixed(1)}" y="${(p.y + 6).toFixed(1)}" fill="#bfe6ff" font-family="monospace" font-size="18" font-weight="700">${escapeXml(c.name)} ${Math.round(c.lensFocalLength)}mm ${escapeXml(fmt.short)}</text>`,
     );
   }
 
   // Title + scale bar.
   elements.push(
-    `<text x="28" y="36" fill="#e8ecf3" font-family="sans-serif" font-size="26" font-weight="700">${escapeHtml(scene.name)} — floorplan</text>`,
+    `<text x="28" y="36" fill="#e8ecf3" font-family="sans-serif" font-size="26" font-weight="700">${escapeXml(scene.name)} — floorplan</text>`,
   );
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${sizePx} ${sizePx}" width="${sizePx}" height="${sizePx}">\n${elements.join('\n')}\n</svg>`;
@@ -595,16 +595,16 @@ import {
 } from './continuityReports.ts';
 
 /** Exports standalone printable Storyboard HTML file. */
-export function exportStoryboardHtml(scene: SceneData): void {
+export function exportStoryboardHtml(scene: SceneData, opts?: Parameters<typeof generateStoryboard>[2]): void {
   const script = generateScriptBreakdownFromScene(scene);
-  const sheet = generateStoryboard(scene, script);
+  const sheet = generateStoryboard(scene, script, opts);
   const html = sheet.htmlDocument;
   download(`${slug(scene.name)}.storyboard.html`, new Blob([html], { type: 'text/html;charset=utf-8' }));
 }
 
 /** Exports standalone SVG Storyboard multi-panel sheet. */
-export function exportStoryboardSvg(scene: SceneData): void {
-  const sheet = generateStoryboard(scene);
+export function exportStoryboardSvg(scene: SceneData, opts?: Parameters<typeof generateStoryboard>[2]): void {
+  const sheet = generateStoryboard(scene, undefined, opts);
   download(`${slug(scene.name)}.storyboard.svg`, new Blob([sheet.svgDocument], { type: 'image/svg+xml;charset=utf-8' }));
 }
 

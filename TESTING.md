@@ -394,7 +394,7 @@ Controls: [docs/controls.md](docs/controls.md), "Dailies Studio: an animatic of 
 ### Verified headset-free
 
 - `npm test`: `dailies` (shot lengths and cuts, the same as the edit lists'; every layout inside the picture; burned-in lines never in one place; drop-frame from the starting timecode; what is filmed and what is not; the cast, moves and follows; cancel, and an encoder that fails halfway) and `mp4` (the file read back: every sample where the index says, 29.97 as 30000/1001, the encoder's delay left out).
-- Headless smoke `animatic` (`npm run smoke:headless -- animatic`): the real app makes an MP4; the browser shows, at six frames' times, the frame that was drawn for each; the clap is on the first frame and a cue at 1.5 s within 0.02 s; a WebM recorded while it plays; then the studio by its buttons: render, download, cancel, and a failure that says why.
+- Headless smoke `animatic` (`npm run smoke:headless -- animatic`): the real app makes an MP4; the browser shows, at six frames' times, the frame that was drawn for each; the clap is on the first frame and a cue at 1.5 s within 0.02 s; a WebM recorded while it plays; then what each camera sees, on the storyboard page, in its HTML and SVG files (the browser's own XML parser reads the SVG) and on the Shot Book's cards: the animatic's first frame of each shot, in the camera's shape, and the last one where the walker has moved; then the studio by its buttons: render, download, cancel, and a failure that says why.
 - By hand on 2026-12-30: 1080p files of 8.00 s at 24 and 8.008 s at 29.97, read with ffprobe (192 and 240 frames, constant rate) and Apple's `avmediainfo` (no error).
 
 ### At a laptop
@@ -419,6 +419,7 @@ Controls: [docs/controls.md](docs/controls.md), "Shot Book (P3)" and "Audio Cues
 ### At a laptop
 
 - [ ] Shot Book: open the downloaded file in Chrome and print it (or save as PDF): each section starts a new page, each plan fits one page and no shot card splits. Once with Units: ft-in and once with Units: m (the other system prints second).
+- [ ] Storyboards: **AI Shot Analysis** of a scene with a moving camera: a picture for each camera, Start and End for the one that moves; print the saved HTML page, and open the SVG in a drawing program.
 - [ ] Audio Cues, real microphone: in Chrome on `localhost` (or the HTTPS dev URL), add a dialogue cue, ● Record take, allow the microphone, speak for about 2 s, ■ Stop: the cue lasts about 2 s and ▶ plays your voice. Reload the page: the take still plays.
 - [ ] Refuse the microphone once: the studio says it is unavailable and nothing is recorded. Close the studio during a take: the browser's microphone indicator goes off and no take is kept.
 - [ ] DAW stem CSV opens in a spreadsheet with one row per cue, a scene name with a comma included.

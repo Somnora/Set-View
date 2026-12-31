@@ -7,6 +7,7 @@
  */
 import type * as THREE from 'three';
 import type { App } from '../main.ts';
+import type { ShotStills } from '../continuity.ts';
 import type { AnimaticSet } from '../animaticVideoRenderer.ts';
 import { loadCueTakes } from '../cueTakes.ts';
 import { stageFloorM } from '../stageFloor.ts';
@@ -51,4 +52,21 @@ export function animaticSet(app: App): AnimaticSet {
     ready: () =>
       Promise.all([app.props.whenReady(), app.architecture.whenReady(), app.layers.whenReady(), loadCueTakes(app.sceneData.audioCues ?? [], app.persistence.blobs)]),
   };
+}
+
+/** Longest wait for the pictures: a body or a model that never comes must not keep a Shot Book back. */
+const STILLS_WITHIN_S = 40;
+
+/**
+ * What every camera of a listed scene sees, for storyboards and the Shot Book. What is drawn is the open set, so the
+ * scene is opened first, as for an animatic; not while people work on another one together: then there are no pictures.
+ */
+export async function shotStills(app: App, sceneId: string, signal?: AbortSignal): Promise<ShotStills> {
+  if (sceneId !== app.sceneData.id && (app.collab.inRoom || !app.openScene(sceneId))) return new Map();
+  const { renderShotStills } = await import('../animaticVideoRenderer.ts');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, fail) => {
+    timer = setTimeout(() => fail(new Error(`they were not ready within ${STILLS_WITHIN_S} seconds`)), STILLS_WITHIN_S * 1000);
+  });
+  return Promise.race([renderShotStills({ scene: app.sceneData, set: animaticSet(app), signal }), late]).finally(() => clearTimeout(timer));
 }

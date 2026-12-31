@@ -21,10 +21,12 @@ import {
   quatInverseRotateVector,
   type ShotSize,
 } from './lens.ts';
-import { cameraYaw } from './plan.ts';
-import { shotFraming, subjectDistance } from './cameraSubject.ts';
+import { classifyCameraMove, shotLengths } from './cameraMove.ts';
+import { doingWords } from './aiPrompts.ts';
+import { cameraSubject, shotFraming, subjectDistance } from './cameraSubject.ts';
 import { secondsToSmpte } from './timecode.ts';
 import { escapeXml } from './escape.ts';
+import { formatLength, type UnitSystem } from './units.ts';
 import {
   check30DegreeRule,
   checkEyelineMatch,
@@ -37,6 +39,8 @@ import type {
   ScriptBeat,
   ScriptBreakdown,
   ShotPairAudit,
+  ShotStill,
+  ShotStills,
   StoryboardPanel,
   StoryboardSheet,
 } from './continuity.ts';
@@ -209,12 +213,13 @@ export function parseScreenplayText(scriptText: string, sceneSlugFallback = 'SCE
 export function generateScriptBreakdownFromScene(scene: SceneData): ScriptBreakdown {
   const beats: ScriptBeat[] = [];
   let beatIndex = 1;
+  const slug = `${scene.solar?.enabled && scene.solar.outdoors ? 'EXT.' : 'INT.'} ${scene.name.toUpperCase()}`;
 
   // Scene heading
   beats.push({
     id: `beat-${beatIndex++}`,
     type: 'heading',
-    content: `INT. ${scene.name.toUpperCase()} - CONTINUOUS`,
+    content: `${slug} - CONTINUOUS`,
     estimatedDurationS: 0,
   });
 
@@ -237,7 +242,7 @@ export function generateScriptBreakdownFromScene(scene: SceneData): ScriptBreakd
         type: 'action',
         characterName: actor.name,
         actorId: actor.id,
-        content: `${actor.name} holds ${actor.stance ?? 'standing'} mark.`,
+        content: `${actor.name}, ${doingWords(scene, actor)}.`,
         estimatedDurationS: 1.5,
       });
     }
@@ -276,7 +281,7 @@ export function generateScriptBreakdownFromScene(scene: SceneData): ScriptBreakd
 
   return {
     title: scene.name,
-    sceneSlug: `INT. ${scene.name.toUpperCase()}`,
+    sceneSlug: slug,
     beats,
     characters: scene.actors.map((a) => a.name),
     totalEstimatedDurationS: +totalDurationS.toFixed(2),
@@ -726,16 +731,79 @@ export function renderStoryboardPanelSvg(
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">\n${elements.join('\n')}\n</svg>`;
 }
 
+/** The animatic's and the edit lists' own rate, unless one asks for another. */
+const BOARD_FPS = 24;
+
+/** `text`, no longer than `most` letters. */
+function cutText(text: string, most: number): string {
+  return text.length > most ? `${text.slice(0, most - 3).trimEnd()}...` : text;
+}
+
+/** A picture that carries its own data, and no more than that: nothing to load, nothing to run. */
+const PICTURE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/** The picture of a shot, if it is one. */
+export function stillOf(stills: ShotStills | undefined, cameraId: string): ShotStill | null {
+  const still = stills?.get(cameraId);
+  if (!still || !PICTURE.test(still.first)) return null;
+  return { first: still.first, last: still.last && PICTURE.test(still.last) ? still.last : null };
+}
+
+/** A panel of the SVG sheet with its picture in the middle, or its first and last one side by side. */
+function stillPanelSvg(still: ShotStill, aspect: number, w: number, h: number): string {
+  const pictures = still.last ? [still.first, still.last] : [still.first];
+  const gap = 24;
+  const room = (w - gap * (pictures.length - 1)) / pictures.length;
+  const pw = Math.min(room, h * aspect);
+  const ph = pw / aspect;
+  const left = (w - pw * pictures.length - gap * (pictures.length - 1)) / 2;
+  const at = (v: number): string => v.toFixed(1);
+  const images = pictures.map((url, i) => `<image x="${at(left + i * (pw + gap))}" y="${at((h - ph) / 2)}" width="${at(pw)}" height="${at(ph)}" preserveAspectRatio="none" xlink:href="${escapeXml(url)}" />`);
+  if (still.last) images.push(`<path d="M ${at(w / 2 - 6)} ${at(h / 2 - 8)} l 12 8 l -12 8 z" fill="#ffffff" />`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">\n<rect width="${w}" height="${h}" fill="#000000" />\n${images.join('\n')}\n</svg>`;
+}
+
+/** What a panel shows, as markup: the camera's picture, and beneath it the one at its end; a drawn frame where there is none. */
+export function panelVisualHtml(p: StoryboardPanel): string {
+  if (!p.still) return p.svgVisual;
+  const name = escapeXml(p.camera.name);
+  if (!p.still.last) return `<img src="${escapeXml(p.still.first)}" alt="What ${name} sees" />`;
+  return [
+    `<figure><img src="${escapeXml(p.still.first)}" alt="What ${name} sees as the shot begins" /><figcaption>Start</figcaption></figure>`,
+    `<figure><img src="${escapeXml(p.still.last)}" alt="What ${name} sees as the shot ends" /><figcaption>End</figcaption></figure>`,
+  ].join('');
+}
+
+/** What is said while a camera is on, else what the one it shows does. */
+function wordsFor(cam: CameraSetupData, from: number, until: number, scene: SceneData, script: ScriptBreakdown): string {
+  const say = (b: ScriptBeat): string => (b.type === 'dialogue' ? `${b.characterName ?? 'ACTOR'}: "${b.content}"` : b.content);
+  const heard = script.beats.filter(
+    (b) => b.targetCameraId === cam.id || (b.type === 'dialogue' && b.timestampS !== undefined && b.timestampS < until && b.timestampS + b.estimatedDurationS > from),
+  );
+  if (heard.length) return heard.map(say).join(' / ');
+  const who = cameraSubject(cam, scene.actors)?.id;
+  const done = script.beats.filter((b) => who !== undefined && b.type === 'action' && b.actorId === who);
+  return done.map(say).join(' / ') || 'Nobody in the frame.';
+}
+
 /**
- * Generates a full visual Storyboard Sheet with panel breakdowns and printable HTML.
+ * Generates a full visual Storyboard Sheet with panel breakdowns and printable HTML: a panel a camera, with its real
+ * picture where `stills` has one. The times are those of the animatic and the edit lists.
  * Pure.
  */
-export function generateStoryboard(scene: SceneData, breakdown?: ScriptBreakdown): StoryboardSheet {
+export function generateStoryboard(
+  scene: SceneData,
+  breakdown?: ScriptBreakdown,
+  { stills, units = 'metric' }: { stills?: ShotStills; units?: UnitSystem } = {},
+): StoryboardSheet {
   const script = breakdown ?? generateScriptBreakdownFromScene(scene);
   const audit = auditSceneContinuity(scene);
   const panels: StoryboardPanel[] = [];
+  const length = (m: number): string => formatLength(m, { system: units, fractionIn: 1 });
 
   const cameras = scene.cameras;
+  const lengths = shotLengths(scene);
+  let frame = 0;
 
   for (let i = 0; i < cameras.length; i++) {
     const cam = cameras[i];
@@ -743,10 +811,10 @@ export function generateStoryboard(scene: SceneData, breakdown?: ScriptBreakdown
     const dof = dist !== null ? depthOfFieldFor(cam, dist) : null;
     const shotSize = shotFraming(cam, scene.actors).shotSize;
 
-    const relatedBeats = script.beats.filter(
-      (b) => b.targetCameraId === cam.id || b.type === 'dialogue' || b.type === 'action',
-    );
-    const beatSnippet = relatedBeats[i % Math.max(1, relatedBeats.length)]?.content ?? `${cam.name} coverage mark.`;
+    const from = frame / BOARD_FPS;
+    frame += Math.max(1, Math.round(lengths[i] * BOARD_FPS));
+    const until = frame / BOARD_FPS;
+    const still = stillOf(stills, cam.id);
 
     const relatedFlags: string[] = [];
     for (const issue of audit.issues) {
@@ -755,29 +823,32 @@ export function generateStoryboard(scene: SceneData, breakdown?: ScriptBreakdown
       }
     }
 
-    const svgVisual = renderStoryboardPanelSvg({
-      camera: cam,
-      shotSize,
-      subjectDistanceM: dist,
-      widthPx: 480,
-      heightPx: 270,
-    });
+    const svgVisual = still
+      ? stillPanelSvg(still, aspectValue(cam.aspect), 480, 270)
+      : renderStoryboardPanelSvg({ camera: cam, shotSize, subjectDistanceM: dist, widthPx: 480, heightPx: 270 });
 
-    const timeIn = secondsToSmpte(i * 4.0, 24).formatted;
-    const timeOut = secondsToSmpte((i + 1) * 4.0, 24).formatted;
+    // Forward is -Z: how far it points up or down.
+    const tiltDeg = Math.round((Math.asin(Math.max(-1, Math.min(1, getCameraForwardVector(cam.rotation).y))) * 180) / Math.PI);
+    const move = classifyCameraMove(cam);
+    const note = [
+      `Lens ${length(cam.position.y)} up, ${tiltDeg === 0 ? 'level' : `tilted ${Math.abs(tiltDeg)}° ${tiltDeg > 0 ? 'up' : 'down'}`}`,
+      dist === null ? '' : `${length(dist)} from ${cameraSubject(cam, scene.actors)?.name ?? 'the subject'}`,
+      move.moveType === 'static' ? '' : `${move.description}${move.durationS > 0 ? ` in ${move.durationS.toFixed(1)} s` : ''}`,
+    ];
 
     panels.push({
       panelIndex: i + 1,
       camera: cam,
+      still,
       shotSize,
       shotSizeLabel: SHOT_SCALE_LABELS[shotSize],
       subjectDistanceM: dist !== null ? +dist.toFixed(1) : null,
       dofNearM: dof ? +dof.nearM.toFixed(2) : null,
       dofFarM: dof ? (Number.isFinite(dof.farM) ? +dof.farM.toFixed(2) : null) : null,
-      dialogueOrAction: beatSnippet,
-      directorNote: `Angle: ${((cameraYaw(cam.rotation) * 180) / Math.PI).toFixed(1)}° | Height: ${cam.position.y.toFixed(2)}m`,
-      timecodeIn: timeIn,
-      timecodeOut: timeOut,
+      dialogueOrAction: wordsFor(cam, from, until, scene, script),
+      directorNote: note.filter(Boolean).join(' | '),
+      timecodeIn: secondsToSmpte(from, BOARD_FPS).formatted,
+      timecodeOut: secondsToSmpte(until, BOARD_FPS).formatted,
       svgVisual,
       continuityFlags: relatedFlags,
     });
@@ -795,7 +866,7 @@ export function generateStoryboard(scene: SceneData, breakdown?: ScriptBreakdown
   const svgLines: string[] = [];
   svgLines.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} ${totalHeight}" width="${totalWidth}" height="${totalHeight}">`);
   svgLines.push(`<rect width="${totalWidth}" height="${totalHeight}" fill="#0a0c10" />`);
-  svgLines.push(`<text x="30" y="45" fill="#ffffff" font-size="22" font-weight="bold" font-family="sans-serif">${escapeXml(scene.name)} - Storyboard & Shot Breakdown</text>`);
+  svgLines.push(`<text x="30" y="45" fill="#ffffff" font-size="22" font-weight="bold" font-family="sans-serif">${escapeXml(scene.name)} - Storyboard and shot breakdown</text>`);
 
   for (let idx = 0; idx < panels.length; idx++) {
     const p = panels[idx];
@@ -806,9 +877,12 @@ export function generateStoryboard(scene: SceneData, breakdown?: ScriptBreakdown
 
     svgLines.push(`<g transform="translate(${px}, ${py})">`);
     svgLines.push(p.svgVisual);
-    svgLines.push(`<text x="10" y="295" fill="#ffffff" font-size="13" font-weight="bold" font-family="sans-serif">SHOT ${p.panelIndex}: ${escapeXml(p.camera.name)} (${escapeXml(p.shotSizeLabel)})</text>`);
-    svgLines.push(`<text x="10" y="315" fill="#aaaaaa" font-size="11" font-family="sans-serif">${escapeXml(p.timecodeIn)} - ${escapeXml(p.timecodeOut)} | ${escapeXml(p.directorNote)}</text>`);
-    svgLines.push(`<text x="10" y="335" fill="#3e9bf0" font-size="11" font-style="italic" font-family="sans-serif">"${escapeXml(p.dialogueOrAction.slice(0, 60))}"</text>`);
+    const line = (y: number, fill: string, size: number, text: string, more = ''): number =>
+      svgLines.push(`<text x="0" y="${y}" fill="${fill}" font-size="${size}" font-family="sans-serif"${more}>${escapeXml(cutText(text, size === 13 ? 62 : 84))}</text>`);
+    line(292, '#ffffff', 13, `SHOT ${p.panelIndex}: ${p.camera.name}, ${p.shotSizeLabel}`, ' font-weight="bold"');
+    line(310, '#aaaaaa', 11, `${p.timecodeIn} - ${p.timecodeOut} | ${Math.round(p.camera.lensFocalLength)} mm T${p.camera.tStop} | ${cameraFormat(p.camera).short} | ${p.camera.aspect}`);
+    line(327, '#aaaaaa', 11, p.directorNote);
+    line(345, '#7dc0ff', 11, p.dialogueOrAction, ' font-style="italic"');
     svgLines.push(`</g>`);
   }
   svgLines.push(`</svg>`);
@@ -845,9 +919,9 @@ export function renderStoryboardHtml(
   const panelCards = panels
     .map(
       (p) => `
-    <div class="storyboard-card">
+    <div class="storyboard-card${p.still?.last ? ' moves' : ''}">
       <div class="card-visual">
-        ${p.svgVisual}
+        ${panelVisualHtml(p)}
       </div>
       <div class="card-meta">
         <div class="card-header">
@@ -862,7 +936,7 @@ export function renderStoryboardHtml(
         </div>
         <div class="script-snippet">
           <div class="snippet-label">Script Action / Dialogue:</div>
-          <div class="snippet-text">"${escapeXml(p.dialogueOrAction)}"</div>
+          <div class="snippet-text">${escapeXml(p.dialogueOrAction)}</div>
         </div>
         <div class="director-notes">
           <span class="note-label">Notes:</span> ${escapeXml(p.directorNote)}
@@ -925,10 +999,15 @@ export function renderStoryboardHtml(
     .issue-rec { color: #60a5fa; }
     .issue-none { color: #4ade80; font-style: italic; }
 
-    .storyboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 24px; }
+    .storyboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 24px; }
     .storyboard-card { background: #14171f; border: 1px solid #282d38; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
-    .card-visual { background: #000000; width: 100%; display: flex; justify-content: center; align-items: center; }
-    .card-visual svg { width: 100%; height: auto; max-height: 270px; display: block; }
+    .card-visual { background: #000000; width: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+    .card-visual img { display: block; width: auto; max-width: 100%; max-height: 420px; margin: 0 auto; }
+    .card-visual figure { position: relative; }
+    .storyboard-card.moves { grid-column: 1 / -1; }
+    .moves .card-visual { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 4px; }
+    .card-visual figcaption { position: absolute; left: 8px; top: 8px; padding: 1px 7px; border-radius: 3px; background: rgba(0, 0, 0, 0.7); color: #ffffff; font-size: 11px; font-weight: 600; }
+    .card-visual > svg { width: 100%; height: auto; max-height: 270px; display: block; }
     .card-meta { padding: 18px; display: flex; flex-direction: column; gap: 10px; }
     .card-header { display: flex; align-items: center; gap: 10px; }
     .shot-badge { background: #3e9bf0; color: #ffffff; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; }
@@ -950,7 +1029,11 @@ export function renderStoryboardHtml(
       .header-bar { border-bottom-color: #000000; }
       .audit-summary-section, .storyboard-card { background: #ffffff; border-color: #cccccc; color: #000000; break-inside: avoid; }
       .card-meta { color: #000000; }
-      .cam-title, .issue-title, .header-title h1 { color: #000000; }
+      .cam-title, .issue-title, .header-title h1, .audit-summary-section h2, .metric-pill strong { color: #000000; }
+      .shot-badge, .card-visual figcaption { background: #ffffff; color: #000000; border: 1px solid #000000; }
+      .storyboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+      .card-meta { padding: 10px 12px; gap: 6px; }
+      .card-visual { background: #ffffff; }
       .optics-row strong { color: #000000; }
       .snippet-text { color: #222222; }
     }

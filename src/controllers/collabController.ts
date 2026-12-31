@@ -246,7 +246,8 @@ export class CollabController implements CollabModalView {
     return this.session.state === 'connected' && this.session.mode === 'lan';
   }
 
-  private get inRoom(): boolean {
+  /** In a room, or on the way into one. */
+  get inRoom(): boolean {
     const s = this.session.state;
     return s === 'connecting' || s === 'syncing' || s === 'connected' || s === 'reconnecting';
   }

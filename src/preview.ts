@@ -23,7 +23,6 @@ import type { KeyframeSystem } from './keyframes.ts';
 import { generateDawStemManifest } from './audioCues.ts';
 import { deviceStorage } from './ui/deviceStorage.ts';
 import { STUDIO_MODAL_ROOT_CLASSES } from './ui/modalRoots.ts';
-import { studioModals } from './ui/lazyModals.ts';
 import { createDefaultVRThresholds } from './profilerConfig.ts';
 // The desktop blocking editor (P1) as types only: its code loads with
 // controllers/previewHooks.ts (PreviewHooks.edit), never with this chunk.
@@ -148,6 +147,7 @@ export class DesktopPreview {
   onClose: () => void = () => {};
   onOpenCollab?: () => void;
   onOpenDailies?: () => void;
+  onOpenAiAnalysis?: () => void;
   onOpenProps?: () => void;
   onOpenLiveLink?: () => void;
   onOpenDmxBridge?: () => void;
@@ -742,7 +742,7 @@ export class DesktopPreview {
     }
 
     if (this.sceneData) {
-      btn('🎬 Storyboards & Continuity', () => void studioModals.openAiAnalysisModal(this.sceneData!));
+      btn('🎬 Storyboards & Continuity', () => this.onOpenAiAnalysis?.());
       btn('🎬 Dailies Video Reel', () => this.onOpenDailies?.());
     }
 

@@ -3,6 +3,7 @@
  * analysis) and the desktop orbit preview.
  */
 import type { App } from '../main.ts';
+import type { ShotStills } from '../continuity.ts';
 import { studioModals } from '../ui/lazyModals.ts';
 import { updateActor } from './selection.ts';
 import type { DesktopPreview } from '../preview.ts';
@@ -69,10 +70,15 @@ export function openDailiesStudio(app: App, sceneId = app.sceneData.id): void {
   );
 }
 
-/** AI Shot Analysis for the live scene. */
-export function openAiAnalysis(app: App): void {
+/** What every camera of a scene sees (shotStills in filmSet.ts), for storyboards and the Shot Book. */
+export const shotStills = (app: App, sceneId: string, signal?: AbortSignal): Promise<ShotStills> =>
+  import('./filmSet.ts').then((m) => m.shotStills(app, sceneId, signal));
+
+/** AI Shot Analysis, for the open scene or a listed one. */
+export function openAiAnalysis(app: App, sceneId = app.sceneData.id): void {
   const host = app.studios.studioHost('AI Shot Analysis');
-  if (host) void studioModals.openAiAnalysisModal(app.sceneData, host);
+  const scene = host && app.sceneFor(sceneId);
+  if (scene) void studioModals.openAiAnalysisModal(scene, host, (signal) => shotStills(app, sceneId, signal));
 }
 
 // --- session ---------------------------------------------------------------------
@@ -95,6 +101,7 @@ export function loadPreview(app: App): Promise<DesktopPreview> {
     };
     preview.onOpenCollab = () => app.collab.openDialog();
     preview.onOpenDailies = () => openDailiesStudio(app);
+    preview.onOpenAiAnalysis = () => openAiAnalysis(app);
     preview.onOpenProps = () => void app.studios.openPropsLibrary();
     preview.onOpenLiveLink = () => app.studios.openLiveLink();
     preview.onOpenDmxBridge = () => app.studios.openDmxBridge();

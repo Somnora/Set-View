@@ -418,6 +418,26 @@ test('Shot Book: one self-contained, print-styled document', () => {
   assert.equal(count(html, '<svg'), count(html, '</svg>'));
 });
 
+test('Shot Book: what each camera sees is on its card, and nothing is fetched for it', () => {
+  const scene = sample();
+  const [a, b] = scene.cameras;
+  const jpeg = (s: string) => `data:image/jpeg;base64,/9j/${s}AAA=`;
+  const stills = new Map([
+    [a.id, { first: jpeg('one'), last: jpeg('two') }],
+    [b.id, { first: 'https://example.com/b.jpg', last: null }],
+  ]);
+  const html = buildShotBookHtml(scene, { exportedAt: AT, stills });
+  const cards = cardsOf(html);
+  assert.ok(cards[0].includes(jpeg('one')) && cards[0].includes(jpeg('two')));
+  assert.match(cards[0], /<figcaption class="muted">Start<\/figcaption>[^]*<figcaption class="muted">End<\/figcaption>/);
+  assert.equal(count(html, '<img'), 2, 'an address is no picture');
+  for (const bad of ['<link', '<script', '@import', 'http', 'xmlns', ' id=']) assert.ok(!html.includes(bad), `no ${bad}`);
+  // Everything else is as in the book without pictures.
+  const bare = (doc: string): string => doc.replace(/<figure><img[^>]*>(<figcaption[^>]*>\w+<\/figcaption>)?<\/figure>|<div class="shot"><div>|<\/?div>|\s+/g, '');
+  const words = (doc: string): string[] => bare(doc).replace(/<[^>]*>/g, '\n').split('\n').filter(Boolean).sort();
+  assert.deepEqual(words(html), words(buildShotBookHtml(scene, { exportedAt: AT })));
+});
+
 test('Shot Book: deterministic, never changes its input, stamps the export time in UTC', () => {
   const scene = sample();
   const before = JSON.stringify(scene);

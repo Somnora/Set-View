@@ -12,6 +12,7 @@
 import type { Landing } from './landing.ts';
 import { AR_MOVEMENT } from '../appShared.ts';
 import { vignetteAtFullGlide } from '../comfortAudit.ts';
+import type { ShotStills } from '../continuity.ts';
 import { check180LineOfAction } from '../continuityCore.ts';
 import { editScene, stepScene, stepsAt, undoLast } from '../controllers/pageEdits.ts';
 import { cameraFormat, findCamerasInFrustums } from '../lens.ts';
@@ -235,6 +236,23 @@ async function exportNow(p: Panel, what: string, write: (m: typeof import('../ex
   }
 }
 
+/** The Shot Book, with what each camera sees. Without the pictures it says why, and is still a Shot Book. */
+async function shotBook(p: Panel): Promise<void> {
+  const { app, scene } = p;
+  const exportedAt = Date.now();
+  let stills: ShotStills | undefined;
+  if (app.cb.shotStills && scene.cameras.length) {
+    app.showBanner('Shot Book: drawing what each camera sees...', 'info', 'Shot Book');
+    try {
+      stills = await app.cb.shotStills(scene.id);
+      app.dropBanner('Shot Book');
+    } catch (e) {
+      app.showBanner(`The Shot Book has no pictures: ${(e as Error)?.message ?? e}`, 'warn', 'Shot Book');
+    }
+  }
+  await exportNow(p, 'Shot Book', (m, s) => m.downloadShotBook(s, { units: app.units, exportedAt, stills }));
+}
+
 function launcher(p: Panel): HTMLElement {
   const { cb } = p.app;
   const id = p.scene.id;
@@ -261,7 +279,7 @@ function launcher(p: Panel): HTMLElement {
       'primary',
       ['⬇ Floorplan PNG', on(cb.onExportFloorplan)],
       ['⬇ Shot List MD', on(cb.onExportShotList)],
-      ['📖 Shot Book', () => void exportNow(p, 'Shot Book', (m, s) => m.downloadShotBook(s, { units: p.app.units, exportedAt: Date.now() }))],
+      ['📖 Shot Book', () => void shotBook(p)],
       ['📜 AI Prompt Text', () => void exportNow(p, 'AI prompts', (m, s) => m.downloadAiPrompts(s))],
       ['🎬 NLE & EDL Export', on(cb.onExportNleTimeline)],
       ['🎬 Dailies Video Reel', on(cb.onOpenDailiesStudio)],

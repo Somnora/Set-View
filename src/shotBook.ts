@@ -10,8 +10,9 @@
 // written (escapeHtml for element content and quoted attributes; colors only
 // through sanitizeCssColor). The HTML-sink lint rule trusts any function whose
 // name ends in Html, so nothing else checks this file: the unit tests do.
-// No external assets: no <link>, <script>, <img>, web fonts or URLs, and the
-// inline SVGs carry no xmlns, ids or marker defs. No scene id is ever written
+// No external assets: no <link>, <script>, web fonts or URLs; the shots' pictures
+// are data URLs, checked by stillOf; and the inline SVGs carry no xmlns, ids or
+// marker defs. No scene id is ever written
 // into the document. Deterministic for a fixed `exportedAt` (no clock, no
 // locale formatting), and the scene passed in is never changed.
 //
@@ -29,8 +30,8 @@ import { cameraWedgePx, planLightAim, planPropFootprint, planWallRuns } from './
 import type { PlanLayout } from './plan.ts';
 import { cameraTimeline, classifyCameraMove, pathPoints } from './cameraMove.ts';
 import { buildTimeline } from './timeline.ts';
-import { auditSceneContinuity } from './continuityReports.ts';
-import type { ContinuityAuditReport, ContinuitySeverity } from './continuity.ts';
+import { auditSceneContinuity, stillOf } from './continuityReports.ts';
+import type { ContinuityAuditReport, ContinuitySeverity, ShotStill, ShotStills } from './continuity.ts';
 import { findKitPiece, isPropKitPiece } from './setKit.ts';
 import type { KitPiece } from './setKit.ts';
 import { getBuiltinPropDefinition, isPracticalLight } from './props.ts';
@@ -59,6 +60,8 @@ export interface ShotBookOptions {
   include?: { sun?: boolean; audio?: boolean };
   /** Frame rate for cue timecodes. Default 24. */
   fps?: number;
+  /** What each camera sees, for its card. A card without one has none. */
+  stills?: ShotStills;
 }
 
 // --- small helpers -------------------------------------------------------------
@@ -1066,7 +1069,13 @@ figcaption { margin-top: 4px; }
 .card header { display: flex; align-items: baseline; gap: 10px; }
 .card h3 { margin: 0; font-size: 16px; }
 .badge { border: 1.5px solid #111827; border-radius: 3px; padding: 0 5px; font-weight: 700; font-size: 12px; }
+.shot { display: grid; grid-template-columns: 82mm minmax(0, 1fr); gap: 0 14px; align-items: start; }
+.shot figure { margin: 6px 0; }
+.shot figure + figure { margin-top: 8px; }
+.shot img { display: block; max-width: 100%; max-height: 90mm; border: 1px solid #9ca3af; }
+@media screen and (max-width: 640px) { .shot { grid-template-columns: minmax(0, 1fr); } }
 .specs { display: grid; grid-template-columns: 9.5em 1fr; gap: 2px 10px; margin: 6px 0; }
+.shot .specs { grid-template-columns: 7.5em 1fr; align-content: start; }
 .specs dt { font-weight: 600; color: #374151; }
 .specs dd { margin: 0; }
 .warnings { margin: 4px 0; padding-left: 18px; }
@@ -1075,7 +1084,7 @@ figcaption { margin-top: 4px; }
 .sev-info { color: #1e40af; }
 .notes { border-top: 1px dashed #9ca3af; margin-top: 6px; padding-top: 2px; }
 .notes ul { margin: 2px 0; padding-left: 18px; }
-.ruled span { display: block; height: 8mm; border-bottom: 1px solid #9ca3af; }
+.ruled span { display: block; height: 7mm; border-bottom: 1px solid #9ca3af; }
 .swatch { display: inline-block; width: 10px; height: 10px; margin-right: 4px; border: 1px solid #6b7280; vertical-align: -1px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .card, table, figure, .notes, .keep { break-inside: avoid; page-break-inside: avoid; }
 @page { margin: 10mm; }
@@ -1226,7 +1235,14 @@ const FOCUS_SOURCE_TEXT: Record<ShotCard['focusSource'], string> = {
   default: 'default (no actors in the scene)',
 };
 
-function cardHtml(card: ShotCard, units: UnitSystem): string {
+/** What the camera sees; of a shot that ends on another picture, both. */
+function framesHtml(card: ShotCard, still: ShotStill): string {
+  const frame = (url: string, when: string, caption: string): string =>
+    `<figure><img src="${h(url)}" alt="What ${h(card.name)} sees${when}">${caption ? `<figcaption class="muted">${h(caption)}</figcaption>` : ''}</figure>`;
+  return still.last ? `${frame(still.first, ' as the shot begins', 'Start')}${frame(still.last, ' as the shot ends', 'End')}` : frame(still.first, '', '');
+}
+
+function cardHtml(card: ShotCard, units: UnitSystem, still: ShotStill | null): string {
   const row = (head: string, body: string) => `<dt>${h(head)}</dt><dd>${body}</dd>`;
   const lens = `${h(short(card.focalMm, 1))} mm at T${h(short(card.tStop, 1))}${card.lensSeries ? `, ${h(card.lensSeries)}` : ''}`;
   const height = `${h(lengthBoth(card.heightM, units))}${card.tripodLabel ? `, ${h(card.tripodLabel)} height` : ''}`;
@@ -1249,26 +1265,27 @@ function cardHtml(card: ShotCard, units: UnitSystem): string {
     row('Depth of field', dof),
     row('Angle of view', `${h(fixed(card.hFovDeg, 1))}° H × ${h(fixed(card.vFovDeg, 1))}° V`),
     row('Frame', frame),
-    row('Shot size', h(card.shotSizeLabel)),
     row('Move', move),
   ];
   if (card.gripRig) specs.push(row('Grip', h(card.gripRig)));
   const warnings = card.warnings.length
     ? `<ul class="warnings">${card.warnings.map((w) => `<li class="sev-${h(w.severity)}"><b>${h(humanize(w.severity))}:</b> ${h(w.title)}. ${h(w.description)}</li>`).join('')}</ul>`
     : '<p class="muted">No continuity warnings for this camera.</p>';
+  const continuity = `<h4>Continuity</h4>
+${warnings}`;
+  const figures = `<dl class="specs">${specs.join('')}</dl>`;
   const notes = card.notes.length ? `<ul>${card.notes.map((n) => `<li>${h(n)}</li>`).join('')}</ul>` : '';
   const subject = card.subjectName ? `<p class="muted">Subject: ${h(card.subjectName)}</p>` : '';
   return `<article class="card">
 <header><h3>${h(card.name)}</h3><span class="badge">${h(card.shotSize)}</span><span class="muted">${h(card.shotSizeLabel)}</span></header>
-<dl class="specs">${specs.join('')}</dl>
-<h4>Continuity</h4>
-${warnings}
+${still ? `<div class="shot"><div>${framesHtml(card, still)}${continuity}</div>${figures}</div>` : `${figures}
+${continuity}`}
 <div class="notes"><h4>Director notes</h4>${subject}${notes}<div class="ruled"><span></span><span></span><span></span></div></div>
 </article>`;
 }
 
-function shotsPage(ctx: BookContext, cards: readonly ShotCard[]): string {
-  const body = cards.length ? cards.map((c) => cardHtml(c, ctx.units)).join('\n') : '<p>No cameras in this scene.</p>';
+function shotsPage(ctx: BookContext, cards: readonly ShotCard[], stills: ShotStills | undefined): string {
+  const body = cards.length ? cards.map((c) => cardHtml(c, ctx.units, stillOf(stills, c.cameraId))).join('\n') : '<p>No cameras in this scene.</p>';
   return `<section class="page shots">
 <h2>Shot breakdown</h2>
 ${body}
@@ -1426,7 +1443,7 @@ export function buildShotBookHtml(scene: SceneData, opts: ShotBookOptions = {}):
   if (sun) contents.push('Sun and ephemeris');
   if (audio) contents.push('Audio cues and DAW stems');
 
-  const pages = [coverPage(ctx, audit, contents), blockingPage(ctx, o), lightingPage(ctx, o, fixtures), shotsPage(ctx, cards), kitPage(ctx, kit, fixtures)];
+  const pages = [coverPage(ctx, audit, contents), blockingPage(ctx, o), lightingPage(ctx, o, fixtures), shotsPage(ctx, cards, opts.stills), kitPage(ctx, kit, fixtures)];
   if (sun) pages.push(sunPage(ctx));
   if (audio) pages.push(audioPage(ctx));
 

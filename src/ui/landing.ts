@@ -4,6 +4,7 @@ import type { UnitChoice, UpAxisChoice } from '../locationImport.ts';
 import { describeSceneFileKind, sniffSceneFile, SNIFF_BYTES, type SceneFileKind } from '../sceneFileKind.ts';
 import { dropActionsFor, dropRefusal, propExtensionFor, type DropEntry } from '../dropBox.ts';
 import { otherUnitSystem, readUnitSystem, writeUnitSystem, type UnitSystem } from '../units.ts';
+import type { ShotStills } from '../continuity.ts';
 import type { SceneData } from '../model.ts';
 import type { SceneHost } from '../controllers/pageEdits.ts';
 import type { StorageProblem } from '../persistence.ts';
@@ -43,6 +44,8 @@ export interface LandingCallbacks {
   onExportNleTimeline?: (id: string) => void;
   onExportUe5Bridge?: (id: string) => void;
   onAiShotAnalysis?: (id: string) => void;
+  /** What every camera of a scene sees, for the Shot Book. */
+  shotStills?: (id: string) => Promise<ShotStills>;
   onExportScanObj?: (id: string) => void;
   onExportScanPly?: (id: string) => void;
   onExportScanUsd?: (id: string) => void;

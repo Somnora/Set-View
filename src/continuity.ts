@@ -97,9 +97,20 @@ export interface ContinuityAuditReport {
 // Storyboard Types
 // ---------------------------------------------------------------------------
 
+/** What a camera sees as its shot begins, and as it ends where that is another picture: JPEGs, as data URLs. */
+export interface ShotStill {
+  first: string;
+  last: string | null;
+}
+
+/** By camera id. */
+export type ShotStills = ReadonlyMap<string, ShotStill>;
+
 export interface StoryboardPanel {
   panelIndex: number;
   camera: CameraSetupData;
+  /** The real picture; null: svgVisual draws the frame. */
+  still: ShotStill | null;
   shotSize: ShotSize;
   shotSizeLabel: string;
   subjectDistanceM: number | null;

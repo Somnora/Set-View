@@ -202,8 +202,8 @@ SetView includes an automated multi-camera continuity audit and visual storyboar
 - **Frustum Incursion**: Detects when camera hardware enters the active field of view of another camera setup.
 
 ### 3. Visual Storyboards & Production Exports
-- **Vector Storyboard Panels**: Produces SVG panels with aspect-accurate viewfinders, rule-of-thirds composition grids, actor stance silhouettes, distance tags, and depth-of-field brackets.
-- **Printable HTML Binder**: Generates standalone, styled HTML storyboard sheets with shot numbers, optics specifications, script dialogue snippets, and continuity warning tags.
+- **Storyboard Panels**: One frame per camera with the picture that camera sees as its shot begins, and as it ends where something moves. The SVG sheet carries the pictures.
+- **Printable HTML Binder**: Generates standalone, styled HTML storyboard sheets with the pictures, shot numbers, the animatic's time codes, optics specifications, the lines heard during each shot, and continuity warning tags.
 - **AI Cinematographer Prompt Package**: Formats 3D blocking, camera optics, and spatial metadata into structured prompts for downstream AI analysis.
 
 ---

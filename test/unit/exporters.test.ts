@@ -109,6 +109,11 @@ import { buildSceneFile, parseSceneFile } from '../../src/persistence.ts';
 
 
 import { approx, exportScene } from '../helpers/shared.ts';
+import { checkXml } from '../helpers/xml.ts';
+import { createAcousticsConfig } from '../../src/acousticsConfig.ts';
+import { generateAes31IxmlManifest } from '../../src/acousticsReports.ts';
+import { generateStoryboard } from '../../src/continuityReports.ts';
+import { renderFloorplanSvg } from '../../src/exporters.ts';
 
 test('planBounds spans actors, their keyframes, and cameras', () => {
   const b = planBounds(exportScene());
@@ -1659,4 +1664,26 @@ test('scanExporters: moved furniture is exported where the scene has it; plane: 
   assert.deepEqual(getSemanticColor('Wall_Face'), SEMANTIC_PALETTE.wall);
   assert.deepEqual(getSemanticColor('storage'), SEMANTIC_PALETTE.shelf);
   assert.deepEqual(getSemanticColor('something else'), SEMANTIC_PALETTE.default);
+});
+
+test('every XML and SVG file opens in other programs, whatever things are called', () => {
+  // The helper itself: what a parser refuses.
+  for (const [bad, why] of [
+    ['<a>Storyboard & more</a>', /a bare &/], ['<a b="1 & 2"/>', /a bare & in an attribute/], ['<a><b></a>', /closes something else/], ['<a>', /never closed/],
+    ['<a/><b/>', /a second root/], ['<a x:y="1"/>', /not declared/], ['<a b="1" b="2"/>', /twice/], ['<a b=1/>', /a broken tag/], ['<a>\u0007</a>', /control character/], ['', /no element/],
+  ] as const) assert.throws(() => checkXml(bad), why, bad);
+  assert.equal(checkXml('<?xml version="1.0"?>\n<!DOCTYPE a>\n<!-- & --><a xmlns:x="u"><b x:c="&lt;1&#39;"/>&amp;</a>\n'), 2);
+
+  const { scene } = parseSceneFile(readFileSync(new URL('../sample_scene.setview.json', import.meta.url), 'utf8'))!;
+  const name = `<&">' ]]> --> &amp; \u0007x`;
+  scene.name = name;
+  for (const list of [scene.actors, scene.cameras, scene.lights, scene.props, scene.audioCues, scene.architecture?.walls]) for (const thing of list ?? []) (thing as { name: string }).name = name;
+  const files = {
+    'Premiere timeline': exportSceneTimeline(scene, 'fcp7_xml').content,
+    'Final Cut timeline': exportSceneTimeline(scene, 'fcpxml').content,
+    'floor plan': renderFloorplanSvg(scene),
+    'storyboard sheet': generateStoryboard(scene).svgDocument,
+    'sound report': generateAes31IxmlManifest(createAcousticsConfig('dialogue_soundstage'), name),
+  };
+  for (const [what, text] of Object.entries(files)) assert.ok(checkXml(text) > 20, what);
 });

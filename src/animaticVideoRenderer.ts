@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { ACTORS_GROUP } from './actors.ts';
 import type { AudioCueData } from './audioCues.ts';
 import { shotCameras } from './cameraMove.ts';
+import type { ShotStill, ShotStills } from './continuity.ts';
 import {
   animaticViews,
   burnIns,
@@ -156,6 +157,68 @@ export async function renderAnimatic(job: AnimaticJob, makeRenderer = newRendere
   }
 }
 
+/** The box a still fits into: on paper 9 cm wide, at 270 dots an inch. */
+const STILL = { width: 960, height: 540 };
+/**
+ * A shot gets a second picture when more than this share of the frame is another one at its end: little where the camera
+ * or somebody has moved, more where people only gesture.
+ */
+const CHANGED = { moved: 0.01, inPlace: 0.12 };
+
+/**
+ * What every camera of the open scene sees, for storyboards and the Shot Book: the first frame of its shot in the
+ * animatic, and the last one where that is another picture. In the camera's own shape, with nothing written on it.
+ */
+export async function renderShotStills(job: Pick<AnimaticJob, 'scene' | 'set' | 'signal'>, makeRenderer = newRenderer): Promise<ShotStills> {
+  const { scene, set, signal } = job;
+  const stills = new Map<string, ShotStill>();
+  if (!scene.cameras.length) return stills;
+  const options = normalizeDailiesConfig({ layout: 'single_cut', resolution: STILL });
+  const plan = calculateAnimaticSequencePlan(scene, options);
+  const stopIfCancelled = (): void => {
+    if (signal?.aborted) throw new DOMException('The pictures were cancelled', 'AbortError');
+  };
+  stopIfCancelled();
+  const [canvas, small] = [document.createElement('canvas'), document.createElement('canvas')];
+  Object.assign(canvas, STILL);
+  [small.width, small.height] = [48, 27];
+  const look = small.getContext('2d', { willReadFrequently: true });
+  const film = new Film(scene, set, options, plan, canvas);
+  const renderer = makeRenderer(STILL.width, STILL.height);
+  film.light = new SetLight(renderer, set.scene3, set.root);
+  try {
+    await set.ready();
+    await film.play.ready(plan.totalFrames / plan.fps);
+    /** The picture of one frame, and to compare: it in miniature, and where the camera and everybody are. */
+    const shoot = (n: number, id: string): { url: string; tiny: Uint8ClampedArray | undefined; places: number[] } => {
+      film.still(n / plan.fps, id, renderer);
+      look?.drawImage(canvas, 0, 0, small.width, small.height);
+      return { url: canvas.toDataURL('image/jpeg', 0.85), tiny: look?.getImageData(0, 0, small.width, small.height).data, places: film.places(id) };
+    };
+    for (const [i, cut] of plan.cuts.entries()) {
+      stopIfCancelled();
+      const first = shoot(cut.frameIndex, cut.cameraId);
+      const last = shoot((plan.cuts[i + 1]?.frameIndex ?? plan.totalFrames) - 1, cut.cameraId);
+      const moved = first.places.some((v, k) => Math.abs(v - last.places[k]) > 1);
+      const another = first.tiny && last.tiny && changed(first.tiny, last.tiny) > (moved ? CHANGED.moved : CHANGED.inPlace);
+      stills.set(cut.cameraId, { first: first.url, last: another ? last.url : null });
+      await new Promise((r) => setTimeout(r)); // the page stays alive between two shots
+    }
+    return stills;
+  } finally {
+    film.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+  }
+}
+
+/** The share of the pixels of two pictures that differ to the eye. */
+function changed(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
+  let n = 0;
+  for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 36) n++;
+  return n / (a.length / 4);
+}
+
 /**
  * The sound track: a clap on the first frame, and every cue at its time, as it was recorded or as playback plays it.
  * Not from where it stands on the set: an animatic is watched from a chair.
@@ -282,6 +345,27 @@ class Film {
       const color = { scene: '#fbbf24', lens: '#7dd3fc', timecode: '#ffffff', watermark: '#cbd5e1' }[line.what];
       this.pill(line.text, x, y, size, color, line.align, line.what === 'timecode');
     }
+  }
+
+  /** What a camera sees `t` seconds in, alone on the canvas, which takes the picture's shape. */
+  still(t: number, cameraId: string, renderer: THREE.WebGLRenderer): void {
+    this.play.at(t);
+    const cam = this.play.cameras.get(cameraId)!;
+    const { width, height } = renderer.domElement;
+    const box = fitAspect({ x: 0, y: 0, width, height }, aspectValue(cam.aspect));
+    this.canvas.width = box.width;
+    this.canvas.height = box.height;
+    renderer.setScissorTest(true);
+    this.onSet(() => this.shoot(renderer, { x: 0, y: 0, width: box.width, height: box.height }, cam));
+    // The picture stands in the lower left corner of the WebGL canvas, whose rows count from the top here.
+    this.ctx.drawImage(renderer.domElement, 0, height - box.height, box.width, box.height, 0, 0, box.width, box.height);
+  }
+
+  /** Where a camera and everybody are now, in steps that show: 5 cm, a degree, a millimeter of focal length. */
+  places(cameraId: string): number[] {
+    const { position: p, rotation: q, lensFocalLength } = this.play.cameras.get(cameraId)!;
+    const people = this.play.cast.all().flatMap((a) => a.root.position.toArray().map((v) => v / 0.05));
+    return [p.x / 0.05, p.y / 0.05, p.z / 0.05, q.x / 0.0087, q.y / 0.0087, q.z / 0.0087, q.w / 0.0087, lensFocalLength, ...people];
   }
 
   /** Runs `shoot` on the dressed set: this video's cast is in it, the crew's things are not, and the floor is there. */

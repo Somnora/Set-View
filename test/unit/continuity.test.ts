@@ -2,7 +2,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addKeyframe, createActor, createCameraSetup, createScene } from '../../src/model.ts';
+import { createAudioCue } from '../../src/audioCues.ts';
+import type { ShotStill } from '../../src/continuity.ts';
+import { calculateAnimaticSequencePlan, createDailiesConfig } from '../../src/dailiesEngine.ts';
+import { addCameraKeyframe, addKeyframe, createActor, createCameraSetup, createScene } from '../../src/model.ts';
 import { check30DegreeRule, checkEyelineMatch } from '../../src/continuity.ts';
 import {
   auditSceneContinuity,
@@ -17,6 +20,7 @@ import {
 } from '../../src/continuityReports.ts';
 import { buildAiShotAnalysisPrompt, renderFloorplanSvg } from '../../src/exporters.ts';
 import { simulateAiShotAnalysis } from '../../src/ui/modals/aiAnalysis.ts';
+import { checkXml } from '../helpers/xml.ts';
 
 
 
@@ -223,6 +227,81 @@ test('renderStoryboardPanelSvg & generateStoryboard produce valid visual SVG sto
   assert.ok(html.includes('<!DOCTYPE html>'));
   assert.ok(html.includes('SetView Storyboard'));
   assert.ok(html.includes(storyboard.sceneName));
+});
+
+const JPEG = (s: string): string => `data:image/jpeg;base64,/9j/${s}AAA=`;
+
+test('storyboards: what each camera sees, and how its shot ends where that is another picture', () => {
+  const s = createScene('Bank & Trust');
+  const level = { x: 0, y: 0, z: 0, w: 1 };
+  createActor(s, { x: 0, y: 0, z: 0 }, 0);
+  const still = createCameraSetup(s, { x: 0, y: 1.6, z: 3 }, level, 35, '16:9');
+  const moves = createCameraSetup(s, { x: 1, y: 1.5, z: 4 }, level, 50, '2.39:1');
+  createCameraSetup(s, { x: 2, y: 1.5, z: 4 }, level, 50, '4:3');
+  moves.name = 'Dolly <in>';
+  const stills = new Map<string, ShotStill>([
+    [still.id, { first: JPEG('one'), last: null }],
+    [moves.id, { first: JPEG('two'), last: JPEG('three') }],
+    ['gone', { first: JPEG('nobody'), last: null }],
+  ]);
+  const board = generateStoryboard(s, undefined, { stills });
+  assert.deepEqual(board.panels.map((p) => p.still), [stills.get(still.id), stills.get(moves.id), null]);
+  const { htmlDocument: html, svgDocument: svg } = board;
+  for (const n of ['one', 'two', 'three']) for (const doc of [html, svg]) assert.equal(doc.split(JPEG(n)).length, 2, `${n} once in each file`);
+  assert.ok(!html.includes('nobody') && !svg.includes('nobody'));
+  assert.match(html, /<figcaption>Start<\/figcaption>.*<figcaption>End<\/figcaption>/);
+  assert.equal(html.split('storyboard-card moves').length, 2, 'a shot with two pictures has a row to itself');
+  assert.ok(html.includes('alt="What Dolly &lt;in&gt; sees as the shot begins"'));
+  // The camera without a picture keeps the drawn frame.
+  assert.equal(html.split('<svg').length, 2);
+  // Side by side in the camera's own shape: (480 - 24) / 2 wide, 2.39:1.
+  assert.ok(svg.includes('width="228.0" height="95.4"'));
+  assert.ok(checkXml(svg) > 20, 'any program opens the file');
+});
+
+test('storyboards: a picture carries its own data, or it is not used', () => {
+  const s = createScene('x');
+  const cam = createCameraSetup(s, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+  const of = (still: ShotStill) => generateStoryboard(s, undefined, { stills: new Map([[cam.id, still]]) }).panels[0].still;
+  for (const bad of ['https://example.com/a.jpg', 'javascript:alert(1)', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:text/html;base64,PGI+', `${JPEG('a')}" onerror="x`, '']) {
+    assert.equal(of({ first: bad, last: null }), null, bad);
+    assert.deepEqual(of({ first: JPEG('a'), last: bad }), { first: JPEG('a'), last: null }, bad);
+  }
+});
+
+test('storyboards: the times are those of the animatic, the words those heard while the camera is on', () => {
+  const s = createScene('Talk');
+  const level = { x: 0, y: 0, z: 0, w: 1 };
+  const anna = createActor(s, { x: 0, y: 0, z: 0 }, 0);
+  anna.name = 'Anna';
+  anna.stance = 'seated-chair';
+  anna.animationClip = 'listen';
+  const ben = createActor(s, { x: 6, y: 0, z: 0 }, 0);
+  ben.name = 'Ben';
+  for (const z of [0, 3]) addKeyframe(ben, { x: 6, y: 0, z }, 0);
+  createCameraSetup(s, { x: 0, y: 1.5, z: 3 }, level, 50, '16:9');
+  const push = createCameraSetup(s, { x: 0, y: 1.5, z: 9 }, level, 35, '16:9');
+  for (const z of [9, 3]) addCameraKeyframe(push, { x: 0, y: 1.5, z }, level, 35);
+  const alone = createCameraSetup(s, { x: 6, y: 1.5, z: 8 }, level, 50, '16:9');
+  alone.rotation = { x: -0.0871557, y: 0, z: 0, w: 0.9961947 }; // 10 degrees down
+  s.audioCues = [createAudioCue({ name: 'line', type: 'dialogue', timestampS: 4.5, durationS: 2, transcript: 'I know.', attachedActorId: ben.id })];
+
+  const { panels, svgDocument } = generateStoryboard(s, undefined, { units: 'imperial' });
+  const plan = calculateAnimaticSequencePlan(s, createDailiesConfig());
+  const frame = (tc: string): number => tc.split(':').reduce((n, x, i) => n + Number(x) * [86400, 1440, 24, 1][i], 0);
+  assert.deepEqual(panels.map((p) => frame(p.timecodeIn)), plan.cuts.map((c) => c.frameIndex));
+  assert.equal(frame(panels[2].timecodeOut), plan.totalFrames);
+  assert.equal(panels[0].dialogueOrAction, 'Anna, sitting on a chair, listening.');
+  assert.equal(panels[1].dialogueOrAction, 'Ben: "I know."', 'said while the second camera is on');
+  assert.equal(panels[2].dialogueOrAction, 'Ben, walking.');
+  assert.match(panels[0].directorNote, /^Lens 4 ft 11 in up, level \| \d+ ft \d+ in from Anna$/);
+  assert.match(panels[1].directorNote, /Dolly Push-In \(6\.0m\) in \d+\.\d s$/);
+  assert.match(panels[2].directorNote, /tilted 10° down/);
+  assert.match(generateStoryboard(s).panels[0].directorNote, /^Lens 1\.50 m up/);
+  assert.ok(checkXml(svgDocument) > 40);
+  assert.equal(generateScriptBreakdownFromScene(s).sceneSlug, 'INT. TALK');
+  Object.assign(s.solar!, { enabled: true, outdoors: true });
+  assert.equal(generateScriptBreakdownFromScene(s).sceneSlug, 'EXT. TALK');
 });
 
 test('simulateAiContinuityBreakdown & buildAiContinuityPromptPackage output prompt content', () => {

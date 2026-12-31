@@ -1,4 +1,5 @@
 import { escapeHtml } from '../../escape.ts';
+import type { ShotStills } from '../../continuity.ts';
 import type { SceneData } from '../../model.ts';
 import {
   downloadNleTimelineExport,
@@ -13,7 +14,7 @@ import { createModalShell, wireTabBar } from '../modalShell.ts';
 import './styles/ai.css';
 
 /** Opens the interactive NLE Timeline and Shot List Exporter modal. */
-export function openNleExportModal(scene: SceneData, overlayRoot?: HTMLElement): void {
+export function openNleExportModal(scene: SceneData, overlayRoot?: HTMLElement, shotStills?: () => Promise<ShotStills>): void {
   const container = overlayRoot ?? document.body;
   // The wheel and wrist menus are 3D and stay live while a DOM overlay is up, so
   // this can be selected again with one already open. Two stacked full-screen
@@ -160,17 +161,25 @@ export function openNleExportModal(scene: SceneData, overlayRoot?: HTMLElement):
         shotBookBtn.textContent = shotBookLabel;
       }, 3000);
     };
-    try {
+    const make = async (): Promise<void> => {
       const snapshot = JSON.parse(JSON.stringify(scene)) as SceneData;
-      downloadShotBook(snapshot, { units: readUnitSystem(deviceStorage(), navigator.language), exportedAt: Date.now() })
-        .catch(failed)
-        .finally(() => {
-          shotBookBtn.disabled = false;
+      const exportedAt = Date.now();
+      let stills: ShotStills | undefined;
+      if (shotStills && scene.cameras.length) {
+        shotBookBtn.textContent = 'Drawing the pictures...';
+        stills = await shotStills().catch((e: unknown) => {
+          console.warn('[setview] a shot book without pictures', e);
+          return undefined;
         });
-    } catch (e) {
-      failed(e);
-      shotBookBtn.disabled = false;
-    }
+        shotBookBtn.textContent = shotBookLabel;
+      }
+      await downloadShotBook(snapshot, { units: readUnitSystem(deviceStorage(), navigator.language), exportedAt, stills });
+    };
+    void make()
+      .catch(failed)
+      .finally(() => {
+        shotBookBtn.disabled = false;
+      });
   };
 
   copyBtn.onclick = () => {

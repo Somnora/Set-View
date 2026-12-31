@@ -488,9 +488,10 @@ export class App {
         if (this.sceneFor(id)) void this.persistence.exportShotList(id);
       },
       // Landing entries only run outside a session, where modalHost() is body.
-      onExportNleTimeline: (id) => this.withScene(id, (s) => void studioModals.openNleExportModal(s, this.modalHost() ?? document.body)),
+      onExportNleTimeline: (id) => this.withScene(id, (s) => void studioModals.openNleExportModal(s, this.modalHost() ?? document.body, () => studioOpenersCtl.shotStills(this, id))),
+      shotStills: (id) => studioOpenersCtl.shotStills(this, id),
       onExportUe5Bridge: (id) => this.withScene(id, (s) => void studioModals.openUe5ExportModal(s, this.modalHost() ?? document.body)),
-      onAiShotAnalysis: (id) => this.withScene(id, (s) => void studioModals.openAiAnalysisModal(s, this.modalHost() ?? document.body)),
+      onAiShotAnalysis: (id) => studioOpenersCtl.openAiAnalysis(this, id),
       onExportScanObj: (id) => void this.persistence.exportScanObj(id),
       onExportScanPly: (id) => void this.persistence.exportScanPly(id),
       onExportScanUsd: (id) => void this.persistence.exportScanUsd(id),

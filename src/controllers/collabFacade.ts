@@ -53,6 +53,11 @@ export class CollabFacade {
     return this.real?.connected ?? false;
   }
 
+  /** In a room, or on the way into one. */
+  get inRoom(): boolean {
+    return this.real?.inRoom ?? false;
+  }
+
   get peerCount(): number {
     return this.real?.roster.count ?? 0;
   }
