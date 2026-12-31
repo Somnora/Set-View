@@ -15,8 +15,8 @@ import { DROP_MAX_BYTES, sceneDropName } from '../dropBox.ts';
 /**
  * There is more to a scene than its .setview.json carries: files (D22: a scan,
  * splat clouds, uploaded prop models, and any blob: a floor-plan image, a Photo
- * original, recorded cue takes: collectBlobRefs), or people, walls, furniture
- * and set dressing, which go to Unreal as models.
+ * original, recorded cue takes: collectBlobRefs), or people, walls, furniture,
+ * set dressing and LED walls, which go to Unreal as models.
  */
 export function sceneNeedsPackage(scene: SceneData): boolean {
   return (
@@ -24,6 +24,7 @@ export function sceneNeedsPackage(scene: SceneData): boolean {
     (scene.gaussianClouds?.length ?? 0) > 0 ||
     collectBlobRefs([scene]).size > 0 ||
     scene.actors.length > 0 ||
+    scene.icvfx?.enabled === true ||
     [scene.props, scene.architecture?.walls, scene.setDressing?.settledItems].some((things) => (things?.length ?? 0) > 0)
   );
 }

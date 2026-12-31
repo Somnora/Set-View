@@ -185,7 +185,7 @@ export async function exportPackage(p: Persistence, id: string, live?: SceneData
   }
 
   const models = await loadModelMaker().then(
-    (m) => m.packageModels(scene, bodies),
+    (m) => m.packageModels(scene, bodies, async (blobId) => (await p.blobs.getBlob(blobId))?.data ?? null),
     (e: unknown) => ({ files: [], problems: [`the walls, furniture and people (${(e as Error)?.message ?? e})`] }),
   );
   for (const { item, data } of models.files) add(item, data);

@@ -457,6 +457,7 @@ const ON_DEMAND_MODULES = [
   // The walls, furniture and people as models for Unreal: loaded with a package export
   'packageModels',
   'glbModels',
+  'ledModels',
   'peopleGlb',
   'glb',
   'png',

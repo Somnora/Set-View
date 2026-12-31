@@ -39,7 +39,7 @@ export interface LedLight {
 }
 
 /** White on a wall is white in the picture, as it is set on a stage, unless the wall cannot do it (setLight.ts: 1000 nits). */
-const gainOf = (wall: LedVolumeWall): number => Math.min(1, wall.brightnessNits / 1000);
+export const ledGain = (wall: LedVolumeWall): number => Math.min(1, wall.brightnessNits / 1000);
 
 type Mode = 'SKY' | 'GRID' | 'PANORAMA' | 'PLATE';
 
@@ -63,6 +63,39 @@ void main() {
   #include <fog_vertex>
 }`;
 
+/** The sky, and the land under it. */
+const SKY_AROUND = /* glsl */ `
+${SKY_GLSL}
+#ifdef CLOUDS
+#define PATCHES billows
+#else
+#define PATCHES noise
+#endif
+vec3 skyAround(vec3 dir, float fine) {
+  vec3 color = skyPicture(dir, fine);
+  // The land has patches, up to where they would be too small to see.
+  if (dir.y < 0.0) color *= mix(1.0, 0.6 + 0.8 * PATCHES(dir.xz / dir.y * 0.7), smoothstep(0.02, 0.15, -dir.y));
+  return color;
+}`;
+
+/** That sky as a picture that goes all the way round: ahead in its middle, straight up along its upper edge. */
+const PANORAMA_VERTEX = /* glsl */ `
+#include <common>
+varying vec2 vAngles;
+void main() {
+  vAngles = position.xy * vec2(PI, PI_HALF);
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}`;
+const PANORAMA_FRAGMENT = /* glsl */ `
+#include <common>
+varying vec2 vAngles;
+${SKY_AROUND}
+void main() {
+  vec3 dir = vec3(sin(vAngles.x) * cos(vAngles.y), sin(vAngles.y), -cos(vAngles.x) * cos(vAngles.y));
+  gl_FragColor = vec4(min(skyAround(dir, fwidth(dir.y)), 1.0), 1.0);
+  #include <colorspace_fragment>
+}`;
+
 const FRAGMENT = /* glsl */ `
 uniform vec3 uEye;      // the middle of the stage
 uniform vec3 uCamera;
@@ -79,12 +112,7 @@ varying vec2 vUv;
 #include <fog_pars_fragment>
 
 #ifdef SKY
-${SKY_GLSL}
-#ifdef CLOUDS
-#define PATCHES billows
-#else
-#define PATCHES noise
-#endif
+${SKY_AROUND}
 #endif
 
 #if defined(PANORAMA) || defined(PLATE)
@@ -115,9 +143,7 @@ void main() {
 
 #ifdef SKY
   vec2 fine = vec2(fwidth(stage.y), fwidth(lens.y));
-  color = skyPicture(dir, inFrame ? fine.y : fine.x);
-  // The land has patches, up to where they would be too small to see.
-  if (dir.y < 0.0) color *= mix(1.0, 0.6 + 0.8 * PATCHES(dir.xz / dir.y * 0.7), smoothstep(0.02, 0.15, -dir.y));
+  color = skyAround(dir, inFrame ? fine.y : fine.x);
 #endif
 
 #if defined(PANORAMA) || defined(PLATE)
@@ -290,7 +316,7 @@ export class LedPictureSource {
       defines: this.defines(),
       uniforms: {
         ...this.shared,
-        uGain: { value: gainOf(wall) },
+        uGain: { value: ledGain(wall) },
         uCabinets: { value: new THREE.Vector2(ledWidthM(wall) / 0.5, ledHeightM(wall) / 0.5) },
       },
       side: THREE.DoubleSide,
@@ -309,6 +335,33 @@ export class LedPictureSource {
   light(): LedLight | null {
     if (this.mode === 'GRID') return null;
     return (this.glow ??= this.measure());
+  }
+
+  /** What the walls show now: the picture's name, null for the sky and for the test grid, and where it lies. */
+  get shown(): { what: 'sky' | 'grid' | 'picture'; file: LedPicture | null; map: LedPictureMap } {
+    const what = this.mode === 'SKY' ? 'sky' : this.mode === 'GRID' ? 'grid' : 'picture';
+    return { what, file: what === 'picture' ? this.file : null, map: what === 'picture' ? this.map : { turn: [0, 1], span: null } };
+  }
+
+  /** Fills the renderer's canvas with the sky all the way round. */
+  drawSky(renderer: THREE.WebGLRenderer): void {
+    const material = new THREE.ShaderMaterial({ vertexShader: PANORAMA_VERTEX, fragmentShader: PANORAMA_FRAGMENT, defines: { CLOUDS: '' }, uniforms: this.sky.uniforms, depthTest: false });
+    const all = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+    all.frustumCulled = false;
+    renderer.render(all, new THREE.Camera());
+    all.geometry.dispose();
+    material.dispose();
+  }
+
+  /** The same without its clouds and hills, where nothing can draw it: RGBA, the first row on top. */
+  plainSky(width: number): { data: Uint8Array; width: number; height: number } {
+    const height = width / 2, data = new Uint8Array(4 * width * height).fill(255), dir = new THREE.Vector3();
+    for (let i = 0; i < width * height; i++) {
+      const way = (((i % width) + 0.5) / width - 0.5) * 2 * Math.PI, up = (0.5 - (Math.floor(i / width) + 0.5) / height) * Math.PI;
+      this.sky.colorAt(dir.set(Math.sin(way) * Math.cos(up), Math.sin(up), -Math.cos(way) * Math.cos(up)), _color).convertLinearToSRGB();
+      [_color.r, _color.g, _color.b].forEach((v, k) => (data[4 * i + k] = Math.round(255 * Math.min(1, Math.max(0, v)))));
+    }
+    return { data, width, height };
   }
 
   /** When the picture is there, or is known not to come. */
@@ -414,7 +467,7 @@ export class LedPictureSource {
           const far = Math.max(1, _dir.length());
           _dir.normalize();
           const facing = -(_dir.x * p.normal.x + _dir.y * p.normal.y + _dir.z * p.normal.z);
-          const part = (gainOf(wall) * Math.max(0, facing) * p.widthM * p.heightM * disc) / ROWS / (far * far);
+          const part = (ledGain(wall) * Math.max(0, facing) * p.widthM * p.heightM * disc) / ROWS / (far * far);
           const bright = part * luminance(this.colorAt(_dir, _color));
           color.add(_color.multiplyScalar(part));
           to.addScaledVector(_dir, bright);

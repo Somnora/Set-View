@@ -13,15 +13,18 @@ import type { SolarEnvironmentConfig } from './solarConfig.ts';
 /** How deep the cabinets are, meters: what one sees of a wall from above, as in a floor plan. */
 const DEPTH_M = 0.1;
 
+/** Of a full circle: a round ceiling meets the wall under it without a gap. */
+const SIDES = 48;
+
 /** A wall's surface where it stands on the stage. */
 function wallGeometry(wall: LedVolumeWall): THREE.BufferGeometry {
   let geo: THREE.BufferGeometry;
   if (wall.type === 'curved_perimeter' && wall.radiusM > 0) {
     const arc = (wall.arcAngleDeg * Math.PI) / 180;
-    const sides = Math.max(16, Math.min(64, Math.round((wall.arcAngleDeg / 360) * 48)));
+    const sides = Math.max(1, Math.ceil((wall.arcAngleDeg / 360) * SIDES - 1e-9));
     geo = new THREE.CylinderGeometry(wall.radiusM, wall.radiusM, wall.heightM, sides, 1, true, Math.PI / 2 - arc / 2, arc);
   } else if (wall.type === 'ceiling_canopy') {
-    geo = wall.radiusM > 0 ? new THREE.CircleGeometry(wall.radiusM, 32) : new THREE.PlaneGeometry(wall.widthM, wall.widthM);
+    geo = wall.radiusM > 0 ? new THREE.CircleGeometry(wall.radiusM, SIDES) : new THREE.PlaneGeometry(wall.widthM, wall.widthM);
   } else {
     geo = new THREE.PlaneGeometry(wall.widthM, wall.heightM);
   }
@@ -34,7 +37,7 @@ function rimGeometry(wall: LedVolumeWall, eye: Vec3D): THREE.BufferGeometry {
   let geo: THREE.BufferGeometry;
   if (wall.type === 'curved_perimeter' && wall.radiusM > 0) {
     const arc = (wall.arcAngleDeg * Math.PI) / 180;
-    geo = new THREE.RingGeometry(wall.radiusM, wall.radiusM + DEPTH_M, 48, 1, -arc / 2, arc).rotateX(-Math.PI / 2);
+    geo = new THREE.RingGeometry(wall.radiusM, wall.radiusM + DEPTH_M, SIDES, 1, -arc / 2, arc).rotateX(-Math.PI / 2);
   } else {
     const front = Math.sin(wall.rotationY) * (eye.x - wall.center.x) + Math.cos(wall.rotationY) * (eye.z - wall.center.z);
     geo = new THREE.PlaneGeometry(wall.widthM, DEPTH_M).rotateX(-Math.PI / 2).translate(0, 0, (front < 0 ? DEPTH_M : -DEPTH_M) / 2);

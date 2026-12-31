@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // The models a package carries for other programs, as SetView draws them: the
 // set in one GLB (walls with their finish, doors, windows, furniture, set
-// dressing) and a GLB for every actor, with all they do in it. The manifest
+// dressing, LED walls with their picture) and a GLB for every actor, with all
+// they do in it. The manifest
 // says which mesh is what and where it stands; import_setview.py puts it there
 // in Unreal. Loaded with a package export, never at boot.
 // ---------------------------------------------------------------------------
@@ -11,6 +12,7 @@ import { ArchitectureRenderer } from './architectureRenderer.ts';
 import type { PackageModel, PlacedModel } from './bundle.ts';
 import { dressingShape } from './dressingShapes.ts';
 import { modelsToGlb, type GlbPiece } from './glbModels.ts';
+import { ledStage, type LedStage } from './ledModels.ts';
 import type { SceneData } from './model.ts';
 import { actingPeople, type Bodies } from './peopleGlb.ts';
 import { resolvePropSourceType } from './props.ts';
@@ -27,12 +29,15 @@ export interface ModelFile {
   data: Uint8Array;
 }
 
+/** Where a picture on the LED walls comes from. */
+export type OpenBlob = (blobId: string) => Promise<Blob | null>;
+
 /** All models of a scene, and what could not be made, with why: whoever reads the package has stand-ins for that. */
-export async function packageModels(scene: SceneData, bodies?: Bodies): Promise<{ files: ModelFile[]; problems: string[] }> {
+export async function packageModels(scene: SceneData, bodies?: Bodies, openBlob: OpenBlob = async () => null): Promise<{ files: ModelFile[]; problems: string[] }> {
   const files: ModelFile[] = [], problems: string[] = [];
-  for (const [what, make] of [['the walls and furniture', setModel], ['the people', peopleModels]] as const) {
+  for (const [what, make] of [['the walls and furniture', () => setModel(scene, openBlob)], ['the people', () => peopleModels(scene, bodies)]] as const) {
     try {
-      files.push(...(await make(scene, bodies)));
+      files.push(...(await make()));
     } catch (e) {
       console.warn(`[setview] ${what} are not in the package as models`, e);
       problems.push(`${what} (${(e as Error)?.message ?? e})`);
@@ -49,18 +54,19 @@ async function peopleModels(scene: SceneData, bodies?: Bodies): Promise<ModelFil
 }
 
 /** The set as one file; none when nothing stands in it. */
-async function setModel(scene: SceneData): Promise<ModelFile[]> {
+async function setModel(scene: SceneData, openBlob: OpenBlob): Promise<ModelFile[]> {
   const pieces: GlbPiece[] = [];
   const things: PlacedModel[] = [];
-  const place = (what: PlacedModel['what'], id: string, name: string, mesh: string, m: THREE.Matrix4, on?: string): void => {
+  const place = (what: PlacedModel['what'], id: string, name: string, mesh: string, m: THREE.Matrix4, more: Pick<PlacedModel, 'on' | 'level'> = {}): void => {
     const position = new THREE.Vector3(), rotation = new THREE.Quaternion(), scale = new THREE.Vector3();
     m.decompose(position, rotation, scale);
     const short = (v: number) => Math.round(v * 1e7) / 1e7;
     const [x, y, z] = position.toArray().map(short), [sx, sy, sz] = scale.toArray().map(short), [qx, qy, qz, qw] = rotation.toArray().map(short);
-    things.push({ what, id, ...(on && { on }), name, mesh, position: [x, y, z], rotation: [qx, qy, qz, qw], scale: [sx, sy, sz] });
+    things.push({ what, id, ...more, name, mesh, position: [x, y, z], rotation: [qx, qy, qz, qw], scale: [sx, sy, sz] });
   };
 
   const walls = new ArchitectureRenderer();
+  let stage: LedStage | null = null;
   try {
     walls.setArchitecture(scene.architecture);
     await walls.whenReady();
@@ -75,7 +81,7 @@ async function setModel(scene: SceneData): Promise<ModelFile[]> {
       doors.flatMap((door) => door.children.map((leaf) => ({ leaf, id: door.name.slice('door_'.length) }))).forEach(({ leaf, id }, n) => {
         const own = `${mesh}_door_${n + 1}`;
         pieces.push({ name: own, object: leaf });
-        place('door', id, `${wall.name} door`, own, leaf.matrixWorld, wall.id);
+        place('door', id, `${wall.name} door`, own, leaf.matrixWorld, { on: wall.id });
       });
     });
 
@@ -110,10 +116,17 @@ async function setModel(scene: SceneData): Promise<ModelFile[]> {
       q.setFromEuler(new THREE.Euler(it.rotation.x, it.rotation.y, it.rotation.z, 'XYZ'));
       place('dressing', it.id, it.name, mesh, m.compose(new THREE.Vector3().copy(it.position), q, new THREE.Vector3().copy(it.scale)));
     }
+    stage = await ledStage(scene, openBlob);
+    stage?.walls.forEach(({ wall, object, level }, i) => {
+      const mesh = `led_wall_${i + 1}`;
+      pieces.push({ name: mesh, object });
+      place('led', wall.id, wall.name, mesh, object.matrixWorld, { level });
+    });
     if (!pieces.length) return [];
-    return [{ item: { kind: 'model', role: 'set', path: 'models/set.glb', things }, data: await modelsToGlb(pieces) }];
+    return [{ item: { kind: 'model', role: 'set', path: 'models/set.glb', things, ...(stage && { leds: stage.leds }) }, data: await modelsToGlb(pieces) }];
   } finally {
     walls.dispose();
+    stage?.dispose();
     for (const { object } of pieces) if (object instanceof ShapeModel) object.geometry.dispose();
   }
 }

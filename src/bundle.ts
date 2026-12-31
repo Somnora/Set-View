@@ -356,17 +356,27 @@ export type PackageItem =
 /** A model for other programs (packageModels.ts). SetView does not read one back: it makes it from the scene. */
 export type PackageModel =
   /** Everything of the set that stands still, each kind of thing one mesh. */
-  | { kind: 'model'; role: 'set'; path: string; things: PlacedModel[] }
+  | { kind: 'model'; role: 'set'; path: string; things: PlacedModel[]; leds?: PackageLeds }
   /** An actor with all they do in `frames` frames; the figure times `scale` is the actor. */
   | { kind: 'model'; role: 'actor'; path: string; actorId: string; person: string; scale: number; fps: number; frames: number };
 
+/** What the LED walls of a set show, and the light they throw on it (ledModels.ts). */
+export interface PackageLeds {
+  /** The picture on all of them: its name in the set's file, and where it lies (LedPictureMap in icvfxEngine.ts). Null: a test grid. */
+  picture: { name: string; turn: [number, number]; span: [number, number, number, number] | null } | null;
+  /** From the set to where most of it comes from, its color (linear), and how much: from there, and from all around (LedLight in ledPicture.ts). */
+  light: { to: [number, number, number]; color: [number, number, number]; level: number; around: number } | null;
+}
+
 /** Which mesh of the set's file is what, and where it stands in the scene: meters, a quaternion, a scale. */
 export interface PlacedModel {
-  what: 'wall' | 'door' | 'prop' | 'dressing';
-  /** Of the wall, the prop or the piece of dressing; a door's leaf has its door's. */
+  what: 'wall' | 'door' | 'prop' | 'dressing' | 'led';
+  /** Of the wall (an LED wall, too), the prop or the piece of dressing; a door's leaf has its door's. */
   id: string;
   /** The wall a door hangs in, which comes before it. */
   on?: string;
+  /** How bright the white of an LED wall is, of the stage's white. */
+  level?: number;
   name: string;
   mesh: string;
   position: [number, number, number];

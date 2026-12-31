@@ -12,6 +12,7 @@
       import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
       import { ledViewPoint } from '../src/icvfxEngine.ts';
       import { LedVolumeRenderer } from '../src/icvfxRenderer.ts';
+      import { ledStage } from '../src/ledModels.ts';
       import { SetLight } from '../src/setLight.ts';
       import { createSolarEnvironmentConfig } from '../src/solarConfig.ts';
       const out = document.getElementById('out'), bad = [], lines = [];
@@ -190,6 +191,32 @@
         const steps = new Set(Array.from({ length: 300 }, (_, i) => at(-1 + i / 150, 0.31).join()));
         check(steps.size > 2, `the test grid has lines: ${steps.size} colors`);
         scene.fog = null;
+
+        // --- the sky as a file, for Unreal: the same sky as on the wall
+        await show('mega_360', undefined);
+        for (const preset of ['golden_hour_sunset', 'high_noon_clear']) {
+          const solar = createSolarEnvironmentConfig(preset);
+          leds.setSky(solar);
+          const forUnreal = await ledStage({ icvfx: leds.getConfig(), solar }, async () => null);
+          const file = forUnreal.walls[0].object.children[0].material.map;
+          const bitmap = await createImageBitmap(new Blob([file.bytes], { type: file.mimeType }));
+          const flat = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
+          flat.drawImage(bitmap, 0, 0);
+          let worst = 0, seen = 0;
+          for (const yaw of [0, 35, 90, 140, 179, -120, -50]) {
+            for (const pitch of [-6, -3, 2, 8, 18]) {
+              shoot(camera([eye.x, eye.y, eye.z], yaw, pitch, 20), true, 'the wall');
+              const wall = at(0, 0);
+              const u = 0.5 - yaw / 360, v = 0.5 - pitch / 180;
+              const inFile = flat.getImageData(Math.floor(u * bitmap.width) - 1, Math.floor(v * bitmap.height) - 1, 3, 3).data;
+              const mean = [0, 1, 2].map((k) => { let sum = 0; for (let i = 0; i < 9; i++) sum += inFile[4 * i + k]; return sum / 9; });
+              worst = Math.max(worst, ...wall.map((c, k) => Math.abs(c - mean[k])));
+              seen++;
+            }
+          }
+          check(bitmap.width === 4096 && bitmap.height === 2048 && file.mimeType === 'image/jpeg' && worst < 9, `${preset} as a file of ${Math.round(file.bytes.length / 1024)} kB: in ${seen} directions no more than ${worst.toFixed(1)} of 255 beside the wall`);
+          forUnreal.dispose();
+        }
 
         // --- the light on the set is the light of what the walls show
         const M = 128;

@@ -5,8 +5,9 @@
 //
 // The colours at the corners go along (they hold the soft shade too), and so
 // do the pictures on walls. What shines by itself becomes a glowing material,
-// as bright as white paint in the light of the set's lamps (GLOW_NITS). The
-// shade on the floor stays here: other programs make their own.
+// as bright as white paint in the light of the set's lamps (GLOW_NITS), with
+// its picture when it has one. The shade on the floor stays here: other
+// programs make their own.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
@@ -23,6 +24,18 @@ export interface GlbPiece {
   without?: readonly THREE.Object3D[];
 }
 
+/** A picture that is a file already, and goes in as it is. Its corners count from its upper left, as glTF has them. */
+export class FilePicture extends THREE.Texture {
+  readonly bytes: Uint8Array;
+  readonly mimeType: 'image/png' | 'image/jpeg';
+
+  constructor(bytes: Uint8Array, mimeType: FilePicture['mimeType'], wrap: THREE.Wrapping) {
+    super(undefined, THREE.UVMapping, wrap, wrap);
+    this.bytes = bytes;
+    this.mimeType = mimeType;
+  }
+}
+
 /** What the picture takes for white on a stage in Unreal, cd/m2 (LUX_PER_UNIT in import_setview.py): what glows is white, too. */
 const GLOW_NITS = 1000;
 
@@ -33,7 +46,7 @@ interface Look {
   rgba: [number, number, number, number];
   bothSides: boolean;
   glows: boolean;
-  picture: THREE.DataTexture | null;
+  picture: THREE.DataTexture | FilePicture | null;
 }
 
 /** The corners and triangles of one piece that look the same. */
@@ -138,12 +151,12 @@ class Looks {
   find(m: THREE.MeshLambertMaterial, rgb: THREE.Color, glows: boolean): number {
     const rgba: Look['rgba'] = [rgb.r, rgb.g, rgb.b, m.transparent ? m.opacity : 1];
     const bothSides = m.side === THREE.DoubleSide;
-    const picture = m.map as THREE.DataTexture | null;
+    const picture = m.map as Look['picture'];
     const key = [glows, bothSides, picture?.uuid ?? '', m.vertexColors && !glows, ...rgba.map((v) => Math.round(v * 4096))].join(' ');
     let have = this.all.get(key);
     if (!have) {
-      const what = glows ? 'light' : m.name || (rgba[3] < 1 ? 'glass' : m.vertexColors ? 'solid' : 'paint');
-      const hex = glows || (what === 'paint') ? `_${rgb.getHexString()}` : '';
+      const what = m.name || (glows ? 'light' : rgba[3] < 1 ? 'glass' : m.vertexColors ? 'solid' : 'paint');
+      const hex = what === 'light' || what === 'paint' ? `_${rgb.getHexString()}` : '';
       const taken = [...this.all.values()].map((l) => l.look.name);
       let name = `${what}${hex}`.replace(/[^A-Za-z0-9]+/g, '_');
       for (let n = 2; taken.includes(name); n++) name = `${what}${hex}_${n}`.replace(/[^A-Za-z0-9]+/g, '_');
@@ -155,17 +168,24 @@ class Looks {
 
   async write(out: GlbWriter): Promise<void> {
     const { doc } = out;
-    const pictures = new Map<THREE.DataTexture, number>();
+    const pictures = new Map<THREE.Texture, number>();
+    /** glTF's numbers for how a picture goes on past its edge. */
+    const wraps: number[] = [];
     const extensions = new Set<string>();
     doc.materials = [];
     for (const { look } of this.all.values()) {
       const { rgba, picture } = look;
       if (picture && !pictures.has(picture)) {
-        const { data, width, height } = picture.image as { data: Uint8Array; width: number; height: number };
-        const png = await encodePng(data, width, height);
-        (doc.images ??= []).push({ bufferView: out.view(png), mimeType: 'image/png', name: look.name });
-        (doc.samplers ??= [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }]);
-        (doc.textures ??= []).push({ sampler: 0, source: doc.images.length - 1 });
+        const file = picture instanceof FilePicture;
+        const { data, width, height } = (picture.image ?? {}) as { data: Uint8Array; width: number; height: number };
+        const bytes = file ? picture.bytes : await encodePng(data, width, height);
+        (doc.images ??= []).push({ bufferView: out.view(bytes), mimeType: file ? picture.mimeType : 'image/png', name: look.name });
+        const wrap = file && picture.wrapS === THREE.ClampToEdgeWrapping ? 33071 : 10497;
+        if (!wraps.includes(wrap)) {
+          wraps.push(wrap);
+          (doc.samplers ??= []).push({ magFilter: 9729, minFilter: 9987, wrapS: wrap, wrapT: wrap });
+        }
+        (doc.textures ??= []).push({ sampler: wraps.indexOf(wrap), source: doc.images.length - 1 });
         pictures.set(picture, doc.textures.length - 1);
       }
       const base = look.glows ? [0, 0, 0, 1] : rgba;
@@ -175,7 +195,7 @@ class Looks {
         name: look.name,
         pbrMetallicRoughness: {
           baseColorFactor: base,
-          ...(picture && { baseColorTexture: { index: pictures.get(picture) } }),
+          ...(picture && !look.glows && { baseColorTexture: { index: pictures.get(picture) } }),
           metallicFactor: 0,
           roughnessFactor: rgba[3] < 1 ? 0.1 : 0.9,
         },
@@ -183,6 +203,7 @@ class Looks {
         ...(look.bothSides && { doubleSided: true }),
         ...(look.glows && {
           emissiveFactor: rgba.slice(0, 3).map((v) => v / most),
+          ...(picture && { emissiveTexture: { index: pictures.get(picture) } }),
           extensions: { KHR_materials_emissive_strength: { emissiveStrength: most * GLOW_NITS } },
         }),
       });

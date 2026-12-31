@@ -10,6 +10,9 @@ import { createWallData, type WallFinishType } from '../../src/architecture.ts';
 import type { PackageModel, PlacedModel } from '../../src/bundle.ts';
 import { ContactShade } from '../../src/contactShade.ts';
 import { modelsToGlb } from '../../src/glbModels.ts';
+import { createLedVolumeConfig, type LedVolumeConfig, type LedVolumePresetId } from '../../src/icvfxConfig.ts';
+import { ledHeightM, ledPictureMap, ledPicturePlace, ledViewPoint, ledWidthM } from '../../src/icvfxEngine.ts';
+import { LedVolumeRenderer } from '../../src/icvfxRenderer.ts';
 import { addKeyframe, createActor, createScene, type SceneData } from '../../src/model.ts';
 import { MODEL_FPS, packageModels, type ModelFile } from '../../src/packageModels.ts';
 import { PLAIN_FIGURE } from '../../src/people.ts';
@@ -274,4 +277,108 @@ test('what cannot be made is named and left out; the rest comes along', async ()
     console.warn = warn;
   }
   assert.deepEqual(await packageModels(createSceneFromTemplate('empty-stage', 'Empty')), { files: [], problems: [] });
+});
+
+type Look = { name: string; emissiveFactor?: number[]; emissiveTexture?: { index: number }; extensions?: Record<string, { emissiveStrength: number }> };
+
+/** A stage with an LED volume, and its set as a package has it. */
+async function ledSet(stage: LedVolumePresetId, over: Partial<LedVolumeConfig> = {}, openBlob?: (id: string) => Promise<Blob | null>) {
+  const scene = createSceneFromTemplate('empty-stage', 'LED');
+  scene.icvfx = createLedVolumeConfig(stage, { enabled: true, ...over });
+  const { files, problems } = await packageModels(scene, undefined, openBlob);
+  assert.deepEqual(problems, []);
+  return { scene, walls: scene.icvfx.walls.filter((w) => w.enabled), ...setOf(files) };
+}
+
+test('LED walls go along where they stand: lit towards the stage, cabinets behind, each corner at its place in the picture', async () => {
+  for (const stage of ['commercial_180', 'mega_360', 'horseshoe_270', 'flat_backdrop', 'cube_studio'] as const) {
+    const { item, glb, walls } = await ledSet(stage);
+    assert.deepEqual(item.things.map((t) => [t.what, t.id, t.name]), walls.map((w) => ['led', w.id, w.name]));
+    const eye = ledViewPoint(walls), at = new THREE.Vector3(eye.x, eye.y, eye.z), map = ledPictureMap(walls, 2);
+    for (const [i, wall] of walls.entries()) {
+      const thing = item.things[i], m = matrixOf(thing), mesh = glb.doc.meshes!.find((x) => x.name === thing.mesh)!;
+      assert.deepEqual(thing.position, [wall.center.x, wall.center.y, wall.center.z].map((v) => Math.round(v * 1e7) / 1e7), 'it turns about its middle');
+      const looks = mesh.primitives.map((p) => glb.doc.materials![p.material!] as unknown as Look);
+      assert.deepEqual(looks.map((l) => l.name.replace(/_\d$/, '')), ['led_sky', 'led_cabinet']);
+      const all = placed(glb.triangles(thing.mesh, GLOW), m), body = surface(all);
+      const lit = all.filter((t) => t.rgb[0].r > 0.1), front = surface(lit);
+      const round = wall.type === 'ceiling_canopy' && wall.radiusM > 0, wide = ledWidthM(wall), high = ledHeightM(wall);
+      const area = round ? Math.PI * wall.radiusM ** 2 : wide * high;
+      assert.ok(Math.abs(front.area / area - 1) < 0.004, `${stage} ${wall.name}: ${front.area} m2 of ${area}`);
+      assert.ok(Math.abs(body.volume / (area * 0.1) - 1) < 0.03, `${stage} ${wall.name}: a closed body, right side out: ${body.volume} m3 for ${area * 0.1}`);
+      assert.ok(body.facing > 0.98 * body.area, 'its normals look the way its triangles do');
+      for (const t of lit) {
+        const [a, b, c] = t.at, n = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
+        assert.ok(n.dot(new THREE.Vector3().subVectors(at, a)) > 0, `${stage} ${wall.name}: the picture is on the side of the stage`);
+      }
+      // What a corner shows is what lies in its direction.
+      const prim = mesh.primitives[0], uv = glb.numbers(prim.attributes.TEXCOORD_0).values, spots = glb.numbers(prim.attributes.POSITION).values;
+      for (let k = 0; k < uv.length / 2; k++) {
+        const dir = new THREE.Vector3().fromArray(spots, 3 * k).applyMatrix4(m).sub(at), [u, v] = ledPicturePlace(map, dir);
+        if (Math.hypot(dir.x, dir.z) < 1e-3) continue; // right overhead: every heading
+        const off = Math.abs(uv[2 * k] - u);
+        assert.ok(Math.min(off, Math.abs(off - 1)) < 1e-4 && Math.abs(uv[2 * k + 1] - (1 - v)) < 1e-4, `${stage} ${wall.name}: ${uv.slice(2 * k, 2 * k + 2)} for ${[u, 1 - v]}`);
+      }
+      // No piece reaches over the picture's edge and back.
+      for (let k = 0; k < uv.length; k += 6) {
+        const across = [uv[k], uv[k + 2], uv[k + 4]];
+        assert.ok(Math.max(...across) - Math.min(...across) < 0.55, `${stage} ${wall.name}: ${across}`);
+      }
+    }
+  }
+});
+
+test('LED walls bring their picture and their light: the sky, a test grid, or the file itself', async () => {
+  const picture = (glb: GlbFile) => {
+    const look = glb.doc.materials!.find((l) => (l as unknown as Look).emissiveTexture) as unknown as Look;
+    const texture = glb.doc.textures![look.emissiveTexture!.index], image = glb.doc.images![texture.source!];
+    return { look, name: image.name, type: image.mimeType, bytes: glb.image(texture.source!), wrap: glb.doc.samplers![texture.sampler!].wrapS };
+  };
+  const sky = await ledSet('commercial_180'), shown = picture(sky.glb);
+  assert.deepEqual(sky.item.leds!.picture, { name: 'led_sky', turn: [0, 1], span: null });
+  assert.deepEqual([shown.name, shown.type, shown.wrap], ['led_sky', 'image/png', 10497]);
+  const { width, height, rgba } = decodePng(shown.bytes), brightness = (y: number) => rgba[4 * (y * width + width / 2)] + rgba[4 * (y * width + width / 2) + 1];
+  assert.deepEqual([width, height], [512, 256]);
+  assert.ok(brightness(100) > 1.5 * brightness(156), 'the sky is over the land');
+  // The same light as on the set.
+  const r = new LedVolumeRenderer(sky.scene.icvfx);
+  r.setSky(sky.scene.solar!);
+  const { to, color, level, around } = r.light()!, light = sky.item.leds!.light!;
+  [...to.toArray(), ...color.toArray(), level, around].forEach((v, i) => assert.ok(Math.abs(v - [...light.to, ...light.color, light.level, light.around][i]) < 2e-6));
+  r.dispose();
+
+  // White is white, unless the wall cannot.
+  const walls = createLedVolumeConfig('horseshoe_270').walls.map((w, i) => ({ ...w, brightnessNits: i ? 1500 : 600 }));
+  const dim = await ledSet('horseshoe_270', { walls });
+  assert.deepEqual(dim.item.things.map((t) => t.level), dim.walls.map((w) => (w.brightnessNits === 600 ? 0.6 : 1)));
+  dim.item.things.forEach((t) => {
+    const look = dim.glb.doc.materials![dim.glb.doc.meshes!.find((x) => x.name === t.mesh)!.primitives[0].material!] as unknown as Look;
+    assert.deepEqual(look.emissiveFactor, [1, 1, 1]);
+    assert.ok(Math.abs(look.extensions!.KHR_materials_emissive_strength.emissiveStrength - 1000 * t.level!) < 1e-6);
+  });
+
+  const grid = await ledSet('flat_backdrop', { picture: 'grid' });
+  assert.deepEqual(grid.item.leds, { picture: null, light: null });
+  assert.equal(picture(grid.glb).name, 'led_grid');
+  const uv = grid.glb.numbers(grid.glb.doc.meshes![0].primitives[0].attributes.TEXCOORD_0).values;
+  assert.ok(Math.abs(Math.max(...uv.filter((_, i) => i % 2 === 0)) - grid.walls[0].widthM / 0.5) < 1e-4, 'a cabinet is half a meter wide');
+
+  // A file of the user's own goes along as it is. Node cannot open one: a stand-in for the browser says it did.
+  const own = { blobId: 'b', format: 'jpeg', name: 'street.jpg', widthPx: 3000, heightPx: 1000 } as const, bytes = Uint8Array.of(1, 2, 3, 4, 5);
+  const g = globalThis as unknown as { createImageBitmap?: unknown; document?: unknown };
+  g.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
+  g.document = { createElement: () => ({ getContext: () => null }) };
+  try {
+    const file = await ledSet('commercial_180', { picture: own }, async (id) => (id === 'b' ? new Blob([bytes]) : null)), mine = picture(file.glb);
+    assert.deepEqual([mine.name, mine.type, mine.wrap, [...mine.bytes]], ['led_picture', 'image/jpeg', 33071, [...bytes]]);
+    assert.deepEqual(file.item.leds!.picture, { name: 'led_picture', ...ledPictureMap(file.walls, 3) });
+    // One that is lost leaves the sky, as on the stage.
+    assert.equal((await ledSet('commercial_180', { picture: own }, async () => null)).item.leds!.picture!.name, 'led_sky');
+  } finally {
+    delete g.createImageBitmap;
+    delete g.document;
+  }
+  const off = createSceneFromTemplate('empty-stage', 'Off');
+  off.icvfx = createLedVolumeConfig('commercial_180', { enabled: false });
+  assert.deepEqual((await packageModels(off)).files, []);
 });
