@@ -42,9 +42,10 @@
      (one undo step), R+drag (-30 degrees), a held ArrowRight (+3 cm, one
      step), Match Cam to View (CAM A at the view, camera_add, the view backs
      off 0.75 m), click B through its pick proxy and Delete it (actor_remove),
-     the light's Kelvin in the inspector (light_update), Place: Actor, and the
-     Escape cascade. Headed only (rAF); the seeded scene and the saved keys are
-     restored afterwards. Run: npm run smoke:headless -- --headed 'preview?edit'.
+     the light's Kelvin in the inspector (light_update), the set outdoors and
+     its time of day, Place: Actor, and the Escape cascade. Headed only (rAF);
+     the seeded scene and the saved keys are restored afterwards.
+     Run: npm run smoke:headless -- --headed 'preview?edit'.
      Serve: npm run smoke:headless -- preview --headed (starts vite.http.config.ts),
      or npx vite --config vite.http.config.ts and open
      http://localhost:5174/test/preview-smoke.html -->
@@ -841,7 +842,34 @@
             expect(typesSince(sentBeforeLight).includes('light_update'), `light: a light_update patch (${typesSince(sentBeforeLight).join(', ')})`);
           }
 
-          // 12. Place: Actor, then a click on the floor.
+          // 12. The sun: the set goes outdoors in the Sun studio, then the time of day on the bar.
+          stage = 'sun';
+          const lightNow = () => barButton('Light:')?.textContent;
+          const sunRow = document.querySelector('.preview-sun');
+          const solar = () => t.app().sceneData.solar;
+          expect(lightNow() === 'Light: Lamps' && sunRow?.style.display === 'none', `sun: on a stage first (${lightNow()})`);
+          barButton('☀️ Sun').click();
+          (await until(() => document.querySelector('#solar-outdoors-toggle'))).click();
+          document.querySelector('#solar-save-btn').click();
+          await until(() => lightNow() === 'Light: Daylight', 5000);
+          expect(solar().outdoors && lightNow() === 'Light: Daylight' && sunRow.style.display === '', `sun: outdoors (${lightNow()})`);
+          const hours = solar().timeOfDayHours;
+          const slider = sunRow.querySelector('input');
+          slider.value = '9';
+          slider.dispatchEvent(new Event('input'));
+          await waitFrames(3);
+          expect(t.app().layers.solar.getConfig().timeOfDayHours === 9 && solar().timeOfDayHours === hours, `sun: dragging only shows it (${solar().timeOfDayHours})`);
+          slider.dispatchEvent(new Event('change'));
+          await waitFrames(3);
+          expect(solar().timeOfDayHours === 9 && sunRow.textContent.includes('09:00'), `sun: letting go sets it (${solar().timeOfDayHours}, ${sunRow.textContent})`);
+          t.undo();
+          await waitFrames(3);
+          expect(solar().timeOfDayHours === hours && Math.abs(Number(slider.value) - hours) < 0.05, `sun: undo brings the time back (${solar().timeOfDayHours}, slider ${slider.value})`);
+          t.undo();
+          await waitFrames(3);
+          expect(!solar().outdoors && lightNow() === 'Light: Lamps' && sunRow.style.display === 'none', `sun: and the stage (${lightNow()})`);
+
+          // 13. Place: Actor, then a click on the floor.
           stage = 'place';
           const placeSel = document.querySelector('select.preview-place');
           if (expect(placeSel, 'place: the Place picker on the toolbar')) {
@@ -856,7 +884,7 @@
             expect(sel()?.kind === 'actor' && sel()?.id !== A.id && sel()?.id !== B.id, `place: the new actor selected (${JSON.stringify(sel())})`);
           }
 
-          // 13. Escape clears the selection, then closes the preview.
+          // 14. Escape clears the selection, then closes the preview.
           stage = 'escape';
           key('keydown', 'Escape', 'Escape');
           key('keyup', 'Escape', 'Escape');
@@ -869,7 +897,7 @@
 
           ok = fails.length === 0;
           verdict = ok
-            ? `PREVIEW-SMOKE PASS (edit) select drag undo redo rotate nudge match delete-realistic light place esc | ${notes.join(' | ')}`
+            ? `PREVIEW-SMOKE PASS (edit) select drag undo redo rotate nudge match delete-realistic light sun place esc | ${notes.join(' | ')}`
             : `PREVIEW-SMOKE FAIL (edit): ${fails.join('; ')} | ${notes.join(' | ')}`;
         } catch (e) {
           ok = false;

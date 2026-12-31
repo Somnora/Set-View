@@ -116,6 +116,7 @@ export const PURE_MODULES = [
   'icvfxConfig',
   'acousticsConfig',
   'solarConfig',
+  'daylight',
   'screenplayConfig',
   'profilerConfig',
   'livelinkConfig',
@@ -361,6 +362,8 @@ const ON_DEMAND_MODULES = [
   'controllers/previewHooks',
   // The set lit by its own lamps: with the preview or an animatic, never in a headset session.
   'setLight',
+  'sky',
+  'whiteBalance',
   // Fog, light beams and dust: a studio layer, loaded once a scene has haze.
   'volumetrics',
   // Set blockout (P4.7): loaded with the Set Dressing Studio, the preview or the XR runtime.

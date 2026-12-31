@@ -880,6 +880,17 @@ body {
   accent-color: var(--accent-blue);
 }
 
+.preview-sun {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preview-sun input[type='range'] {
+  width: 170px;
+  accent-color: #fbbf24;
+}
+
 .preview-bar span {
   color: #93c5fd;
   font-family: var(--font-mono);

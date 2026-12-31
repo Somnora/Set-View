@@ -34,6 +34,8 @@ export interface WeatherConditions {
 /** Complete solar environment configuration for a scene. */
 export interface SolarEnvironmentConfig {
   enabled: boolean;
+  /** The set stands outdoors: in the 3D preview and in animatics the sun and the sky light it, and the sky is behind it. */
+  outdoors: boolean;
   presetId?: string;
   location: GeoLocation;
   date: SolarDate;
@@ -313,7 +315,7 @@ export const SOLAR_PRESETS: Record<string, SolarPreset> = {
     },
     skyTurbidity: 2.0,
     groundAlbedo: 0.1,
-    sunIntensityMultiplier: 0.05,
+    sunIntensityMultiplier: 1.0,
   },
 };
 
@@ -367,6 +369,7 @@ export function createSolarEnvironmentConfig(
 
   const base: SolarEnvironmentConfig = {
     enabled: true,
+    outdoors: false,
     presetId: preset.id,
     location,
     date,
@@ -515,13 +518,17 @@ export function normalizeSolarEnvironmentConfig(
       ? Math.max(0.05, Math.min(0.8, config.groundAlbedo))
       : fallback.groundAlbedo;
 
-  const sunMultiplier =
-    typeof config.sunIntensityMultiplier === 'number' && isFinite(config.sunIntensityMultiplier)
+  // The night preset once dimmed a full moon to a twentieth of itself.
+  const oldNight = config.presetId === 'night_moonlight' && config.sunIntensityMultiplier === 0.05;
+  const sunMultiplier = oldNight
+    ? 1
+    : typeof config.sunIntensityMultiplier === 'number' && isFinite(config.sunIntensityMultiplier)
       ? Math.max(0, Math.min(10, config.sunIntensityMultiplier))
       : fallback.sunIntensityMultiplier;
 
   return {
     enabled: typeof config.enabled === 'boolean' ? config.enabled : true,
+    outdoors: config.outdoors === true,
     presetId: typeof config.presetId === 'string' ? config.presetId : undefined,
     location: {
       latitude: lat,

@@ -392,7 +392,8 @@ Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors
 | Walls (N): On/Off | Shows or hides the scene walls |
 | Cut: Off / Cut: CAM | Camera cut preview. In orbit view it cycles Off, then each camera: the walls wild for that camera are hidden, as its Camera View hides them. In a lens view it is on by itself, for the camera you look through (press it to see everything), and also leaves out what Camera View leaves out (paths and marks, camera gizmos, light stands, the floor plan; the scan films as Solid in Occlude). In Video Village each slot is cut for its own camera |
 | Stands (N): On/Off | Light stands and their volumetric beams. The light itself stays |
-| Light: Lamps / Work light | What lights the set: its own lamps, or an even light that shows everything (see below). Remembered on this device |
+| Light: Lamps / Daylight / Work light | What lights the set: its own lamps, with the sun and the sky for a set outdoors, or an even light that shows everything (see below). Remembered on this device |
+| Time of day | Only for a set outdoors: drag it through the day and the sky, the sun and the shadows follow. Letting go is one undo step |
 | Plan: N% | Floor-plan underlay opacity in the preview only (0, 25, 50, 75, 100%); the saved opacity is unchanged |
 | Walls from scan | Convert room to walls (above) |
 | Match Cam to View | Orbit view only (greyed out in a lens view and in Video Village). Moves the active camera to this view and aims it the same way, roll removed, its lens kept. With no camera it adds one here (CAM A in an empty scene) with the lens Place: Camera would choose. One undo step. Then the view backs off 0.75 m along its own axis so the camera shows in front of you; Look Through in its inspector gives the exact frame |
@@ -415,6 +416,16 @@ The chip at the top right is read-only frame stats, updated four times a second:
 - **What blocks light:** walls, people, props, dressing, an uploaded model, a scanned room. Glass does not. Light bounces only as a little even light in the lamps' color, more with more lamps.
 - **Limits.** The eight strongest lamps light the set and the four strongest of them throw shadows; the others shine through walls. A scan or a splat cloud keeps the light it was photographed in.
 - **No lamp on:** the work light. A headset's own browser starts with the work light too.
+
+### Outdoors
+
+**The set is outdoors, in this light** in the Solar Studio (the **Sun** button) takes a scene off the stage. In the preview, its lens views and animatics the sun and the sky then light it, for the scene's place, date, time and weather, with the sun's shadows; the sky is behind the set, with clouds, and at night with stars and a moon; and the floor is open ground. The scene page says so under **Sun & Sky**, and **AI Prompt Text** writes "Exterior". It is off in every scene until you switch it on, and it changes nothing in the headset, where the real sky is.
+
+- **Exposure** follows the day, as a camera's would: a white wall in the sun is just white, at golden hour as at noon. From sunset on it stops following, and it gets dark. The sun's strength and the clouds are in the Solar Studio.
+- **The lamps** keep their level against the sun. At noon a 1x lamp does not show, under clouds and at golden hour it helps, from dusk on it lights the set as on a stage.
+- **Color.** The camera's white is daylight: the low sun is warm, shade is blue, tungsten is orange.
+- **At night** the light is a full moon's, across the sky from the sun. The real moon's phase and place are not computed.
+- **Limits.** The land around the set is flat and empty: walls and props make the place. Clouds are a look for the cover you set, not a forecast, and they throw no shadows. A scan or a splat cloud keeps the light it was photographed in.
 
 ## Desktop blocking editor (P1)
 

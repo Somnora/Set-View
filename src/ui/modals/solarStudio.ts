@@ -71,9 +71,13 @@ export function openSolarStudioModal(
 
       <div class="solar-modal-footer">
         <div class="solar-footer-left">
-          <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:#cbd5e1; cursor:pointer;">
+          <label class="solar-switch" title="The sun's path and the compass in the 3D views, and the sun page of the Shot Book">
             <input type="checkbox" id="solar-enable-toggle" ${currentConfig.enabled ? 'checked' : ''} />
-            <span>Enable Physical Solar Simulation in Scene</span>
+            <span>Sun study on</span>
+          </label>
+          <label class="solar-switch" title="In the 3D preview and in animatics the sun and the sky light the set, with shadows, and the sky is behind it. Off: the set stands on a stage and only its own lights do.">
+            <input type="checkbox" id="solar-outdoors-toggle" ${currentConfig.enabled && currentConfig.outdoors ? 'checked' : ''} />
+            <span>The set is outdoors, in this light</span>
           </label>
         </div>
         <div class="solar-footer-right">
@@ -97,12 +101,17 @@ export function openSolarStudioModal(
     dialog.querySelector<HTMLButtonElement>('.solar-modal-close')!.onclick = () => shell.close();
     dialog.querySelector<HTMLButtonElement>('#solar-cancel-btn')!.onclick = () => shell.close();
 
-    const enableToggle = dialog.querySelector<HTMLInputElement>('#solar-enable-toggle');
-    if (enableToggle) {
-      enableToggle.onchange = () => {
-        currentConfig.enabled = enableToggle.checked;
-      };
-    }
+    // Outdoors there is a sun: one switch turns the other on, or off with it.
+    const on = dialog.querySelector<HTMLInputElement>('#solar-enable-toggle')!;
+    const outdoors = dialog.querySelector<HTMLInputElement>('#solar-outdoors-toggle')!;
+    on.onchange = () => {
+      currentConfig.enabled = on.checked;
+      if (!on.checked) currentConfig.outdoors = outdoors.checked = false;
+    };
+    outdoors.onchange = () => {
+      currentConfig.outdoors = outdoors.checked;
+      if (outdoors.checked) currentConfig.enabled = on.checked = true;
+    };
 
     const saveBtn = dialog.querySelector<HTMLButtonElement>('#solar-save-btn');
     if (saveBtn) {
@@ -223,7 +232,7 @@ export function openSolarStudioModal(
           <div class="solar-card-title">Sun Shadows & Speed</div>
           <div style="display:flex; flex-direction:column; gap:10px;">
             <label style="display:flex; align-items:center; justify-content:space-between; font-size:12px; color:#cbd5e1; cursor:pointer;">
-              <span>Real-time Cascaded Shadows</span>
+              <span>The sun throws shadows (outdoors)</span>
               <input type="checkbox" id="solar-shadow-toggle" ${currentConfig.castShadows ? 'checked' : ''} />
             </label>
             <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -258,8 +267,8 @@ export function openSolarStudioModal(
           const preset = b.dataset.preset;
           if (preset) {
             // The light changes; the shoot's place, day and north stay.
-            const { location, date, northHeadingDeg, enabled, castShadows } = currentConfig;
-            currentConfig = createSolarEnvironmentConfig(preset, undefined, { location, date, northHeadingDeg, enabled, castShadows });
+            const { location, date, northHeadingDeg, enabled, outdoors, castShadows } = currentConfig;
+            currentConfig = createSolarEnvironmentConfig(preset, undefined, { location, date, northHeadingDeg, enabled, outdoors, castShadows });
             renderTabContent();
           }
         };

@@ -31,6 +31,7 @@ import { aspectValue, type CameraSetupData, type SceneData } from './model.ts';
 import { cameraHalfFovRad, cameraYaw, planBounds } from './plan.ts';
 import { globalSpatialSoundEngine } from './soundEngine.ts';
 import { SetLight } from './setLight.ts';
+import type { Daylight } from './sky.ts';
 import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 import { frameDuration } from './timecode.ts';
 import { actorOnPath, actorPlace, buildTimeline, type Timeline } from './timeline.ts';
@@ -45,6 +46,8 @@ export interface AnimaticSet {
   crewOnly(): THREE.Object3D[];
   /** How high the stage floor lies; null where the set has a floor of its own. */
   floorM(): number | null;
+  /** The sun and the sky, where the set stands outdoors. */
+  daylight(): Daylight | null;
   /** The paths and marks: the floor plan shows them. */
   paths: THREE.Object3D;
   /** Before and after a camera's picture: the walls wild for it go, and the scan is filmed. */
@@ -202,7 +205,7 @@ class Film {
   private readonly above = new THREE.OrthographicCamera();
   private readonly plan2d: { x: number; z: number; w: number; h: number };
   private readonly floor = new StageFloor(0.06);
-  /** The set's lamps as light; null: the work light. The floor plan is always drawn in that. */
+  /** The set's own light; null: the work light. The floor plan is always drawn in that. */
   light: SetLight | null = null;
 
   constructor(scene: SceneData, set: AnimaticSet, options: AnimaticRenderOptions, plan: AnimaticSequencePlan, canvas: HTMLCanvasElement) {
@@ -380,7 +383,7 @@ class Film {
     this.floor.place(this.set.floorM()); // now: a hidden scan is filmed
     const draw = () => renderer.render(this.set.scene3, lens);
     try {
-      if (this.light) this.light.shoot(this.scene.lights ?? [], [], draw);
+      if (this.light) this.light.shoot({ lamps: this.scene.lights ?? [], daylight: this.set.daylight(), floor: this.floor }, draw);
       else draw();
     } finally {
       this.set.endCameraPass();

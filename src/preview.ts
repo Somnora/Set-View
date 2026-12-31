@@ -30,6 +30,8 @@ import { createDefaultVRThresholds } from './profilerConfig.ts';
 import type { PreviewEditController, PreviewEditView } from './previewEditTypes.ts';
 import type { PreviewSelection } from './previewEdit.ts';
 import { litLamps, SetLight } from './setLight.ts';
+import type { Daylight } from './sky.ts';
+import { hourMinute } from './solarConfig.ts';
 import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 
 /** Whether the set's lamps light the preview (device setting). */
@@ -92,6 +94,19 @@ export interface PreviewHooks {
   location?: { beginCameraPass(): void; endCameraPass(): void };
   /** How high the stage floor lies; null where the set has a floor of its own. */
   floorM?: () => number | null;
+  /** The sun over a set that stands outdoors. */
+  sun?: {
+    /** What it and the sky light the set with; null on a stage. */
+    daylight(): Daylight | null;
+    /** The time of day it shows, in hours. */
+    hours(): number | null;
+    /** Its clock runs, if the Solar Studio let it. */
+    tick(dt: number): void;
+    /** Shows another time, while a slider is dragged. */
+    show(hours: number): void;
+    /** Sets the scene's time of day: one undo step. */
+    set(hours: number): void;
+  };
   /** Light fixture proxies (P4.5), once loaded. */
   lightRig?: () => THREE.Object3D | null;
   /** The floor-plan underlay (P4.6), once loaded. */
@@ -163,6 +178,8 @@ export class DesktopPreview {
   private setLight: SetLight | null = null;
   private litByLamps = true;
   private lampsBtn: HTMLButtonElement | null = null;
+  /** The time of day, for a set outdoors. */
+  private sunRow: { box: HTMLElement; slider: HTMLInputElement; time: HTMLElement; dragged: boolean } | null = null;
   private sceneData: SceneData | null = null;
   /** null = orbit; otherwise index into sceneData.cameras (lens view). */
   private lensIndex: number | null = null;
@@ -361,6 +378,7 @@ export class DesktopPreview {
     this.cutBtn = null;
     this.lightsBtn = null;
     this.lampsBtn = null;
+    this.sunRow = null;
     this.planBtn = null;
     this.convertBtn = null;
     this.convertCancelBtn = null;
@@ -480,6 +498,7 @@ export class DesktopPreview {
     this.keyframes.tick(dt);
     this.hooks.frame?.(t);
     this.hooks.haze?.update(dt, this.camera);
+    this.hooks.sun?.tick(dt);
     this.applyViewToggles();
     this.syncBar();
 
@@ -543,11 +562,12 @@ export class DesktopPreview {
     }
   }
 
-  /** One picture, in the light of the set's lamps or in the work light. */
+  /** One picture, in the set's own light or in the work light. */
   private draw(): void {
     const draw = () => this.renderer.render(this.scene3, this.camera);
-    if (this.litByLamps && this.setLight) this.setLight.shoot(this.sceneData?.lights ?? [], this.hooks.cameraHidden?.() ?? NO_OBJECTS, draw);
-    else draw();
+    if (!this.litByLamps || !this.setLight) return draw();
+    const { cameraHidden, sun } = this.hooks;
+    this.setLight.shoot({ lamps: this.sceneData?.lights ?? [], daylight: sun?.daylight(), floor: this.floor, crew: cameraHidden?.() }, draw);
   }
 
   /** The stage floor, under whatever this pass shows. */
@@ -692,6 +712,7 @@ export class DesktopPreview {
       this.roomBtn.title = 'Scanned room display: Hidden, Ghost, Solid, Wireframe, Photo (textured scans), Occlude (real walls hide the set in AR)';
     }
     this.buildSetToggles(btn);
+    this.buildSun(bar);
     btn('|< -1F', () => { this.keyframes.stepFrames(-1); this.syncBar(); });
     this.playBtn = btn('▶ Play', () => this.togglePlay());
     btn('+1F >|', () => { this.keyframes.stepFrames(1); this.syncBar(); });
@@ -824,7 +845,8 @@ export class DesktopPreview {
       });
       this.lampsBtn.title =
         "Lamps: the scene's own lights light the set, with shadows, as in an animatic. " +
-        'Work light: everything evenly bright, as in the headset, and while no light of the scene is on.';
+        'Daylight: so do the sun and the sky, for a set outdoors (Sun studio). ' +
+        'Work light: everything evenly bright, as in the headset, and on a stage while no light of the scene is on.';
     }
     if (s.floorPlan && h.floorPlan) {
       this.planBtn = btn(this.planLabel(), () => this.cyclePlanOpacity());
@@ -863,6 +885,54 @@ export class DesktopPreview {
       this.blockoutShown = 'unset';
       this.syncBlockoutButtons();
     }
+  }
+
+  /** Outdoors: what time it is, to drag through the day while the light on the set follows. */
+  private buildSun(bar: HTMLElement): void {
+    const { sun } = this.hooks;
+    if (!sun) return;
+    const box = document.createElement('label');
+    box.className = 'preview-sun';
+    box.title = 'The time of day of a set outdoors. The place, the date and the weather are in the Sun studio.';
+    const time = document.createElement('span');
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '24';
+    slider.step = String(1 / 12);
+    slider.setAttribute('aria-label', 'Time of day');
+    box.append(time, slider);
+    const row = { box, slider, time, dragged: false };
+    slider.oninput = () => {
+      row.dragged = true;
+      sun.show(Number(slider.value));
+      time.textContent = `☀️ ${hourMinute(Number(slider.value))}`;
+    };
+    slider.onchange = () => {
+      row.dragged = false;
+      sun.set(Number(slider.value));
+    };
+    slider.onpointerup = () => slider.blur(); // the keys are the preview's again
+    box.style.display = 'none';
+    bar.appendChild(box);
+    this.sunRow = row;
+  }
+
+  /** The slider follows the sun (an undo, the studio, its own clock), unless it is being dragged. */
+  private syncSun(): void {
+    const row = this.sunRow;
+    if (!row) return;
+    const display = this.outdoors() ? '' : 'none';
+    if (row.box.style.display !== display) {
+      row.box.style.display = display;
+      this.syncSetLabels();
+    }
+    const hours = this.hooks.sun?.hours() ?? null;
+    if (display || row.dragged || hours === null) return;
+    const text = `☀️ ${hourMinute(hours)}`;
+    if (row.time.textContent === text) return;
+    row.time.textContent = text;
+    row.slider.value = String(hours);
   }
 
   /** Blockout buttons follow the pending blockout (it can change in the studio while the preview is open). */
@@ -964,8 +1034,15 @@ export class DesktopPreview {
     return `Stands (${this.sceneData?.lights?.length ?? 0}): ${this.lightsShown ? 'On' : 'Off'}`;
   }
 
+  /** Whether the set stands outdoors, in the light of the sun and the sky. */
+  private outdoors(): boolean {
+    const sun = this.sceneData?.solar;
+    return !!sun?.enabled && sun.outdoors;
+  }
+
   private lampsLabel(): string {
-    return `Light: ${this.litByLamps && litLamps(this.sceneData?.lights ?? []).length ? 'Lamps' : 'Work light'}`;
+    const set = this.outdoors() ? 'Daylight' : litLamps(this.sceneData?.lights ?? []).length ? 'Lamps' : '';
+    return `Light: ${(this.litByLamps && set) || 'Work light'}`;
   }
 
   private planLabel(): string {
@@ -1080,6 +1157,7 @@ export class DesktopPreview {
     if (this.clock) {
       this.clock.textContent = `${this.keyframes.smpteTimecode} / ${this.keyframes.smpteDuration}`;
     }
+    this.syncSun();
     this.syncLensLabel();
     if ((this.lensIndex === null || this.lensIndex === -1) && this.letterbox) {
       this.letterbox[0].style.display = 'none';

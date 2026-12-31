@@ -691,6 +691,7 @@
   },
   "solar": {
     "enabled": true,
+    "outdoors": false,
     "presetId": "golden_hour_sunset",
     "location": {
       "latitude": 34.0928,

@@ -346,7 +346,7 @@ test('no camera films what the studio layers draw for the crew, and films the re
       return names;
     };
     const names = filmed();
-    for (const seen of ['SkyDome', 'SunDiscMesh', 'TelescopingPole', 'WindscreenBlimp']) assert.ok(names.includes(seen), `${seen} is in the picture: ${names.join(', ')}`);
+    for (const seen of ['TelescopingPole', 'WindscreenBlimp']) assert.ok(names.includes(seen), `${seen} is in the picture: ${names.join(', ')}`);
     assert.ok(names.some((n) => n.startsWith('LedWall_')), 'so is the LED wall');
     for (const aid of ['FloorCompassRose', 'PolarLobe', 'OmniPickupRadius', 'BoomIncursionPlane']) assert.ok(!names.includes(aid), `${aid} is not`);
     const hidden = layers.overlayObjects();

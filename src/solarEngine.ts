@@ -634,6 +634,11 @@ interface LuxInput {
   multiplier: number;
 }
 
+/** The clear sky's light as the sun comes up or goes down. */
+const SUNRISE_SKY_LUX = 450;
+/** The sun's disc: it takes so much of a rise until all of it shines. */
+const SUN_WIDE_DEG = 0.53;
+
 /** The illuminance model: direct beam and diffuse sky, unrounded, written into `out`. */
 function luxInto(i: LuxInput, out: { directLux: number; diffuseLux: number }): { directLux: number; diffuseLux: number } {
   const elevationDeg = i.elevationDeg;
@@ -650,14 +655,14 @@ function luxInto(i: LuxInput, out: { directLux: number; diffuseLux: number }): {
   if (elevationDeg <= 0) {
     // Twilight transition
     const t = (elevationDeg + 18) / 18; // 0 at -18, 1 at 0
-    const twilLux = Math.pow(t, 3.5) * 450 * sunIntensityMultiplier;
+    const twilLux = Math.pow(t, 3.5) * SUNRISE_SKY_LUX * sunIntensityMultiplier;
     out.directLux = 0;
     out.diffuseLux = Math.max(0.1, twilLux);
     return out;
   }
 
   // Air Mass approximation (Kasten & Young, 1989)
-  const sinEl = Math.sin(Math.max(0.5, elevationDeg) * DEG2RAD);
+  const sinEl = Math.sin(elevationDeg * DEG2RAD);
   const airMass =
     1.0 / (sinEl + 0.50572 * Math.pow(Math.max(0.01, elevationDeg + 6.07995), -1.6364));
 
@@ -669,13 +674,14 @@ function luxInto(i: LuxInput, out: { directLux: number; diffuseLux: number }): {
   // Direct sun beam
   const directUnclouded = solarConstantLux * Math.exp(-opticalDepth * airMass);
   const cloudTransmittance = Math.pow(Math.max(0.005, 1.0 - (cloudCoveragePercent / 100)), 1.8);
-  out.directLux = Math.max(0, directUnclouded * cloudTransmittance * sunIntensityMultiplier);
+  out.directLux = Math.max(0, directUnclouded * cloudTransmittance * sunIntensityMultiplier) * Math.min(1, elevationDeg / SUN_WIDE_DEG);
 
   // Diffuse hemispherical sky illuminance
   const diffuseBase =
     solarConstantLux * 0.12 * Math.sin(elevationDeg * DEG2RAD) * (0.8 + (turbFactor / 5.0) * 0.3);
   const diffuseWithClouds = diffuseBase * (0.5 + (cloudCoveragePercent / 100) * 0.6);
-  out.diffuseLux = Math.max(0, diffuseWithClouds * sunIntensityMultiplier);
+  // The formula starts from no light at all, but the dawn has brought some.
+  out.diffuseLux = Math.max(SUNRISE_SKY_LUX, diffuseWithClouds) * sunIntensityMultiplier;
   return out;
 }
 

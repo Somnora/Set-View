@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import type { LightData } from '../../src/model.ts';
-import { lampColor, litLamps, MOST_LAMPS, MOST_SHADOWS, SetLight, whiteBalanceK } from '../../src/setLight.ts';
+import { litLamps, MOST_LAMPS, MOST_SHADOWS, SetLight } from '../../src/setLight.ts';
 import { createSceneFromTemplate, SCENE_TEMPLATES } from '../../src/templates.ts';
+import { lightColor, whiteBalanceK } from '../../src/whiteBalance.ts';
 
 const lamp = (id: string, over: Partial<LightData> = {}): LightData => ({
   id,
@@ -57,24 +58,24 @@ test('setLight: a level is the same light from every type of lamp, as Unreal get
   assert.match(importer, /'candela': max\(0\.0, float\(l_data\.get\('intensity', 1\.0\) or 0\.0\)\) \* LIGHT_CANDELA_PER_UNIT/);
   const { light, lights } = stage();
   const lamps = [lamp('s', { intensity: 2 }), lamp('p', { type: 'point', intensity: 2 }), lamp('a', { type: 'area', intensity: 2 }), lamp('narrow', { intensity: 2, coneAngleDeg: 10 })];
-  light.shoot(lamps, [], () => {
+  light.shoot({ lamps }, () => {
     const all = lights();
     assert.equal(all.length, 4);
     assert.equal(new Set(all.map((l) => l.intensity)).size, 1);
   });
-  light.shoot([lamp('s', { intensity: 1 })], [], () => assert.equal(lights()[0].intensity, 10, 'half of 2 is half the light'));
+  light.shoot({ lamps: [lamp('s', { intensity: 1 })] }, () => assert.equal(lights()[0].intensity, 10, 'half of 2 is half the light'));
 });
 
 test('setLight: a color is a tint, never a dimmer, and what the camera takes for white is white', () => {
   const c = new THREE.Color();
   for (const white of [3200, 5600]) {
     for (const k of [1800, 2700, 3200, 4300, 5600, 6500, 10000]) {
-      lampColor(k, white, c);
+      lightColor(k, white, c);
       assert.ok(Math.abs(0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b - 1) < 1e-6, `${k} K is as bright as any`);
       if (k < white) assert.ok(c.r > c.g && c.g > c.b, `${k} K is warm to a camera at ${white} K`);
       if (k > white) assert.ok(c.b > c.r, `${k} K is cold to a camera at ${white} K`);
     }
-    lampColor(white, white, c);
+    lightColor(white, white, c);
     assert.ok(Math.abs(c.r - 1) + Math.abs(c.g - 1) + Math.abs(c.b - 1) < 1e-6);
   }
   assert.equal(whiteBalanceK(5600), 5600);
@@ -85,7 +86,7 @@ test('setLight: the lamps stand and aim as the scene says', () => {
   const { light, lights, root } = stage();
   for (const { id } of SCENE_TEMPLATES) {
     const scene = createSceneFromTemplate(id, id);
-    light.shoot(scene.lights ?? [], [], () => {
+    light.shoot({ lamps: scene.lights ?? [] }, () => {
       for (const l of litLamps(scene.lights ?? [])) {
         const at = lights().find((o) => o.position.distanceTo(new THREE.Vector3(...l.position)) < 1e-9);
         assert.ok(at, `${scene.name}: ${l.name}`);
@@ -103,7 +104,7 @@ test('setLight: the lamps stand and aim as the scene says', () => {
 test('setLight: the strongest lamps light the set, and the strongest of those throw shadows', () => {
   const { light, lights } = stage();
   const many = Array.from({ length: MOST_LAMPS + 3 }, (_, i) => lamp(`l${i}`, { intensity: 0.1 + 0.1 * i, position: [i, 2, 0] }));
-  light.shoot([...many, lamp('off', { intensity: 0, position: [99, 2, 0] })], [], () => {
+  light.shoot({ lamps: [...many, lamp('off', { intensity: 0, position: [99, 2, 0] })] }, () => {
     const all = lights();
     assert.deepEqual(all.map((l) => l.position.x).sort((a, b) => a - b), [3, 4, 5, 6, 7, 8, 9, 10]);
     assert.deepEqual(all.filter((l) => l.castShadow).map((l) => l.position.x).sort((a, b) => a - b), [7, 8, 9, 10]);
@@ -121,7 +122,7 @@ test('setLight: solid things stop the light, glass and the crew\'s things do not
   const pole = box(new THREE.MeshLambertMaterial());
   stand.add(pole);
   root.add(wall, model, glass, screen, stand);
-  light.shoot([lamp('key')], [stand], () => {});
+  light.shoot({ lamps: [lamp('key')], crew: [stand] }, () => {});
   assert.deepEqual([wall, model, glass, screen, pole].map((m) => [m.castShadow, m.receiveShadow]), [
     [true, true],
     [true, true],
@@ -147,10 +148,10 @@ test('setLight: the work light goes down for the picture, and all is as it was a
     assert.deepEqual([renderer.shadowMap, renderer.toneMapping, renderer.info.autoReset], [{ enabled: false, type: THREE.PCFShadowMap }, THREE.NoToneMapping, false]);
     assert.ok(scene3.background === background && root.children.length === 0);
   };
-  light.shoot([lamp('tungsten', { colorKelvin: 3200 })], [], look);
+  light.shoot({ lamps: [lamp('tungsten', { colorKelvin: 3200 })] }, look);
   asItWas();
   assert.deepEqual(renderer.info.render, { calls: 12, triangles: 120, points: 1, lines: 2 }, 'this picture is added to the frame');
-  assert.throws(() => light.shoot([lamp('tungsten')], [], () => { look(); throw new Error('context lost'); }), /context lost/);
+  assert.throws(() => light.shoot({ lamps: [lamp('tungsten')] }, () => { look(); throw new Error('context lost'); }), /context lost/);
   asItWas();
   assert.deepEqual(during, [
     [true, THREE.PCFSoftShadowMap, THREE.CustomToneMapping, 0],
@@ -162,7 +163,7 @@ test('setLight: with no lamp on, the work light stays', () => {
   const { light, sky, work, renderer, lights } = stage();
   let drawn = 0;
   for (const lamps of [[], [lamp('off', { intensity: 0 })]]) {
-    light.shoot(lamps, [], () => {
+    light.shoot({ lamps }, () => {
       drawn++;
       assert.deepEqual([sky.intensity, work.intensity, renderer.shadowMap.enabled, lights().length], [1.6, 1, false, 0]);
     });
@@ -174,10 +175,10 @@ test('setLight: a lamp that goes, or becomes another type, gives its shadow back
   const { light, lights } = stage();
   let freed = 0;
   const shadowOf = (l: THREE.Light) => (l.shadow!.map = { dispose: () => freed++ } as unknown as THREE.WebGLRenderTarget);
-  light.shoot([lamp('a'), lamp('b')], [], () => lights().forEach(shadowOf));
-  light.shoot([lamp('a')], [], () => assert.equal(lights().length, 1));
+  light.shoot({ lamps: [lamp('a'), lamp('b')] }, () => lights().forEach(shadowOf));
+  light.shoot({ lamps: [lamp('a')] }, () => assert.equal(lights().length, 1));
   assert.equal(freed, 1);
-  light.shoot([lamp('a', { type: 'point' })], [], () => {
+  light.shoot({ lamps: [lamp('a', { type: 'point' })] }, () => {
     assert.ok(lights()[0] instanceof THREE.PointLight);
     lights().forEach(shadowOf);
   });

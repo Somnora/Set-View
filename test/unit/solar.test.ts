@@ -147,6 +147,18 @@ test('Solar Engine: Solar Illuminance Solver (Direct and Diffuse Lux)', () => {
   assert.ok(nightLux.diffuseLux <= 2.0, 'Night sky diffuse should be moonlight level (~0.1-1.0 lx)');
 });
 
+test('Sun and sky: from the first of the dawn to noon both only grow, and nothing jumps as the sun comes up', () => {
+  for (const clouds of [0, 40, 90]) {
+    let before = calculateSolarIlluminance(-17.99, clouds, 2.5, 1);
+    for (let deg = -17.9; deg <= 90; deg += 0.1) {
+      const now = calculateSolarIlluminance(deg, clouds, 2.5, 1);
+      assert.ok(now.directLux >= before.directLux && now.diffuseLux >= before.diffuseLux, `${clouds} %, ${deg.toFixed(1)} deg: ${JSON.stringify(before)}, then ${JSON.stringify(now)}`);
+      if (Math.abs(deg) < 0.2) assert.ok(now.directLux + now.diffuseLux < 1.15 * (before.directLux + before.diffuseLux), `${clouds} %, ${deg.toFixed(1)} deg: a step`);
+      before = now;
+    }
+  }
+});
+
 test('Solar Engine: Presets and Curated Locations Catalog', () => {
   const presetList = Object.values(SOLAR_PRESETS);
   const locationList = Object.values(CURATED_FILMING_LOCATIONS);

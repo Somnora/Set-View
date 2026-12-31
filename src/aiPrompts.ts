@@ -235,11 +235,12 @@ function setWords(view: View, scene: SceneData, on: Vec3): string {
   const surfaces = [...new Set([...walls].map((w) => WALL_WORDS[w.finish](colorWord(w.tintHex))))];
   if (scene.icvfx?.enabled) surfaces.push('an LED wall behind them showing [describe the picture on it]');
   const seen = [...things].map(([name, n]) => (n > 1 ? `${n} ${name}${name.endsWith('s') ? '' : 's'}` : name.endsWith('s') ? name : `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`));
-  const place = surfaces.length ? `Interior, ${surfaces.join(', ')}` : 'In [describe the place]';
+  const outdoors = !!scene.solar?.enabled && scene.solar.outdoors;
+  const place = surfaces.length ? `${outdoors ? 'Exterior' : 'Interior'}, ${surfaces.join(', ')}` : `${outdoors ? 'Outdoors, in' : 'In'} [describe the place]`;
   const words = `${place}${seen.length ? `, with ${seen.join(', ')}` : ''}.`;
-  if (!scene.solar?.enabled || (walls.size && !things.has('window'))) return words;
+  if (!scene.solar?.enabled || (!outdoors && walls.size && !things.has('window'))) return words;
   const { solarPhase, sunDirectionVector: d } = calculateSolarEphemeris(scene.solar);
-  const sky = `${SKY_WORDS[solarPhase]}${walls.size ? ' outside the window' : ''}`;
+  const sky = `${SKY_WORDS[solarPhase]}${walls.size && !outdoors ? ' outside the window' : ''}`;
   if (solarPhase !== 'daylight' && solarPhase !== 'golden_hour') return `${words} ${sky}.`;
   return `${words} ${sky}, the sun ${lightSide(view, { x: on.x + d.x * 100, y: on.y + d.y * 100, z: on.z + d.z * 100 }, on)}.`;
 }

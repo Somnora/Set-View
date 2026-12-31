@@ -1,8 +1,8 @@
 <!doctype html>
-<!-- The set lit by its own lamps (src/setLight.ts), measured in real pixels: how
-     bright a wall is, what a dimmer does, where a shadow falls, what a cone takes
-     in, and that the next picture knows nothing of it. ?keep=1 leaves the
-     pictures up. -->
+<!-- The set in its own light (src/setLight.ts), measured in real pixels. On a
+     stage: how bright a wall is, what a dimmer does, where a shadow falls, what a
+     cone takes in. Outdoors: the sky, the sun and its shadows through a day. And
+     that the next picture knows nothing of it. ?keep=1 leaves the pictures up. -->
 <html>
   <head><meta charset="utf-8" /><title>Set light</title><style>body{margin:0;background:#14181f;color:#dde;font:12px system-ui}img{width:220px;margin:4px}#out{white-space:pre-wrap;padding:8px}</style></head>
   <body>
@@ -10,6 +10,9 @@
     <script type="module">
       import * as THREE from 'three';
       import { SetLight } from '../src/setLight.ts';
+      import { SolarEnvironmentRenderer } from '../src/solarRenderer.ts';
+      import { createSolarEnvironmentConfig } from '../src/solarConfig.ts';
+      import { StageFloor } from '../src/stageFloor.ts';
       const out = document.getElementById('out'), bad = [], lines = [];
       const check = (ok, what) => (ok ? lines : bad).push(what);
       try {
@@ -38,17 +41,20 @@
         cam.updateMatrixWorld();
         const light = new SetLight(r, scene, root);
         const lamp = (over = {}) => ({ id: 'key', name: 'Key', type: 'spot', position: [0, 1.5, 2.5], rotationY: 0, rotationX: 0, intensity: 1, colorKelvin: 5600, coneAngleDeg: 45, ...over });
-        /** The light, 0 to 1, of the wall at (x, y), as three averaged pixels square. */
+        /** The light, 0 to 1, that `by` sees at a point, as three averaged pixels square. */
         const px = new Uint8Array(4 * 9);
-        const at = (x, y = 1.5) => {
-          const p = new THREE.Vector3(x, y, 0).project(cam);
+        const seen = (point, by) => {
+          const p = point.clone().project(by);
+          if (Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)) > 1) throw new Error(`${point.toArray()} is not in the picture`);
           gl.readPixels(Math.round(((p.x + 1) / 2) * N) - 1, Math.round(((p.y + 1) / 2) * N) - 1, 3, 3, gl.RGBA, gl.UNSIGNED_BYTE, px);
           const sum = [0, 0, 0];
           for (let i = 0; i < 9; i++) for (let k = 0; k < 3; k++) sum[k] += px[i * 4 + k] / 9;
           return new THREE.Color().setRGB(...sum.map((v) => v / 255), THREE.SRGBColorSpace);
         };
+        /** And of the wall at (x, y). */
+        const at = (x, y = 1.5) => seen(new THREE.Vector3(x, y, 0), cam);
         const show = (name) => { if (keep) document.body.append(Object.assign(new Image(), { src: r.domElement.toDataURL(), title: name })); };
-        const lit = (lamps, name) => { light.shoot(lamps, [], () => r.render(scene, cam)); show(name); };
+        const lit = (lamps, name) => { light.shoot({ lamps }, () => r.render(scene, cam)); show(name); };
         const f = (c) => `${c.r.toFixed(3)} ${c.g.toFixed(3)} ${c.b.toFixed(3)}`;
 
         r.render(scene, cam);
@@ -107,6 +113,63 @@
         lit([lamp({ position: [0, 1.5, 0.8], intensity: 2 })], 'a red wall in strong light');
         check(at(0).r > 0.8 && at(0).g < at(0).r * 0.6, `a red wall in strong light is red: ${f(at(0))}`);
         white.color.set(0xffffff);
+
+        // Outdoors: a wall that runs north and south on a plain, the camera north of it, looking south.
+        const floor = new StageFloor(0);
+        scene.add(floor);
+        const inShade = wall.clone();
+        wall.rotation.y = Math.PI / 2;
+        wall.scale.set(0.5, 0.5, 4);
+        const solar = new SolarEnvironmentRenderer({ enabled: true });
+        const eye = new THREE.PerspectiveCamera(60, 1, 0.05, 100);
+        const day = (hours, name, over = {}, lamps = []) => {
+          solar.setConfig({ ...createSolarEnvironmentConfig('high_noon_clear', 'los_angeles', { date: { year: 2026, month: 3, day: 20 } }), outdoors: true, timeOfDayHours: hours, ...over });
+          light.shoot({ lamps, daylight: solar.daylight(), floor }, () => r.render(scene, eye));
+          show(name);
+        };
+        const look = (x, z) => { eye.position.set(x, 1.7, z); eye.lookAt(x * 0.4, 1.2, 0); eye.updateMatrixWorld(); };
+        const see = (x, y, z) => seen(new THREE.Vector3(x, y, z), eye);
+        const west = () => see(-0.2, 1.5, 0.6), east = () => see(0.2, 1.5, 0.6), sky = () => see(-1, 7, -16);
+        // Afternoon: the sun in the southwest. From the northwest one sees the sunny side, from the northeast the shade.
+        look(-4, 4);
+        day(15, 'afternoon, the sunny side');
+        const sunny = west(), ground = see(-2, 0, 0), high = sky();
+        look(4, 4);
+        day(15, 'afternoon, the side in the shade');
+        const shady = east(), cast = see(1.2, 0, -0.2), open = see(2.4, 0, 1.5);
+        check(sunny.g > 0.6 && sunny.g < 1 && sunny.g > shady.g * 2.5, `in the sun a wall is bright, in the shade not: ${f(sunny)}, ${f(shady)}`);
+        check(shady.g > 0.05 && shady.b > shady.r, `the shade is blue and not black: ${f(shady)}`);
+        check(cast.g < open.g * 0.6, `the wall throws a shadow on the ground: ${f(cast)}, beside it ${f(open)}`);
+        check(high.b > high.r * 1.5 && high.g > high.r, `the sky is blue: ${f(high)}`);
+        day(15, 'the same, no shadows', { castShadows: false });
+        check(see(1.2, 0, -0.2).g > cast.g * 1.5, 'and none when the Sun studio says so');
+        look(-4, 4);
+        day(17.9, 'sunset');
+        const late = west(), dusky = see(-2, 0, 0);
+        check(late.r > late.b * 1.6, `the last sun is warm: ${f(late)}`);
+        check(dusky.g < ground.g, `and the ground darker than in the afternoon: ${f(dusky)}, ${f(ground)}`);
+        day(18.5, 'dusk');
+        const blue = west(), evening = sky();
+        check(blue.g < sunny.g * 0.4 && blue.g < evening.g * 1.2, `after sunset it is dark, a white wall about as bright as the sky: ${f(blue)}, ${f(evening)}`);
+        day(23, 'night');
+        const night = west();
+        check(night.g > 0.004 && night.g < blue.g, `by the moon there is still a picture: ${f(night)}`);
+        const key = lamp({ position: [-2.5, 1.5, 0.6], rotationY: -Math.PI / 2 });
+        day(23, 'night, a lamp', {}, [key]);
+        const lampAtNight = west().g - night.g;
+        day(13, 'noon');
+        const noon = west().g;
+        day(13, 'noon, a lamp', {}, [key]);
+        const lampAtNoon = west().g - noon;
+        check(lampAtNight > 0.35 && lampAtNoon < 0.05, `a lamp lights the night (${lampAtNight.toFixed(2)}) and not the noon (${lampAtNoon.toFixed(2)})`);
+        day(15, 'overcast', { weather: { cloudCoveragePercent: 95, cloudDensity: 0.9 } });
+        const gray = sky();
+        check(gray.b < gray.r * 1.5, `under clouds the sky is gray: ${f(gray)}`);
+        floor.removeFromParent();
+        floor.dispose();
+        solar.dispose();
+        wall.rotation.copy(inShade.rotation);
+        wall.scale.copy(inShade.scale);
 
         r.render(scene, cam);
         const after = at(0);

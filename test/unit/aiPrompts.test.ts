@@ -110,6 +110,10 @@ test('AI prompts: furniture in the frame is named, stands are not, and the sky o
   const inside = cameraPrompt(scene, cam);
   assert.match(inside, /Interior, plain green walls, with /);
   assert.doesNotMatch(inside, /Golden hour/, 'no window, no sky');
+  scene.solar.outdoors = true;
+  assert.match(cameraPrompt(scene, cam), /Exterior, plain green walls, with .*\. Golden hour, the sun from /, 'outdoors a wall is a front');
+  scene.architecture = { walls: [] } as unknown as SceneData['architecture'];
+  assert.match(cameraPrompt(scene, cam), /Outdoors, in \[describe the place\]/);
 });
 
 test('AI prompts: a color in a word or two', () => {

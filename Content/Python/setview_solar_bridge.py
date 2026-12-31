@@ -38,6 +38,10 @@ except ImportError:
 
 DEG2RAD = math.pi / 180.0
 RAD2DEG = 180.0 / math.pi
+# The clear sky's light as the sun comes up or goes down (as in src/solarEngine.ts).
+SUNRISE_SKY_LUX = 450.0
+# The sun's disc: it takes so much of a rise until all of it shines.
+SUN_WIDE_DEG = 0.53
 
 
 def normalize_angle_360(deg: float) -> float:
@@ -243,14 +247,15 @@ def calculate_noaa_solar_ephemeris(
         direct_lux = 0.0
         # Twilight fades to zero at -18 deg (astronomical night). A negative base
         # raised to 3.5 is a complex number in Python: max() then raised TypeError.
-        diffuse_lux = max(0.1, max(0.0, (elev_deg + 18.0) / 18.0) ** 3.5 * 450.0)
+        diffuse_lux = max(0.1, max(0.0, (elev_deg + 18.0) / 18.0) ** 3.5 * SUNRISE_SKY_LUX)
     else:
-        sin_el = math.sin(max(0.5, elev_deg) * DEG2RAD)
+        sin_el = math.sin(elev_deg * DEG2RAD)
         air_mass = 1.0 / (sin_el + 0.50572 * max(0.01, elev_deg + 6.07995) ** -1.6364)
         optical_depth = 0.18 + (turbidity - 2.0) * 0.04
-        direct_lux = max(0.0, 128000.0 * math.exp(-optical_depth * air_mass))
+        direct_lux = max(0.0, 128000.0 * math.exp(-optical_depth * air_mass)) * min(1.0, elev_deg / SUN_WIDE_DEG)
+        # The formula starts from no light at all, but the dawn has brought some.
         diffuse_lux = max(
-            0.0,
+            SUNRISE_SKY_LUX,
             128000.0 * 0.12 * math.sin(elev_deg * DEG2RAD) * (0.8 + (turbidity / 5.0) * 0.3),
         )
 
@@ -418,6 +423,12 @@ def verify_solar_ephemeris_bridge() -> bool:
     )
     assert night['elevationDeg'] < -18.0, f"expected deep night, got {night['elevationDeg']}"
     assert isinstance(night['diffuseSkyIlluminanceLux'], float) and night['diffuseSkyIlluminanceLux'] >= 0.1
+
+    # From dawn on the light only grows: it does not go dark again as the sun comes up.
+    morning = [calculate_noaa_solar_ephemeris(34.0928, -118.3287, -8, 2026, 6, 21, 4.0 + m / 60.0) for m in range(7 * 60)]
+    for before, after in zip(morning, morning[1:]):
+        for lux in ('directSunIlluminanceLux', 'diffuseSkyIlluminanceLux'):
+            assert after[lux] >= before[lux], f"{lux} falls from {before[lux]} to {after[lux]} at {after['elevationDeg']} deg"
 
     # 20:00 on Dec 31 in Los Angeles is 04:00 on Jan 1 UTC: same sun either way.
     assert local_to_utc(2026, 12, 31, 20.0, -8) == (2027, 1, 1, 4.0)

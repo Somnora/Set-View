@@ -334,8 +334,10 @@ Controls: [docs/controls.md](docs/controls.md), "The stage: floor, shade and lig
 
 - `npm test`: `contactShade` (what stands on the floor has shade, what hangs or stands on something has none, a picture's shade goes with a prop that is carried off) and `setLight` (levels in the proportion Unreal gets them, color as a tint, where the starter sets' lamps stand and aim, which lamps throw shadows and what stops light, and that a picture leaves nothing behind, even one that fails). The memory tests cover the shade under people and props.
 - Headless smoke `set-light` (`npm run smoke:headless -- set-light`): real pixels. A level 1 lamp from 2.5 m lights a white wall to half of white, half the level is half the light, a cone ends where it should, a ball throws a shadow in the light of each type of lamp, and the next picture is in the work light again.
+- `npm test`: `daylight` (a set outdoors: sun, sky and lamps against each other from noon to night, a whole day in steps of five seconds without a jump, the sun's shadows over the whole set and no wider, and that a picture leaves nothing behind) and `solar` (from dawn to noon the light only grows).
+- `set-light` also looks outdoors: the sunny and the shady side of a wall, its shadow on the ground, a blue sky and a gray one, sunset, dusk, night, and a lamp at night and at noon.
 - `people` looks at the shade under each stance; `preview?set` presses the **Light** button.
-- By eye on 2026-12-30: three starter sets, orbit and through each camera, with three lamps, with one bulb and with nine lamps, and an animatic in both lights. The light costs about 2.5 ms a picture on this Mac.
+- By eye on 2026-12-30: three starter sets, orbit and through each camera, with three lamps, with one bulb and with nine lamps, and an animatic in both lights. The light costs about 2.5 ms a picture on this Mac. Outdoors: golden hour, noon, overcast, dusk and night, from both sides, through each lens and in Video Village; about 3.5 ms a picture.
 
 ### On a headset
 

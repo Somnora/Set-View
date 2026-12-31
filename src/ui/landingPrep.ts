@@ -711,7 +711,8 @@ function studioCards(p: Panel): HTMLElement[] {
       ['Microphones', `${booms} boom${booms === 1 ? '' : 's'}, ${lavs} lavalier${lavs === 1 ? '' : 's'}`],
       ['Stage', `noise floor ${sound?.ambientNoiseFloorDba ?? 35} dBA, ${sound?.airTemperatureC ?? 20} °C, ${sound?.relativeHumidityPercent ?? 50}% humidity`],
     ]),
-    studio(`☀️ Sun & Sky (${sun.enabled ? 'on' : 'off'})`, '☀️ Solar Studio', cb.onOpenSolarStudio, [
+    studio(`☀️ Sun & Sky (${sun.enabled ? (sun.outdoors ? 'outdoors' : 'on') : 'off'})`, '☀️ Solar Studio', cb.onOpenSolarStudio, [
+      ['The set stands', sun.enabled && sun.outdoors ? 'outdoors: the sun and the sky light it in the preview and in animatics' : 'on a stage: only its own lights light it'],
       ['Where and when', `${clock}, ${sun.location.locationName || 'Custom'} (${sun.location.latitude.toFixed(2)}°, ${sun.location.longitude.toFixed(2)}°)`],
       ['Sun', `azimuth ${sky.azimuthDeg.toFixed(1)}°, elevation ${sky.elevationDeg.toFixed(1)}°, ${sky.colorTemperatureKelvin} K, ${Math.round(sky.directSunIlluminanceLux).toLocaleString()} lux direct`],
       ['Day', `sunrise ${sky.sunriseTime}, solar noon ${sky.solarNoonTime}, sunset ${sky.sunsetTime}`],

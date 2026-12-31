@@ -32,6 +32,18 @@ export function previewHooks(app: App): PreviewHooks {
     walls: app.architecture,
     location: app.location,
     floorM: () => stageFloorM(app.location, app.layers.splat),
+    sun: {
+      daylight: () => app.layers.solar?.daylight() ?? null,
+      hours: () => app.layers.solar?.getConfig().timeOfDayHours ?? null,
+      tick: (dt) => app.layers.solar?.update(dt),
+      show: (hours) => app.layers.solar?.setTimeOfDay(hours),
+      set: (hours) => {
+        if (!app.sceneData.solar) return;
+        app.sceneData.solar.timeOfDayHours = hours;
+        app.layers.refresh('solar');
+        app.markDirty();
+      },
+    },
     lightRig: () => app.layers.lightRig?.group ?? null,
     floorPlan: () => app.layers.floorPlan ?? null,
     haze: {
