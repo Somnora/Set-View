@@ -12,7 +12,7 @@ import { nextAction } from '../movement.ts';
 import { cyclePerson, personInfo, recast } from '../people.ts';
 import { cycleStance, type StanceId } from '../pose.ts';
 import { snapPropToGrid, stepPropScaleInto, PROP_SCALE_STEP } from '../props.ts';
-import { createSolarEnvironmentConfig } from '../solarConfig.ts';
+import { createSolarEnvironmentConfig, hourMinute, presetHours } from '../solarConfig.ts';
 import { createScreenplayConfig } from '../screenplayConfig.ts';
 import { createVRProfilerConfig } from '../profilerConfig.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
@@ -172,20 +172,20 @@ export const CONTEXT_ACTIONS: Readonly<Record<string, ContextAction>> = {
   sun_open_solar_studio: (h) => h.studios.openSolarStudio(),
   sun_snap_golden_hour: (h) => {
     const conf = h.sceneData.solar ?? createSolarEnvironmentConfig('golden_hour_sunset');
-    conf.timeOfDayHours = 18.0;
+    conf.timeOfDayHours = presetHours('golden_hour_sunset', conf.location, conf.date);
     h.sceneData.solar = conf;
     h.refreshLayer('solar');
     h.showSolarInPassthrough(true); // explicit sun action
-    h.debug.log('Sun snapped to Golden Hour (18:00)');
+    h.debug.log(`Sun set to golden hour (${hourMinute(conf.timeOfDayHours)})`);
     h.markDirty();
   },
   sun_snap_high_noon: (h) => {
     const conf = h.sceneData.solar ?? createSolarEnvironmentConfig('high_noon_clear');
-    conf.timeOfDayHours = 12.0;
+    conf.timeOfDayHours = presetHours('high_noon_clear', conf.location, conf.date);
     h.sceneData.solar = conf;
     h.refreshLayer('solar');
     h.showSolarInPassthrough(true); // explicit sun action
-    h.debug.log('Sun snapped to High Noon (12:00)');
+    h.debug.log(`Sun set to its highest (${hourMinute(conf.timeOfDayHours)})`);
     h.markDirty();
   },
   sun_toggle_shadows: (h) => {

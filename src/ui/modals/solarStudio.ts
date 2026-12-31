@@ -6,6 +6,7 @@ import {
   CURATED_FILMING_LOCATIONS,
   createSolarEnvironmentConfig,
   normalizeSolarEnvironmentConfig,
+  presetHours,
 } from '../../solarConfig.ts';
 import {
   generateDpSunReportHtml,
@@ -38,6 +39,15 @@ export function openSolarStudioModal(
   );
 
   let activeTab: 'clock' | 'location' | 'weather' | 'table' = 'clock';
+
+  /** Another place or day. Golden hour stays golden hour there, unless another time was set since. */
+  const moveTo = (change: Partial<Pick<SolarEnvironmentConfig, 'location' | 'date'>>, redraw = true) => {
+    const hours = () => presetHours(currentConfig.presetId, currentConfig.location, currentConfig.date);
+    const follows = !!currentConfig.presetId && Math.abs(currentConfig.timeOfDayHours - hours()) < 0.02;
+    Object.assign(currentConfig, change);
+    if (follows) currentConfig.timeOfDayHours = hours();
+    if (redraw) renderTabContent();
+  };
 
 
   const renderModal = () => {
@@ -247,7 +257,9 @@ export function openSolarStudioModal(
         b.onclick = () => {
           const preset = b.dataset.preset;
           if (preset) {
-            currentConfig = createSolarEnvironmentConfig(preset, undefined, { location: currentConfig.location });
+            // The light changes; the shoot's place, day and north stay.
+            const { location, date, northHeadingDeg, enabled, castShadows } = currentConfig;
+            currentConfig = createSolarEnvironmentConfig(preset, undefined, { location, date, northHeadingDeg, enabled, castShadows });
             renderTabContent();
           }
         };
@@ -290,6 +302,8 @@ export function openSolarStudioModal(
       locGrid.className = 'solar-grid-2';
 
       // Preset Location Selector & GPS Card
+      const { latitude, longitude } = currentConfig.location;
+      const hub = Object.values(CURATED_FILMING_LOCATIONS).find((l) => l.location.latitude === latitude && l.location.longitude === longitude);
       const locCard = document.createElement('div');
       locCard.className = 'solar-card';
       locCard.innerHTML = `
@@ -301,10 +315,10 @@ export function openSolarStudioModal(
               ${Object.values(CURATED_FILMING_LOCATIONS)
                 .map(
                   (l) =>
-                    `<option value="${escapeHtml(l.id)}">${escapeHtml(l.name)} (${l.location.latitude >= 0 ? l.location.latitude + '°N' : -l.location.latitude + '°S'})</option>`,
+                    `<option value="${escapeHtml(l.id)}"${l === hub ? ' selected' : ''}>${escapeHtml(l.name)} (${l.location.latitude >= 0 ? l.location.latitude + '°N' : -l.location.latitude + '°S'})</option>`,
                 )
                 .join('')}
-              <option value="custom">Custom GPS Coordinates...</option>
+              <option value="custom"${hub ? '' : ' selected'}>Custom GPS Coordinates...</option>
             </select>
           </div>
           <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
@@ -370,8 +384,7 @@ export function openSolarStudioModal(
           const val = presetSelect.value;
           const locItem = Object.values(CURATED_FILMING_LOCATIONS).find((l) => l.id === val);
           if (locItem) {
-            currentConfig.location = { ...locItem.location };
-            renderTabContent();
+            moveTo({ location: { ...locItem.location } });
           }
         };
       }
@@ -381,34 +394,28 @@ export function openSolarStudioModal(
       const elevIn = pane.querySelector<HTMLInputElement>('#solar-elev-input');
       const tzIn = pane.querySelector<HTMLInputElement>('#solar-tz-input');
 
-      if (latIn) latIn.onchange = () => { currentConfig.location.latitude = parseFloat(latIn.value) || 0; };
-      if (lonIn) lonIn.onchange = () => { currentConfig.location.longitude = parseFloat(lonIn.value) || 0; };
-      if (elevIn) elevIn.onchange = () => { currentConfig.location.elevationM = parseFloat(elevIn.value) || 0; };
-      if (tzIn) tzIn.onchange = () => { currentConfig.location.timezoneOffsetHours = parseFloat(tzIn.value) || 0; };
+      const place = (field: 'latitude' | 'longitude' | 'elevationM' | 'timezoneOffsetHours', input: HTMLInputElement | null) => {
+        if (input) input.onchange = () => moveTo({ location: { ...currentConfig.location, [field]: parseFloat(input.value) || 0 } }, false);
+      };
+      place('latitude', latIn);
+      place('longitude', lonIn);
+      place('elevationM', elevIn);
+      place('timezoneOffsetHours', tzIn);
 
       const datePicker = pane.querySelector<HTMLInputElement>('#solar-date-picker');
       if (datePicker) {
         datePicker.onchange = () => {
           const parts = datePicker.value.split('-');
           if (parts.length === 3) {
-            currentConfig.date = {
-              year: parseInt(parts[0], 10),
-              month: parseInt(parts[1], 10),
-              day: parseInt(parts[2], 10),
-            };
-            renderTabContent();
+            moveTo({ date: { year: parseInt(parts[0], 10), month: parseInt(parts[1], 10), day: parseInt(parts[2], 10) } });
           }
         };
       }
 
       pane.querySelectorAll<HTMLButtonElement>('[data-solstice]').forEach((b) => {
         b.onclick = () => {
-          const s = b.dataset.solstice;
-          if (s === 'summer') currentConfig.date = { year: currentConfig.date.year, month: 6, day: 21 };
-          else if (s === 'winter') currentConfig.date = { year: currentConfig.date.year, month: 12, day: 21 };
-          else if (s === 'spring') currentConfig.date = { year: currentConfig.date.year, month: 3, day: 20 };
-          else if (s === 'autumn') currentConfig.date = { year: currentConfig.date.year, month: 9, day: 22 };
-          renderTabContent();
+          const [month, day] = { summer: [6, 21], winter: [12, 21], spring: [3, 20], autumn: [9, 22] }[b.dataset.solstice ?? ''] ?? [];
+          if (month && day) moveTo({ date: { year: currentConfig.date.year, month, day } });
         };
       });
 

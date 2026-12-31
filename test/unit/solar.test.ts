@@ -10,14 +10,17 @@ import {
   calculateGroundShadow,
   calculateRayleighMieColor,
   calculateSolarEphemeris,
+  formatHoursToTimeString,
   calculateSolarIlluminance,
   calculateSolarVector,
   generateSolarPathPoints,
+  type SolarEphemerisResult,
 } from '../../src/solarEngine.ts';
 import {
   CURATED_FILMING_LOCATIONS,
   SOLAR_PRESETS,
   createSolarEnvironmentConfig,
+  hourMinute,
   isSolarEnvironmentConfig,
   normalizeSolarEnvironmentConfig,
 } from '../../src/solarConfig.ts';
@@ -241,4 +244,51 @@ test('Solar Engine: Spatial Contextual Actions', () => {
 
   const solarActions = generateEntityContextActions('solar', 'solar-env');
   assert.ok(solarActions.some((a) => a.actionType === 'sun_open_solar_studio'));
+});
+
+test('Solar presets: the light is what its name says at every filming location, all year round', () => {
+  const wanted: Record<string, (e: SolarEphemerisResult) => boolean> = {
+    golden_hour_sunset: (e) => e.solarPhase === 'golden_hour' && e.elevationDeg > 1.5 && e.elevationDeg < 5 && e.azimuthDeg > 180,
+    magic_hour_sunrise: (e) => e.solarPhase === 'golden_hour' && e.elevationDeg > 0.5 && e.elevationDeg < 4 && e.azimuthDeg < 180,
+    blue_hour_dusk: (e) => e.solarPhase === 'civil_twilight' && e.azimuthDeg > 180,
+    high_noon_clear: (e) => Math.abs(e.hourAngleDeg) < 1,
+  };
+  for (const { id, location } of Object.values(CURATED_FILMING_LOCATIONS)) {
+    for (let month = 1; month <= 12; month++) {
+      for (const [preset, right] of Object.entries(wanted)) {
+        const config = createSolarEnvironmentConfig(preset, id, { date: { year: 2026, month, day: 21 } });
+        const e = calculateSolarEphemeris(config);
+        // Iceland has days on which the sun never climbs that high, or never sinks that low.
+        const noon = calculateSolarEphemeris(createSolarEnvironmentConfig('high_noon_clear', id, { date: config.date }));
+        if (Math.abs(location.latitude) > 60 && (noon.elevationDeg < 4 || month === 6 || month === 5 || month === 7)) continue;
+        assert.ok(right(e), `${preset}, ${id}, month ${month}: ${config.timeOfDayHours.toFixed(2)} h, ${e.elevationDeg.toFixed(1)} deg, ${e.solarPhase}`);
+      }
+    }
+  }
+});
+
+test('Solar presets: where the sun does not get there that day, the nearest it gets', () => {
+  const at = (preset: string, month: number) => calculateSolarEphemeris(createSolarEnvironmentConfig(preset, 'reykjavik', { location: { latitude: 70, longitude: 20, timezoneOffsetHours: 1 }, date: { year: 2026, month, day: 21 } }));
+  assert.ok(Math.abs(at('golden_hour_sunset', 12).hourAngleDeg) < 1, 'polar night: noon');
+  assert.ok(Math.abs(Math.abs(at('blue_hour_dusk', 6).hourAngleDeg) - 180) < 1, 'midnight sun: midnight');
+  assert.ok(Number.isFinite(at('golden_hour_sunset', 6).elevationDeg));
+});
+
+test('Solar presets: a preset keeps the place, the day and what else it is given', () => {
+  const date = { year: 2025, month: 7, day: 4 };
+  const config = createSolarEnvironmentConfig('golden_hour_sunset', undefined, { location: CURATED_FILMING_LOCATIONS.london.location, date, northHeadingDeg: 30, weather: { fogDensityPercent: 50 } as never });
+  assert.deepEqual([config.date, config.location.locationName, config.northHeadingDeg], [date, CURATED_FILMING_LOCATIONS.london.location.locationName, 30]);
+  assert.deepEqual([config.weather.fogDensityPercent, config.weather.cloudCoveragePercent], [50, SOLAR_PRESETS.golden_hour_sunset.weather.cloudCoveragePercent]);
+  assert.ok(isSolarEnvironmentConfig(config));
+  assert.deepEqual([hourMinute(0), hourMinute(17.5), hourMinute(9.9999), hourMinute(23.999)], ['00:00', '17:30', '09:59', '23:59']);
+});
+
+test('Clock times: every minute of the day prints as that minute, and what is past midnight goes round', () => {
+  for (let min = 0; min < 1440; min++) {
+    const hhmm = `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+    assert.equal(formatHoursToTimeString(min / 60), `${hhmm}:00`);
+  }
+  assert.equal(formatHoursToTimeString(24), '00:00:00');
+  assert.equal(formatHoursToTimeString(23.99999), '00:00:00');
+  assert.equal(formatHoursToTimeString(-1.5), '22:30:00');
 });

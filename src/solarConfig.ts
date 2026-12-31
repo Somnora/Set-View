@@ -191,7 +191,8 @@ export interface SolarPreset {
   id: string;
   name: string;
   description: string;
-  timeOfDayHours: number;
+  /** Local hours, or how high the sun stands in this light: the hour then depends on the place and the day (presetHours). */
+  time: number | { sunDeg: number; morning?: boolean };
   northHeadingDeg: number;
   weather: WeatherConditions;
   skyTurbidity: number;
@@ -204,7 +205,7 @@ export const SOLAR_PRESETS: Record<string, SolarPreset> = {
     id: 'high_noon_clear',
     name: 'High Noon (Clear Sky)',
     description: 'Overhead sun with crisp high-contrast shadows, 6000K-6500K daylight, and maximum direct illuminance.',
-    timeOfDayHours: 12.0,
+    time: { sunDeg: 90 },
     northHeadingDeg: 0,
     weather: {
       cloudCoveragePercent: 5,
@@ -223,7 +224,7 @@ export const SOLAR_PRESETS: Record<string, SolarPreset> = {
     id: 'golden_hour_sunset',
     name: 'Golden Hour (Sunset)',
     description: 'Low-angle warm sunlight at 2500K-3500K with elongated shadows and warm Rayleigh atmospheric scattering.',
-    timeOfDayHours: 18.25,
+    time: { sunDeg: 3 },
     northHeadingDeg: 0,
     weather: {
       cloudCoveragePercent: 15,
@@ -242,7 +243,7 @@ export const SOLAR_PRESETS: Record<string, SolarPreset> = {
     id: 'blue_hour_dusk',
     name: 'Blue Hour (Dusk)',
     description: 'Sun just below the horizon with deep cobalt-blue sky dome illumination and soft ambient fill.',
-    timeOfDayHours: 19.5,
+    time: { sunDeg: -5 },
     northHeadingDeg: 0,
     weather: {
       cloudCoveragePercent: 10,
@@ -261,7 +262,7 @@ export const SOLAR_PRESETS: Record<string, SolarPreset> = {
     id: 'overcast_soft',
     name: 'Overcast (Soft Diffusion)',
     description: 'Heavy cloud layer creating a massive natural softbox with gentle wrap-around light and virtually no harsh shadows.',
-    timeOfDayHours: 13.0,
+    time: 13,
     northHeadingDeg: 0,
     weather: {
       cloudCoveragePercent: 85,
@@ -280,7 +281,7 @@ export const SOLAR_PRESETS: Record<string, SolarPreset> = {
     id: 'magic_hour_sunrise',
     name: 'Magic Hour (Dawn)',
     description: 'Crisp morning illumination with low turbidity, delicate pink-gold horizon gradients, and light mist.',
-    timeOfDayHours: 6.25,
+    time: { sunDeg: 2, morning: true },
     northHeadingDeg: 0,
     weather: {
       cloudCoveragePercent: 10,
@@ -299,7 +300,7 @@ export const SOLAR_PRESETS: Record<string, SolarPreset> = {
     id: 'night_moonlight',
     name: 'Night (Moonlight Fill)',
     description: 'Deep nocturnal sky with faint 4100K lunar keylight and dark ambient bounce for cinematic night exteriors.',
-    timeOfDayHours: 23.5,
+    time: 23.5,
     northHeadingDeg: 0,
     weather: {
       cloudCoveragePercent: 5,
@@ -323,6 +324,34 @@ export function normalizeAngle360(deg: number): number {
   return res;
 }
 
+/** 17.5 as 17:30. */
+export function hourMinute(hours: number): string {
+  const min = Math.floor(hours * 60 + 1e-6);
+  return `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+}
+
+/**
+ * When it is a preset's hour at a place on a day: local hours, to the minute.
+ * By the clock alone, "golden hour" is night in a northern winter. NOAA's short
+ * formulas, good to two minutes. Where the sun does not get so high (or so
+ * low) that day, this is noon (or midnight): so high noon asks for 90 degrees.
+ */
+export function presetHours(presetId: string | undefined, place: GeoLocation, date: SolarDate): number {
+  const { time } = SOLAR_PRESETS[presetId ?? ''] ?? SOLAR_PRESETS.golden_hour_sunset;
+  if (typeof time === 'number') return time;
+  const { sin, cos } = Math;
+  const rad = Math.PI / 180;
+  const g = (2 * Math.PI * (Date.UTC(date.year, date.month - 1, date.day) - Date.UTC(date.year, 0, 1))) / 864e5 / 365;
+  const clockMin = 229.18 * (0.000075 + 0.001868 * cos(g) - 0.032077 * sin(g) - 0.014615 * cos(2 * g) - 0.040849 * sin(2 * g));
+  const tilt = 0.006918 - 0.399912 * cos(g) + 0.070257 * sin(g) - 0.006758 * cos(2 * g) + 0.000907 * sin(2 * g);
+  const lat = place.latitude * rad;
+  const turn = (sin(time.sunDeg * rad) - sin(lat) * sin(tilt)) / (cos(lat) * cos(tilt) || 1e-9);
+  const fromNoon = Math.acos(Math.max(-1, Math.min(1, turn))) / rad / 15;
+  const noon = 12 - place.longitude / 15 - clockMin / 60 + place.timezoneOffsetHours;
+  const hours = noon + (time.morning ? -fromNoon : fromNoon) + 48;
+  return (Math.round(hours * 60) % 1440) / 60;
+}
+
 /** Creates a default SolarEnvironmentConfig object. */
 export function createSolarEnvironmentConfig(
   presetId?: string,
@@ -331,20 +360,17 @@ export function createSolarEnvironmentConfig(
 ): SolarEnvironmentConfig {
   const loc = CURATED_FILMING_LOCATIONS[locationKey]?.location || CURATED_FILMING_LOCATIONS.los_angeles.location;
   const now = new Date();
-  const date: SolarDate = {
-    year: now.getFullYear(),
-    month: now.getMonth() + 1,
-    day: now.getDate(),
-  };
+  const location = { ...loc, ...overrides?.location };
+  const date: SolarDate = { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(), ...overrides?.date };
 
   const preset = presetId && SOLAR_PRESETS[presetId] ? SOLAR_PRESETS[presetId] : SOLAR_PRESETS.golden_hour_sunset;
 
   const base: SolarEnvironmentConfig = {
     enabled: true,
     presetId: preset.id,
-    location: { ...loc },
+    location,
     date,
-    timeOfDayHours: preset.timeOfDayHours,
+    timeOfDayHours: presetHours(preset.id, location, date),
     timePlaybackSpeed: 0,
     northHeadingDeg: preset.northHeadingDeg,
     weather: { ...preset.weather },
@@ -355,10 +381,8 @@ export function createSolarEnvironmentConfig(
   };
 
   if (overrides) {
-    if (overrides.location) base.location = { ...base.location, ...overrides.location };
-    if (overrides.date) base.date = { ...base.date, ...overrides.date };
-    if (overrides.weather) base.weather = { ...base.weather, ...overrides.weather };
-    Object.assign(base, overrides);
+    if (overrides.weather) overrides = { ...overrides, weather: { ...base.weather, ...overrides.weather } };
+    Object.assign(base, overrides, { location, date });
   }
 
   return base;

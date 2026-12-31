@@ -18,6 +18,7 @@ import { createLensProfile } from '../src/cameraGripConfig.ts';
 import { createPropData } from '../src/props.ts';
 import { summarizeScan, type LocationScan } from '../src/scan.ts';
 import { findKitPiece, kitFlatToWall } from '../src/setKit.ts';
+import { createSolarEnvironmentConfig } from '../src/solarConfig.ts';
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), 'sample_scene.setview.json');
 const T0 = 1720500000000;
@@ -145,9 +146,10 @@ export function buildSampleScene(): { scene: SceneData; scan: LocationScan } {
 
   // createScene seeds the studio configs with generated ids; pin them.
   (scene.acoustics?.boomMics ?? []).forEach((m, i) => (m.id = `boom-${i + 1}`));
-  // ...and the sun with today's date: pin it, or the --check in CI fails on
-  // every day after the fixture was written (it did on 2026-12-10).
-  if (scene.solar) scene.solar.date = { year: 2026, month: 12, day: 9 };
+  // ...and the sun with today's date, and golden hour at the time it has today:
+  // pin it, or the --check in CI fails on every day after the fixture was
+  // written (it did on 2026-12-10).
+  scene.solar = createSolarEnvironmentConfig('golden_hour_sunset', 'los_angeles', { date: { year: 2026, month: 12, day: 9 } });
   return { scene, scan };
 }
 

@@ -61,16 +61,12 @@ export interface SolarTrackingEntry {
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 
-/** Formats decimal hours (e.g. 17.5) into HH:MM:SS string. */
+/** Formats decimal hours (e.g. 17.5) into HH:MM:SS string, to the nearest second: 16.4 is 16:24:00, not 16:23:59. */
 export function formatHoursToTimeString(decimalHours: number): string {
-  let h = decimalHours % 24;
-  if (h < 0) h += 24;
-  const hours = Math.floor(h);
-  const remMinutes = (h - hours) * 60;
-  const minutes = Math.floor(remMinutes);
-  const seconds = Math.floor((remMinutes - minutes) * 60);
+  let s = Math.round(decimalHours * 3600) % 86400;
+  if (s < 0) s += 86400;
   const pad = (n: number) => n.toString().padStart(2, '0');
-  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
 }
 
 /** Parses HH:MM:SS or HH:MM string into decimal hours (0.0 to 24.0). */
