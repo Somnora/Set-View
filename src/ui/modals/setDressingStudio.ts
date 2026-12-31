@@ -29,6 +29,7 @@ import {
 import { deviceStorage } from '../deviceStorage.ts';
 import { parseSetBlockoutPrompt, solveSetBlockout } from '../../layoutSolver.ts';
 import type { StudioBlockoutHooks } from '../../controllers/blockout.ts';
+import { formatDims, formatLength, readUnitSystem, type LengthFormat } from '../../units.ts';
 import { createModalShell, downloadBlob } from '../modalShell.ts';
 import './styles/dressing.css';
 
@@ -149,7 +150,7 @@ export function openSetDressingStudioModal(
                   <button class="dressing-btn-secondary" id="btn-toggle-key-vis">👁️</button>
                 </div>
                 <div id="gemini-key-note" style="font-size:11px; color:#94a3b8; line-height:1.4;">
-                  Saved on this device only, and shared with AI Shot Analysis. It is never stored in the scene, exports or collab sessions.
+                  Saved on this device only, and shared with Storyboards &amp; Continuity. It is never stored in the scene, exports or collab sessions.
                   Keys from older scenes were moved here once; if this is empty, enter yours again.
                   If you shared a scene file that contained your key, rotate the key.
                 </div>
@@ -460,6 +461,7 @@ export function openSetDressingStudioModal(
 
       const activeCatalog = Object.hasOwn(THEME_PROP_CATALOGS, currentConfig.activeTheme) ? THEME_PROP_CATALOGS[currentConfig.activeTheme] : [];
       const themeName = THEMES.find(([id]) => id === currentConfig.activeTheme)?.[1] ?? currentConfig.activeTheme;
+      const units: LengthFormat = { system: readUnitSystem(deviceStorage(), navigator.language), fractionIn: 1 };
 
       pane.innerHTML = `
         <div class="dressing-panel">
@@ -470,23 +472,22 @@ export function openSetDressingStudioModal(
                 <th>Area</th>
                 <th>Kind</th>
                 <th>Size (W×H×D)</th>
-                <th>From (x, y, z)</th>
-                <th>To (x, y, z)</th>
+                <th>Its middle (x, z)</th>
               </tr>
             </thead>
             <tbody>
               ${areas
-                .map(
-                  (r) => `
+                .map(({ name, type, bounds: { min, max } }) => {
+                  const middle = [(min.x + max.x) / 2, (min.z + max.z) / 2].map((v) => formatLength(v, units)).join(', ');
+                  return `
                 <tr>
-                  <td><strong>${escapeHtml(r.name)}</strong></td>
-                  <td><span class="badge badge-info">${escapeHtml(r.type.toUpperCase())}</span></td>
-                  <td>${(r.bounds.max.x - r.bounds.min.x).toFixed(2)} × ${(r.bounds.max.y - r.bounds.min.y).toFixed(2)} × ${(r.bounds.max.z - r.bounds.min.z).toFixed(2)} m</td>
-                  <td style="color:#94a3b8; font-family:monospace;">(${r.bounds.min.x.toFixed(2)}, ${r.bounds.min.y.toFixed(2)}, ${r.bounds.min.z.toFixed(2)})</td>
-                  <td style="color:#94a3b8; font-family:monospace;">(${r.bounds.max.x.toFixed(2)}, ${r.bounds.max.y.toFixed(2)}, ${r.bounds.max.z.toFixed(2)})</td>
+                  <td><strong>${escapeHtml(name)}</strong></td>
+                  <td><span class="badge badge-info">${escapeHtml(type.toUpperCase())}</span></td>
+                  <td>${escapeHtml(formatDims(max.x - min.x, max.y - min.y, max.z - min.z, units))}</td>
+                  <td style="color:#94a3b8;">${escapeHtml(middle)}</td>
                 </tr>
-              `,
-                )
+              `;
+                })
                 .join('')}
             </tbody>
           </table>
@@ -513,7 +514,7 @@ export function openSetDressingStudioModal(
                 <tr>
                   <td><strong>${escapeHtml(item.name)}</strong></td>
                   <td><span class="badge ${item.placementSurface === 'tabletop' ? 'badge-warning' : 'badge-success'}">${item.placementSurface}</span></td>
-                  <td>${w.toFixed(2)} × ${item.heightM.toFixed(2)} × ${d.toFixed(2)} m</td>
+                  <td>${escapeHtml(formatDims(w, item.heightM, d, units))}</td>
                   <td>${item.weightKg} kg</td>
                   <td>${item.stackable ? `Up to ${Math.min(3, item.maxStackCount)}` : 'No'}</td>
                   <td>

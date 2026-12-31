@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { buildSampleScene } from '../make-sample-scene.ts';
 import { addCameraKeyframe, createScene, type SceneData } from '../../src/model.ts';
 import type { AudioCueData } from '../../src/audioCues.ts';
-import { createArchitecturalSet } from '../../src/architecture.ts';
+import { createArchitecturalSet, createWallData } from '../../src/architecture.ts';
 import { createPropData } from '../../src/props.ts';
 import { createDmxPatchEntry } from '../../src/dmxConfig.ts';
 import { findKitPiece, kitFlatToWall } from '../../src/setKit.ts';
@@ -19,6 +19,7 @@ import {
   renderShotBookPlanSvg,
   sceneDurationS,
 } from '../../src/shotBook.ts';
+import { shotLengths } from '../../src/cameraMove.ts';
 import { downloadShotBook } from '../../src/exporters.ts';
 import { globalPropStore } from '../../src/propStore.ts';
 
@@ -324,6 +325,12 @@ test('Shot Book: running time, sun and audio sections and their gates', () => {
   addCameraKeyframe(cam, { x: 0, y: 1.6, z: -1 }, cam.rotation, 35);
   addCameraKeyframe(cam, { x: 0, y: 1.6, z: -13 }, cam.rotation, 50);
   near(sceneDurationS(scene), 12.8, 1e-9, 'a 12 m dolly at 1 m/s');
+  // The cover has the cut of the animatic and the edit lists: the dolly, then 4 s or more of each camera that stands still.
+  const cut = shotLengths(scene).reduce((a, b) => a + b, 0);
+  assert.ok(scene.cameras.length > 1 && cut >= 12.8 + 4 * (scene.cameras.length - 1), String(cut));
+  const running = (s = scene) => /<th>Running time<\/th><td>([^<]*)/.exec(buildShotBookHtml(s, { exportedAt: AT }))?.[1] ?? '';
+  assert.ok(running().startsWith(`${cut.toFixed(1)} s in ${scene.cameras.length} shots (00:00:`), running());
+  assert.match(running({ ...scene, cameras: [] }), /^\d+\.\d s \(00:/, 'without a camera, what the actors take');
   const [card] = buildShotCards(scene);
   assert.equal(card.move.type, 'dolly-push');
   assert.equal(card.move.marks, 2);
@@ -466,6 +473,16 @@ test('Shot Book: the chosen unit system prints first, the other in brackets', ()
   // ft before m in the imperial card, m before ft in the metric one.
   assert.ok(imperialA.indexOf(' ft ') < imperialA.indexOf(' m)'));
   assert.ok(metricA.indexOf(' m (') < metricA.indexOf(' ft '));
+});
+
+test('Shot Book: the cover gives the extent of a set, and of walls in one line their length', () => {
+  const scene = createScene('Walls');
+  const row = () => /<th>Set walls<\/th><td>([^<]*)/.exec(buildShotBookHtml(scene, { exportedAt: AT, units: 'metric' }))?.[1] ?? '';
+  scene.architecture = createArchitecturalSet('w');
+  scene.architecture.walls = [createWallData({ x: -3, y: 0, z: -2 }, { x: 3, y: 0, z: -2 })];
+  assert.match(row(), /^1 wall; 6\.00 m \(19 ft 8 in\) long; /);
+  scene.architecture.walls.push(createWallData({ x: 3, y: 0, z: -2 }, { x: 3, y: 0, z: 2 }));
+  assert.match(row(), /^2 walls; over 6\.00 × 4\.00 m \(/);
 });
 
 test('Shot Book: an empty scene still builds a complete packet', () => {

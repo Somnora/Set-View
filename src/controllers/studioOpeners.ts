@@ -74,9 +74,9 @@ export function openDailiesStudio(app: App, sceneId = app.sceneData.id): void {
 export const shotStills = (app: App, sceneId: string, signal?: AbortSignal): Promise<ShotStills> =>
   import('./filmSet.ts').then((m) => m.shotStills(app, sceneId, signal));
 
-/** AI Shot Analysis, for the open scene or a listed one. */
+/** Storyboards & Continuity, for the open scene or a listed one. */
 export function openAiAnalysis(app: App, sceneId = app.sceneData.id): void {
-  const host = app.studios.studioHost('AI Shot Analysis');
+  const host = app.studios.studioHost('Storyboards & Continuity');
   const scene = host && app.sceneFor(sceneId);
   if (scene) void studioModals.openAiAnalysisModal(scene, host, (signal) => shotStills(app, sceneId, signal));
 }

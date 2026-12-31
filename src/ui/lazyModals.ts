@@ -68,7 +68,7 @@ const audioCuesController = () => import('../controllers/audioCuesController.ts'
 
 /** Lazy openers for all 20 studio modals, plus the LiveLink script download. */
 export const studioModals = {
-  openAiAnalysisModal: lazy('AI Shot Analysis', aiAnalysis, 'openAiAnalysisModal'),
+  openAiAnalysisModal: lazy('Storyboards & Continuity', aiAnalysis, 'openAiAnalysisModal'),
   openNleExportModal: lazy('NLE export', nleExport, 'openNleExportModal'),
   openUe5ExportModal: lazy('Unreal export', ue5Export, 'openUe5ExportModal'),
   openCollabModal: lazy('Collaboration', collab, 'openCollabModal'),

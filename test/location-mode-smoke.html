@@ -88,6 +88,7 @@
           await sleep(1200); // markDirty debounce is 800 ms
           const saved = JSON.parse(localStorage.getItem(SCENE_PREFIX + scene.id) || 'null');
           // The real app's toolbar has 20+ buttons; every one must be inside the window.
+          document.querySelector('.preview-studios').open = true; // the studios' own buttons, too
           const offscreen = [...document.querySelectorAll('.preview-bar button')]
             .filter((b) => {
               const r = b.getBoundingClientRect();

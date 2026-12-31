@@ -151,7 +151,7 @@ Every AR session writes a report on the device that ran it, while it runs. The 2
 - **What it holds.** Frames a second, late frames (those that missed at least one refresh of the display), the app's own time per frame, draw calls and triangles, for the whole session, for each thing that was going on (full view, miniature, Camera View, a take rolling, playback, hands) and in rows of up to 5 seconds; the longest frames with what was logged before each; every error with its place; and the log with each press. A web page cannot time the graphics chip, so many late frames with a low app time point to it.
 - **When something fails in AR**, only that part of the frame, or that press, is lost. The wrist says "Error in ..." once, AR goes on, and the page tells you after you leave.
 - **When the browser crashes**, the report up to the last few seconds is there, marked "cut short". The last line of its log marked > is the last thing pressed.
-- **The Quest 3 Profiler** (the scene card's Profiler Studio, or Profiler in the 3D preview) shows the newest session against the budgets set there. Before the first session it says nothing has been measured.
+- **The Quest 3 Profiler** (on the scene card, or under **Studios** in the 3D preview) shows the newest session against the budgets set there. Before the first session it says nothing has been measured.
 - **Nothing is sent anywhere** unless you press Send to computer. The report names the scene and the things you pointed at.
 
 ## Focus and shot size
@@ -188,7 +188,7 @@ The Grip / Lens button on a camera's row, on the scene card, says what holds the
 
 ## VR Comfort
 
-VR Comfort, on the scene card and in the 3D preview, says how AR moves you (up to 1.8 m/s on the left stick, 30° for each push of the right) and sets the vignette, which dims the edges of the view while you glide:
+VR Comfort, on the scene card and under **Studios** in the 3D preview, says how AR moves you (up to 1.8 m/s on the left stick, 30° for each push of the right) and sets the vignette, which dims the edges of the view while you glide:
 
 - **Starts above.** The glide speed at which it begins to close. From 1.8 m/s up it never comes on, and the dialog says so.
 - **Strength.** How far it closes. The line under the sliders gives the result at full stick.
@@ -364,7 +364,7 @@ Not verified on a headset: the label strings Quest emits for doors and windows (
 
 ## Set dressing
 
-On the 2D page or in the 3D preview: **Set Dressing**, tab **Dress the Set**.
+On the 2D page or under **Studios** in the 3D preview: **Set Dressing**, tab **Dress the Set**.
 
 | Control | What it does |
 |---|---|
@@ -439,8 +439,9 @@ Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors
 | Walls from scan | Convert room to walls (above) |
 | Match Cam to View | Orbit view only (greyed out in a lens view and in Video Village). Moves the active camera to this view and aims it the same way, roll removed, its lens kept. With no camera it adds one here (CAM A in an empty scene) with the lens Place: Camera would choose. One undo step. Then the view backs off 0.75 m along its own axis so the camera shows in front of you; Look Through in its inspector gives the exact frame |
 | Place | Choose Actor, Camera, Prop (the last Props preset), Light or Wall, then click where it goes. It lands where a drag would (see the blocking editor below), is selected, and the picker disarms; a drag while armed still orbits, and Esc disarms. Actors and props face you; a camera stands at the Eye tripod height (1.6 m), level, looking the way the view looks; a light goes 2 m up, facing the way the view looks, tipped 15 degrees down, as in AR; a wall is 10 ft or 3 m long, across the view, square to the walls that stand there and as tall as they are. Placing does not snap: drag afterwards to snap |
+| Studios | A menu with the storyboards, the Dailies Video Reel, Set Dressing, the Prop Library, the Solar Studio and the other studios, for this scene. A press beside it or Esc closes it |
 
-The chip at the top right is read-only frame stats, updated four times a second: draw calls and triangles for the last frame (every pass; Video Village counts each camera), the room mode, walls, the cut, lights, the plan and the optional layers loaded. It turns amber above the profiler's Quest 3 budget at 72 fps (150 draw calls, 750,000 triangles). The headset draws each eye, so its numbers run higher than the desktop's. Closing the preview puts every toggle back.
+The chip at the top right is read-only frame stats, updated four times a second: draw calls and triangles for the last frame (every pass; Video Village counts each camera), the room mode, walls, the cut, lights, the plan and the optional layers loaded. It turns amber above the profiler's Quest 3 budget at 72 fps (150 draw calls, 750,000 triangles). The headset draws each eye, so its numbers run higher than the desktop's. Through a camera the chip stands beside or above the picture, and is hidden where there is no room for it. Closing the preview puts every toggle back.
 
 ## The stage: floor, shade and light
 
@@ -460,7 +461,7 @@ The chip at the top right is read-only frame stats, updated four times a second:
 
 ### Outdoors
 
-**The set is outdoors, in this light** in the Solar Studio (the **Sun** button) takes a scene off the stage. In the preview, its lens views and animatics the sun and the sky then light it, for the scene's place, date, time and weather, with the sun's shadows; the sky is behind the set, with clouds, and at night with stars and a moon; and the floor is open ground. The scene page says so under **Sun & Sky**, and **AI Prompt Text** writes "Exterior". It is off in every scene until you switch it on, and it changes nothing in the headset, where the real sky is.
+**The set is outdoors, in this light** in the Solar Studio (under **Studios** in the preview) takes a scene off the stage. In the preview, its lens views and animatics the sun and the sky then light it, for the scene's place, date, time and weather, with the sun's shadows; the sky is behind the set, with clouds, and at night with stars and a moon; and the floor is open ground. The scene page says so under **Sun & Sky**, and **AI Prompt Text** writes "Exterior". It is off in every scene until you switch it on, and it changes nothing in the headset, where the real sky is.
 
 - **Exposure** follows the day, as a camera's would: a white wall in the sun is just white, at golden hour as at noon. From sunset on it stops following, and it gets dark. The sun's strength and the clouds are in the Solar Studio.
 - **The lamps** keep their level against the sun. At noon a 1x lamp does not show, under clouds and at golden hour it helps, from dusk on it lights the set as on a stage.
@@ -552,7 +553,7 @@ Selects and number fields act when you change them; the sliders and colors previ
 
 | Section | What it holds |
 |---|---|
-| Cover | Scene name, export date (UTC), the room scan's size and file, the set walls' extent, the floor plan, running time, counts of cameras, actors, lights, walls, props and cues, and the multi-camera continuity audit score with its top issues |
+| Cover | Scene name, export date (UTC), the room scan's size and file, the set walls' extent, the floor plan, running time (the cut of the animatic and the edit lists, a shot for each camera), counts of cameras, actors, lights, walls, props and cues, and the multi-camera continuity audit score with its top issues |
 | Blocking plan | Walls with doors, windows and dashed wild walls, props, actors with numbered marks and stances, camera field-of-view wedges and move paths, lights, a north arrow and scale bars |
 | Lighting plot | The set greyed out, each light's beam to where it meets the floor, its Kelvin colour, name, type, level and DMX address, and the fixture schedule |
 | Shot breakdown | A card per camera: what it sees as its shot begins, and as it ends where the camera or somebody has moved, then format, lens, T-stop, aspect, height, focus distance and where it comes from, depth of field, field size, shot size, the camera move, continuity warnings for that camera, the subject's notes, director note cues attached to the camera, and three ruled lines for notes by hand (cameras have no notes field of their own) |
@@ -574,7 +575,7 @@ What a lens leaves out of focus is soft in the pictures of the storyboards and t
 
 ## Storyboards
 
-**AI Shot Analysis** on a scene's Studios bar, or **Storyboards & Continuity** in the 3D preview, opens on the storyboards: a frame for each camera, in the order of the cut.
+**Storyboards & Continuity**, on a scene's Studios bar and under **Studios** in the 3D preview, opens on the storyboards: a frame for each camera, in the order of the cut.
 
 - **Real pictures.** Each frame is what that camera sees at the first picture of its shot, drawn like the animatic: the set in its own light, with the camera's lens and shape, and soft where the lens leaves it out of focus. Where the camera or somebody moves during the shot, its last picture stands beside the first (**Start**, **End**). Until they are drawn (a second or two) a figure at the right size stands in.
 - **Under each frame:** its time in the animatic and the edit lists, the lens height and tilt, how far away the subject is, the camera's move, and what is said while the camera is on, or what the person in the frame does.
@@ -606,7 +607,7 @@ What a lens leaves out of focus is soft in the pictures of the storyboards and t
 
 ## Dailies Studio: an animatic of the scene
 
-**Dailies Video Reel**, on a scene's Shots & exports bar and in the 3D preview, makes one video that cuts through the scene's cameras while the actors play their marks and speak their recorded lines. It films the open scene as it is when you press **Render Dailies Video** (a scene that is not open is opened first), and the file downloads when it is done.
+**Dailies Video Reel**, on a scene's Shots & exports bar and under **Studios** in the 3D preview, makes one video that cuts through the scene's cameras while the actors play their marks and speak their recorded lines. It films the open scene as it is when you press **Render Dailies Video** (a scene that is not open is opened first), and the file downloads when it is done.
 
 | Control | What it does |
 |---|---|
@@ -627,7 +628,7 @@ What a lens leaves out of focus is soft in the pictures of the storyboards and t
 
 ## New Scene templates and Send to computer (P3)
 
-**+ New Scene** (or the N key) on the 2D page opens a picker with five starting points. The new scene is named Scene N, saved and opened like any new scene; it is not an undo step and is not sent to collaborators. The 2D page's keys (N, and Enter for Enter AR) do nothing while a studio or another dialog is open.
+**+ New Scene** (or the N key) on the 2D page opens a picker with five starting points. The new scene is named Scene N, saved and opened like any new scene; it is not an undo step and is not sent to collaborators. The 2D page's keys (N, and Enter for Enter AR) do nothing while a studio or another dialog is open. The cameras of a template stand on tripods; take one off or change it under **Camera support** in Camera Grip & Lens.
 
 | Template | What the scene holds |
 |---|---|

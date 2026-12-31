@@ -376,7 +376,7 @@
         check(!!refused, `P4.7 another scene's studio refuses: ${document.querySelector('#blockout-status')?.textContent}`);
         document.querySelector('.dressing-modal-overlay')?.remove();
 
-        prepButton('smoke A', '🤖 AI Shot Analysis')?.click();
+        prepButton('smoke A', '🎬 Storyboards & Continuity')?.click();
         await sleep(100);
         await opened('#ai-api-key');
         const shotKey = document.querySelector('#ai-api-key');
@@ -713,19 +713,20 @@
         const bar = document.querySelector('.preview-bar');
         check(!!bar, 'preview toolbar shown');
         if (bar) {
-          buttonByText(bar, '🎬 ICVFX')?.click();
+          const menu = bar.querySelector('details'), entry = (text) => { menu.querySelector('summary').click(); check(menu.open && buttonByText(bar, text)?.offsetWidth > 100, `the preview's studios menu shows ${text}`); buttonByText(bar, text)?.click(); check(!menu.open, 'a choice closes the menu'); };
+          entry('🎬 ICVFX Volume');
           await sleep(100);
           await opened('.icvfx-modal-overlay');
           assertUsable('.icvfx-modal-overlay', '.icvfx-modal-dialog', 'preview ICVFX');
           document.querySelector('.icvfx-modal-overlay')?.remove();
 
-          buttonByText(bar, '🎲 Dressing')?.click();
+          entry('🎲 Set Dressing');
           await sleep(100);
           await opened('.dressing-modal-overlay');
           assertUsable('.dressing-modal-overlay', '.dressing-modal-dialog', 'preview Set Dressing');
           document.querySelector('.dressing-modal-overlay')?.remove();
 
-          buttonByText(bar, '📦 Props')?.click();
+          entry('📦 Prop Library');
           const p2 = await waitFor(() => document.querySelector('.props-modal-overlay'), 6000);
           if (p2) {
             assertUsable('.props-modal-overlay', '.props-modal-dialog', 'preview Prop Library');

@@ -23,6 +23,7 @@ interface Inside {
   shownLightCount: number;
   active: boolean;
   bar: { offsetTop: number; remove(): void } | null;
+  statsEl: { style: { maxWidth?: string; display?: string }; classList: { toggle(): void }; textContent: string } | null;
   blur: object | null;
   dofOn: boolean;
   camera: THREE.PerspectiveCamera;
@@ -112,6 +113,22 @@ test('through a lens one sees its whole frame, in its own shape, above the toolb
       approx(back.y, area.y + area.h * 0.95, 1e-6);
     }
   }
+});
+
+test('the frame stats never lie over what a camera sees', () => {
+  const { scene, wide, old } = twoCameras();
+  const chip = (size: [number, number], bar: number, id: string | null) => {
+    const { p, frame } = open(scene, size, bar);
+    p.statsEl = { style: {}, classList: { toggle() {} }, textContent: '' };
+    p.setLensCamera(id);
+    frame();
+    const { maxWidth, display } = p.statsEl.style;
+    return display === 'none' ? 'gone' : maxWidth;
+  };
+  assert.equal(chip([1280, 800], 560, null), '', 'in orbit as wide as its text');
+  approx(parseFloat(chip([1280, 800], 560, old.id)!), (1280 - (548 * 4) / 3) / 2 - 24, 1); // beside a narrow picture
+  assert.equal(chip([1280, 900], 800, wide.id), 'none', 'above a wide one, on one line');
+  assert.equal(chip([1280, 700], 560, wide.id), 'gone', 'no room');
 });
 
 test('Video Village shows each camera whole, side by side; back in orbit the view is where it was', () => {

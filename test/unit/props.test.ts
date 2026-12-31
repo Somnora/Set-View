@@ -15,7 +15,6 @@ import {
   calculateGridPlacement,
   filterPropsByCategory,
   searchProps,
-  formatDimensions,
   type PropData,
 } from '../../src/props.ts';
 import {
@@ -188,12 +187,6 @@ test('filterPropsByCategory and searchProps: catalog lookup and substring filter
 
   const searchStand = searchProps(BUILTIN_PROPS, 'stand');
   assert.ok(searchStand.length >= 2); // C-Stand + Boom Stand
-});
-
-test('formatDimensions: formats metric dimension strings with cm/m scaling', () => {
-  const dim = { width: 1.0, height: 2.0, depth: 0.5 };
-  const str = formatDimensions(dim);
-  assert.equal(str, '1.00m × 2.00m × 50cm');
 });
 
 test('applyScenePatch: prop_add, prop_move, prop_update, prop_remove', () => {

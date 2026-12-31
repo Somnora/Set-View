@@ -647,11 +647,6 @@ export function searchProps(
   });
 }
 
-export function formatDimensions(d: PropDimensions): string {
-  const formatM = (v: number) => (v < 1.0 ? `${Math.round(v * 100)}cm` : `${v.toFixed(2)}m`);
-  return `${formatM(d.width)} × ${formatM(d.height)} × ${formatM(d.depth)}`;
-}
-
 // --- Radial Scale and Nudge (P2.6) -----------------------------------------
 
 /** One Scale press multiplies by this (Scale + then Scale - returns exactly). */

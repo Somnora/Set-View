@@ -23,6 +23,7 @@ import {
   createScene,
   normalizeScene,
   type ActorData,
+  type CameraSetupData,
   type FocalLength,
   type LightType,
   type Quat,
@@ -31,6 +32,7 @@ import {
 } from './model.ts';
 import { BUILT_WALL_THICKNESS_M, createRoomFromCorners, createWallData, WALL_HEIGHT_PRESETS_M, type WallData } from './architecture.ts';
 import { addDoorAt, addWindowAt } from './wallEdits.ts';
+import { createGripRigConfig } from './cameraGripConfig.ts';
 import { createLedVolumeConfig } from './icvfxConfig.ts';
 import type { StanceId } from './pose.ts';
 import { createPropData, getBuiltinPropDefinition } from './props.ts';
@@ -122,9 +124,9 @@ function addChair(scene: SceneData, under: ActorData): void {
   (scene.props ??= []).push(chair);
 }
 
-/** A 16:9, T2.8, Super 35 camera at `at` looking at `lookAt` (level), focused on `subject`. */
-function addCamera(scene: SceneData, at: Vec3, lookAt: { x: number; z: number }, focalMm: FocalLength, subject: ActorData): void {
-  createCameraSetup(scene, at, yawQuat(at, lookAt), focalMm, '16:9', 2.8, 'super35', subject.id);
+/** A 16:9, T2.8, Super 35 camera on a tripod, at `at` looking at `lookAt` (level), focused on `subject`. */
+function addCamera(scene: SceneData, at: Vec3, lookAt: { x: number; z: number }, focalMm: FocalLength, subject: ActorData): CameraSetupData {
+  return createCameraSetup(scene, at, yawQuat(at, lookAt), focalMm, '16:9', 2.8, 'super35', subject.id, undefined, createGripRigConfig('tripod_fluid_head'));
 }
 
 /** A named light at `at` aimed at `target`. */
@@ -242,8 +244,7 @@ function streetExterior(scene: SceneData): void {
 function icvfxVolume(scene: SceneData): void {
   // Faces the camera (+Z): actor rotationY 0.
   const talent = addActor(scene, 'Talent', { x: 0, y: 0, z: -2.5 }, null, 'standing');
-  createCameraSetup(scene, { x: 0, y: 1.55, z: 0.8 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9', 2.8, 'super35', talent.id);
-  const camA = scene.cameras[0];
+  const camA = addCamera(scene, { x: 0, y: 1.55, z: 0.8 }, talent.position, 35, talent);
   // The curved wall stands at -Z, behind the talent and in front of the camera.
   scene.icvfx = createLedVolumeConfig('commercial_180', { enabled: true, latchedCameraId: camA.id });
   addLight(scene, 'Key', 'spot', [1.5, 2.4, -1.0], { x: 0, y: 1.6, z: -2.5 }, 5600, 1.5, 40);

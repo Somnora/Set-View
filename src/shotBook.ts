@@ -28,7 +28,7 @@ import { cameraFormat, depthOfFieldFor, hFovDeg, vFovDeg } from './lens.ts';
 import type { ShotSize } from './lens.ts';
 import { cameraWedgePx, planLightAim, planPropFootprint, planWallRuns } from './plan.ts';
 import type { PlanLayout } from './plan.ts';
-import { cameraTimeline, classifyCameraMove, pathPoints } from './cameraMove.ts';
+import { cameraTimeline, classifyCameraMove, pathPoints, shotLengths } from './cameraMove.ts';
 import { buildTimeline } from './timeline.ts';
 import { auditSceneContinuity, stillOf } from './continuityReports.ts';
 import type { ContinuityAuditReport, ContinuitySeverity, ShotStill, ShotStills } from './continuity.ts';
@@ -1144,7 +1144,9 @@ function coverPage(ctx: BookContext, audit: ContinuityAuditReport, sections: rea
     }
     const ceiling = scene.architecture?.ceilingHeightM;
     const parts = [plural(walls.length, 'wall')];
-    if (minX !== Infinity) parts.push(`over ${h(dimsBoth(maxX - minX, maxZ - minZ, undefined, units))}`);
+    const [w, d] = [maxX - minX, maxZ - minZ];
+    if (Math.min(w, d) > 0.05) parts.push(`over ${h(dimsBoth(w, d, undefined, units))}`);
+    else if (minX !== Infinity) parts.push(`${h(lengthBoth(Math.max(w, d), units))} long`); // all in one line
     parts.push(isNum(ceiling) && ceiling > 0 ? `ceiling ${h(lengthBoth(ceiling, units))}` : `up to ${h(lengthBoth(tallest, units))} tall`);
     wallsText = parts.join('; ');
   }
@@ -1156,7 +1158,9 @@ function coverPage(ctx: BookContext, audit: ContinuityAuditReport, sections: rea
     planText = `${h(plan.name)}${size}`;
   }
 
-  const duration = sceneDurationS(scene);
+  // The cut of the animatic and the edit lists; without a camera, what the actors and the cues take.
+  const shots = scene.cameras?.length ? shotLengths(scene) : [];
+  const duration = shots.length ? shots.reduce((a, b) => a + b, 0) : sceneDurationS(scene);
   const smpte = secondsToSmpte(duration, ctx.fps).formatted;
   const kitFlats = walls.filter((w) => {
     const piece = typeof w.kitId === 'string' && w.kitId ? findKitPiece(w.kitId) : null;
@@ -1183,7 +1187,7 @@ function coverPage(ctx: BookContext, audit: ContinuityAuditReport, sections: rea
 ${factsRow('Location scan', scanText)}
 ${factsRow('Set walls', wallsText)}
 ${factsRow('Floor plan', planText)}
-${factsRow('Running time', `${h(fixed(duration, 1))} s (${h(smpte)} at ${h(short(ctx.fps, 3))} fps)`)}
+${factsRow('Running time', `${h(fixed(duration, 1))} s${shots.length ? ` in ${h(plural(shots.length, 'shot'))}` : ''} (${h(smpte)} at ${h(short(ctx.fps, 3))} fps)`)}
 </tbody></table>
 <h3>Counts</h3>
 <table><thead><tr>${counts.map(([k]) => `<th>${h(k)}</th>`).join('')}</tr></thead>

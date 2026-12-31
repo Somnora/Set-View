@@ -963,7 +963,7 @@
           const sunRow = document.querySelector('.preview-sun');
           const solar = () => t.app().sceneData.solar;
           expect(lightNow() === 'Light: Lamps' && sunRow?.style.display === 'none', `sun: on a stage first (${lightNow()})`);
-          barButton('☀️ Sun').click();
+          barButton('☀️ Solar Studio').click();
           (await until(() => document.querySelector('#solar-outdoors-toggle'))).click();
           document.querySelector('#solar-save-btn').click();
           await until(() => lightNow() === 'Light: Daylight', 5000);
@@ -1007,8 +1007,17 @@
             }
           }
 
-          // 14. Escape clears the selection, then closes the preview.
+          // 14. Escape or a press beside it closes the studios' menu; then Escape clears the selection, then closes the preview.
           stage = 'escape';
+          const menu = document.querySelector('.preview-studios'), chosen = sel()?.id;
+          menu.querySelector('summary').click();
+          expect(menu.open && barButton('🎲 Set Dressing').getBoundingClientRect().bottom < document.querySelector('.preview-bar').getBoundingClientRect().top, 'studios: the menu opens above the toolbar');
+          key('keydown', 'Escape', 'Escape');
+          key('keyup', 'Escape', 'Escape');
+          expect(!menu.open && sel()?.id === chosen, 'studios: Escape closes the menu and nothing else');
+          menu.querySelector('summary').click();
+          await click(pe.screenPoint(-1, 0, 2.5));
+          expect(!menu.open, 'studios: so does a press beside it');
           key('keydown', 'Escape', 'Escape');
           key('keyup', 'Escape', 'Escape');
           await waitFrames(2);

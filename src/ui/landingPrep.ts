@@ -289,7 +289,7 @@ function launcher(p: Panel): HTMLElement {
       'Studios',
       '',
       ['📜 Screenplay Breakdown', on(cb.onOpenScreenplayStudio)],
-      ['🤖 AI Shot Analysis', on(cb.onAiShotAnalysis)],
+      ['🎬 Storyboards & Continuity', on(cb.onAiShotAnalysis)],
       ['💡 DMX Bridge', on(cb.onOpenDmxBridge)],
       ['🔊 Audio Cues', on(cb.onOpenAudioCuesStudio)],
       ['🎙️ Acoustics Studio', on(cb.onOpenAcousticsStudio)],

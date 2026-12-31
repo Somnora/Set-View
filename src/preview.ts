@@ -77,6 +77,14 @@ function scrubKeepsKey(e: KeyboardEvent): boolean {
   }
 }
 
+function addButton(into: HTMLElement, label: string, onClick: () => void): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = onClick;
+  into.appendChild(b);
+  return b;
+}
+
 /** Plan underlay opacities the Plan button steps through. */
 const PLAN_OPACITY_STEPS: readonly number[] = [0, 0.25, 0.5, 0.75, 1];
 /** Quest 3 budget at 72 fps (the profiler's defaults): the stats chip turns amber above it. */
@@ -256,6 +264,10 @@ export class DesktopPreview {
   private scrub: HTMLInputElement | null = null;
   private clock: HTMLSpanElement | null = null;
   private keyHandler = (e: KeyboardEvent) => this.onKey(e);
+  private studiosMenu: HTMLDetailsElement | null = null;
+  private readonly pressBeside = (e: Event): void => {
+    if (this.studiosMenu && !this.studiosMenu.contains(e.target as Node)) this.studiosMenu.open = false;
+  };
   /** The blocking editor for this open (PreviewHooks.edit), or null (view-only). */
   private editor: PreviewEditController | null = null;
   /** Camera and light counts the toolbar and labels last showed (an add or delete changes them). */
@@ -346,6 +358,7 @@ export class DesktopPreview {
     this.buildBar();
     this.editor?.viewChanged();
     window.addEventListener('keydown', this.keyHandler);
+    window.addEventListener('pointerdown', this.pressBeside, true);
     this.renderer.setAnimationLoop((t) => this.tick(t));
   }
 
@@ -357,8 +370,7 @@ export class DesktopPreview {
     this.editor = null;
     this.keyframes.stop();
     window.removeEventListener('keydown', this.keyHandler);
-
-
+    window.removeEventListener('pointerdown', this.pressBeside, true);
     this.controls?.dispose();
     this.controls = null;
     this.renderer.domElement.style.pointerEvents = 'none';
@@ -399,6 +411,7 @@ export class DesktopPreview {
     this.statsEl = null;
     this.bar?.remove();
     this.bar = null;
+    this.studiosMenu = null;
     this.roomBtn = null;
     this.wallsBtn = null;
     this.cutBtn = null;
@@ -536,6 +549,7 @@ export class DesktopPreview {
       this.camera.clearViewOffset();
       this.controls?.update();
       this.renderPass(this.cutCameraId(), false);
+      this.placeStats(Infinity, 0);
     }
     this.updateStats(t);
   }
@@ -654,6 +668,7 @@ export class DesktopPreview {
     renderer.getClearColor(this.savedClearColor);
     const clearAlpha = renderer.getClearAlpha();
     const ratio = Math.min(renderer.getPixelRatio(), SOFT.ratio);
+    let [right, top] = [0, h];
     try {
       renderer.setScissorTest(true);
       renderer.setClearColor(0x000000, 1);
@@ -663,6 +678,7 @@ export class DesktopPreview {
         const y = Math.round(r.y * free);
         const width = Math.max(1, Math.round(r.width * w));
         const height = Math.max(1, Math.round(r.height * free));
+        [right, top] = [Math.max(right, x + width), Math.min(top, y)];
         const cam = this.lookThrough(cams[cameraIndex]);
         const focusM = this.dofOn ? this.hooks.focusM?.(cam.id) : null;
         this.film = focusM ? { cam, focusM, width: Math.round(width * ratio), height: Math.round(height * ratio) } : null;
@@ -678,7 +694,17 @@ export class DesktopPreview {
       renderer.setScissor(0, 0, w, h);
       renderer.setClearColor(this.savedClearColor, clearAlpha);
     }
+    this.placeStats(w - right, top);
     return true;
+  }
+
+  /** Keeps the stats chip off what a camera sees: beside it or above it, as there is room, else it goes away. */
+  private placeStats(besidePx: number, abovePx: number): void {
+    if (!this.statsEl) return;
+    const { style } = this.statsEl;
+    const beside = besidePx - 24; // its margins
+    style.maxWidth = beside < 150 ? 'none' : beside < 560 ? `${beside}px` : '';
+    style.display = beside < 150 && abovePx < 46 ? 'none' : '';
   }
 
   /** Puts the preview camera where a camera setup is now, on its lens, and returns the setup as it is now. */
@@ -697,13 +723,7 @@ export class DesktopPreview {
   private buildBar(): void {
     const bar = document.createElement('div');
     bar.className = 'preview-bar';
-    const btn = (label: string, onClick: () => void): HTMLButtonElement => {
-      const b = document.createElement('button');
-      b.textContent = label;
-      b.onclick = onClick;
-      bar.appendChild(b);
-      return b;
-    };
+    const btn = (label: string, onClick: () => void): HTMLButtonElement => addButton(bar, label, onClick);
     this.lensBtn = btn('View: Orbit', () => this.cycleLens());
     // The blocking editor's Match Cam to View and Place picker sit right after View (P1).
     this.editor?.buildToolbar(bar, btn);
@@ -734,59 +754,7 @@ export class DesktopPreview {
     this.clock.style.fontFamily = 'monospace';
     bar.appendChild(this.clock);
 
-    if (this.sceneData?.audioCues && this.sceneData.audioCues.length > 0) {
-      btn('🎵 Export DAW Stems', () => this.exportDawStems());
-    }
-
-    if (this.sceneData) {
-      btn('🎬 Storyboards & Continuity', () => this.onOpenAiAnalysis?.());
-      btn('🎬 Dailies Video Reel', () => this.onOpenDailies?.());
-    }
-
-    if (this.onOpenCollab) {
-      btn('👥 Collab', () => this.onOpenCollab?.());
-    }
-
-    if (this.onOpenProps) {
-      btn('📦 Props', () => this.onOpenProps?.());
-    }
-
-    if (this.onOpenLiveLink) {
-      btn('📡 LiveLink', () => this.onOpenLiveLink?.());
-    }
-
-    if (this.onOpenDmxBridge) {
-      btn('💡 DMX', () => this.onOpenDmxBridge?.());
-    }
-
-    if (this.onOpenIcvfx) {
-      btn('🎬 ICVFX', () => this.onOpenIcvfx?.());
-    }
-
-    if (this.onOpenAcoustics) {
-      btn('🎙️ Audio', () => this.onOpenAcoustics?.());
-    }
-
-    if (this.onOpenSolar) {
-      btn('☀️ Sun', () => this.onOpenSolar?.());
-    }
-
-    if (this.onOpenScreenplay) {
-      btn('📜 Script', () => this.onOpenScreenplay?.());
-    }
-
-    if (this.onOpenWebXRProfiler) {
-      btn('⚡ Profiler', () => this.onOpenWebXRProfiler?.());
-    }
-
-    if (this.onOpenVRComfort) {
-      btn('🛡️ Comfort', () => this.onOpenVRComfort?.());
-    }
-
-    if (this.onOpenSetDressing) {
-      btn('🎲 Dressing', () => this.onOpenSetDressing?.());
-    }
-
+    this.buildStudios(bar);
     btn('✕ Close', () => this.close());
 
     document.body.appendChild(bar);
@@ -801,6 +769,41 @@ export class DesktopPreview {
     this.statsEl.textContent = 'frame stats...';
     document.body.appendChild(this.statsEl);
     this.syncLensLabel();
+  }
+
+  /** The studios, named as on the scene page, in a menu above the toolbar. A choice, a press beside it and Escape close it. */
+  private buildStudios(bar: HTMLElement): void {
+    const menu = document.createElement('details');
+    menu.className = 'preview-studios';
+    const name = document.createElement('summary');
+    name.textContent = '🧰 Studios';
+    const list = document.createElement('div');
+    const studios: readonly (readonly [string, (() => void) | undefined])[] = [
+      ['🎬 Storyboards & Continuity', this.onOpenAiAnalysis],
+      ['🎬 Dailies Video Reel', this.onOpenDailies],
+      ['🎲 Set Dressing', this.onOpenSetDressing],
+      ['📦 Prop Library', this.onOpenProps],
+      ['☀️ Solar Studio', this.onOpenSolar],
+      ['🎬 ICVFX Volume', this.onOpenIcvfx],
+      ['📜 Screenplay Breakdown', this.onOpenScreenplay],
+      ['🎙️ Acoustics Studio', this.onOpenAcoustics],
+      ['💡 DMX Bridge', this.onOpenDmxBridge],
+      ['📡 UE5 LiveLink & VCam', this.onOpenLiveLink],
+      ['👥 Collab Session', this.onOpenCollab],
+      ['🛡️ VR Comfort', this.onOpenVRComfort],
+      ['⚡ Quest 3 Profiler', this.onOpenWebXRProfiler],
+      ['🎵 Export DAW Stems', this.sceneData?.audioCues?.length ? () => this.exportDawStems() : undefined],
+    ];
+    for (const [label, open] of studios) {
+      if (!open) continue;
+      addButton(list, label, () => {
+        menu.open = false;
+        open();
+      });
+    }
+    menu.append(name, list);
+    bar.appendChild(menu);
+    this.studiosMenu = menu;
   }
 
   /**
@@ -851,7 +854,7 @@ export class DesktopPreview {
       });
       this.lampsBtn.title =
         "Lamps: the scene's own lights light the set, with shadows, as in an animatic. " +
-        'Daylight: so do the sun and the sky, for a set outdoors (Sun studio). ' +
+        'Daylight: so do the sun and the sky, for a set outdoors (Solar Studio). ' +
         'Work light: everything evenly bright, as in the headset, and on a stage while no light of the scene is on.';
     }
     if (s.floorPlan && h.floorPlan) {
@@ -899,7 +902,7 @@ export class DesktopPreview {
     if (!sun) return;
     const box = document.createElement('label');
     box.className = 'preview-sun';
-    box.title = 'The time of day, outdoors or on the LED walls. The place, the date and the weather are in the Sun studio.';
+    box.title = 'The time of day, outdoors or on the LED walls. The place, the date and the weather are in the Solar Studio.';
     const time = document.createElement('span');
     const slider = document.createElement('input');
     slider.type = 'range';
@@ -1365,6 +1368,10 @@ export class DesktopPreview {
     // Nothing reaches the timeline behind an open studio either (Escape would
     // close the preview under it).
     if (document.querySelector(STUDIO_MODAL_SELECTOR)) return;
+    if (e.key === 'Escape' && this.studiosMenu?.open) {
+      this.studiosMenu.open = false;
+      return;
+    }
     // The blocking editor first (P1): it takes only what it acts on. The
     // focused scrub keeps the keys it steps frames with.
     if (this.editor && !(t !== null && t === this.scrub && scrubKeepsKey(e)) && this.editor.handleKey(e)) return;

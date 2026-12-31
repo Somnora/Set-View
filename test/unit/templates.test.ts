@@ -11,6 +11,7 @@ import { auditSceneContinuity } from '../../src/continuityReports.ts';
 import { aspectValue, sensorFormat } from '../../src/model.ts';
 import { bodyOf } from '../../src/people.ts';
 import { getBuiltinPropDefinition, type PropData } from '../../src/props.ts';
+import { AXIS_BELOW_M, HEAD_M } from '../../src/rigShapes.ts';
 import { calculateSolarEphemeris } from '../../src/solarEngine.ts';
 import { HEADS } from '../helpers/people.ts';
 
@@ -275,6 +276,31 @@ test('templates: the walled sets are clean under the continuity audit and everyt
     for (const c of scene.cameras) assert.ok(inside(c.position.x, c.position.z), `${id}: ${c.name} inside the walls`);
     for (const l of scene.lights ?? []) assert.ok(inside(l.position[0], l.position[2]), `${id}: ${l.name} inside the walls`);
   }
+});
+
+test('templates: every camera stands on a tripod whose legs are clear of people, furniture and walls', () => {
+  let seen = 0;
+  for (const t of SCENE_TEMPLATES) {
+    const scene = build(t.id);
+    for (const cam of scene.cameras) {
+      assert.equal(cam.gripRig?.type, 'tripod_fluid_head', `${t.id} ${cam.name}`);
+      const { x, y, z } = cam.position;
+      const legs = 0.45 * (y - AXIS_BELOW_M - HEAD_M) + 0.03; // as cameraGripRenderer.ts spreads them, and a foot
+      for (const a of scene.actors) assert.ok(Math.hypot(a.position.x - x, a.position.z - z) > legs + 0.3, `${t.id} ${cam.name}: ${a.name}`);
+      for (const p of (scene.props ?? []).filter((prop) => !getBuiltinPropDefinition(prop.assetId)!.standOn)) {
+        const { width, depth } = getBuiltinPropDefinition(p.assetId)!.dimensions;
+        // The tree's crown is over the camera; its trunk is what the legs could meet.
+        const half = p.assetId === 'street_tree' ? 0.3 : Math.max(width, depth) / 2;
+        assert.ok(Math.hypot(p.position.x - x, p.position.z - z) > legs + half, `${t.id} ${cam.name}: ${p.name}`);
+      }
+      for (const w of scene.architecture?.walls ?? []) {
+        const [dx, dz] = [w.end.x - w.start.x, w.end.z - w.start.z], long = Math.hypot(dx, dz);
+        assert.ok(Math.abs((x - w.start.x) * dz - (z - w.start.z) * dx) / long > legs + w.thicknessM / 2, `${t.id} ${cam.name}: ${w.name}`);
+      }
+      seen++;
+    }
+  }
+  assert.equal(seen, 7);
 });
 
 test('templates: every camera has the whole head of the actor it is focused on in its frame', () => {

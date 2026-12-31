@@ -422,7 +422,7 @@ Controls: [docs/controls.md](docs/controls.md), "Shot Book (P3)" and "Audio Cues
 ### At a laptop
 
 - [ ] Shot Book: open the downloaded file in Chrome and print it (or save as PDF): each section starts a new page, each plan fits one page and no shot card splits. Once with Units: ft-in and once with Units: m (the other system prints second).
-- [ ] Storyboards: **AI Shot Analysis** of a scene with a moving camera: a picture for each camera, Start and End for the one that moves; print the saved HTML page, and open the SVG in a drawing program.
+- [ ] Storyboards: **Storyboards & Continuity** of a scene with a moving camera: a picture for each camera, Start and End for the one that moves; print the saved HTML page, and open the SVG in a drawing program.
 - [ ] Audio Cues, real microphone: in Chrome on `localhost` (or the HTTPS dev URL), add a dialogue cue, ● Record take, allow the microphone, speak for about 2 s, ■ Stop: the cue lasts about 2 s and ▶ plays your voice. Reload the page: the take still plays.
 - [ ] Refuse the microphone once: the studio says it is unavailable and nothing is recorded. Close the studio during a take: the browser's microphone indicator goes off and no take is kept.
 - [ ] DAW stem CSV opens in a spreadsheet with one row per cue, a scene name with a comma included.

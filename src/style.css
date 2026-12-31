@@ -854,8 +854,9 @@ body {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6), 0 0 20px var(--accent-blue-glow);
 }
 
-.preview-bar button {
-  padding: 8px 16px;
+.preview-bar button,
+.preview-studios summary {
+  padding: 8px 14px;
   border-radius: 8px;
   border: 1px solid var(--border-color);
   background: rgba(26, 35, 54, 0.8);
@@ -868,12 +869,37 @@ body {
   transition: all 0.15s ease;
 }
 
-.preview-bar button:hover {
+.preview-bar button:hover,
+.preview-studios summary:hover {
   background: var(--accent-blue);
   border-color: var(--accent-blue);
   color: #ffffff;
   box-shadow: 0 0 12px var(--accent-blue-glow);
 }
+
+/* The studios' menu opens above the whole toolbar, at its right end. */
+.preview-studios summary { list-style: none; }
+.preview-studios summary::-webkit-details-marker { display: none; }
+.preview-studios summary::after { content: ' ▴'; }
+.preview-studios[open] summary { border-color: var(--accent-blue); }
+.preview-studios > div {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+  width: min(520px, 100%);
+  max-height: calc(100vh - 200px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 12px;
+  background: rgba(10, 13, 20, 0.96);
+  border: 1px solid var(--border-accent);
+  border-radius: 14px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+}
+.preview-studios > div button { text-align: left; }
 
 .preview-bar input[type='range'] {
   width: 220px;
