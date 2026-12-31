@@ -8,6 +8,8 @@ import * as THREE from 'three';
 import { ArchitectureRenderer } from '../../src/architectureRenderer.ts';
 import { createWallData, type WallFinishType } from '../../src/architecture.ts';
 import type { PackageModel, PlacedModel } from '../../src/bundle.ts';
+import { ContactShade } from '../../src/contactShade.ts';
+import { modelsToGlb } from '../../src/glbModels.ts';
 import { addKeyframe, createActor, createScene, type SceneData } from '../../src/model.ts';
 import { MODEL_FPS, packageModels, type ModelFile } from '../../src/packageModels.ts';
 import { PLAIN_FIGURE } from '../../src/people.ts';
@@ -44,6 +46,38 @@ const setOf = (files: ModelFile[]) => {
   const file = files.find((f) => f.item.role === 'set')!, item = file.item as Item<'set'>, glb = new GlbFile(file.data);
   return { item, glb, at: (things: PlacedModel[]) => things.flatMap((t) => placed(glb.triangles(t.mesh, GLOW), matrixOf(t))) };
 };
+
+test('a thing made of turned, stretched and mirrored parts keeps its shape, colors and normals, in its own space', async () => {
+  const box = new THREE.BoxGeometry(1, 2, 0.5);
+  const wedge = new THREE.ConeGeometry(0.4, 1, 5).toNonIndexed();
+  const red = new THREE.MeshLambertMaterial({ color: 0xcc3322, name: 'Red paint!' }), also = red.clone();
+  const lamp = new THREE.MeshBasicMaterial({ color: 0x88ccff }), pane = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.3, side: THREE.DoubleSide });
+  const part = (g: THREE.BufferGeometry, m: THREE.Material | THREE.Material[], set: (o: THREE.Mesh) => void) => {
+    const o = new THREE.Mesh(g, m);
+    set(o);
+    return o;
+  };
+  const thing = new THREE.Group().add(
+    part(wedge, red, (o) => o.position.set(0, 1, 0)),
+    part(wedge, also, (o) => o.rotation.set(0.4, 1, -0.6)),
+    part(box, [red, red, lamp, red, pane, red], (o) => (o.position.set(2, 0, 0), o.scale.set(-1, 1, 1), o.rotation.set(0, 0.7, 0))),
+  );
+  const own = part(box, red, (o) => o.position.set(0, 0, 3)), hidden = part(box, red, (o) => (o.visible = false));
+  const shade = new ContactShade(new THREE.PlaneGeometry(3, 3));
+  // Somewhere in a scene: that is not the thing's own business.
+  const stand = new THREE.Group().add(thing);
+  stand.position.set(5, 1, -3);
+  stand.rotation.set(0, 2, 0);
+  stand.updateMatrixWorld(true);
+  const home = placed(drawnTriangles(thing), thing.matrixWorld.clone().invert());
+  thing.add(own, hidden, shade);
+  const glb = new GlbFile(await modelsToGlb([{ name: 'thing', object: thing, without: [own] }, { name: 'own', object: own }]));
+  sameSurface('thing', glb.triangles('thing', GLOW), home);
+  sameSurface('its loose part', glb.triangles('own', GLOW), drawnTriangles(new THREE.Mesh(box, red)));
+  const looks = glb.doc.materials as { name: string; alphaMode?: string; doubleSided?: boolean; emissiveFactor?: number[]; pbrMetallicRoughness: { baseColorFactor: number[] } }[];
+  assert.deepEqual(looks.map((m) => [m.name, m.alphaMode, m.doubleSided, !!m.emissiveFactor]), [['Red_paint_', undefined, undefined, false], ['light_88ccff', undefined, undefined, true], ['glass', 'BLEND', true, false]]);
+  assert.equal(looks[2].pbrMetallicRoughness.baseColorFactor[3], 0.3);
+});
 
 /** A wall of its own finish, 3 m of it. */
 const wall = (id: string, z: number, finish: WallFinishType, extra: Partial<Parameters<typeof createWallData>[0]> = {}) =>
@@ -167,6 +201,11 @@ test('the people in a package do what they do in SetView, frame by frame', async
     assert.equal(times.length, frames);
     assert.ok(Math.abs(times.at(-1)! - (frames - 1) / 30) < 1e-5);
     assert.ok(anim.samplers.every((s) => s.input === anim.samplers[0].input), 'one clock');
+    // A turn is written so that a program that goes straight from one frame to the next takes the short way.
+    for (const { output } of anim.samplers) {
+      const { values, per } = glb.numbers(output);
+      for (let k = per; per === 4 && k < values.length; k += 4) assert.ok([0, 1, 2, 3].reduce((n, j) => n + values[k + j] * values[k + j - 4], 0) > 0.5, `a turn at frame ${k / 4}`);
+    }
   });
   let most = 0, moved = 0;
   const before = new Map<string, THREE.Vector3>(), at = new THREE.Vector3(), want = new THREE.Vector3();

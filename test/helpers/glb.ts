@@ -98,11 +98,13 @@ export function drawnTriangles(root: THREE.Object3D): Triangle[] {
     if (!mesh.isMesh || o instanceof ContactShade) return;
     const { geometry: g } = mesh, { position, normal, color } = g.attributes;
     const all = [{ start: 0, count: (g.index ?? position).count, materialIndex: 0 }], many = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    // three turns the triangles of a mirrored mesh round as it draws them.
+    const order = mesh.matrixWorld.determinant() < 0 ? [0, 2, 1] : [0, 1, 2];
     for (const { start, count, materialIndex } of Array.isArray(mesh.material) ? g.groups : all) {
       const m = many[materialIndex ?? 0] as THREE.MeshLambertMaterial;
       const paint = (c: number) => (m.vertexColors ? new THREE.Color(color.getX(c), color.getY(c), color.getZ(c)).multiply(m.color) : m.color.clone());
       for (let i = start; i < start + count; i += 3) {
-        const c = [i, i + 1, i + 2].map((k) => g.index?.getX(k) ?? k), at = c.map((v) => new THREE.Vector3().fromBufferAttribute(position, v).applyMatrix4(mesh.matrixWorld));
+        const c = order.map((k) => g.index?.getX(i + k) ?? i + k), at = c.map((v) => new THREE.Vector3().fromBufferAttribute(position, v).applyMatrix4(mesh.matrixWorld));
         const turn = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
         out.push({ at, rgb: c.map(paint), normal: c.map((v) => new THREE.Vector3().fromBufferAttribute(normal, v).applyMatrix3(turn).normalize()) });
       }
