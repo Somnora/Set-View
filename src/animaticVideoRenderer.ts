@@ -30,6 +30,7 @@ import { cameraFormat, vFovDeg } from './lens.ts';
 import { aspectValue, type CameraSetupData, type SceneData } from './model.ts';
 import { cameraHalfFovRad, cameraYaw, planBounds } from './plan.ts';
 import { globalSpatialSoundEngine } from './soundEngine.ts';
+import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 import { frameDuration } from './timecode.ts';
 import { actorOnPath, actorPlace, buildTimeline, type Timeline } from './timeline.ts';
 import { openVideoFile } from './videoFile.ts';
@@ -41,6 +42,8 @@ export interface AnimaticSet {
   root: THREE.Object3D;
   /** What no camera films: paths and labels, camera bodies, planning aids, the headset's own things. */
   crewOnly(): THREE.Object3D[];
+  /** How high the stage floor lies; null where the set has a floor of its own. */
+  floorM(): number | null;
   /** The paths and marks: the floor plan shows them. */
   paths: THREE.Object3D;
   /** Before and after a camera's picture: the walls wild for it go, and the scan is filmed. */
@@ -71,10 +74,7 @@ export interface DailiesRenderResult {
   height: number;
 }
 
-// The floor and the background of Camera View (cameraView.ts).
-const BACKDROP = new THREE.Color(0x101318);
 const BLACK = new THREE.Color(0x000000);
-const GRID: [number, number, number, number] = [24, 24, 0x46536b, 0x272e3d];
 const SOUND_RATE = 48_000;
 /** Air around the floor plan, meters. */
 const PLAN_MARGIN_M = 0.8;
@@ -199,7 +199,7 @@ class Film {
   private readonly lens = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 200);
   private readonly above = new THREE.OrthographicCamera();
   private readonly plan2d: { x: number; z: number; w: number; h: number };
-  private readonly grid = new THREE.GridHelper(...GRID);
+  private readonly floor = new StageFloor(0.06);
 
   constructor(scene: SceneData, set: AnimaticSet, options: AnimaticRenderOptions, plan: AnimaticSequencePlan, canvas: HTMLCanvasElement) {
     this.scene = scene;
@@ -217,7 +217,6 @@ class Film {
       if (move) this.moves.set(cam.id, cameraPlace(move));
     }
     for (const a of scene.actors) if (a.keyframes.length > 1) this.walks.set(a.id, buildTimeline(a.keyframes, scene.walkSpeed));
-    this.grid.position.y = 0.002;
     const b = planBounds(scene);
     this.plan2d = {
       x: (b.minX + b.maxX) / 2,
@@ -251,8 +250,8 @@ class Film {
   dispose(): void {
     this.cast.group.removeFromParent();
     this.cast.setScene({ ...this.scene, actors: [] });
-    this.grid.removeFromParent();
-    this.grid.dispose();
+    this.floor.removeFromParent();
+    this.floor.dispose();
   }
 
   /** Cameras and actors, `t` seconds into the video. A camera waits at its first mark until its shot begins. */
@@ -341,13 +340,13 @@ class Film {
     quaternion.identity();
     scale.setScalar(1);
     for (const o of away) o.visible = false;
-    scene3.background = BACKDROP;
-    root.add(this.cast.group, this.grid);
+    scene3.background = STAGE_BACKGROUND;
+    root.add(this.cast.group, this.floor);
     for (const o of this.cast.overlayObjects()) o.visible = false;
     try {
       shoot();
     } finally {
-      root.remove(this.cast.group, this.grid);
+      root.remove(this.cast.group, this.floor);
       scene3.background = background;
       away.forEach((o, i) => (o.visible = shown[i]));
       position.copy(place[0]);
@@ -373,6 +372,7 @@ class Film {
     lens.updateProjectionMatrix();
     this.area(renderer, fitAspect(view, lens.aspect));
     this.set.beginCameraPass(cam.id);
+    this.floor.place(this.set.floorM()); // now: a hidden scan is filmed
     try {
       renderer.render(this.set.scene3, lens);
     } finally {
@@ -398,6 +398,7 @@ class Film {
     const { visible } = set.paths;
     set.scene3.fog = null;
     set.paths.visible = true;
+    this.floor.place(set.floorM());
     this.area(renderer, view);
     try {
       renderer.render(set.scene3, above);

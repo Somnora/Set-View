@@ -183,7 +183,7 @@ export async function installDevTestHooks(app: App): Promise<void> {
       const out: { wallId: string; material: string }[] = [];
       app.architecture.group.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh) out.push({ wallId: m.userData.wallId, material: (m.material as THREE.Material).type });
+        if (m.isMesh && m.name !== 'contact_shade') out.push({ wallId: m.userData.wallId, material: (m.material as THREE.Material).type });
       });
       return out;
     },

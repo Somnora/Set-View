@@ -25,6 +25,15 @@ export interface ShapeMesh {
   counts: { solid: number; glow: number; glass: number };
   min: [number, number, number];
   max: [number, number, number];
+  /** The shade it throws on the floor it stands on; null for a piece that hangs, or lies flat. */
+  floor: FloorShade | null;
+}
+
+/** Shade on a floor: a net of points at y = 0 and how dark each is, 0 to 1. It fades to nothing at its edge. */
+export interface FloorShade {
+  positions: Float32Array;
+  dark: Float32Array;
+  indices: Uint16Array | Uint32Array;
 }
 
 /** A turn about the part's own origin, radians, applied as yaw, pitch, roll (Euler YXZ, like a prop's). */
@@ -67,6 +76,13 @@ const REACH_M = 0.35;
 const SMALL = 9;
 /** How dark the darkest corner gets. */
 const DEPTH = 0.72;
+/** On the floor: directions up to look for what is above a point, how far that counts, and how far around a piece its shade reaches. */
+const FLOOR_RAYS = 56;
+const FLOOR_REACH_M = 0.9;
+const FLOOR_MARGIN_M = 0.32;
+/** The net has a point about this often, at most NET_MOST along a side. */
+const NET_M = 0.085;
+const NET_MOST = 18;
 /** Two pieces of a turned profile meeting at less than this angle (its cosine) look round. */
 const SMOOTH_COS = 0.75;
 /** Long parts get a ring of corners about this often, so that shade near one end stays there. */
@@ -134,6 +150,12 @@ const DIRECTIONS: readonly (readonly [number, number, number])[] = Array.from({ 
   const s = Math.sqrt(1 - y * y);
   const a = i * Math.PI * (3 - Math.sqrt(5));
   return [Math.cos(a) * s, y, Math.sin(a) * s] as const;
+});
+
+/** Directions up from a floor, closer together overhead, where a floor gets most of its light. */
+const UPWARD: readonly (readonly [number, number, number])[] = Array.from({ length: FLOOR_RAYS }, (_, i) => {
+  const u = (i + 0.5) / FLOOR_RAYS, s = Math.sqrt(u), a = i * Math.PI * (3 - Math.sqrt(5));
+  return [Math.cos(a) * s, Math.sqrt(1 - u), Math.sin(a) * s] as const;
 });
 
 export class Shape {
@@ -485,7 +507,34 @@ export class Shape {
       counts: { solid: this.tris.solid.length, glow: this.tris.glow.length, glass: this.tris.glass.length },
       min,
       max,
+      floor: floor && max[1] > 0.06 ? this.floorShade(min, max) : null,
     };
+  }
+
+  /** How dark the floor is around and under the parts (they stand on y = 0). */
+  private floorShade(min: readonly number[], max: readonly number[]): FloorShade {
+    const margin = Math.min(FLOOR_MARGIN_M, 0.1 + max[1] * 0.4);
+    const [x0, z0] = [min[0] - margin, min[2] - margin], [w, d] = [max[0] - min[0] + margin * 2, max[2] - min[2] + margin * 2];
+    const nx = Math.min(NET_MOST, Math.max(6, Math.ceil(w / NET_M))), nz = Math.min(NET_MOST, Math.max(6, Math.ceil(d / NET_M)));
+    const positions = new Float32Array((nx + 1) * (nz + 1) * 3), dark = new Float32Array((nx + 1) * (nz + 1));
+    const above = new Blocking(this.blockers, UPWARD, FLOOR_REACH_M), near = new Float64Array(FLOOR_RAYS), all = new Float64Array(FLOOR_RAYS).fill(1);
+    const indices: number[] = [];
+    for (let j = 0, i = 0; j <= nz; j++) {
+      for (let k = 0; k <= nx; k++, i++) {
+        const x = x0 + (w * k) / nx, z = z0 + (d * j) / nz;
+        positions[i * 3] = x;
+        positions[i * 3 + 2] = z;
+        near.fill(FLOOR_REACH_M);
+        above.look(x, 0.004, z, -1, all, near);
+        let shut = 0;
+        for (const n of near) shut += 1 - n / FLOOR_REACH_M;
+        // Out to the edge of the net it fades away.
+        const out = Math.min(1, Math.min(x - x0, x0 + w - x, z - z0, z0 + d - z) / (margin * 0.75));
+        dark[i] = (shut / FLOOR_RAYS) * out * out * (3 - 2 * out);
+        if (j && k) indices.push(i, i - nx - 1, i - nx - 2, i, i - nx - 2, i - 1);
+      }
+    }
+    return { positions, dark, indices: new Uint16Array(indices) };
   }
 
   private begin(color: number): void {
@@ -528,16 +577,8 @@ export class Shape {
   private shade(colors: Float32Array, floor: boolean): void {
     const glowing = new Uint8Array(this.pos.length / 3);
     for (const i of this.tris.glow) glowing[i] = 1;
-    const { blockers } = this;
-    // Every direction in each box's own space, once; and how far a box reaches from its middle.
-    const local = new Float64Array(blockers.length * RAYS * 3), reach = new Float64Array(blockers.length);
-    blockers.forEach(({ m, half }, n) => {
-      reach[n] = Math.sqrt(half[0] ** 2 + half[1] ** 2 + half[2] ** 2);
-      DIRECTIONS.forEach((d, k) => {
-        for (let axis = 0; axis < 3; axis++) local[(n * RAYS + k) * 3 + axis] = m[axis] * d[0] + m[4 + axis] * d[1] + m[8 + axis] * d[2];
-      });
-    });
-    const near = new Float64Array(RAYS), facing = new Float64Array(RAYS), o = new Float64Array(3);
+    const around = new Blocking(this.blockers, DIRECTIONS, REACH_M);
+    const near = new Float64Array(RAYS), facing = new Float64Array(RAYS);
     for (let i = 0; i < glowing.length; i++) {
       if (glowing[i]) continue;
       const nx = this.nor[i * 3], ny = this.nor[i * 3 + 1], nz = this.nor[i * 3 + 2];
@@ -547,22 +588,7 @@ export class Shape {
         facing[k] = d[0] * nx + d[1] * ny + d[2] * nz;
         near[k] = floor && d[1] < 0 ? Math.max(0, py) / -d[1] : REACH_M;
       }
-      for (let n = 0; n < blockers.length; n++) {
-        const { part, m, half } = blockers[n];
-        if (part === this.partOf[i]) continue;
-        const dx = px - m[3], dy = py - m[7], dz = pz - m[11];
-        const away2 = dx * dx + dy * dy + dz * dz, r2 = reach[n] * reach[n];
-        if (away2 > (reach[n] + Math.min(REACH_M, reach[n] * SMALL)) ** 2) continue;
-        for (let axis = 0; axis < 3; axis++) o[axis] = m[axis] * dx + m[4 + axis] * dy + m[8 + axis] * dz;
-        for (let k = 0; k < RAYS; k++) {
-          if (facing[k] <= 0.02) continue;
-          // Most directions miss the ball around the box: one dot product tells.
-          const d = DIRECTIONS[k];
-          const along = -(d[0] * dx + d[1] * dy + d[2] * dz);
-          if (away2 > r2 && (along < 0 || away2 - along * along > r2)) continue;
-          near[k] = Math.min(near[k], enters(o, local, (n * RAYS + k) * 3, half));
-        }
-      }
+      around.look(px, py, pz, this.partOf[i], facing, near);
       let open = 0, all = 0;
       for (let k = 0; k < RAYS; k++) {
         if (facing[k] <= 0.02) continue;
@@ -571,6 +597,52 @@ export class Shape {
       }
       const light = 1 - DEPTH * (1 - open / all);
       for (let k = 0; k < 3; k++) colors[i * 3 + k] *= light;
+    }
+  }
+}
+
+/** Boxes that keep light away, looked at from many points along the same directions. */
+class Blocking {
+  private readonly blockers: readonly Blocker[];
+  private readonly ways: readonly (readonly [number, number, number])[];
+  private readonly reachM: number;
+  /** Every direction in each box's own space, once; and how far a box reaches from its middle. */
+  private readonly local: Float64Array;
+  private readonly size: Float64Array;
+  private readonly o = new Float64Array(3);
+
+  constructor(blockers: readonly Blocker[], ways: readonly (readonly [number, number, number])[], reachM: number) {
+    this.blockers = blockers;
+    this.ways = ways;
+    this.reachM = reachM;
+    this.local = new Float64Array(blockers.length * ways.length * 3);
+    this.size = new Float64Array(blockers.length);
+    blockers.forEach(({ m, half }, n) => {
+      this.size[n] = Math.sqrt(half[0] ** 2 + half[1] ** 2 + half[2] ** 2);
+      ways.forEach((d, k) => {
+        for (let axis = 0; axis < 3; axis++) this.local[(n * ways.length + k) * 3 + axis] = m[axis] * d[0] + m[4 + axis] * d[1] + m[8 + axis] * d[2];
+      });
+    });
+  }
+
+  /** Lowers `near` to how far the first box is along each direction with `facing` over 0. Boxes of part `own` do not count. */
+  look(px: number, py: number, pz: number, own: number, facing: Float64Array, near: Float64Array): void {
+    const { blockers, ways, local, size, o, reachM } = this;
+    for (let n = 0; n < blockers.length; n++) {
+      const { part, m, half } = blockers[n];
+      if (part === own) continue;
+      const dx = px - m[3], dy = py - m[7], dz = pz - m[11];
+      const away2 = dx * dx + dy * dy + dz * dz, r2 = size[n] * size[n];
+      if (away2 > (size[n] + Math.min(reachM, size[n] * SMALL)) ** 2) continue;
+      for (let axis = 0; axis < 3; axis++) o[axis] = m[axis] * dx + m[4 + axis] * dy + m[8 + axis] * dz;
+      for (let k = 0; k < ways.length; k++) {
+        if (facing[k] <= 0.02) continue;
+        // Most directions miss the ball around the box: one dot product tells.
+        const d = ways[k];
+        const along = -(d[0] * dx + d[1] * dy + d[2] * dz);
+        if (away2 > r2 && (along < 0 || away2 - along * along > r2)) continue;
+        near[k] = Math.min(near[k], enters(o, local, (n * ways.length + k) * 3, half));
+      }
     }
   }
 }
@@ -621,7 +693,29 @@ export function joinShapes(placed: readonly PlacedShape[]): ShapeMesh {
     }
     base += n;
   }
-  return { positions, normals, colors, indices, counts, min, max };
+  return { positions, normals, colors, indices, counts, min, max, floor: joinShade(placed) };
+}
+
+/** The shade under every one of them, on whatever each stands on. A piece that is tipped over throws none. */
+function joinShade(placed: readonly PlacedShape[]): FloorShade | null {
+  const list = placed.filter((p) => p.shape.floor && !p.turn.rx && !p.turn.rz);
+  if (!list.length) return null;
+  const points = list.reduce((n, p) => n + p.shape.floor!.dark.length, 0);
+  const positions = new Float32Array(points * 3), dark = new Float32Array(points), indices: number[] = [];
+  let base = 0;
+  for (const { shape, at, turn, scale } of list) {
+    const { floor } = shape, c = Math.cos(turn.ry ?? 0), s = Math.sin(turn.ry ?? 0);
+    for (let i = 0; i < floor!.dark.length; i++) {
+      const x = floor!.positions[i * 3] * (scale.x || 1), z = floor!.positions[i * 3 + 2] * (scale.z || 1);
+      positions[(base + i) * 3] = at.x + c * x + s * z;
+      positions[(base + i) * 3 + 1] = at.y;
+      positions[(base + i) * 3 + 2] = at.z - s * x + c * z;
+      dark[base + i] = floor!.dark[i];
+    }
+    for (const i of floor!.indices) indices.push(base + i);
+    base += floor!.dark.length;
+  }
+  return { positions, dark, indices: points > 65535 ? new Uint32Array(indices) : new Uint16Array(indices) };
 }
 
 /** How far from `o` a ray enters a box centred on the origin (Infinity: it misses). Its direction is at `at` in `way`. */

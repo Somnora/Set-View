@@ -35,6 +35,7 @@ import { applyScenePatch } from '../../src/collab.ts';
 
 
 import { WHEEL_BASE, approx } from '../helpers/shared.ts';
+import { meshesOf } from '../helpers/meshes.ts';
 
 test('BUILTIN_PROPS: 14 stock props plus the 25 set-kit props, across 6 categories', () => {
   // The kit (setKit.ts, P2.5) adds 4 apple boxes (one, the 1 in pancake, is
@@ -493,13 +494,6 @@ test("P0 props-build", async (suite) => {
   globalPropRenderer.onLoadError = (key, err) => errors.push(`${key}: ${(err as Error).message}`);
   globalPropRenderer.onLoadWarning = (key, message) => warnings.push(`${key}: ${message}`);
   const uploaded = (key: string) => createPropData(key, key, { x: 0, y: 0, z: 0 }, { customModelKey: key, sourceType: 'builtin' });
-  const meshesOf = (o: THREE.Object3D) => {
-    const out: THREE.Mesh[] = [];
-    o.traverse((c) => {
-      if ((c as THREE.Mesh).isMesh) out.push(c as THREE.Mesh);
-    });
-    return out;
-  };
   const isPlaceholderBox = (o: THREE.Object3D) => meshesOf(o).some((m) => m.geometry.type === 'BoxGeometry');
 
   await suite.test('P0.2: an uploaded GLB renders as its model: grounded, flat Lambert, no lights of its own', async () => {

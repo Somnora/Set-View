@@ -2,7 +2,7 @@
 // The set dressing layer: the dressing itself, and the ghost of a set blockout
 // that is still to be accepted.
 //
-// All dressing is ONE mesh (at most three draw calls, see shapes.ts), made again
+// All dressing is ONE mesh and its shade (at most four draw calls, see shapes.ts), made again
 // when an item changes, which only happens at the user's pace. Nothing here
 // runs per frame.
 // ---------------------------------------------------------------------------
@@ -13,7 +13,7 @@ import { ArchitectureRenderer } from './architectureRenderer.ts';
 import { createArchitecturalSet, type WallData } from './architecture.ts';
 import { dressingShape } from './dressingShapes.ts';
 import { getBuiltinPropDefinition, type PropData } from './props.ts';
-import { shapeGeometry, shapeMaterials } from './shapeMesh.ts';
+import { shapeGeometry, shapeMaterials, shapeShade } from './shapeMesh.ts';
 import { joinShapes, type ShapeMesh } from './shapes.ts';
 
 /** A set blockout candidate shown as a ghost (P4.7): its walls with openings, and its props and kit pieces. */
@@ -117,6 +117,8 @@ export class SetDressingRenderer {
     }));
     this.dressing = new THREE.Mesh(shapeGeometry(shape), shapeMaterials(shape));
     this.dressing.name = 'SetDressing';
+    const shade = shapeShade(shape);
+    if (shade) this.dressing.add(shade);
     this.group.add(this.dressing);
     // Shapes that are not in the set any more are not kept.
     const used = new Set(items.map(kind));
@@ -125,7 +127,7 @@ export class SetDressingRenderer {
 
   private clearDressing(): void {
     this.dressing?.removeFromParent();
-    this.dressing?.geometry.dispose();
+    this.dressing?.traverse((o) => (o as THREE.Mesh).geometry.dispose());
     this.dressing = null;
   }
 

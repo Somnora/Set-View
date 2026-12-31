@@ -21,6 +21,12 @@ export interface PropObject {
   contentGroup: THREE.Group;
   label: Label;
   selectionBox: THREE.LineSegments | null;
+  /** What the prop measures before its scale and turn. */
+  bounds: THREE.Box3;
+  /** Its shade on what it stands on. */
+  shade: THREE.Object3D | null;
+  /** Where it was when its shade was last looked at. */
+  stood: Float64Array;
   anchor: XRAnchor | null;
   overridden: boolean;
 }
@@ -44,8 +50,28 @@ class LabelStand extends THREE.Group {
   }
 }
 
+/** Holds every prop, and has the shade under them seen to before each picture. */
+class PropsGroup extends THREE.Group {
+  private readonly before: () => void;
+
+  constructor(before: () => void) {
+    super();
+    this.before = before;
+  }
+
+  override updateMatrixWorld(force?: boolean): void {
+    this.before();
+    super.updateMatrixWorld(force);
+  }
+}
+
+/** Props this close to the floor, or to the top of another, stand on it (meters). */
+const STANDS_M = 0.03;
+
 export class PropsManager {
-  readonly group = new THREE.Group();
+  readonly group: THREE.Group = new PropsGroup(() => this.updateShades());
+  /** The props whose shade was last looked at. */
+  private shadedList: readonly PropObject[] | null = null;
 
   private objects = new Map<string, PropObject>();
 
@@ -292,6 +318,41 @@ export class PropsManager {
     }
   }
 
+  /** Shows the shade of the props that stand on something, when any prop has moved, come or gone. Allocates nothing. */
+  private updateShades(): void {
+    const list = this.list();
+    let moved = list !== this.shadedList;
+    this.shadedList = list;
+    for (let i = 0; i < list.length; i++) {
+      const { root, stood } = list[i], { position: p, quaternion: q, scale: s } = root;
+      const held = root.parent === this.group ? 0 : 1;
+      if (stood[0] === p.x && stood[1] === p.y && stood[2] === p.z && stood[3] === q.x && stood[4] === q.y && stood[5] === q.z && stood[6] === q.w
+        && stood[7] === s.x && stood[8] === s.y && stood[9] === s.z && stood[10] === held) continue;
+      p.toArray(stood, 0);
+      q.toArray(stood, 3);
+      s.toArray(stood, 7);
+      stood[10] = held;
+      moved = true;
+    }
+    if (!moved) return;
+    for (let i = 0; i < list.length; i++) if (list[i].shade) list[i].shade!.visible = this.stands(list[i], list);
+  }
+
+  /** Whether a prop is upright on the floor or on top of another one, and in nobody's hand. */
+  private stands(obj: PropObject, list: readonly PropObject[]): boolean {
+    const { root } = obj, { position: p, quaternion: q } = root;
+    if (root.parent !== this.group || q.x * q.x + q.z * q.z > 0.0004) return false;
+    if (Math.abs(p.y) < STANDS_M) return true;
+    for (let i = 0; i < list.length; i++) {
+      const { root: under, bounds } = list[i];
+      if (under === root || under.parent !== this.group || Math.abs(under.position.y + bounds.max.y * under.scale.y - p.y) > STANDS_M) continue;
+      const c = Math.cos(under.rotation.y), s = Math.sin(under.rotation.y), dx = p.x - under.position.x, dz = p.z - under.position.z;
+      const x = (dx * c - dz * s) / under.scale.x, z = (dx * s + dz * c) / under.scale.z;
+      if (x >= bounds.min.x && x <= bounds.max.x && z >= bounds.min.z && z <= bounds.max.z) return true;
+    }
+    return false;
+  }
+
   /** Billboards/helpers that should be hidden during virtual camera capture. */
   overlayObjects(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
@@ -347,6 +408,9 @@ export class PropsManager {
       contentGroup,
       label,
       selectionBox,
+      bounds,
+      shade: contentGroup.getObjectByName('contact_shade') ?? null,
+      stood: new Float64Array(11).fill(NaN),
       anchor: null,
       overridden: false,
     };

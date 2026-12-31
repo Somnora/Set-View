@@ -47,6 +47,7 @@ import { generateUe5LiveLinkReceiverPythonScript } from '../../src/livelinkStudi
 
 
 import { approx } from '../helpers/shared.ts';
+import { meshesOf } from '../helpers/meshes.ts';
 
 test('WALL_FINISH_PRESETS: defines 8 curated architectural finishes with PBR parameters', () => {
   const finishes: WallFinishType[] = [
@@ -379,14 +380,6 @@ test('collab.ts: architecture_update and architecture_patch network sync patches
 
 test('ArchitectureRenderer (P2.1): flat Lambert, merged per material, openings and door pivots', () => {
   const renderer = new ArchitectureRenderer();
-  const meshesOf = (root: THREE.Object3D) => {
-    const out: THREE.Mesh[] = [];
-    root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) out.push(o as THREE.Mesh);
-    });
-    return out;
-  };
-
   const win = createWindowData({ type: 'casement', offsetAlongWallM: 2.0, widthM: 1.2, heightM: 1.4 });
   const door = createDoorData({ type: 'single_swing', offsetAlongWallM: 4.5, widthM: 0.9, heightM: 2.1, openAngleDeg: 45 });
   const wall = createWallData({

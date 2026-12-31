@@ -34,6 +34,7 @@ import {
   samplePhotoTransform,
   samplePlyVariants,
 } from '../helpers/sampleAssets.ts';
+import { meshesOf } from '../helpers/meshes.ts';
 import { buildSampleScene } from '../make-sample-scene.ts';
 import { buildSamplePackage } from '../make-sample-package.ts';
 
@@ -271,10 +272,7 @@ async function showUpload(key: string, fileType: 'glb' | 'gltf' | 'obj', bytes: 
     console.warn = consoleWarn;
   }
   group.updateMatrixWorld(true);
-  const meshes: THREE.Mesh[] = [];
-  group.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh);
-  });
+  const meshes = meshesOf(group);
   assert.ok(!meshes.some((m) => m.geometry.type === 'BoxGeometry'), `${key}: the model, not the placeholder box (${errors.join('; ')})`);
   const p = group.children[0].children[0].position;
   return { meshes, recentre: [-p.x, -p.y, -p.z], errors };

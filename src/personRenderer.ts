@@ -385,11 +385,14 @@ const PROXIES: readonly [BoneName, BoneName, number, string][] = [
   ['RightForeArm', 'RightHand', 0.055, 'actor-pick-limb'],
 ];
 const noRaycast = () => {};
+const LOW_BONES: readonly BoneName[] = ['LeftFoot', 'LeftToeBase', 'RightFoot', 'RightToeBase', 'LeftLeg', 'RightLeg', 'Hips', 'Head'];
 
 export class Person {
   /** Everything drawn, scaled to the actor's height; a child of the actor's root. */
   readonly group = new THREE.Group();
   readonly id: string;
+  /** What the shade on the floor follows (contactShade.ts): heels and toes, knees, hips and head. */
+  readonly low: readonly THREE.Object3D[];
   /** The top of the person, in the actor's root: as high as the crown of the head, over the mark or the middle of somebody lying down. */
   readonly top = new THREE.Vector3(0, 1.8, 0);
 
@@ -423,6 +426,7 @@ export class Person {
       this.bones.push(bone);
       (assets.parents[i] < 0 ? this.group : this.bones[assets.parents[i]]).add(bone);
     }
+    this.low = LOW_BONES.map((name) => this.bones[boneIndex(name)]);
     this.skeleton = new THREE.Skeleton(this.bones, assets.inverses);
     const bind = new THREE.Matrix4();
     for (const part of assets.parts) {

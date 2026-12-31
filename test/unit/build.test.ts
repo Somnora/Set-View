@@ -27,6 +27,7 @@ import * as p8Snap from '../../src/spatialInteraction.ts';
 import * as p8Color from '../../src/color.ts';
 import * as p8Tc from '../../src/timecode.ts';
 import { poseFor as p8PoseFor, STANCES as P8_STANCES } from '../../src/pose.ts';
+import { meshesOf } from '../helpers/meshes.ts';
 
 
 
@@ -324,8 +325,7 @@ test('P8 set kit P2.5: exact sizes, the 18 in step rule, flats as walls, kit pro
   const renderer = new P8PropRenderer();
   for (const id of ['apple_box_pancake', 'platform_4x8_16', 'steps_16']) {
     const g = await renderer.createPropMesh(createPropData(id, id, { x: 0, y: 0, z: 0 }));
-    const meshes: THREE.Mesh[] = [];
-    g.traverse((o) => (o as THREE.Mesh).isMesh && meshes.push(o as THREE.Mesh));
+    const meshes = meshesOf(g);
     assert.equal(meshes.length, 1, `${id} mesh count`);
     assert.notEqual(meshes[0].geometry.type, 'BoxGeometry', `${id} is its own shape`);
     assert.ok(!Array.isArray(meshes[0].material), `${id}: one draw call`);

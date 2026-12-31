@@ -362,10 +362,14 @@ export class KeyframeSystem {
       this.recomputeDuration(); // people may stand elsewhere, or be somebody else, since the last time
       this.posesApplied = true;
     }
+    this.poseActors();
+    this.poseCameras();
+  }
+
+  // Two functions: in one, V8 stops inlining halfway, and every turn of an actor leaves a boxed number behind.
+  private poseActors(): void {
     const s = this.place;
     s.t = this.transport.currentTimeS;
-
-    // 1. Pose Actors
     const cast = this.actors.list();
     for (let i = 0; i < cast.length; i++) {
       const obj = cast[i];
@@ -377,8 +381,10 @@ export class KeyframeSystem {
       // Paused or scrubbed in the middle of a move, the actor is caught in mid-stride.
       this.actors.setWalk(obj, s);
     }
+  }
 
-    // 2. Pose Cameras (a camera in somebody's hand goes where the hand does)
+  /** Not a camera in somebody's hand: it goes where the hand does. */
+  private poseCameras(): void {
     if (!this.cams) return;
     const cams = this.cams.list();
     for (let i = 0; i < cams.length; i++) {

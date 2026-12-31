@@ -28,6 +28,7 @@ import { disposeSprite, disposeTree, makeLabel, type Label, type LabelStyle } fr
 import { actorHeightM, naturalHeightM, PLAIN_FIGURE, PLAIN_HEIGHT_M } from './people.ts';
 import { eyesPlace, type Sitter } from './cameraSubject.ts';
 import type { LookTarget, Person, PersonState } from './personRenderer.ts';
+import { PeopleShade, type Caster } from './contactShade.ts';
 
 /** How long an actor may show only its ring and name while its person loads, before the plain figure stands in. */
 const STAND_IN_AFTER_S = 1.5;
@@ -47,9 +48,13 @@ const _scratchAnchor = new THREE.Vector3();
 const _place = new THREE.Vector3();
 const _ahead = new THREE.Vector3();
 
-export interface ActorObject {
+export interface ActorObject extends Caster {
   data: ActorData;
   root: THREE.Group;
+  /** What the shade under the actor follows: the person's own joints, or the plain figure's. */
+  low: readonly THREE.Object3D[];
+  /** The plain figure's. */
+  plainLow: readonly THREE.Object3D[];
   label: Label;
   ring: THREE.Mesh;
   hoverRing: THREE.Mesh;
@@ -96,9 +101,25 @@ export interface ActorObject {
 /** The name of an ActorManager's group. */
 export const ACTORS_GROUP = 'actors';
 
+/** Holds every actor, and has the shade under them follow once their joints are where they go. */
+class ActorsGroup extends THREE.Group {
+  private readonly after: () => void;
+
+  constructor(after: () => void) {
+    super();
+    this.after = after;
+  }
+
+  override updateMatrixWorld(force?: boolean): void {
+    super.updateMatrixWorld(force);
+    this.after();
+  }
+}
+
 export class ActorManager {
   /** Parent for all actor roots; child of contentRoot. */
-  readonly group = new THREE.Group();
+  readonly group: THREE.Group = new ActorsGroup(() => this.shade.follow(this.group, this.list()));
+  private readonly shade = new PeopleShade();
 
   private objects = new Map<string, ActorObject>();
   /** Cached list() view; null after any add / remove. */
@@ -122,6 +143,7 @@ export class ActorManager {
     this.session = session;
     this.scene = scene;
     this.group.name = ACTORS_GROUP;
+    this.group.add(this.shade);
   }
 
   setScene(scene: SceneData): void {
@@ -406,6 +428,7 @@ export class ActorManager {
 
     // Legs: hip pivot (y=0.84) -> thigh -> knee pivot (y=-0.465) -> shin, 0.375 to the floor.
     const knees: THREE.Group[] = [];
+    const soles: THREE.Object3D[] = [];
     const mkLeg = (x: number) => {
       const hip = new THREE.Group();
       hip.position.set(x, 0.84, 0);
@@ -416,7 +439,11 @@ export class ActorManager {
       thigh.position.y = -0.2325;
       const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.3, 3, 8), matDark);
       shin.position.y = -0.17;
-      knee.add(shin);
+      const heel = new THREE.Object3D(), toe = new THREE.Object3D();
+      heel.position.set(0, -0.285, -0.03);
+      toe.position.set(0, -0.33, 0.11);
+      soles.push(heel, toe);
+      knee.add(shin, heel, toe);
       hip.add(thigh);
       knees.push(knee);
       return hip;
@@ -484,9 +511,12 @@ export class ActorManager {
     root.scale.setScalar(data.scale ?? 1.0);
     this.group.add(root);
 
+    const plainLow = [...soles, kneeL, kneeR, legL, head];
     const obj: ActorObject = {
       data,
       root,
+      low: plainLow,
+      plainLow,
       label,
       ring,
       hoverRing,
@@ -554,6 +584,7 @@ export class ActorManager {
   private showPlain(obj: ActorObject): void {
     obj.person?.dispose();
     obj.person = null;
+    obj.low = obj.plainLow;
     obj.root.add(obj.body);
     obj.body.visible = true;
     obj.label.sprite.position.set(0, (obj.data.heightM ?? naturalHeightM(obj.data.person)) + LABEL_GAP_M, 0);
@@ -579,6 +610,7 @@ export class ActorManager {
       if (gone()) return person.dispose();
       obj.person?.dispose();
       obj.person = person;
+      obj.low = person.low;
       person.setHeight(data.heightM ?? naturalHeightM(cast));
       person.update(this.clock, this.lookTarget);
       obj.root.add(person.group);

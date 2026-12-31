@@ -9,6 +9,7 @@ import type * as THREE from 'three';
 import type { App } from '../main.ts';
 import type { AnimaticSet } from '../animaticVideoRenderer.ts';
 import { loadCueTakes } from '../cueTakes.ts';
+import { stageFloorM } from '../stageFloor.ts';
 import { appRoomGhost } from './roomConvert.ts';
 
 /** What no camera films of what the 2D page shows: paths and marks, camera bodies, rigs, labels, planning aids. */
@@ -36,6 +37,7 @@ export function animaticSet(app: App): AnimaticSet {
       app.driftMarker.group,
     ],
     paths: app.keyframes.vizGroup,
+    floorM: () => stageFloorM(app.location, app.layers.splat),
     beginCameraPass: (cameraId) => {
       app.location.beginCameraPass();
       app.architecture.beginCameraPass(cameraId);

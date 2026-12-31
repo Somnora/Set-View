@@ -76,7 +76,7 @@ const GHOST_OPACITY = 0.35;
 /**
  * Draw order of the scan in Occlude mode: before all other content, because
  * a depth-only surface drawn after an actor cannot take the actor's colour
- * back. Every other object in the app draws at renderOrder -1 or later.
+ * back. Every other opaque object in the app draws at renderOrder 0 or later.
  */
 export const OCCLUDER_RENDER_ORDER = -10;
 const WIREFRAME_OPACITY = 0.85;

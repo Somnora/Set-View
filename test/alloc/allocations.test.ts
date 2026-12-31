@@ -942,6 +942,40 @@ test('alloc: people (every frame, whatever they do) allocate nothing', async () 
   assert.deepEqual(grew, []);
 });
 
+test('alloc: the shade under people and props (before every picture) allocates nothing', async () => {
+  usePeople();
+  const { PropsManager } = await import('../../src/propsManager.ts');
+  const { obj, actors, scene } = await onSet({ person: 'w-suit' });
+  const set = new THREE.Group();
+  set.add(actors.group);
+  scene.props = [];
+  const props = new PropsManager({} as never, scene);
+  props.setScene(scene);
+  const crate = (await props.addProp('apple_box_full', { x: 0, y: 0, z: 0 }))!;
+  const other = (await props.addProp('apple_box_half', { x: 3, y: 0, z: 0 }))!;
+  set.add(props.group);
+  const grew: string[] = [];
+  const cases: [string, (i: number) => void][] = [
+    ['nothing moves', () => {}],
+    ['an actor walks and turns', (i) => {
+      obj.root.position.set((i % 100) * 0.013, 0, (i % 7) * 0.1);
+      obj.root.rotation.y = (i % 63) * 0.1;
+    }],
+    ['a prop is carried over another', (i) => {
+      other.root.position.set((i % 50) * 0.01, crate.bounds.max.y + (i & 1) * 0.1, 0);
+      other.root.rotation.y = (i % 63) * 0.1;
+    }],
+  ];
+  for (const [name, move] of cases) {
+    const d = heapDelta((i) => {
+      move(i);
+      set.updateMatrixWorld();
+    }, 10_000, 3);
+    if (d >= HEAP_BUDGET) grew.push(`${name}: ${d} bytes over 10k frames`);
+  }
+  assert.deepEqual(grew, []);
+});
+
 test('alloc: playback (people walking, cameras moving, zooming, pulling focus and following) allocates nothing per frame', async () => {
   usePeople();
   const { ActorManager } = await import('../../src/actors.ts');

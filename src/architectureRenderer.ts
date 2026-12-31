@@ -19,6 +19,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { ContactShade, gridShade } from './contactShade.ts';
 import { isWallHiddenForCamera, type ArchitecturalSet, type DoorData, type WallData, type WindowData } from './architecture.ts';
 
 interface OpeningSpan {
@@ -32,6 +33,8 @@ interface OpeningSpan {
 }
 
 const FRAME_THICK = 0.04;
+/** The shade along the foot of a wall: how dark, this far out from it (meters). */
+const FOOT_SHADE: readonly (readonly [number, number])[] = [[0, 0.4], [0.06, 0.27], [0.16, 0.15], [0.32, 0.05], [0.55, 0]];
 const DEFAULT_WINDOW_FRAME = '#334155';
 const DEFAULT_DOOR_FINISH = '#78350f';
 const DOOR_FRAME = '#1e293b';
@@ -218,10 +221,35 @@ export class ArchitectureRenderer {
     }
 
     fixed.build(wallRoot, `wall_solid_${wall.id}`);
+    if (!this.ghostMat) this.addFootShade(wallRoot, openings, lengthM, t);
     wallRoot.traverse((o) => {
       o.userData.wallId = wall.id;
     });
     return wallRoot;
+  }
+
+  /** Shade on the floor along both sides of the wall, but for its doors. */
+  private addFootShade(wallRoot: THREE.Group, openings: readonly OpeningSpan[], lengthM: number, t: number): void {
+    // Across the wall as FOOT_SHADE has it; past either end of a stretch the same way, over a shorter distance.
+    const out = FOOT_SHADE.map(([m]) => m), dark = FOOT_SHADE.map(([, d]) => d), full = dark.map((d) => d / dark[0]);
+    const zs = [...out.map((m) => -t / 2 - m).reverse(), ...out.map((m) => t / 2 + m)], darkZ = [...[...dark].reverse(), ...dark];
+    const darkX = [...[...full].reverse(), ...full];
+    const strips: THREE.BufferGeometry[] = [];
+    const strip = (from: number, to: number) => {
+      if (to - from < 0.02) return;
+      strips.push(gridShade([...out.map((m) => from - m * 0.6).reverse(), ...out.map((m) => to + m * 0.6)], darkX, zs, darkZ));
+    };
+    let at = 0;
+    for (const door of openings) {
+      if (door.kind !== 'door') continue;
+      strip(at, door.xMin);
+      at = Math.max(at, door.xMax);
+    }
+    strip(at, lengthM);
+    if (!strips.length) return;
+    const shade = new ContactShade(strips.length > 1 ? mergeGeometries(strips) : strips[0]);
+    if (strips.length > 1) for (const g of strips) g.dispose();
+    wallRoot.add(shade);
   }
 
   /** Frame, glass and muntins of a window centred at (cx, cy) in the wall's frame. */

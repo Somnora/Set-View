@@ -12,6 +12,7 @@ import { crewOnly } from './filmSet.ts';
 import { appRoomConversion } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
 import { PreviewEditor } from '../previewEditor.ts';
+import { stageFloorM } from '../stageFloor.ts';
 import { previewEditHost } from './previewEditHost.ts';
 
 export function previewHooks(app: App): PreviewHooks {
@@ -30,6 +31,7 @@ export function previewHooks(app: App): PreviewHooks {
     },
     walls: app.architecture,
     location: app.location,
+    floorM: () => stageFloorM(app.location, app.layers.splat),
     lightRig: () => app.layers.lightRig?.group ?? null,
     floorPlan: () => app.layers.floorPlan ?? null,
     haze: {

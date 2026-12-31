@@ -47,6 +47,7 @@ import { DofPass } from './dof.ts';
 import type { AnchorSource } from './session.ts';
 import { disposeTree, makeLabel, type Label } from './ui/spatialPrimitives.ts';
 import type { CameraGripVisualizer } from './cameraGripRenderer.ts';
+import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 
 /** Formats a distance in meters as e.g. '3.4m' or '∞'. */
 function m(v: number): string {
@@ -120,7 +121,10 @@ export class CameraSystem {
   /** Frame-line overlay; child of the user camera. */
   readonly frameLines = new THREE.Group();
   /** Grid floor visible ONLY inside the virtual-camera render. */
-  readonly monitorGrid: THREE.Object3D;
+  /** Under the set in this camera's pictures; the wearer never sees it. */
+  private readonly floor = new StageFloor(0.06);
+  /** How high the floor lies (stageFloorM); set by the app. */
+  floorM: () => number | null = () => 0;
 
   activeId: string | null = null;
   eyesMode = false;
@@ -181,10 +185,8 @@ export class CameraSystem {
     contentRoot.add(this.gizmoGroup);
     contentRoot.add(this.gripRoot);
 
-    this.monitorGrid = new THREE.GridHelper(24, 24, 0x46536b, 0x272e3d);
-    this.monitorGrid.position.y = 0.002;
-    this.monitorGrid.visible = false;
-    contentRoot.add(this.monitorGrid);
+    this.floor.visible = false;
+    contentRoot.add(this.floor);
 
     // Monitor: dark housing + image plane + info strip.
     const housing = new THREE.Mesh(
@@ -1029,17 +1031,17 @@ export class CameraSystem {
 
     try {
       for (const o of hidden) o.visible = false;
-      this.monitorGrid.visible = true;
+      this.floor.place(this.floorM());
       renderer.xr.enabled = false;
       renderer.setRenderTarget(rt);
-      renderer.setClearColor(0x101318, 1);
+      renderer.setClearColor(STAGE_BACKGROUND, 1);
       renderer.clear();
       renderer.render(scene3, this.rtCamera);
     } finally {
       renderer.setRenderTarget(prevTarget);
       renderer.setClearColor(this.prevColor, prevAlpha);
       renderer.xr.enabled = xrWas;
-      this.monitorGrid.visible = false;
+      this.floor.visible = false;
       for (const [o, v] of this.visRestore) o.visible = v;
       this.visRestore.length = 0;
     }
@@ -1072,7 +1074,7 @@ export class CameraSystem {
 
     try {
       for (const o of hidden) o.visible = false;
-      this.monitorGrid.visible = true;
+      this.floor.place(this.floorM());
       renderer.xr.enabled = false;
       renderer.setRenderTarget(rt);
       renderer.setClearColor(0x0a0d14, 1);
@@ -1100,7 +1102,7 @@ export class CameraSystem {
       renderer.setScissor(this.prevScissor);
       renderer.setClearColor(this.prevColor, prevAlpha);
       renderer.xr.enabled = xrWas;
-      this.monitorGrid.visible = false;
+      this.floor.visible = false;
       for (const [o, v] of this.visRestore) o.visible = v;
       this.visRestore.length = 0;
     }

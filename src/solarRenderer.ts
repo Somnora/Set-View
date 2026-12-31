@@ -211,59 +211,37 @@ function getOrCreateCompassTexture(): THREE.CanvasTexture {
   if (ctx) {
     ctx.clearRect(0, 0, 512, 512);
 
-    const cx = 256;
-    const cy = 256;
-    const r = 220;
-
-    // Outer circle
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Inner circle
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.2)';
+    // A ring round the set with its letters on it, and nothing across the middle: there is a set there.
+    const r = 226;
+    ctx.translate(256, 256);
+    ctx.strokeStyle = 'rgba(148, 197, 233, 0.45)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(cx, cy, r - 30, 0, Math.PI * 2);
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.stroke();
-
-    // Crosshairs
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - r);
-    ctx.lineTo(cx, cy + r);
-    ctx.moveTo(cx - r, cy);
-    ctx.lineTo(cx + r, cy);
-    ctx.stroke();
-
-    // North Arrow (Red / Amber accent)
-    ctx.fillStyle = '#ef4444';
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - r + 15);
-    ctx.lineTo(cx - 16, cy - r + 65);
-    ctx.lineTo(cx + 16, cy - r + 65);
-    ctx.closePath();
-    ctx.fill();
-
-    // Cardinal Labels
-    ctx.font = 'bold 36px monospace';
+    ctx.font = '600 26px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-
-    ctx.fillStyle = '#f87171'; // N
-    ctx.fillText('N', cx, cy - r + 90);
-
-    ctx.fillStyle = '#94a3b8'; // S
-    ctx.fillText('S', cx, cy + r - 90);
-
-    ctx.fillStyle = '#94a3b8'; // E
-    ctx.fillText('E', cx + r - 90, cy);
-
-    ctx.fillStyle = '#94a3b8'; // W
-    ctx.fillText('W', cx - r + 90, cy);
+    for (let tick = 0; tick < 24; tick++) {
+      const quarter = tick % 6 === 0;
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(0, -r + (quarter ? 14 : tick % 3 === 0 ? 10 : 6));
+      ctx.stroke();
+      if (quarter) {
+        ctx.fillStyle = tick === 0 ? '#f87171' : 'rgba(186, 200, 216, 0.8)';
+        ctx.fillText('NESW'[tick / 6], 0, -r + 32);
+      }
+      ctx.rotate(Math.PI / 12);
+    }
+    // North points outward.
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.moveTo(0, -r - 22);
+    ctx.lineTo(-10, -r - 2);
+    ctx.lineTo(10, -r - 2);
+    ctx.closePath();
+    ctx.fill();
   }
 
   _compassTexture = new THREE.CanvasTexture(canvas);

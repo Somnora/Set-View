@@ -110,6 +110,7 @@
       /** What is drawn of an actor and nothing else: from where to where (cm over the floor, cm wide), and in what colors. */
       function picture(one) {
         one.obj.label.sprite.visible = false;
+        for (const o of one.actors.group.children) o.visible = o === one.obj.root; // the shade is everybody's (shadeUnder)
         const alone = new THREE.Scene();
         for (const light of scene3.children.filter((o) => o.isLight)) alone.add(light.clone());
         alone.add(one.actors.group);
@@ -142,6 +143,36 @@
         return { low: low - UNDER, high: high + 1 - UNDER, wide: right + 1 - left, solid, thin, light: light / solid, colors: colors.size, calls, triangles };
       }
 
+      /** The shade under an actor and nothing else, on a white floor seen from above. */
+      function shadeUnder(one) {
+        for (const o of one.actors.group.children) o.visible = true;
+        const [body, ring] = [one.obj.person.group, one.obj.ring];
+        body.visible = ring.visible = false;
+        const from = new THREE.OrthographicCamera(-W / 200, W / 200, H / 200, -H / 200, 0.1, 20);
+        from.position.y = 5;
+        from.lookAt(0, 0, 0); // +Z, where the actor faces, is down in the picture
+        const alone = new THREE.Scene();
+        alone.add(one.actors.group);
+        renderer.setClearColor(0xffffff, 1);
+        renderer.setRenderTarget(target);
+        renderer.clear();
+        renderer.render(alone, from);
+        const { calls } = renderer.info.render;
+        renderer.readRenderTargetPixels(target, 0, 0, W, H, pixels);
+        renderer.setRenderTarget(null);
+        body.visible = ring.visible = true;
+        // The darkest spot, how far from the actor's mark it is (m), and what is left of it at the corners of the picture.
+        let dark = 255, far = 0, rim = 255;
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const v = pixels[(y * W + x) * 4];
+            if (v < dark) [dark, far] = [v, Math.hypot(x - W / 2, y - H / 2) / 100];
+            if (!x || !y || x === W - 1 || y === H - 1) rim = Math.min(rim, v);
+          }
+        }
+        return { calls, dark, far, rim };
+      }
+
       async function checks() {
         const wrong = [];
         let done = 0;
@@ -158,8 +189,9 @@
           must(p.low >= -5 && p.low <= 3, 'not on the floor');
           must(p.thin < p.solid * 0.1, 'partly see-through');
           done++;
+          const shade = one.obj.person && shadeUnder(one);
           one.actors.setScene(createScene('empty'));
-          return { p, must, tall: (one.actor.heightM ?? 1.75) * 100 };
+          return { p, must, shade, tall: (one.actor.heightM ?? 1.75) * 100 };
         };
         const PICTURED = (p) => p.colors >= 25 && p.light > 12 && p.light < 215;
         for (const { id } of PEOPLE) {
@@ -171,8 +203,9 @@
         }
         for (const person of ['m-jacket', 'w-suit']) {
           for (const { id: stance } of STANCES) {
-            const { p, must, tall } = await see(`${person} ${stance}`, { person, stance });
+            const { p, must, tall, shade } = await see(`${person} ${stance}`, { person, stance });
             const lying = stance.startsWith('lying');
+            must(shade.calls === 1 && shade.dark < 200 && shade.dark > 40 && shade.far < 1 && (lying || shade.rim === 255), `shade ${JSON.stringify(shade)}`);
             must(lying ? p.high < 75 : p.high > tall * (stance === 'seated-cross' ? 0.5 : 0.75), 'the wrong height');
             must(PICTURED(p), 'without the pictures');
             if (stance === 'lying-left' || stance === 'lying-right') must(p.wide > 120, 'not lying across');

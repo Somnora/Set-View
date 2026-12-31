@@ -254,9 +254,13 @@ export class PropRenderer {
     if (!getBuiltinPropDefinition(prop.assetId)) return null;
     const entry = this.acquireModel(`catalog ${prop.assetId} ${prop.colorHex ?? ''}`, async () => {
       try {
-        const [{ propShape }, { shapeGeometry, shapeMaterials }] = await loadShapes();
+        const [{ propShape }, { shapeGeometry, shapeMaterials, shapeShade }] = await loadShapes();
         const shape = propShape(prop.assetId, prop.colorHex);
-        return shape && new THREE.Group().add(new THREE.Mesh(shapeGeometry(shape), shapeMaterials(shape)));
+        if (!shape) return null;
+        const model = new THREE.Group().add(new THREE.Mesh(shapeGeometry(shape), shapeMaterials(shape)));
+        const shade = shapeShade(shape);
+        if (shade) model.add(shade);
+        return model;
       } catch (err) {
         this.onLoadError?.(prop.name, err);
         return null;
@@ -415,6 +419,9 @@ export class PropRenderer {
         wrapper.add(pick);
         entry.boxPick = true;
       }
+      // A thing the size of a room has a floor of its own.
+      const shade = Math.max(size.x, size.z) < 4 && size.y > 0.05 ? (await loadShapes())[1].boxShade(size.x, size.y, size.z) : null;
+      if (shade) wrapper.add(shade);
       return wrapper;
     } catch (err) {
       // Free anything a parse got as far as building before it failed.

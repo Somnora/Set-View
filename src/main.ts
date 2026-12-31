@@ -99,6 +99,7 @@ import { xrRuntime, type XrApp } from './xrRuntimeLoader.ts';
 import type { CustomPropAssetMeta } from './propStore.ts';
 import type { KeypadView } from './keypadView.ts';
 import type { PlanPixel } from './registration.ts';
+import { stageFloorM } from './stageFloor.ts';
 
 /** The My models ring before the XR runtime loads (it never shows then). */
 const NO_MODELS_PAGE = { names: [], page: 0, pageCount: 1 };
@@ -412,6 +413,7 @@ export class App {
     this.contentRoot.add(this.keyframes.vizGroup);
     this.cams = new CameraSystem(this.sceneData, this.anchors, this.contentRoot);
     this.cams.cast = () => this.actors.sitters();
+    this.cams.floorM = () => stageFloorM(this.location, this.layers.splat);
     this.keyframes.setCameras(this.cams);
     this.scene3.add(this.cams.monitor);
     this.camera.add(this.cams.frameLines);

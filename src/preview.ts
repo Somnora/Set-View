@@ -28,6 +28,7 @@ import { createDefaultVRThresholds } from './profilerConfig.ts';
 // controllers/previewHooks.ts (PreviewHooks.edit), never with this chunk.
 import type { PreviewEditController, PreviewEditView } from './previewEditTypes.ts';
 import type { PreviewSelection } from './previewEdit.ts';
+import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 
 /** Matches any open studio, library or exporter modal (they mount on body here). */
 const STUDIO_MODAL_SELECTOR = STUDIO_MODAL_ROOT_CLASSES.map((c) => `.${c}`).join(', ');
@@ -78,6 +79,8 @@ export interface PreviewHooks {
   };
   /** The scan's Camera View pass: Hidden and Occlude film as Solid (location.ts). */
   location?: { beginCameraPass(): void; endCameraPass(): void };
+  /** How high the stage floor lies; null where the set has a floor of its own. */
+  floorM?: () => number | null;
   /** Light fixture proxies (P4.5), once loaded. */
   lightRig?: () => THREE.Object3D | null;
   /** The floor-plan underlay (P4.6), once loaded. */
@@ -144,7 +147,7 @@ export class DesktopPreview {
 
   private camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.05, 100);
   private controls: OrbitControls | null = null;
-  private grid: THREE.GridHelper | null = null;
+  private floor: StageFloor | null = null;
   private sceneData: SceneData | null = null;
   /** null = orbit; otherwise index into sceneData.cameras (lens view). */
   private lensIndex: number | null = null;
@@ -245,9 +248,9 @@ export class DesktopPreview {
     this.savedVisibility = this.hideInPreview.map((o) => [o, o.visible]);
     for (const o of this.hideInPreview) o.visible = false;
 
-    this.scene3.background = new THREE.Color(0x14181f);
-    this.grid = new THREE.GridHelper(20, 20, 0x3c4a63, 0x232a36);
-    this.scene3.add(this.grid);
+    this.scene3.background = STAGE_BACKGROUND;
+    this.floor = new StageFloor(0.12);
+    this.scene3.add(this.floor);
 
     // Frame the scene: orbit target at the content center, dolly back by size.
     const center = new THREE.Vector3(0, 0.9, 0);
@@ -301,12 +304,9 @@ export class DesktopPreview {
     this.controls?.dispose();
     this.controls = null;
     this.renderer.domElement.style.pointerEvents = 'none';
-    if (this.grid) {
-      this.scene3.remove(this.grid);
-      this.grid.geometry.dispose();
-      (this.grid.material as THREE.Material).dispose();
-      this.grid = null;
-    }
+    this.floor?.removeFromParent();
+    this.floor?.dispose();
+    this.floor = null;
     this.scene3.background = null; // alpha canvas again (AR passthrough)
     for (const [o, v] of this.savedVisibility) o.visible = v;
     this.savedVisibility = [];
@@ -492,6 +492,7 @@ export class DesktopPreview {
    */
   private renderPass(cameraId: string | null, lens: boolean): void {
     if (this.cutIndex === null) {
+      this.placeFloor();
       this.renderer.render(this.scene3, this.camera);
       return;
     }
@@ -506,6 +507,7 @@ export class DesktopPreview {
     }
     walls?.beginCameraPass(cameraId);
     loc?.beginCameraPass();
+    this.placeFloor();
     try {
       this.renderer.render(this.scene3, this.camera);
     } finally {
@@ -519,6 +521,11 @@ export class DesktopPreview {
         }
       }
     }
+  }
+
+  /** The stage floor, under whatever this pass shows. */
+  private placeFloor(): void {
+    this.floor?.place(this.hooks.floorM ? this.hooks.floorM() : 0);
   }
 
   /** The camera the cut applies to in orbit view (the Cut button's), or null when the cut is off. */

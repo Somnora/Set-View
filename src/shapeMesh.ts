@@ -5,7 +5,8 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { ShapeMesh } from './shapes.ts';
+import { ContactShade, shadeGeometry } from './contactShade.ts';
+import { Shape, type ShapeMesh } from './shapes.ts';
 import { markSharedMaterial } from './sharedMaterials.ts';
 
 const SOLID = markSharedMaterial(new THREE.MeshLambertMaterial({ vertexColors: true }));
@@ -26,6 +27,19 @@ export function shapeGeometry(shape: ShapeMesh): THREE.BufferGeometry {
   g.computeBoundingBox();
   g.computeBoundingSphere();
   return g;
+}
+
+/** How dark the darkest shade on the floor is. */
+const DARKEST = 0.78;
+
+/** The shade a shape throws on what it stands on; null for one that hangs or lies flat. */
+export function shapeShade({ floor }: ShapeMesh, strength = 1): ContactShade | null {
+  return floor && new ContactShade(shadeGeometry(floor.positions, floor.dark.map((d) => d * DARKEST * strength), floor.indices));
+}
+
+/** The shade of a thing of which only the size is known. Lighter: a table is not dark all the way across. */
+export function boxShade(w: number, h: number, d: number): ContactShade | null {
+  return shapeShade(new Shape().box(0xffffff, w * 0.9, h, d * 0.9, 0, 0, 0).mesh(), 0.6);
 }
 
 /** What to draw a shape's geometry with. */

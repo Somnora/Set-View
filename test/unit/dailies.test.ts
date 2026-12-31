@@ -450,6 +450,7 @@ function openSet(): AnimaticSet & { log: string[]; crew: THREE.Object3D[] } {
     crew,
     log,
     crewOnly: () => [...crew],
+    floorM: () => 0,
     beginCameraPass: (id) => log.push(`film ${id}`),
     endCameraPass: () => log.push('done'),
     ready: () => Promise.resolve(log.push('ready')),
