@@ -118,16 +118,20 @@ export interface SetDressingConfig {
   settledItems: SettledPropItem[];
 }
 
+/** An item as the exports list it: with the box it really fills. */
+export interface DressingManifestItem extends SettledPropItem {
+  /** Width, height and depth, meters. */
+  sizeM: Vec3;
+  /** The middle of that box from the item's position, before its turn (a wall piece stands off its wall). */
+  centreM: Vec3;
+}
+
 /** Comprehensive set dressing manifest for procurement and exports. */
 export interface SetDressingManifest {
-  sceneId?: string;
-  sceneName?: string;
+  sceneId: string;
+  sceneName: string;
   theme: ScatterTheme;
-  totalItems?: number;
-  totalItemCount?: number;
-  items: SettledPropItem[];
-  boundingVolumeM3?: number;
-  totalWeightKg?: number;
+  items: DressingManifestItem[];
   generatedAt: string;
 }
 

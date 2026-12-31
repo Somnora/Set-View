@@ -182,13 +182,13 @@ SetView generates audio stem manifests and CSV EDLs for Pro Tools, Reaper, Premi
 
 ---
 
-## Automated Virtual Set Dressing & AI Generative Spatial Scatter
+## Set dressing
 
-SetView includes a procedural set dressing engine and Gemini AI Omni Set Director with companion Unreal Engine 5 integration:
-- **Procedural Poisson Scatter**: Blue-noise spatial distribution across semantic stage regions (floor, perimeter walls, furniture tabletops).
-- **Chaos Physics Settling**: Gravitational settling with planar impulse separation and vertical stacking rules for props.
-- **Unreal Engine 5 Bridge (`setview_setdressing_bridge.py`)**: Spawns `StaticMeshActor` instances with materials, nanite meshes, and simulated physics in Unreal Engine 5.8.
-- **Top-Down Director Deck & Manifests**: Exports RFC 4180 CSV manifests and standalone SVG/HTML director pitch decks for art department teams.
+What the Set Dressing studio puts in a set (**Set Dressing**, tab **Dress the Set**) is exported from its tab **Lists & Unreal**:
+- **Dressing for Unreal (JSON)**: every piece with its place, its turn, and the real size and middle of its box (`sizeM` and `centreM`, metres). `setview_setdressing_bridge.py` reads it and puts a box of that size, in the piece's colour, where the piece is; `settle_props_with_chaos()` can then let physics settle them. The boxes are stand-ins for the art department's assets, not the shapes SetView draws.
+- **Dressing list (CSV)** (RFC 4180) and **Dressing plan (HTML)**, a page with the dressing seen from above, sizes and weights.
+
+The main importer (`import_setview.py`) does not read set dressing: run the bridge as well.
 
 ---
 
@@ -197,14 +197,14 @@ SetView includes a procedural set dressing engine and Gemini AI Omni Set Directo
 1. **Author Scene in SetView**:
    - Open SetView on Meta Quest or desktop browser.
    - Scan room or set up blocking, place actors with stances, place cameras with target optics.
-   - Open Set Dressing Studio (via wrist menu or desktop toolbar) to procedurally scatter props or run Gemini AI Omni Director prompts.
+   - Open the Set Dressing studio (scene page or desktop preview) to dress the set with a theme, or describe what you want to its AI director.
    - Audit camera continuity using the in-VR HUD or desktop Storyboards modal.
    - Click **Export** on the scene card to download `scene-name.setview.json`, or **Package** for `scene-name.setviewpkg` (the scene with its files).
 
 2. **Run Importer in Unreal Engine**:
    - Open your UE 5.8 project.
    - Run `import_setview.py` passing the path to `scene-name.setview.json` or `scene-name.setviewpkg`.
-   - Run `setview_setdressing_bridge.py` to procedurally spawn and settle dressed props.
+   - If the set is dressed: run `setview_setdressing_bridge.py` on the file from **Dressing for Unreal (JSON)**.
 
 3. **Review & Render**:
    - Inspect the spawned `CineCameraActor` and set dressing prop instances under World Outliner.

@@ -498,7 +498,7 @@
         await runAi('scatter cyberpunk alley props');
         const scattered = stored(a.id).setDressing;
         check(scattered.activeTheme === 'cyberpunk_alley' && scattered.settledItems.length > 0, `P0.15 AI scatter kept after Apply (${scattered.settledItems.length} items)`);
-        const exportTab = Array.from(document.querySelectorAll('.dressing-tab-btn')).find((t) => t.textContent.includes('Manifest'));
+        const exportTab = Array.from(document.querySelectorAll('.dressing-tab-btn')).find((t) => t.textContent.includes('Lists'));
         exportTab?.click();
         await sleep(50);
         document.querySelector('#btn-save-dressing-config')?.click();
@@ -519,6 +519,29 @@
         // Prop meshes build asynchronously; no reload in between.
         const renderedUp = await waitFor(() => hook?.renderedPropCount() === renderedBefore + 1);
         check(!!renderedUp, `P0.15 the desk is rendered without a reload (${renderedBefore} -> ${hook?.renderedPropCount()} prop objects)`);
+
+        // Dress the Set and take it away again: on show, stored, and each one step to undo.
+        const tab = (name) => buttonByText(document.querySelector('.dressing-modal-overlay'), name)?.click();
+        const onSet = () => stored(a.id).setDressing.settledItems.length;
+        const shown = () => !!hook.app().contentRoot.getObjectByName('SetDressing');
+        const before = onSet();
+        tab('🎲 Dress the Set');
+        document.querySelector('#select-scatter-theme').value = 'victorian_parlor';
+        document.querySelector('#select-scatter-theme').dispatchEvent(new Event('change'));
+        document.querySelector('#btn-generate-scatter').click();
+        const parlor = stored(a.id).setDressing;
+        check(parlor.activeTheme === 'victorian_parlor' && onSet() > 0 && document.querySelector('#dressing-count').textContent.startsWith(`${onSet()} `), `Dress the Set stores and counts its pieces (${onSet()})`);
+        check(await waitFor(shown, 8000), 'the dressing is on show');
+        tab('📦 Areas & Pieces');
+        check(/Victorian Parlor: \d+ pieces/.test(document.querySelector('.dressing-modal-content').textContent), 'Areas & Pieces lists the theme');
+        tab('🎲 Dress the Set');
+        document.querySelector('#btn-clear-scatter-props').click();
+        check(onSet() === 0 && document.querySelector('#btn-clear-scatter-props').disabled, 'Take it all away empties the stored set');
+        check(await waitFor(() => !shown(), 4000), 'and the 3D view');
+        hook.undo();
+        check(hook.app().sceneData.setDressing.settledItems.length === parlor.settledItems.length, 'one undo brings the parlor back');
+        hook.undo();
+        check(hook.app().sceneData.setDressing.settledItems.length === before, 'and one more what was there before it');
         document.querySelector('.dressing-modal-overlay')?.remove();
         const allStored = Object.keys(localStorage)
           .filter((k) => k.startsWith('setview.scene.'))

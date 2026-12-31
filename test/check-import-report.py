@@ -286,7 +286,7 @@ def setview_photo_points(transform: List[float], points: List[Vec3]) -> List[Vec
 
 
 def setview_steps_mesh(prop: Dict[str, Any]) -> Tuple[List[Vec3], List[int], List[Vec3]]:
-    """A steps prop as propRenderer.buildProceduralProp draws it: world points (metres),
+    """A steps prop as setKit.ts stepBlocks makes it: world points (metres),
     triangles (CCW outward) and world normals (the inverse-transpose of the prop's scale,
     then its rotation)."""
     pts, tris, normals = m.steps_mesh(str(prop.get('assetId')))

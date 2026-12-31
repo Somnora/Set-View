@@ -43,6 +43,8 @@ const VERDICT = /\b([A-Z][A-Z-]*(?:SMOKE|CHECK)) (PASS|FAIL|ERROR)\b/;
 const HEADLESS_SET = ['guide', 'wheel', 'marks-editor', 'units', 'walls', 'storage-banner', 'studio-modal', 'xr-probe', 'keypad', 'plan-light', 'occlude', 'ar-tools', 'shot-book', 'new-scene', 'collab-lan',
   // The site's real people in WebGL: everybody, every stance and every action.
   'people',
+  // Every prop of the catalog and every piece of set dressing, drawn.
+  'props',
   // The real app makes animatics, and the browser plays them back and compares every frame.
   'animatic',
   // The real app in an AR session on an emulated Quest 3 (IWER): rays, triggers, grips and sticks, tracked hands, and errors in the session, in six parts.

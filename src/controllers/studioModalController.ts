@@ -439,21 +439,21 @@ export class StudioModalController {
           { type: 'set_dressing_update', config: normalizeSetDressingConfig(config) },
         );
       },
-      (_theme, _density, _enablePhysics) => {
-        const scattered = sc.setDressing;
-        if (!scattered) return;
+      () => {
+        const dressed = sc.setDressing;
+        if (!dressed) return;
         this.commitEdit(
           sc,
           (t) => {
-            // The modal scattered into sc.setDressing already; mirror it when the
-            // live scene is a different object (an undo replaced it meanwhile).
+            // The studio changed sc already; mirror it when the live scene is a
+            // different object (an undo replaced it meanwhile).
             if (t === sc) return;
-            if (!t.setDressing) t.setDressing = createSetDressingConfig();
-            t.setDressing.activeTheme = scattered.activeTheme;
-            t.setDressing.settledItems = scattered.settledItems;
+            t.setDressing ??= createSetDressingConfig();
+            const { activeTheme, settledItems, scatterConfig, regions } = dressed;
+            Object.assign(t.setDressing, { activeTheme, settledItems, scatterConfig, regions });
           },
           () => this.host.layers.refresh('setDressing'),
-          { type: 'set_dressing_scatter', theme: scattered.activeTheme, items: scattered.settledItems },
+          { type: 'set_dressing_scatter', theme: dressed.activeTheme, items: dressed.settledItems },
         );
       },
       async (mutations) => {

@@ -16,7 +16,7 @@ import { createSolarEnvironmentConfig, hourMinute, presetHours } from '../solarC
 import { createScreenplayConfig } from '../screenplayConfig.ts';
 import { createVRProfilerConfig } from '../profilerConfig.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
-import { createSetDressingConfig, type SettledPropItem } from '../setDressingConfig.ts';
+import { createSetDressingConfig } from '../setDressingConfig.ts';
 import { CAMERA_SPEEDS_MS, DEFAULT_DOLLY_SPEED_MS, type SceneData } from '../model.ts';
 import type { CollabScenePatch } from '../collab.ts';
 import type { ActorManager } from '../actors.ts';
@@ -99,11 +99,10 @@ export const CONTEXT_ACTIONS: Readonly<Record<string, ContextAction>> = {
   set_dressing_ai_prompt: (h) => h.studios.openSetDressing(),
   set_dressing_quick_scatter: (h) => {
     // The scatter engine loads with its first use (it is not in the boot bundle).
-    void import('../setDressingEngine.ts').then(({ detectSemanticRegions, generateThemeScatter }) => {
+    void import('../setDressingEngine.ts').then(({ detectSemanticRegions, dressRegions }) => {
       const conf = h.sceneData.setDressing ?? createSetDressingConfig();
-      const regions = conf.regions.length ? conf.regions : detectSemanticRegions(h.sceneData);
-      const newItems: SettledPropItem[] = [];
-      for (const r of regions) newItems.push(...generateThemeScatter(conf.activeTheme, r, conf.scatterConfig));
+      // The set as it is now: walls and tables may have moved since the last time.
+      const newItems = dressRegions(conf.activeTheme, detectSemanticRegions(h.sceneData), conf.scatterConfig, h.sceneData);
       conf.settledItems = newItems;
       h.sceneData.setDressing = conf;
       h.refreshLayer('setDressing');

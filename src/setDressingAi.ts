@@ -8,14 +8,17 @@
 // ---------------------------------------------------------------------------
 
 import type { SceneData } from './model.ts';
+import { dressingShape } from './dressingShapes.ts';
 import {
   clampTemperature,
   resolveGeminiModel,
   type GeminiAiSceneMutation,
   type ScatterDensity,
   type ScatterTheme,
+  type SetDressingConfig,
   type SetDressingManifest,
 } from './setDressingConfig.ts';
+import type { ShapeMesh } from './shapes.ts';
 import { escapeCsvField, escapeHtml, escapeXml, sanitizeCssColor } from './escape.ts';
 import {
   AI_MAX_ADD_PROP_COUNT,
@@ -406,12 +409,29 @@ export function parseBlockoutResponse(text: unknown): Record<string, unknown> | 
   return o;
 }
 
+/** What a scene is dressed with, for the exports: every item with the size it is drawn at. */
+export function dressingManifest(scene: { id: string; name: string }, config: SetDressingConfig, now = new Date()): SetDressingManifest {
+  const boxes = new Map<string, Pick<ShapeMesh, 'min' | 'max'>>();
+  const n = (v: number) => Number(v.toFixed(4));
+  const items = config.settledItems.map((it) => {
+    let box = boxes.get(it.propType);
+    if (!box) boxes.set(it.propType, (box = dressingShape(it.propType, 0x808080)));
+    const { min, max } = box, s = it.scale;
+    return {
+      ...it,
+      sizeM: { x: n((max[0] - min[0]) * s.x), y: n((max[1] - min[1]) * s.y), z: n((max[2] - min[2]) * s.z) },
+      centreM: { x: n(((max[0] + min[0]) / 2) * s.x), y: n(((max[1] + min[1]) / 2) * s.y), z: n(((max[2] + min[2]) / 2) * s.z) },
+    };
+  });
+  return { sceneId: scene.id, sceneName: scene.name || 'SetView Production Stage', theme: config.activeTheme, generatedAt: now.toISOString(), items };
+}
+
 /**
  * Generates an RFC 4180 CSV manifest export of settled set dressing props.
  */
 export function generateSetDressingManifestCsv(manifest: SetDressingManifest): string {
   const lines: string[] = [];
-  lines.push('ItemId,TemplateName,PropType,Name,PosX,PosY,PosZ,RotX,RotY,RotZ,ScaleX,ScaleY,ScaleZ,Color,StackLevel,SurfaceY,IsSettled');
+  lines.push('ItemId,TemplateName,PropType,Name,PosX,PosY,PosZ,RotX,RotY,RotZ,WidthM,HeightM,DepthM,Color,StackLevel,SurfaceY,IsSettled');
 
   for (const item of manifest.items) {
     const row = [
@@ -425,9 +445,9 @@ export function generateSetDressingManifestCsv(manifest: SetDressingManifest): s
       item.rotation.x.toFixed(3),
       item.rotation.y.toFixed(3),
       item.rotation.z.toFixed(3),
-      item.scale.x.toFixed(3),
-      item.scale.y.toFixed(3),
-      item.scale.z.toFixed(3),
+      item.sizeM.x.toFixed(3),
+      item.sizeM.y.toFixed(3),
+      item.sizeM.z.toFixed(3),
       escapeCsvField(item.color, { alwaysQuote: true }),
       item.stackLevel,
       item.surfaceY.toFixed(3),
@@ -442,34 +462,41 @@ export function generateSetDressingManifestCsv(manifest: SetDressingManifest): s
 /**
  * Generates a standalone HTML Set Dressing Deck with top-down SVG diagram.
  */
-export function generateSetDressingDeckHtml(
-  manifest: SetDressingManifest,
-  sceneName: string = 'Virtual Stage',
-): string {
+export function generateSetDressingDeckHtml(manifest: SetDressingManifest): string {
+  const { sceneName } = manifest;
   const svgElements: string[] = [];
   const svgWidth = 600;
   const svgHeight = 600;
   const centerPx = 300;
-  const scalePxPerM = 40;
+  // The picture is of where the dressing is, with a meter around it.
+  const span = (k: 'x' | 'z') => manifest.items.map((it) => it.position[k]);
+  const [x0, x1, z0, z1] = manifest.items.length ? [Math.min(...span('x')), Math.max(...span('x')), Math.min(...span('z')), Math.max(...span('z'))] : [0, 0, 0, 0];
+  const [midX, midZ] = [(x0 + x1) / 2, (z0 + z1) / 2];
+  const scalePxPerM = Math.min(80, svgWidth / (Math.max(x1 - x0, z1 - z0) + 2));
 
   // Grid background
   svgElements.push(
     `<rect x="0" y="0" width="${svgWidth}" height="${svgHeight}" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>`,
   );
 
-  // Stage boundaries (-6m to +6m)
-  svgElements.push(
-    `<rect x="${centerPx - 5 * scalePxPerM}" y="${centerPx - 5 * scalePxPerM}" width="${10 * scalePxPerM}" height="${10 * scalePxPerM}" fill="none" stroke="#334155" stroke-dasharray="4,4" stroke-width="1.5"/>`,
-  );
+  // A line every meter.
+  const lines: string[] = [];
+  for (let m = Math.ceil(-centerPx / scalePxPerM - 1); m <= centerPx / scalePxPerM + 1; m++) {
+    const x = (centerPx + (Math.round(midX) + m - midX) * scalePxPerM).toFixed(1), y = (centerPx + (Math.round(midZ) + m - midZ) * scalePxPerM).toFixed(1);
+    lines.push(`M${x} 0V${svgHeight}M0 ${y}H${svgWidth}`);
+  }
+  svgElements.push(`<path d="${lines.join('')}" fill="none" stroke="#1e293b" stroke-width="1"/>`);
 
   // Plot Settled Props
   for (const it of manifest.items) {
-    const px = centerPx + it.position.x * scalePxPerM;
-    const py = centerPx + it.position.z * scalePxPerM;
-    const radius = Math.max(4, 0.25 * scalePxPerM);
+    // What it covers, seen from above: its real width and depth, turned as it stands.
+    const px = centerPx + (it.position.x - midX) * scalePxPerM;
+    const py = centerPx + (it.position.z - midZ) * scalePxPerM;
+    const w = Math.max(3, it.sizeM.x * scalePxPerM), d = Math.max(3, it.sizeM.z * scalePxPerM);
+    const x = it.centreM.x * scalePxPerM - w / 2, y = it.centreM.z * scalePxPerM - d / 2;
 
     svgElements.push(
-      `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${radius.toFixed(1)}" fill="${sanitizeCssColor(it.color)}" fill-opacity="0.85" stroke="#ffffff" stroke-width="1"><title>${escapeXml(it.name)} (${escapeXml(it.templateName)})</title></circle>`,
+      `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${d.toFixed(1)}" rx="1.5" transform="translate(${px.toFixed(1)} ${py.toFixed(1)}) rotate(${((-it.rotation.y * 180) / Math.PI).toFixed(1)})" fill="${sanitizeCssColor(it.color)}" fill-opacity="0.85" stroke="#ffffff" stroke-width="1"><title>${escapeXml(it.name)} (${escapeXml(it.templateName)})</title></rect>`,
     );
   }
 
@@ -482,7 +509,7 @@ export function generateSetDressingDeckHtml(
       <td><span class="badge" style="background:${sanitizeCssColor(it.color)}; color:#fff;">${escapeHtml(it.templateName)}</span></td>
       <td>[${it.position.x.toFixed(2)}, ${it.position.y.toFixed(2)}, ${it.position.z.toFixed(2)}]</td>
       <td>${it.stackLevel > 0 ? `Level ${escapeHtml(it.stackLevel)}` : 'Ground'}</td>
-      <td><span class="status-pill ${it.isSettled ? 'settled' : 'unsettled'}">${it.isSettled ? 'Settled' : 'Dynamic'}</span></td>
+      <td>${it.sizeM.x.toFixed(2)} x ${it.sizeM.y.toFixed(2)} x ${it.sizeM.z.toFixed(2)}</td>
     </tr>`,
     )
     .join('');
@@ -584,21 +611,6 @@ export function generateSetDressingDeckHtml(
       font-size: 11px;
       font-weight: bold;
     }
-    .status-pill {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 12px;
-      font-size: 11px;
-      font-weight: bold;
-    }
-    .status-pill.settled {
-      background: rgba(16, 185, 129, 0.2);
-      color: #10b981;
-    }
-    .status-pill.unsettled {
-      background: rgba(245, 158, 11, 0.2);
-      color: #f59e0b;
-    }
   </style>
 </head>
 <body>
@@ -614,15 +626,11 @@ export function generateSetDressingDeckHtml(
     </div>
     <div class="stat-card">
       <div class="stat-label">Total Placed Props</div>
-      <div class="stat-value">${manifest.totalItems ?? manifest.totalItemCount ?? manifest.items.length}</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">Bounding Volume</div>
-      <div class="stat-value">${(manifest.boundingVolumeM3 ?? 0).toFixed(1)} m³</div>
+      <div class="stat-value">${manifest.items.length}</div>
     </div>
     <div class="stat-card">
       <div class="stat-label">Total Mass</div>
-      <div class="stat-value">${(manifest.totalWeightKg ?? 0).toFixed(1)} kg</div>
+      <div class="stat-value">${manifest.items.reduce((kg, it) => kg + it.weightKg, 0).toFixed(1)} kg</div>
     </div>
   </div>
 
@@ -643,7 +651,7 @@ export function generateSetDressingDeckHtml(
         <th>Template Archetype</th>
         <th>Position [X, Y, Z]</th>
         <th>Stack Level</th>
-        <th>Physics State</th>
+        <th>W x H x D (m)</th>
       </tr>
     </thead>
     <tbody>

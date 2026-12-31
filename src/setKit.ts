@@ -206,6 +206,21 @@ export function findKitPiece(id: string): KitPiece | null {
   return null;
 }
 
+/** One step of a flight, from the floor to its tread, its middle `z` from the flight's own (the lowest is in front). */
+export interface StepBlock {
+  heightM: number;
+  depthM: number;
+  z: number;
+}
+
+/** The blocks a steps piece is made of, lowest first. Unreal builds the same ones (import_setview.py). */
+export function stepBlocks(piece: KitPiece): StepBlock[] {
+  const count = stepCountForHeight(piece.heightM);
+  const rise = piece.heightM / count;
+  const run = piece.depthM / count;
+  return Array.from({ length: count }, (_, i) => ({ heightM: rise * (i + 1), depthM: run, z: piece.depthM / 2 - run * (i + 0.5) }));
+}
+
 /** Kit pieces placed as props (platforms, steps, apple boxes). */
 export function isPropKitPiece(piece: KitPiece): boolean {
   return piece.kind === 'platform' || piece.kind === 'steps' || piece.kind === 'apple_box';

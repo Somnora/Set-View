@@ -310,6 +310,22 @@ The 3D preview edits the scene with the mouse and keyboard (controls: [docs/cont
 - [ ] Type into Lens mm while a collaborator edits the scene: the field keeps its focus and your digits. A wall made wild with no camera, then a camera added: Wild for every camera, and one press clears it.
 - [ ] Edit locks with a collaborator in LAN Live Sync: drag an actor in one browser while the other holds it (see "LAN collaboration (P2)" below).
 
+## Props and set dressing
+
+Controls: [docs/controls.md](docs/controls.md), "Set dressing".
+
+### Verified headset-free
+
+- `npm test`: `propShapes` (every catalog prop, kit piece and dressing item has a shape of its size, standing on the floor, with no face turned inward and at most 3,200 triangles), `dressingLayout` (five themes in five kinds of set: no piece through a wall, a person, a prop, a light or another piece; none in a doorway or before a lens; wall pieces against their wall; small things on tops; the same number, the same set) and `setDressing` (the exports, the AI's directions).
+- `npm run test:bridges`: the boxes `setview_setdressing_bridge.py` makes hold the pieces as SetView draws them.
+- Headless smokes: `props` (every shape drawn the way the app draws it) and `studio-modal` (Dress the Set and Take it all away: stored, on show, one undo step each).
+- By eye on 2026-12-30: all 83 shapes, and a starter set dressed with each theme, in the desktop preview.
+
+### On a headset
+
+- [ ] A few props from the ring and a dressed set, up close: the sizes feel right, and the first prop of a kind appears without a stutter.
+- [ ] A dressed set and two people in view: the frame rate holds.
+
 ## Dailies Studio
 
 Controls: [docs/controls.md](docs/controls.md), "Dailies Studio: an animatic of the scene".

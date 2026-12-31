@@ -113,7 +113,7 @@ import {
   isSettledPropItem,
   normalizeSetDressingConfig,
 } from './setDressingConfig.ts';
-import type { applyAiMutationsToScene, detectSemanticRegions, generateThemeScatter } from './setDressingEngine.ts';
+import type { applyAiMutationsToScene, detectSemanticRegions, dressRegions } from './setDressingEngine.ts';
 
 import { isStanceId, type StanceId } from './pose.ts';
 
@@ -1625,7 +1625,7 @@ export function assignPatch<T extends object>(target: T, updates: unknown, idKey
  */
 export interface SetDressingPatchOps {
   detectSemanticRegions: typeof detectSemanticRegions;
-  generateThemeScatter: typeof generateThemeScatter;
+  dressRegions: typeof dressRegions;
   applyAiMutationsToScene: typeof applyAiMutationsToScene;
 }
 let setDressingOps: SetDressingPatchOps | null = null;
@@ -2215,11 +2215,7 @@ export function applyScenePatch(scene: SceneData, patch: CollabScenePatch): bool
           ? scene.setDressing.regions.filter((r) => r.id === patch.regionId)
           : setDressingOps!.detectSemanticRegions(scene);
         scene.setDressing.regions = regions;
-        const newItems: SettledPropItem[] = [];
-        for (const region of regions) {
-          newItems.push(...setDressingOps!.generateThemeScatter(patch.theme, region, scene.setDressing.scatterConfig));
-        }
-        scene.setDressing.settledItems = newItems;
+        scene.setDressing.settledItems = setDressingOps!.dressRegions(patch.theme, regions, scene.setDressing.scatterConfig, scene);
       }
       return true;
     }

@@ -136,6 +136,11 @@ export const PURE_MODULES = [
   'setDressingEngine',
   'setDressingConfig',
   'setDressingAi',
+  'dressingLayout',
+  // What props and dressing look like: meshes made in code
+  'shapes',
+  'propShapes',
+  'dressingShapes',
   'atmosphere',
   'cameraGrip',
   'gaussianSplat',
@@ -389,6 +394,12 @@ const ON_DEMAND_MODULES = [
   'ui/redraw',
   'ui/modals/templatePicker',
   'ui/landingPrep',
+  // What the catalog's props and the set dressing look like: loaded with the first prop or the first dressing
+  'shapes',
+  'propShapes',
+  'dressingShapes',
+  'shapeMesh',
+  'dressingLayout',
   // People: loaded with the first actor that is one
   'movement',
   'personRenderer',

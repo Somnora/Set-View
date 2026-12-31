@@ -772,13 +772,13 @@ test("P0 integration props-render", async (suite) => {
     assert.ok(one && two);
     assert.equal(parses, 1);
     const geo = watch(meshesIn(one.contentGroup)[0].geometry);
-    const ring = watch(one.footprintRing!.geometry);
+    const outline = watch(one.selectionBox!.geometry);
     mgr.setScene(scene); // undo, redo and remote patches all land here
     for (let i = 0; i < 50 && mgr.all().length < 2; i++) await tick();
     assert.equal(mgr.all().length, 2);
     await tick();
     assert.equal(parses, 1, 'no re-parse on rebuild');
-    assert.ok(disposed.has(ring), 'per-prop helpers are still freed');
+    assert.ok(disposed.has(outline), 'per-prop helpers are still freed');
     assert.ok(!disposed.has(geo), 'the shared model is not');
     assert.equal(meshesIn(mgr.all()[0].contentGroup)[0].geometry, geo);
     for (const o of mgr.all()) mgr.removeProp(o.data.id);

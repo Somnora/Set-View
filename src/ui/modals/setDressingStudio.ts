@@ -1,13 +1,13 @@
 import { escapeHtml, sanitizeCssColor } from '../../escape.ts';
 import type { SceneData } from '../../model.ts';
-import { THEME_PROP_CATALOGS, applyAiMutationsToScene, detectSemanticRegions, generateThemeScatter } from '../../setDressingEngine.ts';
+import { THEME_PROP_CATALOGS, applyAiMutationsToScene, detectSemanticRegions, dressRegions } from '../../setDressingEngine.ts';
+import { pieceOf } from '../../dressingLayout.ts';
 import {
   type GeminiAiConfig,
   type GeminiAiSceneMutation,
   type ScatterDensity,
   type ScatterTheme,
   type SetDressingConfig,
-  type SetDressingManifest,
   type SettledPropItem,
   createSetDressingConfig,
   normalizeSetDressingConfig,
@@ -20,6 +20,7 @@ import {
   buildGeminiRequest,
   parseBlockoutResponse,
   GEMINI_REQUEST_TIMEOUT_MS,
+  dressingManifest,
   generateSetDressingDeckHtml,
   generateSetDressingManifestCsv,
   parseDeterministicNlCommand,
@@ -31,13 +32,20 @@ import type { StudioBlockoutHooks } from '../../controllers/blockout.ts';
 import { createModalShell, downloadBlob } from '../modalShell.ts';
 import './styles/dressing.css';
 
-/**
- * Virtual Set Dressing, Generative Spatial Scatter & Gemini AI Omni Set Director Studio Modal.
- */
+const THEMES: readonly (readonly [ScatterTheme, string])[] = [
+  ['film_noir_office', '🕵️ Film Noir Detective Office'],
+  ['sci_fi_corridor', '🚀 Sci-Fi Outpost Corridor'],
+  ['victorian_parlor', '🕰️ Victorian Parlor'],
+  ['modern_soundstage', '🎬 Modern Hollywood Soundstage'],
+  ['cyberpunk_alley', '🌆 Cyberpunk Neon Alley'],
+];
+
+/** The Set Dressing Studio: directions in plain words, blockouts, a theme's pieces, and what to hand on. */
 export function openSetDressingStudioModal(
   scene: SceneData,
   onSaveConfig?: (config: SetDressingConfig) => void,
-  onApplyScatter?: (theme: ScatterTheme, density: ScatterDensity, enablePhysics: boolean) => void,
+  /** The dressing in `scene.setDressing` was replaced or cleared. */
+  onDressed?: () => void,
   onAiMutate?: (mutations: GeminiAiSceneMutation[]) => void,
   overlayRoot: HTMLElement = document.body,
   /** Set Blockout (P4.7): the App's blockout session, loaded on first use. Absent: the tab explains. */
@@ -91,9 +99,9 @@ export function openSetDressingStudioModal(
     const tabDefs: Array<{ id: 'ai' | 'blockout' | 'scatter' | 'regions' | 'export'; label: string; icon: string }> = [
       { id: 'ai', label: 'Gemini AI Set Director', icon: '🤖' },
       { id: 'blockout', label: 'Set Blockout', icon: '🧱' },
-      { id: 'scatter', label: 'Generative Scatter & Physics', icon: '🎲' },
-      { id: 'regions', label: 'Semantic Regions & Catalog', icon: '📦' },
-      { id: 'export', label: 'Manifest Export & UE5 Bridge', icon: '📋' },
+      { id: 'scatter', label: 'Dress the Set', icon: '🎲' },
+      { id: 'regions', label: 'Areas & Pieces', icon: '📦' },
+      { id: 'export', label: 'Lists & Unreal', icon: '📋' },
     ];
 
     for (const tab of tabDefs) {
@@ -107,6 +115,10 @@ export function openSetDressingStudioModal(
       tabs.appendChild(btn);
     }
     dialog.appendChild(tabs);
+
+    // The set as it is now: the areas stored with it may be from before a wall moved.
+    const areas = detectSemanticRegions(scene);
+    currentConfig.regions = areas;
 
     // Content Container
     const container = document.createElement('div');
@@ -308,71 +320,58 @@ export function openSetDressingStudioModal(
       container.appendChild(renderBlockoutPane());
     }
 
-    // Tab 2: Generative Scatter & Physics Settling
+    // Dress the set with a theme
     else if (activeTab === 'scatter') {
       const pane = document.createElement('div');
       pane.style.display = 'flex';
       pane.style.flexDirection = 'column';
       pane.style.gap = '16px';
-
-      const detectedRegions = currentConfig.regions.length > 0
-        ? currentConfig.regions
-        : detectSemanticRegions(scene);
-      currentConfig.regions = detectedRegions;
+      const { scatterConfig: how } = currentConfig;
 
       pane.innerHTML = `
         <div class="dressing-panel">
-          <h3><span>🎲 Generative Spatial Scatter & Physics Impulse Settling</span></h3>
+          <h3><span>🎲 Dress the set with a theme</span></h3>
           <div style="font-size:12px; color:#94a3b8;">
-            Configures Poisson-disc 2D spatial distribution, surface orientation, wall repulsion, and gravitational physics impulse settling.
+            Furniture stands with its back to a wall, pictures and signs hang on the walls, rugs lie under the people and small things go on real tables.
+            Nothing lands where somebody stands, sits or walks, in a doorway, or between a camera and the people it films.
           </div>
           <div class="dressing-grid">
             <div class="dressing-card">
-              <h4><span>🎨 Theme & Density Preset</span></h4>
+              <h4><span>🎨 Theme and amount</span></h4>
               <div style="display:flex; flex-direction:column; gap:8px;">
-                <label style="font-size:11px; color:#cbd5e1;">Scatter Theme</label>
+                <label style="font-size:11px; color:#cbd5e1;" for="select-scatter-theme">Theme</label>
                 <select id="select-scatter-theme" style="background:#040711; border:1px solid #1e293b; color:#f8fafc; border-radius:6px; padding:6px 10px; font-size:12px;">
-                  <option value="film_noir_office" ${currentConfig.scatterConfig.theme === 'film_noir_office' ? 'selected' : ''}>🕵️ Film Noir Detective Office</option>
-                  <option value="sci_fi_corridor" ${currentConfig.scatterConfig.theme === 'sci_fi_corridor' ? 'selected' : ''}>🚀 Sci-Fi Outpost Corridor</option>
-                  <option value="victorian_parlor" ${currentConfig.scatterConfig.theme === 'victorian_parlor' ? 'selected' : ''}>🕰️ Victorian Parlor</option>
-                  <option value="modern_soundstage" ${currentConfig.scatterConfig.theme === 'modern_soundstage' ? 'selected' : ''}>🎬 Modern Hollywood Soundstage</option>
-                  <option value="cyberpunk_alley" ${currentConfig.scatterConfig.theme === 'cyberpunk_alley' ? 'selected' : ''}>🌆 Cyberpunk Neon Alley</option>
+                  ${THEMES.map(([id, name]) => `<option value="${escapeHtml(id)}" ${how.theme === id ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}
                 </select>
 
-                <label style="font-size:11px; color:#cbd5e1; margin-top:4px;">Density Preset</label>
+                <label style="font-size:11px; color:#cbd5e1; margin-top:4px;">How much</label>
                 <div style="display:flex; gap:8px;">
-                  <label style="font-size:12px; color:#cbd5e1; display:flex; align-items:center; gap:4px;">
-                    <input type="radio" name="density-radio" value="sparse" ${currentConfig.scatterConfig.density === 'sparse' ? 'checked' : ''} /> Sparse
-                  </label>
-                  <label style="font-size:12px; color:#cbd5e1; display:flex; align-items:center; gap:4px;">
-                    <input type="radio" name="density-radio" value="medium" ${currentConfig.scatterConfig.density === 'medium' ? 'checked' : ''} /> Medium
-                  </label>
-                  <label style="font-size:12px; color:#cbd5e1; display:flex; align-items:center; gap:4px;">
-                    <input type="radio" name="density-radio" value="dense" ${currentConfig.scatterConfig.density === 'dense' ? 'checked' : ''} /> Dense
-                  </label>
+                  ${[['sparse', 'A little'], ['medium', 'Lived in'], ['dense', 'Full']].map(([id, name]) => `<label style="font-size:12px; color:#cbd5e1; display:flex; align-items:center; gap:4px;">
+                    <input type="radio" name="density-radio" value="${escapeHtml(id)}" ${how.density === id ? 'checked' : ''} /> ${escapeHtml(name)}
+                  </label>`).join('')}
                 </div>
               </div>
             </div>
 
             <div class="dressing-card">
-              <h4><span>⚙️ Physics & Placement Rules</span></h4>
+              <h4><span>⚙️ Placing</span></h4>
               <div style="display:flex; flex-direction:column; gap:8px;">
                 <label style="font-size:12px; color:#cbd5e1; display:flex; align-items:center; gap:6px;">
-                  <input type="checkbox" id="chk-physics-settling" ${currentConfig.scatterConfig.enablePhysicsSettling ? 'checked' : ''} />
-                  Iterative Impulse Physics Settling
+                  <input type="checkbox" id="chk-align-walls" ${how.alignToWalls ? 'checked' : ''} />
+                  Furniture against the walls
                 </label>
                 <label style="font-size:12px; color:#cbd5e1; display:flex; align-items:center; gap:6px;">
-                  <input type="checkbox" id="chk-align-walls" ${currentConfig.scatterConfig.alignToWalls ? 'checked' : ''} />
-                  Align Perimeter Props to Walls
+                  <input type="checkbox" id="chk-physics-settling" ${how.enablePhysicsSettling ? 'checked' : ''} />
+                  Some things in small piles
                 </label>
                 <div style="display:flex; align-items:center; gap:8px; margin-top:4px;">
-                  <label style="font-size:11px; color:#cbd5e1;">Min Distance (m):</label>
-                  <input type="number" id="num-min-distance" step="0.05" min="0.1" max="2.0" value="${currentConfig.scatterConfig.minDistanceM}" style="width:70px; background:#040711; border:1px solid #1e293b; color:#f8fafc; border-radius:6px; padding:4px 8px; font-size:12px;" />
+                  <label style="font-size:11px; color:#cbd5e1;" for="num-min-distance">Room around each piece (m):</label>
+                  <input type="number" id="num-min-distance" step="0.05" min="0.1" max="2.0" value="${how.minDistanceM}" style="width:70px; background:#040711; border:1px solid #1e293b; color:#f8fafc; border-radius:6px; padding:4px 8px; font-size:12px;" />
                 </div>
                 <div style="display:flex; align-items:center; gap:8px;">
-                  <label style="font-size:11px; color:#cbd5e1;">PRNG Seed:</label>
-                  <input type="number" id="num-seed" value="${currentConfig.scatterConfig.seed}" style="width:90px; background:#040711; border:1px solid #1e293b; color:#f8fafc; border-radius:6px; padding:4px 8px; font-size:12px;" />
-                  <button class="dressing-btn-secondary" id="btn-random-seed">🎲 Random</button>
+                  <label style="font-size:11px; color:#cbd5e1;" for="num-seed">Arrangement no.:</label>
+                  <input type="number" id="num-seed" value="${how.seed}" style="width:90px; background:#040711; border:1px solid #1e293b; color:#f8fafc; border-radius:6px; padding:4px 8px; font-size:12px;" />
+                  <button class="dressing-btn-secondary" id="btn-random-seed">🎲 Another one</button>
                 </div>
               </div>
             </div>
@@ -380,24 +379,17 @@ export function openSetDressingStudioModal(
         </div>
 
         <div class="dressing-panel">
-          <h3><span>Target Scatter Regions (${detectedRegions.length} Detected)</span></h3>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <select id="select-target-region" style="flex:1; background:#040711; border:1px solid #1e293b; color:#f8fafc; border-radius:6px; padding:6px 10px; font-size:12px;">
-              <option value="all">🌟 All Detected Regions (${detectedRegions.length} zones)</option>
-              ${detectedRegions.map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)} [${escapeHtml(r.type.toUpperCase())}]</option>`).join('')}
-            </select>
-            <button class="dressing-btn-secondary" id="btn-refresh-regions">🔄 Refresh Regions</button>
-          </div>
-        </div>
-
-        <div class="dressing-panel">
-          <h3><span>Live Settled Props Summary</span></h3>
-          <div style="font-size:12px; color:#cbd5e1;">
-            Currently placed: <strong>${currentConfig.settledItems.length}</strong> settled virtual props across the set.
-          </div>
+          <h3><span>Where</span></h3>
+          <select id="select-target-region" aria-label="Where" style="background:#040711; border:1px solid #1e293b; color:#f8fafc; border-radius:6px; padding:6px 10px; font-size:12px;">
+            <option value="all">The whole set (${areas.length} areas)</option>
+            ${areas.map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)}</option>`).join('')}
+          </select>
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
-            <button class="dressing-btn-secondary" id="btn-clear-scatter-props" style="color:#ef4444;">🗑️ Clear Settled Props</button>
-            <button class="dressing-btn-primary" id="btn-generate-scatter">🎲 Generate Scatter & Settle</button>
+            <div style="font-size:12px; color:#cbd5e1;" id="dressing-count"><strong>${currentConfig.settledItems.length}</strong> pieces on the set now.</div>
+            <div style="display:flex; gap:8px;">
+              <button class="dressing-btn-secondary" id="btn-clear-scatter-props" style="color:#ef4444;" ${currentConfig.settledItems.length ? '' : 'disabled'}>🗑️ Take it all away</button>
+              <button class="dressing-btn-primary" id="btn-generate-scatter">🎲 Dress the set</button>
+            </div>
           </div>
         </div>
       `;
@@ -405,118 +397,91 @@ export function openSetDressingStudioModal(
       // Event handlers
       const themeSel = pane.querySelector<HTMLSelectElement>('#select-scatter-theme')!;
       themeSel.onchange = () => {
-        const val = themeSel.value as ScatterTheme;
-        currentConfig.activeTheme = val;
-        currentConfig.scatterConfig.theme = val;
+        currentConfig.activeTheme = how.theme = themeSel.value as ScatterTheme;
       };
 
       pane.querySelectorAll<HTMLInputElement>('input[name="density-radio"]').forEach((r) => {
         r.onchange = () => {
-          if (r.checked) currentConfig.scatterConfig.density = r.value as ScatterDensity;
+          if (r.checked) how.density = r.value as ScatterDensity;
         };
       });
 
-      const physChk = pane.querySelector<HTMLInputElement>('#chk-physics-settling')!;
-      physChk.onchange = () => {
-        currentConfig.scatterConfig.enablePhysicsSettling = physChk.checked;
+      const pileChk = pane.querySelector<HTMLInputElement>('#chk-physics-settling')!;
+      pileChk.onchange = () => {
+        how.enablePhysicsSettling = pileChk.checked;
       };
 
       const wallChk = pane.querySelector<HTMLInputElement>('#chk-align-walls')!;
       wallChk.onchange = () => {
-        currentConfig.scatterConfig.alignToWalls = wallChk.checked;
+        how.alignToWalls = wallChk.checked;
       };
 
       const distInput = pane.querySelector<HTMLInputElement>('#num-min-distance')!;
       distInput.onchange = () => {
-        currentConfig.scatterConfig.minDistanceM = parseFloat(distInput.value) || 0.4;
+        how.minDistanceM = parseFloat(distInput.value) || 0.4;
       };
 
       const seedInput = pane.querySelector<HTMLInputElement>('#num-seed')!;
       seedInput.onchange = () => {
-        currentConfig.scatterConfig.seed = parseInt(seedInput.value, 10) || 12345;
+        how.seed = parseInt(seedInput.value, 10) || 12345;
       };
 
       pane.querySelector<HTMLButtonElement>('#btn-random-seed')!.onclick = () => {
-        const newSeed = Math.floor(Math.random() * 1000000);
-        currentConfig.scatterConfig.seed = newSeed;
-        seedInput.value = String(newSeed);
-      };
-
-      pane.querySelector<HTMLButtonElement>('#btn-refresh-regions')!.onclick = () => {
-        currentConfig.regions = detectSemanticRegions(scene);
+        how.seed = Math.floor(Math.random() * 90000) + 10000;
         renderModal();
       };
 
-      pane.querySelector<HTMLButtonElement>('#btn-clear-scatter-props')!.onclick = () => {
-        currentConfig.settledItems = [];
-        if (scene.setDressing) scene.setDressing.settledItems = [];
+      /** Into the scene, as one step to undo. */
+      const dress = (items: SettledPropItem[]) => {
+        currentConfig.settledItems = items;
+        const live = (scene.setDressing ??= currentConfig);
+        live.settledItems = items;
+        live.activeTheme = currentConfig.activeTheme;
+        live.scatterConfig = { ...how };
+        live.regions = areas;
+        onDressed?.();
         renderModal();
       };
-
+      pane.querySelector<HTMLButtonElement>('#btn-clear-scatter-props')!.onclick = () => dress([]);
       pane.querySelector<HTMLButtonElement>('#btn-generate-scatter')!.onclick = () => {
-        const regionSel = pane.querySelector<HTMLSelectElement>('#select-target-region')!.value;
-        const regionsToUse = regionSel === 'all'
-          ? currentConfig.regions
-          : currentConfig.regions.filter((r) => r.id === regionSel);
-
-        const newItems: SettledPropItem[] = [];
-        for (const r of regionsToUse) {
-          const generated = generateThemeScatter(currentConfig.activeTheme, r, currentConfig.scatterConfig);
-          newItems.push(...generated);
-        }
-
-        currentConfig.settledItems = newItems;
-        if (!scene.setDressing) scene.setDressing = currentConfig;
-        scene.setDressing.settledItems = newItems;
-        scene.setDressing.activeTheme = currentConfig.activeTheme;
-
-        if (onApplyScatter) {
-          onApplyScatter(
-            currentConfig.activeTheme,
-            currentConfig.scatterConfig.density,
-            currentConfig.scatterConfig.enablePhysicsSettling,
-          );
-        }
-        renderModal();
+        const where = pane.querySelector<HTMLSelectElement>('#select-target-region')!.value;
+        dress(dressRegions(currentConfig.activeTheme, where === 'all' ? areas : areas.filter((r) => r.id === where), how, scene));
       };
 
       container.appendChild(pane);
     }
 
-    // Tab 3: Semantic Regions & Catalog Browser
+    // The areas of the set, and the theme's pieces
     else if (activeTab === 'regions') {
       const pane = document.createElement('div');
       pane.style.display = 'flex';
       pane.style.flexDirection = 'column';
       pane.style.gap = '16px';
 
-      const detectedRegions = currentConfig.regions.length > 0
-        ? currentConfig.regions
-        : detectSemanticRegions(scene);
-      currentConfig.regions = detectedRegions;
       const activeCatalog = Object.hasOwn(THEME_PROP_CATALOGS, currentConfig.activeTheme) ? THEME_PROP_CATALOGS[currentConfig.activeTheme] : [];
+      const themeName = THEMES.find(([id]) => id === currentConfig.activeTheme)?.[1] ?? currentConfig.activeTheme;
 
       pane.innerHTML = `
         <div class="dressing-panel">
-          <h3><span>📦 Detected Semantic Spatial Regions (${detectedRegions.length})</span></h3>
+          <h3><span>📦 Where dressing goes (${areas.length})</span></h3>
           <table class="dressing-table">
             <thead>
               <tr>
-                <th>Region Name</th>
-                <th>Surface Type</th>
-                <th>Dimensions (W×H×D)</th>
-                <th>Bounds Min</th>
-                <th>Bounds Max</th>
+                <th>Area</th>
+                <th>Kind</th>
+                <th>Size (W×H×D)</th>
+                <th>From (x, y, z)</th>
+                <th>To (x, y, z)</th>
               </tr>
             </thead>
             <tbody>
-              ${detectedRegions
+              ${areas
                 .map(
                   (r) => `
                 <tr>
                   <td><strong>${escapeHtml(r.name)}</strong></td>
                   <td><span class="badge badge-info">${escapeHtml(r.type.toUpperCase())}</span></td>
-                  <td>${(r.bounds.max.x - r.bounds.min.x).toFixed(2)}m × ${(r.bounds.max.y - r.bounds.min.y).toFixed(2)}m × ${(r.bounds.max.z - r.bounds.min.z).toFixed(2)}m</td>
+                  <td>${(r.bounds.max.x - r.bounds.min.x).toFixed(2)} × ${(r.bounds.max.y - r.bounds.min.y).toFixed(2)} × ${(r.bounds.max.z - r.bounds.min.z).toFixed(2)} m</td>
                   <td style="color:#94a3b8; font-family:monospace;">(${r.bounds.min.x.toFixed(2)}, ${r.bounds.min.y.toFixed(2)}, ${r.bounds.min.z.toFixed(2)})</td>
                   <td style="color:#94a3b8; font-family:monospace;">(${r.bounds.max.x.toFixed(2)}, ${r.bounds.max.y.toFixed(2)}, ${r.bounds.max.z.toFixed(2)})</td>
                 </tr>
@@ -528,38 +493,37 @@ export function openSetDressingStudioModal(
         </div>
 
         <div class="dressing-panel">
-          <h3><span>🎨 Theme 3D Prop Catalog: ${currentConfig.activeTheme.replace(/_/g, ' ').toUpperCase()} (${activeCatalog.length} Items)</span></h3>
+          <h3><span>${escapeHtml(themeName)}: ${activeCatalog.length} pieces</span></h3>
           <table class="dressing-table">
             <thead>
               <tr>
-                <th>Prop Template</th>
-                <th>Surface</th>
-                <th>Dimensions (W×H×D)</th>
-                <th>Radius</th>
+                <th>Piece</th>
+                <th>Goes on</th>
+                <th>Size (W×H×D)</th>
                 <th>Weight</th>
-                <th>Stackable</th>
+                <th>In piles</th>
                 <th>Colors</th>
               </tr>
             </thead>
             <tbody>
               ${activeCatalog
-                .map(
-                  (item) => `
+                .map((item) => {
+                  const [w, d] = pieceOf(item.propType).size;
+                  return `
                 <tr>
                   <td><strong>${escapeHtml(item.name)}</strong></td>
                   <td><span class="badge ${item.placementSurface === 'tabletop' ? 'badge-warning' : 'badge-success'}">${item.placementSurface}</span></td>
-                  <td>${item.defaultScale.x.toFixed(2)}m × ${item.defaultScale.y.toFixed(2)}m × ${item.defaultScale.z.toFixed(2)}m</td>
-                  <td>${item.collisionRadius.toFixed(2)}m</td>
+                  <td>${w.toFixed(2)} × ${item.heightM.toFixed(2)} × ${d.toFixed(2)} m</td>
                   <td>${item.weightKg} kg</td>
-                  <td>${item.stackable ? `Yes (max ${item.maxStackCount})` : 'No'}</td>
+                  <td>${item.stackable ? `Up to ${Math.min(3, item.maxStackCount)}` : 'No'}</td>
                   <td>
                     <div style="display:flex; gap:4px;">
                       ${item.colorOptions.map((c) => `<span style="display:inline-block; width:12px; height:12px; border-radius:50%; background:${sanitizeCssColor(c)}; border:1px solid #475569;"></span>`).join('')}
                     </div>
                   </td>
                 </tr>
-              `,
-                )
+              `;
+                })
                 .join('')}
             </tbody>
           </table>
@@ -569,7 +533,7 @@ export function openSetDressingStudioModal(
       container.appendChild(pane);
     }
 
-    // Tab 4: Manifest Export & UE5 Bridge
+    // What to hand on
     else if (activeTab === 'export') {
       const pane = document.createElement('div');
       pane.style.display = 'flex';
@@ -580,85 +544,49 @@ export function openSetDressingStudioModal(
 
       pane.innerHTML = `
         <div class="dressing-panel">
-          <h3><span>📋 Set Dressing Production Manifest & Metrics</span></h3>
+          <h3><span>📋 On the set</span></h3>
           <div class="dressing-grid">
             <div class="dressing-card">
-              <h4><span>📊 Production Statistics</span></h4>
               <div style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px;">
-                <div><strong>Theme Archetype:</strong> ${currentConfig.activeTheme.replace(/_/g, ' ').toUpperCase()}</div>
-                <div><strong>Total Placed Props:</strong> ${currentConfig.settledItems.length} items</div>
-                <div><strong>Total Estimated Mass:</strong> ${totalMassKg.toFixed(1)} kg</div>
-                <div><strong>Active Regions:</strong> ${currentConfig.regions.length} zones detected</div>
+                <div><strong>Theme:</strong> ${escapeHtml(THEMES.find(([id]) => id === currentConfig.activeTheme)?.[1] ?? currentConfig.activeTheme)}</div>
+                <div><strong>Pieces:</strong> ${currentConfig.settledItems.length}</div>
+                <div><strong>Weight:</strong> about ${totalMassKg.toFixed(1)} kg</div>
               </div>
             </div>
             <div class="dressing-card">
-              <h4><span>🎮 Unreal Engine 5 Chaos Bridge</span></h4>
+              <h4><span>🎮 Unreal Engine</span></h4>
               <div style="font-size:12px; color:#94a3b8;">
-                The companion Python bridge transfers coordinate systems from meters to centimeters and runs native UE5 Chaos rigid body settling.
+                In Unreal, setview_setdressing_bridge.py (Content/Python) reads the JSON below and puts a box of the right size where every piece is; Chaos physics can settle them.
               </div>
             </div>
           </div>
         </div>
 
         <div class="dressing-panel">
-          <h3><span>Export Safety & Procurement Deliverables</span></h3>
+          <h3><span>Download</span></h3>
           <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:12px;">
-            <button class="dressing-btn-primary" id="btn-export-manifest-csv">📥 Download Prop Scatter CSV</button>
-            <button class="dressing-btn-primary" id="btn-export-dressing-deck">🌐 Standalone HTML Set Deck</button>
-            <button class="dressing-btn-secondary" id="btn-export-dressing-ue5">🎮 UE5 Chaos Scatter Bridge</button>
-            <button class="dressing-btn-accent" id="btn-save-dressing-config">💾 Save Set Dressing Config</button>
+            <button class="dressing-btn-primary" id="btn-export-manifest-csv">📥 Dressing list (CSV)</button>
+            <button class="dressing-btn-primary" id="btn-export-dressing-deck">🌐 Dressing plan (HTML)</button>
+            <button class="dressing-btn-secondary" id="btn-export-dressing-ue5">🎮 Dressing for Unreal (JSON)</button>
+            <button class="dressing-btn-accent" id="btn-save-dressing-config">💾 Save and close</button>
           </div>
         </div>
       `;
 
+      const fileName = (what: string) => `${(scene.name || 'SetView').replace(/\s+/g, '_')}_${what}`;
+      const manifest = () => dressingManifest(scene, currentConfig);
+
       pane.querySelector<HTMLButtonElement>('#btn-export-manifest-csv')!.onclick = () => {
-        const manifest: SetDressingManifest = {
-          sceneId: scene.id,
-          sceneName: scene.name || 'SetView Production Stage',
-          theme: currentConfig.activeTheme,
-          generatedAt: new Date().toISOString(),
-          totalItemCount: currentConfig.settledItems.length,
-          items: currentConfig.settledItems,
-        };
-        const csv = generateSetDressingManifestCsv(manifest);
-        downloadBlob(`${(scene.name || 'SetView_Dressing').replace(/\s+/g, '_')}_manifest.csv`, csv, 'text/csv');
+        downloadBlob(fileName('dressing.csv'), generateSetDressingManifestCsv(manifest()), 'text/csv');
       };
 
       pane.querySelector<HTMLButtonElement>('#btn-export-dressing-deck')!.onclick = () => {
-        const manifest: SetDressingManifest = {
-          sceneId: scene.id,
-          sceneName: scene.name || 'SetView Production Stage',
-          theme: currentConfig.activeTheme,
-          generatedAt: new Date().toISOString(),
-          totalItemCount: currentConfig.settledItems.length,
-          items: currentConfig.settledItems,
-        };
-        const html = generateSetDressingDeckHtml(manifest);
-        downloadBlob(`${(scene.name || 'SetView_Dressing_Deck').replace(/\s+/g, '_')}_deck.html`, html, 'text/html');
+        downloadBlob(fileName('dressing_deck.html'), generateSetDressingDeckHtml(manifest()), 'text/html');
       };
 
+      // What Content/Python/setview_setdressing_bridge.py reads.
       pane.querySelector<HTMLButtonElement>('#btn-export-dressing-ue5')!.onclick = () => {
-        const pyScript = `# ===========================================================================
-# SetView Unreal Engine 5 Procedural Prop Scatter & Chaos Physics Bridge
-# Automatically loads SetView set dressing manifest and settles props in UE5.
-# ===========================================================================
-
-import unreal
-import json
-import sys
-
-def run_setview_procedural_scatter():
-    unreal.log("[SetView Dressing Bridge] Initializing UE5 procedural prop spawner...")
-    # Scale factor: SetView meters to UE5 centimeters (1m = 100cm)
-    SCALE_M_TO_CM = 100.0
-    world = unreal.EditorLevelLibrary.get_editor_world() if hasattr(unreal, 'EditorLevelLibrary') else None
-    unreal.log(f"[SetView Dressing Bridge] Spawning props for active scene in world: {world}")
-    unreal.log("[SetView Dressing Bridge] Procedural scatter execution complete.")
-
-if __name__ == "__main__":
-    run_setview_procedural_scatter()
-`;
-        downloadBlob('setview_setdressing_bridge.py', pyScript, 'text/x-python');
+        downloadBlob(fileName('dressing.json'), JSON.stringify(manifest(), null, 2), 'application/json');
       };
 
       pane.querySelector<HTMLButtonElement>('#btn-save-dressing-config')!.onclick = () => {

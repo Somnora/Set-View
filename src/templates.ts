@@ -74,10 +74,6 @@ export const SCENE_TEMPLATES: readonly SceneTemplate[] = [
   },
 ];
 
-/** The office chair's seat is 0.56 m up; people sit 0.47 m up (scripts/people), and a little in front of its middle. */
-const CHAIR_SCALE_Y = 0.47 / 0.56;
-const CHAIR_BACK_M = 0.05;
-
 /** 10 ft: the built-wall height the P2 build tools use. */
 const WALL_H = WALL_HEIGHT_PRESETS_M[1];
 
@@ -113,11 +109,9 @@ function converse(talks: ActorData, listens: ActorData): void {
   listens.lookAtTargetActorId = talks.id;
 }
 
-/** An office chair under a seated actor, its back behind theirs. */
+/** An office chair under a seated actor, facing the way they do. */
 function addChair(scene: SceneData, under: ActorData): void {
-  const { x, z } = under.position;
-  const at = { x: x - Math.sin(under.rotationY) * CHAIR_BACK_M, y: 0, z: z - Math.cos(under.rotationY) * CHAIR_BACK_M };
-  const chair = createPropData('office_chair', `${under.name}'s chair`, at, { rotationY: under.rotationY, scale: { x: 1, y: CHAIR_SCALE_Y, z: 1 } });
+  const chair = createPropData('office_chair', `${under.name}'s chair`, { ...under.position, y: 0 }, { rotationY: under.rotationY });
   (scene.props ??= []).push(chair);
 }
 

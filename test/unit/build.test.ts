@@ -287,7 +287,7 @@ test('P8 architecture P2.4: openings where you point, finish cycle, wild walls',
   assert.deepEqual(sc.architecture!.walls.map((w) => w.id), [run[1].id]);
 });
 
-test('P8 set kit P2.5: exact sizes, the 18 in step rule, flats as walls, kit props', () => {
+test('P8 set kit P2.5: exact sizes, the 18 in step rule, flats as walls, kit props', async () => {
   assert.equal(p8Kit.ftToM(4), 1.2192);
   assert.equal(p8Kit.ftToM(8), 2.4384);
   assert.equal(p8Kit.inToM(12), 0.3048);
@@ -320,13 +320,15 @@ test('P8 set kit P2.5: exact sizes, the 18 in step rule, flats as walls, kit pro
   assert.ok(Math.abs(door.doors![0].offsetAlongWallM - (1.2192 - p8Arch.AR_DOOR_WIDTH_M) / 2) < 1e-12, 'door centred');
   assert.equal(p8Kit.kitFlatToWall(p8Kit.WINDOW_FLAT, { x: 0, y: 0, z: 0 }, 0).windows!.length, 1);
   assert.equal(normalizeWallData(wall).kitId, 'flat_4x8', 'the normalizer keeps kitId');
-  // Every prop kit piece renders as its own mesh (not the generic default box).
+  // Every prop kit piece renders as its own mesh (not the stand-in box), in one draw.
   const renderer = new P8PropRenderer();
   for (const id of ['apple_box_pancake', 'platform_4x8_16', 'steps_16']) {
-    const g = renderer.buildProceduralProp(createPropData(id, id, { x: 0, y: 0, z: 0 }));
+    const g = await renderer.createPropMesh(createPropData(id, id, { x: 0, y: 0, z: 0 }));
     const meshes: THREE.Mesh[] = [];
     g.traverse((o) => (o as THREE.Mesh).isMesh && meshes.push(o as THREE.Mesh));
-    assert.equal(meshes.length, id.startsWith('steps') ? 2 : 1, `${id} mesh count`);
+    assert.equal(meshes.length, 1, `${id} mesh count`);
+    assert.notEqual(meshes[0].geometry.type, 'BoxGeometry', `${id} is its own shape`);
+    assert.ok(!Array.isArray(meshes[0].material), `${id}: one draw call`);
     const box = new THREE.Box3().setFromObject(g);
     const def = getBuiltinPropDefinition(id)!;
     assert.ok(Math.abs(box.max.y - def.dimensions.height) < 1e-6, `${id} height (float32 geometry)`);

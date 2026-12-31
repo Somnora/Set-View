@@ -13,10 +13,12 @@ Features:
   - Chaos physics simulation triggers for natural gravity settling and prop stacking.
   - Dual-mode execution: runs inside UE5 Python environment or standalone via CLI.
 
-Manifest: the JSON SetView's Set Dressing studio downloads (src/setDressingEngine.ts
-SetDressingManifest). Each item is a box (cylinder for pipes, canisters and
-phones) of `scale` metres, standing on `position`, turned by the Euler XYZ
-`rotation` in radians, exactly as src/setDressingRenderer.ts draws it.
+Manifest: the JSON SetView's Set Dressing studio downloads ("Dressing for
+Unreal", src/setDressingAi.ts dressingManifest). Each item becomes a box of its
+real size (`sizeM`, meters), its middle `centreM` from `position`, turned by the
+Euler XYZ `rotation` in radians: the box around the piece SetView draws. A
+manifest from before items had sizes gives a box (cylinder for pipes, canisters
+and phones) of `scale` meters, as SetView drew them then.
 
 Usage in Unreal Engine 5 (Output Log -> Python console):
     import setview_setdressing_bridge as dressing_bridge
@@ -133,7 +135,7 @@ def _vec(v: Any, default: Tuple[float, float, float]) -> Tuple[float, float, flo
 
 
 def is_cylinder_prop(item: Dict[str, Any]) -> bool:
-    """src/setDressingRenderer.ts draws these prop types as cylinders."""
+    """In a manifest without sizes, SetView drew these prop types as cylinders."""
     t = str(item.get("propType", ""))
     return "pipe" in t or "canister" in t or "phone" in t
 
@@ -141,25 +143,36 @@ def is_cylinder_prop(item: Dict[str, Any]) -> bool:
 def dressing_item_transform(item: Dict[str, Any]) -> Dict[str, Any]:
     """
     Unreal location (cm), rotator and actor scale of the 100 cm proxy for one
-    manifest item. The renderer lifts the box by half its height in world Y
-    and turns it about its centre by Euler XYZ `rotation`; the proxy does the
-    same. The proxy's X is the item's local Z (its depth), Y its local X, Z its
-    local Y, so the scale is (z, x, y), each at least 5 cm as drawn.
+    manifest item: the box around the piece, turned with it about its position
+    (its foot, or for a wall piece the point on the wall behind it). The proxy's
+    X is the item's local Z (its depth), Y its local X, Z its local Y, so the
+    scale is (z, x, y). Without `sizeM` (an older manifest) the box is `scale`
+    meters, at least 5 cm, lifted by half its height.
     (The old bridge read a `rotationY` field the manifest does not have, so
     every prop faced the same way, and it spawned actors with no mesh.)
     """
     px, py, pz = _vec(item.get("position"), (0.0, 0.0, 0.0))
     rx, ry, rz = _vec(item.get("rotation"), (0.0, 0.0, 0.0))
-    sx, sy, sz = (max(0.05, c) for c in _vec(item.get("scale"), (1.0, 1.0, 1.0)))
     local_z, local_y = _euler_xyz_axes(rx, ry, rz)
+    sized = isinstance(item.get("sizeM"), (dict, list, tuple))
+    if sized:
+        sx, sy, sz = (max(0.002, c) for c in _vec(item.get("sizeM"), (1.0, 1.0, 1.0)))
+        cx, cy, cz = _vec(item.get("centreM"), (0.0, sy * 0.5, 0.0))
+        local_x = (local_y[1] * local_z[2] - local_y[2] * local_z[1],
+                   local_y[2] * local_z[0] - local_y[0] * local_z[2],
+                   local_y[0] * local_z[1] - local_y[1] * local_z[0])
+        px, py, pz = (p + cx * a + cy * b + cz * c for p, a, b, c in zip((px, py, pz), local_x, local_y, local_z))
+    else:
+        sx, sy, sz = (max(0.05, c) for c in _vec(item.get("scale"), (1.0, 1.0, 1.0)))
+        py += sy * 0.5
     # Local Y becomes the proxy's Z, which is also the axis of both cylinders
     # (Three.js CylinderGeometry stands on Y, the engine Cylinder on Z).
     rot = ue_rotator_from_xz(sv_direction_to_ue(local_z), sv_direction_to_ue(local_y))
     return {
-        "location": setview_to_ue5_coordinates(px, py + sy * 0.5, pz),
+        "location": setview_to_ue5_coordinates(px, py, pz),
         "rotation": rot,
         "scale": (sz, sx, sy),
-        "mesh": CYLINDER_ASSET if is_cylinder_prop(item) else CUBE_ASSET,
+        "mesh": CYLINDER_ASSET if not sized and is_cylinder_prop(item) else CUBE_ASSET,
     }
 
 
@@ -372,6 +385,13 @@ def run_standalone_verification() -> bool:
     tipped = dressing_item_transform({"rotation": {"x": math.pi / 2, "y": 0, "z": 0}})
     assert abs(tipped["rotation"]["pitch"] + 90.0) < 1e-6, tipped["rotation"]
     print("Test 6 Passed: Euler XYZ rotation, lift and scale match the SetView renderer")
+
+    # Test 7: an item with its size is a box of that size, a wall piece half its depth off its wall.
+    portrait = dressing_item_transform({"position": {"x": -3, "y": 1.2, "z": 0}, "rotation": {"x": 0, "y": math.pi / 2, "z": 0},
+                                        "propType": "wall_portrait", "sizeM": {"x": 0.7, "y": 0.9, "z": 0.06}, "centreM": {"x": 0, "y": 0.45, "z": 0.03}})
+    assert portrait["location"] == (0.0, -297.0, 165.0), portrait["location"]
+    assert portrait["scale"] == (0.06, 0.7, 0.9), portrait["scale"]
+    print("Test 7 Passed: Items stand at their real size")
 
     print("\nAll SetView Virtual Set Dressing Bridge verification checks PASSED successfully.")
     return True

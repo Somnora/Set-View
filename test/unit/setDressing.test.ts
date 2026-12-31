@@ -12,14 +12,11 @@ import {
   applyAiMutationsToScene,
   createMulberry32,
   detectSemanticRegions,
-  generatePoissonScatter2D,
-  generateThemeScatter,
-  simulatePhysicsImpulseSettling,
+  dressRegions,
 } from '../../src/setDressingEngine.ts';
 import {
   type GeminiAiSceneMutation,
   type ScatterTheme,
-  type SetDressingManifest,
   type SettledPropItem,
   createSetDressingConfig,
   isSetDressingConfig,
@@ -27,6 +24,7 @@ import {
 } from '../../src/setDressingConfig.ts';
 import {
   buildGeminiAiSystemPrompt,
+  dressingManifest,
   generateSetDressingDeckHtml,
   generateSetDressingManifestCsv,
   parseDeterministicNlCommand,
@@ -35,43 +33,13 @@ import {
 
 
 
-import { approx } from '../helpers/shared.ts';
 
-test('Set Dressing Engine: Deterministic Mulberry32 PRNG & Poisson-disc 2D Scatter Generator', () => {
-  const rng1 = createMulberry32(42);
-  const rng2 = createMulberry32(42);
-  for (let i = 0; i < 20; i++) {
-    assert.equal(rng1(), rng2());
-  }
-
-  const bounds = { minX: -5, maxX: 5, minZ: -5, maxZ: 5 };
-  const minDistance = 0.8;
-  const count = 15;
-  const points1 = generatePoissonScatter2D(bounds, minDistance, count, 12345);
-  const points2 = generatePoissonScatter2D(bounds, minDistance, count, 12345);
-
-  assert.equal(points1.length, count);
-  assert.equal(points1.length, points2.length);
-  for (let i = 0; i < points1.length; i++) {
-    assert.equal(points1[i].x, points2[i].x);
-    assert.equal(points1[i].z, points2[i].z);
-  }
-
-  // Verify bounds and minimum distance between all points
-  const minDistSq = minDistance * minDistance;
-  for (let i = 0; i < points1.length; i++) {
-    const p1 = points1[i];
-    assert.ok(p1.x >= bounds.minX && p1.x <= bounds.maxX);
-    assert.ok(p1.z >= bounds.minZ && p1.z <= bounds.maxZ);
-
-    for (let j = i + 1; j < points1.length; j++) {
-      const p2 = points1[j];
-      const dx = p2.x - p1.x;
-      const dz = p2.z - p1.z;
-      const dSq = dx * dx + dz * dz;
-      assert.ok(dSq >= minDistSq - 1e-4, `Points ${i} and ${j} violate min distance (${Math.sqrt(dSq)} < ${minDistance})`);
-    }
-  }
+test('Set Dressing Engine: the same seed gives the same numbers', () => {
+  const [a, b, c] = [createMulberry32(42), createMulberry32(42), createMulberry32(43)];
+  const first = Array.from({ length: 20 }, () => a());
+  assert.deepEqual(first, Array.from({ length: 20 }, () => b()));
+  assert.notDeepEqual(first, Array.from({ length: 20 }, () => c()));
+  assert.ok(first.every((v) => v >= 0 && v < 1));
 });
 
 test('Set Dressing Engine: Semantic Region Detection from Stage & Furniture Props', () => {
@@ -134,7 +102,7 @@ test('R9: wall regions follow the wall on the floor (x and z), not its height (y
 
   // End to end: props scattered for the north wall land along the north wall.
   const north = wallRegions.find((r) => r.anchorEntityId === walls[0].id)!;
-  const items = generateThemeScatter('film_noir_office', north, {
+  const items = dressRegions('film_noir_office', [north], {
     theme: 'film_noir_office',
     density: 'dense',
     minDistanceM: 0.3,
@@ -157,93 +125,6 @@ test('R9: a wall on a raised floor gets a region from its base to its top', () =
   const r = detectSemanticRegions(scene).find((x) => x.anchorEntityId === w.id)!;
   assert.ok(r.bounds.min.z <= 1 && r.bounds.max.z >= 4, 'spans the wall along z');
   assert.ok(Math.abs(r.bounds.min.y - 0.6) < 1e-9 && Math.abs(r.bounds.max.y - 3.0) < 1e-9, `y [${r.bounds.min.y}, ${r.bounds.max.y}]`);
-});
-
-test('Set Dressing Engine: Impulse Physics Settling & Overlap Resolution', () => {
-  const overlappingItems: SettledPropItem[] = [
-    {
-      id: 'prop_a',
-      templateName: 'Chair',
-      propType: 'chair_armchair',
-      name: 'Armchair A',
-      position: { x: 0, y: 0, z: 0 },
-      rotation: { x: 0, y: 0, z: 0 },
-      scale: { x: 0.6, y: 0.8, z: 0.6 },
-      color: '#8b5a2b',
-      isSettled: false,
-      stackLevel: 0,
-      surfaceY: 0,
-      weightKg: 12,
-    },
-    {
-      id: 'prop_b',
-      templateName: 'Chair',
-      propType: 'chair_armchair',
-      name: 'Armchair B',
-      position: { x: 0.05, y: 0, z: 0.05 },
-      rotation: { x: 0, y: 0, z: 0 },
-      scale: { x: 0.6, y: 0.8, z: 0.6 },
-      color: '#8b5a2b',
-      isSettled: false,
-      stackLevel: 0,
-      surfaceY: 0,
-      weightKg: 12,
-    },
-  ];
-
-  const settled = simulatePhysicsImpulseSettling(overlappingItems, [], 9.81, 25);
-  assert.equal(settled.length, 2);
-  assert.ok(settled[0].isSettled);
-  assert.ok(settled[1].isSettled);
-
-  const dx = settled[1].position.x - settled[0].position.x;
-  const dz = settled[1].position.z - settled[0].position.z;
-  const dist = Math.sqrt(dx * dx + dz * dz);
-  assert.ok(dist >= 0.35, `Props did not separate sufficiently: distance is ${dist}m`);
-});
-
-test('Set Dressing Engine: Vertical Stacking Resolution on Stackable Props', () => {
-  const stackItems: SettledPropItem[] = [
-    {
-      id: 'box_1',
-      templateName: 'Circuit Crate',
-      propType: 'circuit_crate',
-      name: 'Crate 1',
-      position: { x: 1.0, y: 0, z: 1.0 },
-      rotation: { x: 0, y: 0, z: 0 },
-      scale: { x: 1, y: 1, z: 1 },
-      color: '#f59e0b',
-      isSettled: false,
-      stackLevel: 0,
-      surfaceY: 0,
-      weightKg: 8.5,
-    },
-    {
-      id: 'box_2',
-      templateName: 'Circuit Crate',
-      propType: 'circuit_crate',
-      name: 'Crate 2',
-      position: { x: 1.01, y: 0, z: 1.01 },
-      rotation: { x: 0, y: 0, z: 0 },
-      scale: { x: 1, y: 1, z: 1 },
-      color: '#f59e0b',
-      isSettled: false,
-      stackLevel: 0,
-      surfaceY: 0,
-      weightKg: 8.5,
-    },
-  ];
-
-  const settled = simulatePhysicsImpulseSettling(stackItems, [], 9.81, 20);
-  assert.equal(settled.length, 2);
-  const bottom = settled.find((it) => it.stackLevel === 0);
-  const top = settled.find((it) => it.stackLevel === 1);
-
-  assert.ok(bottom);
-  assert.ok(top);
-  assert.ok(top.position.y > bottom.position.y);
-  approx(top.position.x, bottom.position.x, 0.05);
-  approx(top.position.z, bottom.position.z, 0.05);
 });
 
 test('Set Dressing Engine: Curated Theme Prop Catalogs Integrity', () => {
@@ -399,25 +280,26 @@ test('Set Dressing Engine: RFC 4180 CSV & Standalone HTML Deck Exporters', () =>
     },
   ];
 
-  const manifest: SetDressingManifest = {
-    sceneId: 'sc_test',
-    sceneName: 'Noir Detective Room',
-    theme: 'film_noir_office',
-    totalItems: 1,
-    items: testItems,
-    boundingVolumeM3: 4.8,
-    totalWeightKg: 2.5,
-    generatedAt: new Date().toISOString(),
-  };
+  testItems.push({ ...testItems[0], id: 'prop_02', name: 'Clock <script>', propType: 'grandfather_clock', position: { x: 40, y: 0, z: 9 }, scale: { x: 1, y: 1, z: 1 }, weightKg: 42 });
+  const conf = createSetDressingConfig({ activeTheme: 'film_noir_office', settledItems: testItems });
+  const manifest = dressingManifest({ id: 'sc_test', name: 'Noir Detective Room' }, conf);
+  assert.equal(manifest.sceneName, 'Noir Detective Room');
+  const [phone, clock] = manifest.items;
+  assert.ok(Math.abs(clock.sizeM.y - 2.1) < 0.02 && clock.sizeM.x < 0.6, 'a clock is as tall as a clock');
+  assert.ok(phone.sizeM.x < 0.3 && Math.abs(phone.centreM.y - phone.sizeM.y / 2) < 0.01, 'and a phone stands on its foot');
 
   const csv = generateSetDressingManifestCsv(manifest);
-  assert.ok(csv.includes('ItemId,TemplateName,PropType,Name,PosX,PosY,PosZ'));
+  assert.ok(csv.startsWith('ItemId,TemplateName,PropType,Name,PosX,PosY,PosZ,RotX,RotY,RotZ,WidthM,HeightM,DepthM,Color'));
+  assert.ok(csv.split('\r\n')[2].includes(`,${clock.sizeM.x.toFixed(3)},${clock.sizeM.y.toFixed(3)},`));
   assert.ok(csv.includes('Vintage Phone #1'));
   assert.ok(csv.includes('phone_vintage'));
   assert.ok(csv.includes('TRUE'));
 
 
-  const html = generateSetDressingDeckHtml(manifest, 'Noir Detective Room');
+  const html = generateSetDressingDeckHtml(manifest);
+  assert.ok(html.includes('Noir Detective Room') && html.includes('44.5 kg'), 'the scene by its name, and what it all weighs');
+  assert.ok(!html.includes('<script>'));
+  for (const [, x, y] of html.matchAll(/translate\(([\d.-]+) ([\d.-]+)\)/g)) assert.ok(Number(x) >= 0 && Number(x) <= 600 && Number(y) >= 0 && Number(y) <= 600, `a piece is drawn outside the picture (${x}, ${y})`);
   assert.ok(html.includes('<!DOCTYPE html>'));
   assert.ok(html.includes('SetView Virtual Set Dressing & AI Scatter Deck'));
   assert.ok(html.includes('FILM NOIR OFFICE'));

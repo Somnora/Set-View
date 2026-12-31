@@ -323,6 +323,26 @@ Converting again replaces the walls an earlier conversion made; walls you built 
 
 Not verified on a headset: the label strings Quest emits for doors and windows (spike S1; the label lists are `WALL_LABELS`, `DOOR_LABELS` and `WINDOW_LABELS` at the top of `src/planeConvert.ts`), how rough Space Setup walls come out against a tape, and how Android XR splits walls around doors.
 
+## Set dressing
+
+On the 2D page or in the 3D preview: **Set Dressing**, tab **Dress the Set**.
+
+| Control | What it does |
+|---|---|
+| Theme | Film Noir Detective Office, Sci-Fi Outpost Corridor, Victorian Parlor, Modern Hollywood Soundstage, Cyberpunk Neon Alley |
+| How much | A little, Lived in or Full: more or fewer pieces for the size of the set |
+| Furniture against the walls | On: furniture stands with its back to a wall (or to the edge of an open stage). Off: anywhere there is room |
+| Some things in small piles | Books, crates and boxes sometimes come two or three high |
+| Room around each piece | How far apart pieces stand, in metres |
+| Arrangement no. | The same number gives the same set; **Another one** picks a new number |
+| Where | The whole set, or one area of it (the floor, a wall, a table top) |
+| **Dress the set** | Replaces the dressing. One undo step |
+| **Take it all away** | Removes the dressing. One undo step |
+
+What it keeps to: pictures, signs and wall panels hang at the height they would really hang, facing the set; blinds cover a window; rugs lie under the people; small things go on real tables, in the scene or just brought in. Nothing lands where an actor stands, sits or walks, in front of a door, on a light or a camera, or between a camera and the people it films. Props, walls and actors are never moved.
+
+**Areas & Pieces** lists the areas and the theme's pieces with their real sizes. **Lists & Unreal** has the dressing list (CSV), the dressing plan (one HTML page with a plan seen from above) and **Dressing for Unreal (JSON)**, see [UNREAL-HANDOFF.md](../UNREAL-HANDOFF.md).
+
 ## Set blockout (P4.7)
 
 Describe a set and get two or three buildable blockouts to choose from, previewed as ghosts before anything is built.

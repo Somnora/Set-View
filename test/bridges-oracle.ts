@@ -3,8 +3,8 @@
 // nDisplay XML, the coordinate math the UE importer shares with ueCoords) and,
 // for the importer's package path (P4), what SetView's REAL renderer code
 // draws: uploaded models through PropRenderer.createPropMesh inside a prop
-// root built like PropsManager.buildObject, steps through
-// buildProceduralProp, the Photo-mode original through parseModelBytes and
+// root built like PropsManager.buildObject, the blocks of steps (setKit.ts
+// stepBlocks), the Photo-mode original through parseModelBytes and
 // LocationRenderer.setPhoto, glTF node matrices through Object3D.applyMatrix4,
 // and the package path and prop source rules of bundle.ts and props.ts.
 // Run by the Python test; not a test on its own.
@@ -24,7 +24,12 @@ import { ASPECT_NAMES, aspectValue, createActor, createCameraSetup, createScene,
 import { sceneFrames } from '../src/sceneFrames.ts';
 import { cameraSubject, computeFocusDistance } from '../src/cameraSubject.ts';
 import { cameraFormat } from '../src/lens.ts';
-import { createMulberry32 } from '../src/setDressingEngine.ts';
+import { createMulberry32, detectSemanticRegions, dressRegions } from '../src/setDressingEngine.ts';
+import { dressingManifest } from '../src/setDressingAi.ts';
+import { dressingShape } from '../src/dressingShapes.ts';
+import { createSetDressingConfig } from '../src/setDressingConfig.ts';
+import { joinShapes } from '../src/shapes.ts';
+import { createSceneFromTemplate } from '../src/templates.ts';
 import {
   svActorToUeRotator,
   svBodyQuatToUeRotator,
@@ -37,7 +42,7 @@ import { wallPieces, type WallData } from '../src/architecture.ts';
 import { applyFurniturePlacements, type LocationScan } from '../src/scan.ts';
 import { packageBlobPath, packagePathId, packagePropPath } from '../src/bundle.ts';
 import { createPropData, resolvePropSourceType, type PropData } from '../src/props.ts';
-import { STEPS } from '../src/setKit.ts';
+import { findKitPiece, stepBlocks, STEPS } from '../src/setKit.ts';
 import {
   buildSampleNodeTurnGlb,
   buildSampleObjText,
@@ -440,22 +445,22 @@ const customModels = [
   ),
 ];
 
-// Steps: the blocks of the real procedural flight, from each box's parameters
-// and position (doubles; BoxGeometry stores its vertices as float32).
+// Steps: the blocks setKit.ts makes a flight of, the ones SetView draws
+// (test/unit/propShapes.test.ts holds the drawn flight to them).
 const steps = STEPS.map((piece) => {
-  const flight = globalPropRenderer.buildProceduralProp(createPropData(piece.id, piece.id, { x: 0, y: 0, z: 0 }, { id: `oracle-${piece.id}` }));
-  const blocks = flight.children.map((c) => {
-    const { width, height, depth } = (c as THREE.Mesh<THREE.BoxGeometry>).geometry.parameters;
-    const p = c.position;
-    return { min: [p.x - width / 2, p.y - height / 2, p.z - depth / 2], max: [p.x + width / 2, p.y + height / 2, p.z + depth / 2] };
-  });
-  return { id: piece.id, widthM: piece.widthM, heightM: piece.heightM, depthM: piece.depthM, count: flight.children.length, blocks };
+  const blocks = stepBlocks(piece).map((b) => ({ min: [-piece.widthM / 2, 0, b.z - b.depthM / 2], max: [piece.widthM / 2, b.heightM, b.z + b.depthM / 2] }));
+  return { id: piece.id, widthM: piece.widthM, heightM: piece.heightM, depthM: piece.depthM, count: blocks.length, blocks };
 });
 
 const sample = buildSampleScene();
 function placedSteps(prop: PropData) {
   const root = propRoot(prop);
-  root.add(globalPropRenderer.buildProceduralProp(prop));
+  const piece = findKitPiece(prop.assetId)!;
+  for (const b of stepBlocks(piece)) {
+    const block = new THREE.Mesh(new THREE.BoxGeometry(piece.widthM, b.heightM, b.depthM));
+    block.position.set(0, b.heightM / 2, b.z);
+    root.add(block);
+  }
   return { prop, ...worldMesh(root) };
 }
 const prop4 = (sample.scene.props ?? []).find((p) => p.id === 'prop-4');
@@ -515,6 +520,19 @@ for (const variant of samplePlyVariants()) {
   photo.plyVariants.push({ name: variant.name, bytesB64: b64(variant.bytes), textured: drawn.textured, parts: drawn.parts });
 }
 
+// A dressed starter set: the manifest the studio downloads, and the box around each piece as it is drawn.
+const dressedScene = createSceneFromTemplate('three-wall-interview', 'Dressed');
+const dressing = (['film_noir_office', 'cyberpunk_alley'] as const).flatMap((theme) => {
+  const conf = createSetDressingConfig({ activeTheme: theme });
+  conf.scatterConfig.density = 'dense';
+  conf.settledItems = dressRegions(theme, detectSemanticRegions(dressedScene), conf.scatterConfig, dressedScene);
+  const manifest = JSON.parse(JSON.stringify(dressingManifest(dressedScene, conf))) as ReturnType<typeof dressingManifest>;
+  return manifest.items.map((item) => {
+    const drawn = joinShapes([{ shape: dressingShape(item.propType, 0x808080), at: item.position, turn: { ry: item.rotation.y }, scale: item.scale }]);
+    return { item, min: drawn.min, max: drawn.max };
+  });
+});
+
 process.stdout.write(
   `${JSON.stringify({
     dmxProfiles: DMX_FIXTURE_PROFILES.map((p) => ({
@@ -546,6 +564,7 @@ process.stdout.write(
     scan: { meshes: scan.meshes.map((m) => ({ label: m.label, positions: Array.from(m.positions), indices: Array.from(m.indices) })) },
     furniture,
     movedPositions: applyFurniturePlacements(scan, furniture).meshes.map((m) => Array.from(m.positions)),
+    dressing,
     packagePaths,
     propSourceTypes,
     steps,

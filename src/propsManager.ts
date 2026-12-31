@@ -3,14 +3,14 @@
 //
 // Bridges SceneData.props and Three.js scene graph:
 //   - Root group for all 3D props attached to contentRoot
-//   - Selection bounding box visuals, floor hit testing, and dragging
+//   - The box around the prop pointed at or selected, and its name
 //   - High-performance zero-allocation per-frame transform updates
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
 import type { SceneData, Vec3 } from './model.ts';
 import type { PropData } from './props.ts';
-import { calculatePropAABB, createPropData, duplicatePropData, getBuiltinPropDefinition } from './props.ts';
+import { createPropData, duplicatePropData } from './props.ts';
 import { globalPropRenderer } from './propRenderer.ts';
 import type { AnchorSource } from './session.ts';
 import { makeLabel, type Label } from './ui/spatialPrimitives.ts';
@@ -21,9 +21,27 @@ export interface PropObject {
   contentGroup: THREE.Group;
   label: Label;
   selectionBox: THREE.LineSegments | null;
-  footprintRing: THREE.Mesh | null;
   anchor: XRAnchor | null;
   overridden: boolean;
+}
+
+/** How far above a prop its name stands (meters). */
+const LABEL_GAP_M = 0.25;
+
+/**
+ * Holds a prop's name above it. It hangs under the prop's root, whose scale
+ * would stretch the text, so it takes that scale back out, whoever set it.
+ */
+class LabelStand extends THREE.Group {
+  /** The top of the unscaled prop. */
+  topM = 0.5;
+
+  override updateMatrixWorld(force?: boolean): void {
+    const s = this.parent!.scale;
+    this.scale.set(1 / (s.x || 1), 1 / (s.y || 1), 1 / (s.z || 1));
+    this.position.y = this.topM + LABEL_GAP_M / (s.y || 1);
+    super.updateMatrixWorld(force);
+  }
 }
 
 export class PropsManager {
@@ -251,8 +269,7 @@ export class PropsManager {
 
   /**
    * The prop models themselves, for hover/select raycasting. Not the root: it
-   * also holds the label sprite, the floor ring and the hidden selection box,
-   * and three's Raycaster tests invisible lines with a 1 m threshold, so a ray
+   * also holds the label sprite and the hidden selection box, and three's Raycaster tests invisible lines with a 1 m threshold, so a ray
    * passing near a prop would "hit" it ahead of the furniture or actor it was
    * aimed at. A hit's parent walk still reaches the root's userData.propId.
    * A heavy uploaded model is picked by its invisible bounds box instead of
@@ -280,7 +297,6 @@ export class PropsManager {
     const out: THREE.Object3D[] = [];
     for (const obj of this.objects.values()) {
       if (obj.label?.sprite) out.push(obj.label.sprite);
-      if (obj.footprintRing) out.push(obj.footprintRing);
       if (obj.selectionBox) out.push(obj.selectionBox);
     }
     return out;
@@ -305,29 +321,14 @@ export class PropsManager {
     }
     root.add(contentGroup);
 
-    // Compute dimensions for bounding box and label
-    const def = getBuiltinPropDefinition(data.assetId);
-    const aabb = calculatePropAABB(data, def);
-
-    // Bounding box selection visualizer
-    const selectionBox = globalPropRenderer.createSelectionGizmo(aabb.size, 0x38bdf8);
+    // Around what is really there: an upload is recorded as 1 m each way, and
+    // the root turns and scales this box with the prop.
+    const bounds = new THREE.Box3().setFromObject(contentGroup);
+    const selectionBox = globalPropRenderer.createSelectionGizmo(bounds, 0x38bdf8);
     // A helper, never a pick target (Line raycasts ignore visibility; see raycastTargets).
     selectionBox.raycast = () => {};
     selectionBox.visible = this.selectedId === data.id;
     root.add(selectionBox);
-
-    // Floor footprint ring
-    const footprintGeo = new THREE.RingGeometry(0.2, 0.24, 24);
-    const footprintMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.4,
-    });
-    const footprintRing = new THREE.Mesh(footprintGeo, footprintMat);
-    footprintRing.rotation.x = -Math.PI / 2;
-    footprintRing.position.y = 0.01;
-    root.add(footprintRing);
 
     // Floating text label
     const label = makeLabel(data.name, 0.055, {
@@ -335,8 +336,10 @@ export class PropsManager {
       bg: 'rgba(15, 23, 42, 0.85)',
       fg: '#e2e8f0',
     });
-    label.sprite.position.set(0, aabb.size.y + 0.25, 0);
-    root.add(label.sprite);
+    const labelStand = new LabelStand();
+    labelStand.topM = bounds.max.y;
+    labelStand.add(label.sprite);
+    root.add(labelStand);
 
     const obj: PropObject = {
       data,
@@ -344,7 +347,6 @@ export class PropsManager {
       contentGroup,
       label,
       selectionBox,
-      footprintRing,
       anchor: null,
       overridden: false,
     };

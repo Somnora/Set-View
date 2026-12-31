@@ -11,6 +11,7 @@ import type { App } from '../main.ts';
 import type { XrApp } from '../xrRuntimeLoader.ts';
 import { SessionManager } from '../session.ts';
 import { InputManager, type Button, type Hand } from '../input.ts';
+import { globalPropRenderer } from '../propRenderer.ts';
 import { WheelPanel } from '../wheelView.ts';
 import { UIPanel, wristRows } from '../ui/wristPanel.ts';
 import { ContextualRadialView } from '../contextualRadialView.ts';
@@ -72,6 +73,7 @@ export function installXrTools(app: App): XrApp {
   xr.scanner = new ScanController(scanHost(xr));
   xr.surfaces = new SurfaceQueryRuntime();
   xr.build = new BuildController(buildHost(xr));
+  void globalPropRenderer.prepare().catch(() => {}); // while there is a network; the first prop asks again
   xr.menuHost = createMenuHost(xr);
   xr.contextHost = createContextHost(xr);
 

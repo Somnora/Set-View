@@ -15,7 +15,7 @@ TypeScript engines they mirror, outside Unreal:
     scan.ts; the set-dressing rotator agrees with the importer's basis solver.
   * UE importer, package path (P4), against SetView's REAL renderer code run
     by the oracle: package entry paths (bundle.ts) and prop source types
-    (props.ts); the steps blocks (buildProceduralProp); glTF node matrices
+    (props.ts); the steps blocks (setKit.ts stepBlocks); glTF node matrices
     (Object3D.applyMatrix4, bit exact); uploaded models through
     PropRenderer.createPropMesh: the recentre offset (1e-12), every vertex
     through the placement recipes and simulated Interchange, and the
@@ -360,6 +360,41 @@ def setdressing_rotator_matches_importer():
         rotator_close(got, {"pitch": want[0], "yaw": want[1], "roll": want[2]}, f"dressing {rot}", 1e-6)
 
 
+def setdressing_boxes_hold_the_drawn_pieces():
+    # The turned box Unreal gets holds the piece SetView draws, and no more: seen
+    # along the piece's own axes both are the same size. Checked by the box's
+    # middle and by the axis-aligned bounds of its corners against the drawn mesh.
+    assert len(T["dressing"]) > 20, len(T["dressing"])
+    walls = 0
+    for row in T["dressing"]:
+        item, lo, hi = row["item"], row["min"], row["max"]
+        t = sd.dressing_item_transform(item)
+        assert t["mesh"] == sd.CUBE_ASSET
+        yaw = math.radians(t["rotation"]["yaw"])
+        assert abs(t["rotation"]["pitch"]) < 1e-6 and abs(t["rotation"]["roll"]) < 1e-6
+        cx, cy, cz = t["location"]
+        sx, sy, sz = (50.0 * s for s in t["scale"])
+        xs, ys = [], []
+        for a in (-1, 1):
+            for b in (-1, 1):
+                xs.append(cx + a * sx * math.cos(yaw) - b * sy * math.sin(yaw))
+                ys.append(cy + a * sx * math.sin(yaw) + b * sy * math.cos(yaw))
+        # SetView x is Unreal y, y is z, z is -x.
+        want = [(-hi[2], -lo[2]), (lo[0], hi[0]), (lo[1], hi[1])]
+        got = [(min(xs), max(xs)), (min(ys), max(ys)), (cz - sz, cz + sz)]
+        for axis, (g, w) in enumerate(zip(got, want)):
+            assert g[0] <= w[0] * 100 + 0.1 and g[1] >= w[1] * 100 - 0.1, (item["propType"], axis, g, w)
+        close(got[2][0], want[2][0] * 100, 0.1, f"{item['propType']} base")
+        close(got[2][1], want[2][1] * 100, 0.1, f"{item['propType']} top")
+        close(max(item["sizeM"].values()) * 100, 2 * max(sx, sy, sz), 0.02, f"{item['propType']} size")
+        if abs(math.sin(2 * item["rotation"]["y"])) < 1e-6:
+            walls += 1
+            for g, w in zip(got, want):
+                close(g[0], w[0] * 100, 0.12, f"{item['propType']} box")
+                close(g[1], w[1] * 100, 0.12, f"{item['propType']} box")
+    assert walls > 5, walls
+
+
 # --- UE importer, package path (P4): SetView's real renderer as the oracle ------------------
 
 _CHECKER = []
@@ -687,9 +722,10 @@ if __name__ == "__main__":
         ("importer walks, camera moves, zooms, focus pulls and follows equal sceneFrames.ts, frame by frame (36 scenes)", importer_moves_match_ts),
         ("importer wall pieces and furniture equal architecture.ts / scan.ts", importer_walls_and_furniture_match_ts),
         ("set-dressing rotator equals the importer basis solver", setdressing_rotator_matches_importer),
+        ("set-dressing boxes hold the pieces as SetView draws them", setdressing_boxes_hold_the_drawn_pieces),
         ("package paths equal bundle.ts", package_paths_match_bundle),
         ("prop source types equal props.ts", prop_source_types_match_props),
-        ("steps blocks equal propRenderer.buildProceduralProp", steps_blocks_match_renderer),
+        ("steps blocks equal setKit.ts stepBlocks", steps_blocks_match_renderer),
         ("node matrices equal three (applyMatrix4)", node_matrices_match_three),
         ("custom models: recentre and placement equal propRenderer", custom_models_match_renderer),
         ("Photo original (GLB): recipe C and the checker's chain equal setPhoto", photo_glb_matches_setphoto),

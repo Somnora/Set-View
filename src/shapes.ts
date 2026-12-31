@@ -1,0 +1,641 @@
+// ---------------------------------------------------------------------------
+// Solid shapes made in code: boxes with soft edges, tubes, turned, cut and
+// arched pieces, joined into ONE mesh with a colour at every corner.
+// PURE DOMAIN MODULE - ZERO Three.js or DOM imports.
+//
+// A piece of furniture is a handful of these parts (propShapes.ts). One mesh
+// means one draw call however many parts it has, and nothing to download. The
+// soft shade where parts meet and near the floor is worked out once, when the
+// piece is built, and lives in the colours: it costs nothing to draw, which is
+// how a set can look solid inside the flat-Lambert, no-shadows budget.
+//
+// Meters, y up, front = +Z, like everything a prop is made of.
+// ---------------------------------------------------------------------------
+
+/** How a part is drawn: lit, bright by itself (a lit lamp shade, a screen), or see-through. */
+export type Finish = 'solid' | 'glow' | 'glass';
+
+export interface ShapeMesh {
+  positions: Float32Array;
+  normals: Float32Array;
+  /** Linear RGB, as three's vertex colours want them. */
+  colors: Float32Array;
+  indices: Uint16Array | Uint32Array;
+  /** How many indices are solid, then glowing, then glass, in this order. */
+  counts: { solid: number; glow: number; glass: number };
+  min: [number, number, number];
+  max: [number, number, number];
+}
+
+/** A turn about the part's own origin, radians, applied as yaw, pitch, roll (Euler YXZ, like a prop's). */
+export interface Turn {
+  rx?: number;
+  ry?: number;
+  rz?: number;
+}
+
+export interface BoxOptions extends Turn {
+  /** Radius of the soft edges (never more than 45 % of the thinnest side). */
+  r?: number;
+  /** How far the faces swell in their middle (a cushion): the given size is the outer one. Negative: a sheet that hangs this far down its thinnest way (a canvas seat). */
+  puff?: number;
+}
+
+export interface RoundOptions extends Turn {
+  sides?: number;
+  /** Hollow (a shade, a bowl): it does not darken what is inside it. */
+  hollow?: boolean;
+}
+
+type Matrix = readonly number[];
+
+/** A box that keeps light away, for the soft shade: where it is, and half its size. */
+interface Blocker {
+  part: number;
+  m: Matrix;
+  half: readonly [number, number, number];
+}
+
+const NONE: Matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+const FINISHES: readonly Finish[] = ['solid', 'glow', 'glass'];
+
+/** Light from this many directions decides how dark a corner is. */
+const RAYS = 40;
+/** A part further away than this darkens nothing. */
+const REACH_M = 0.35;
+/** Nor does one further away than this many times its own size (a key of a typewriter). */
+const SMALL = 9;
+/** How dark the darkest corner gets. */
+const DEPTH = 0.72;
+/** Two pieces of a turned profile meeting at less than this angle (its cosine) look round. */
+const SMOOTH_COS = 0.75;
+/** Long parts get a ring of corners about this often, so that shade near one end stays there. */
+const RING_M = 0.2;
+
+/** sRGB 0xrrggbb to linear RGB. */
+export function linearRgb(hex: number): [number, number, number] {
+  const one = (v: number) => {
+    const c = v / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return [one((hex >> 16) & 255), one((hex >> 8) & 255), one(hex & 255)];
+}
+
+/** `hex` made lighter (k over 1) or darker (under 1), as painted: each channel times k. */
+export function tone(hex: number, k: number): number {
+  const c = (shift: number) => Math.max(0, Math.min(255, Math.round(((hex >> shift) & 255) * k)));
+  return (c(16) << 16) | (c(8) << 8) | c(0);
+}
+
+/** `a` with `t` (0 to 1) of `b` mixed in. */
+export function mix(a: number, b: number, t: number): number {
+  const c = (shift: number) => Math.round(((a >> shift) & 255) * (1 - t) + ((b >> shift) & 255) * t);
+  return (c(16) << 16) | (c(8) << 8) | c(0);
+}
+
+function moved(m: Matrix, x: number, y: number, z: number, turn: Turn): number[] {
+  const { rx = 0, ry = 0, rz = 0 } = turn;
+  const cx = Math.cos(rx), sx = Math.sin(rx), cy = Math.cos(ry), sy = Math.sin(ry), cz = Math.cos(rz), sz = Math.sin(rz);
+  // prettier-ignore
+  const r = [
+    cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx,
+    cx * sz, cx * cz, -sx,
+    -sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx,
+  ];
+  return times(m, r, x, y, z);
+}
+
+/** m, then a turn (3x3, row by row) at a place given in m's own space. */
+function times(m: Matrix, r: readonly number[], x: number, y: number, z: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < 12; i += 4) {
+    const a = m[i], b = m[i + 1], c = m[i + 2];
+    out.push(a * r[0] + b * r[3] + c * r[6], a * r[1] + b * r[4] + c * r[7], a * r[2] + b * r[5] + c * r[8], a * x + b * y + c * z + m[i + 3]);
+  }
+  return out;
+}
+
+function unit(x: number, y: number, z: number): [number, number, number] {
+  const l = Math.sqrt(x * x + y * y + z * z) || 1;
+  return [x / l, y / l, z / l];
+}
+
+/** A turn (3x3, row by row) that stands a part along `y`: its depth along z, or along x for one that runs along z. */
+function standing(y: readonly [number, number, number]): number[] {
+  const deep = Math.abs(y[2]) > 0.9 ? [1, 0, 0] : [0, 0, 1];
+  const x = unit(y[1] * deep[2] - y[2] * deep[1], y[2] * deep[0] - y[0] * deep[2], y[0] * deep[1] - y[1] * deep[0]);
+  const z = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+  return [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]];
+}
+
+/** Directions spread evenly over a ball (a Fibonacci spiral): the same for every corner, so shade has no grain. */
+const DIRECTIONS: readonly (readonly [number, number, number])[] = Array.from({ length: RAYS }, (_, i) => {
+  const y = 1 - (2 * i + 1) / RAYS;
+  const s = Math.sqrt(1 - y * y);
+  const a = i * Math.PI * (3 - Math.sqrt(5));
+  return [Math.cos(a) * s, y, Math.sin(a) * s] as const;
+});
+
+export class Shape {
+  /** The finish of the parts added next. */
+  finish: Finish = 'solid';
+
+  private readonly pos: number[] = [];
+  private readonly nor: number[] = [];
+  private readonly col: number[] = [];
+  /** Which part each corner belongs to. */
+  private readonly partOf: number[] = [];
+  private readonly tris: Record<Finish, number[]> = { solid: [], glow: [], glass: [] };
+  private readonly blockers: Blocker[] = [];
+  private part = 0;
+  private m: Matrix = NONE;
+  private rgb: readonly [number, number, number] = [1, 1, 1];
+
+  /** Parts added by `parts` are placed relative to this point and turn. */
+  at(x: number, y: number, z: number, parts: () => void, turn: Turn = {}): this {
+    const outer = this.m;
+    this.m = moved(outer, x, y, z, turn);
+    parts();
+    this.m = outer;
+    return this;
+  }
+
+  /** The same parts again, mirrored in place by the caller: runs `parts` with -1 and 1. */
+  both(parts: (side: -1 | 1) => void): this {
+    parts(-1);
+    parts(1);
+    return this;
+  }
+
+  /** Parts that glow by themselves, or are glass. */
+  as(finish: Finish, parts: () => void): this {
+    const before = this.finish;
+    this.finish = finish;
+    parts();
+    this.finish = before;
+    return this;
+  }
+
+  /** A box w wide, h high, d deep whose bottom centre is at x, y, z (and which turns about that point). */
+  box(color: number, w: number, h: number, d: number, x: number, y: number, z: number, opts: BoxOptions = {}): this {
+    const outer = this.m;
+    this.m = moved(outer, x, y, z, opts);
+    this.begin(color);
+    const size = [w, h, d];
+    const puff = Math.max(0, opts.puff ?? 0), sag = Math.max(0, -(opts.puff ?? 0));
+    const thin = size.indexOf(Math.min(w, h, d));
+    const r = Math.min(opts.r ?? 0.004, 0.45 * Math.min(w, h, d));
+    const soft = r > 1e-6;
+    // The flat part of each side, in how many steps: cushions bend, long sides keep their shade local.
+    const flat = size.map((s) => s / 2 - r);
+    const steps = size.map((s) => Math.max(opts.puff ? 4 : 1, Math.min(8, Math.round(s / (RING_M * 1.4)))));
+    const swell = size.map((s) => Math.min(puff, s * 0.3));
+    const first: number[] = [];
+    // Face f looks along axis a = f >> 1, up it for even f. u and v are the axes after it.
+    for (let f = 0; f < 6; f++) {
+      const a = f >> 1, s = f & 1 ? -1 : 1, u = (a + 1) % 3, v = (a + 2) % 3;
+      first.push(this.pos.length / 3);
+      for (let i = 0; i <= steps[u]; i++) {
+        for (let j = 0; j <= steps[v]; j++) {
+          const p = (2 * i) / steps[u] - 1, q = (2 * j) / steps[v] - 1;
+          const bump = (1 - p * p) * (1 - q * q);
+          // Both faces of a sheet hang the same way; a cushion's go apart.
+          const bend = a === thin ? puff - s * sag : puff;
+          const at = [0, 0, 0], n = [0, 0, 0];
+          at[a] = s * (size[a] / 2 - swell[a] + Math.min(bump * puff, swell[a])) - (a === thin ? bump * sag : 0);
+          at[u] = p * flat[u];
+          at[v] = q * flat[v];
+          // A cushion's edges are swollen in with its faces: the outline stays the size asked for.
+          n[a] = s;
+          n[u] = (2 * p * (1 - q * q) * bend) / Math.max(flat[u], 1e-6);
+          n[v] = (2 * q * (1 - p * p) * bend) / Math.max(flat[v], 1e-6);
+          this.corner(at[0], at[1] + h / 2, at[2], n[0], n[1], n[2]);
+        }
+      }
+      const row = steps[v] + 1;
+      for (let i = 0; i < steps[u]; i++) {
+        for (let j = 0; j < steps[v]; j++) {
+          const k = first[f] + i * row + j;
+          this.quad(k, k + row, k + row + 1, k + 1, s < 0);
+        }
+      }
+    }
+    if (soft) {
+      const corner = (a: number, s: number, i: number, j: number) => first[a * 2 + (s < 0 ? 1 : 0)] + i * (steps[(a + 2) % 3] + 1) + j;
+      for (let a = 0; a < 3; a++) {
+        const u = (a + 1) % 3, w2 = (a + 2) % 3;
+        for (const s of [1, -1]) {
+          for (const t of [1, -1]) {
+            // The strip between face (a, s) and its neighbour (u, t), along the third axis.
+            for (let k = 0; k < steps[w2]; k++) {
+              const i = t > 0 ? steps[u] : 0, j = s > 0 ? steps[a] : 0;
+              this.quad(corner(a, s, i, k), corner(u, t, k, j), corner(u, t, k + 1, j), corner(a, s, i, k + 1), s * t < 0);
+            }
+          }
+        }
+      }
+      for (let c = 0; c < 8; c++) {
+        const s = [c & 1 ? -1 : 1, c & 2 ? -1 : 1, c & 4 ? -1 : 1];
+        const at = [0, 1, 2].map((a) => corner(a, s[a], s[(a + 1) % 3] > 0 ? steps[(a + 1) % 3] : 0, s[(a + 2) % 3] > 0 ? steps[(a + 2) % 3] : 0));
+        this.tri(at[0], at[1], at[2], s[0] * s[1] * s[2] < 0);
+      }
+    }
+    this.block(0, h / 2, 0, w / 2, h / 2, d / 2);
+    this.m = outer;
+    return this;
+  }
+
+  /** A square bar from one point to another, w across and d deep (deep along z, or along x for a bar that runs along z). */
+  bar(color: number, a: readonly [number, number, number], b: readonly [number, number, number], w: number, d = w, r = 0.003): this {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const outer = this.m;
+    this.m = times(outer, standing(unit(dx, dy, dz)), a[0], a[1], a[2]);
+    this.box(color, w, length, d, 0, 0, 0, { r });
+    this.m = outer;
+    return this;
+  }
+
+  /** A round tube through the points [x, y, z, x, y, z, ...]; `r` may be one radius per point. */
+  tube(color: number, r: number | readonly number[], points: readonly number[], opts: { sides?: number } = {}): this {
+    this.begin(color);
+    const radius = (i: number) => (typeof r === 'number' ? r : r[i]);
+    const path: number[][] = [];
+    for (let i = 0; i < points.length / 3; i++) {
+      const at = [points[i * 3], points[i * 3 + 1], points[i * 3 + 2], radius(i)];
+      const last = path[path.length - 1];
+      if (last) {
+        const gap = Math.sqrt((at[0] - last[0]) ** 2 + (at[1] - last[1]) ** 2 + (at[2] - last[2]) ** 2);
+        const pieces = Math.min(8, Math.ceil(gap / (RING_M * 1.2)));
+        for (let k = 1; k < pieces; k++) path.push(at.map((v, n) => last[n] + ((v - last[n]) * k) / pieces));
+      }
+      path.push(at);
+    }
+    const biggest = Math.max(...path.map((p) => p[3]));
+    const sides = opts.sides ?? (biggest < 0.008 ? 5 : biggest < 0.02 ? 7 : biggest < 0.05 ? 10 : 16);
+    const ways = path.slice(1).map((p, i) => unit(p[0] - path[i][0], p[1] - path[i][1], p[2] - path[i][2]));
+    // A direction across the tube, carried along it so that it does not twist.
+    const first = ways[0];
+    let across = Math.abs(first[1]) < 0.9 ? unit(first[2], 0, -first[0]) : unit(0, -first[2], first[1]);
+    const rings: { at: number; along: [number, number, number] }[] = [];
+    path.forEach((p, i) => {
+      const before = ways[Math.max(0, i - 1)], after = ways[Math.min(ways.length - 1, i)];
+      const t = unit(before[0] + after[0], before[1] + after[1], before[2] + after[2]);
+      const lean = across[0] * t[0] + across[1] * t[1] + across[2] * t[2];
+      const n = (across = unit(across[0] - lean * t[0], across[1] - lean * t[1], across[2] - lean * t[2]));
+      const b = [t[1] * n[2] - t[2] * n[1], t[2] * n[0] - t[0] * n[2], t[0] * n[1] - t[1] * n[0]];
+      rings.push({ at: this.pos.length / 3, along: t });
+      for (let k = 0; k < sides; k++) {
+        const c = Math.cos((k / sides) * Math.PI * 2), s = Math.sin((k / sides) * Math.PI * 2);
+        const o = [n[0] * c + b[0] * s, n[1] * c + b[1] * s, n[2] * c + b[2] * s];
+        this.corner(p[0] + o[0] * p[3], p[1] + o[1] * p[3], p[2] + o[2] * p[3], o[0], o[1], o[2]);
+      }
+    });
+    for (let i = 1; i < rings.length; i++) {
+      for (let k = 0; k < sides; k++) {
+        const n = (k + 1) % sides;
+        this.quad(rings[i - 1].at + k, rings[i - 1].at + n, rings[i].at + n, rings[i].at + k);
+      }
+    }
+    for (const [end, way] of [[0, -1], [path.length - 1, 1]] as const) {
+      const { at, along } = rings[end];
+      const centre = this.cornerLike(at, along[0] * way, along[1] * way, along[2] * way, path[end]);
+      const rim: number[] = [];
+      for (let k = 0; k < sides; k++) rim.push(this.cornerLike(at + k, along[0] * way, along[1] * way, along[2] * way));
+      for (let k = 0; k < sides; k++) this.tri(centre, rim[k], rim[(k + 1) % sides], way < 0);
+    }
+    for (let i = 0; i < points.length / 3 - 1; i++) {
+      const [ax, ay, az, bx, by, bz] = points.slice(i * 3, i * 3 + 6);
+      const [dx, dy, dz] = [bx - ax, by - ay, bz - az];
+      const w = Math.max(radius(i), radius(i + 1)) * 0.85;
+      const outer = this.m;
+      this.m = times(outer, standing(unit(dx, dy, dz)), (ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);
+      this.block(0, 0, 0, w, Math.sqrt(dx * dx + dy * dy + dz * dz) / 2, w);
+      this.m = outer;
+    }
+    return this;
+  }
+
+  /**
+   * A turned piece about the upright axis at x, y, z: `profile` is [radius,
+   * height, ...] up its outside (and down its inside). `colors` gives each
+   * point of the profile its own.
+   */
+  turned(color: number, profile: readonly number[], x: number, y: number, z: number, opts: RoundOptions & { sx?: number; sz?: number; colors?: readonly number[] } = {}): this {
+    const outer = this.m;
+    this.m = moved(outer, x, y, z, opts);
+    this.begin(color);
+    const { sx = 1, sz = 1 } = opts;
+    const n = profile.length / 2;
+    let widest = 0, low = Infinity, high = -Infinity;
+    for (let i = 0; i < n; i++) {
+      widest = Math.max(widest, profile[i * 2]);
+      low = Math.min(low, profile[i * 2 + 1]);
+      high = Math.max(high, profile[i * 2 + 1]);
+    }
+    const sides = opts.sides ?? (widest < 0.02 ? 8 : widest < 0.06 ? 12 : widest < 0.2 ? 18 : 26);
+    const ways: [number, number][] = [];
+    for (let i = 1; i < n; i++) {
+      const dr = profile[i * 2] - profile[i * 2 - 2], dy = profile[i * 2 + 1] - profile[i * 2 - 1];
+      const l = Math.sqrt(dr * dr + dy * dy) || 1;
+      ways.push([dy / l, -dr / l]);
+    }
+    const ring = (i: number, nr: number, ny: number): number => {
+      if (opts.colors) this.rgb = linearRgb(opts.colors[i]);
+      const at = this.pos.length / 3;
+      for (let k = 0; k < sides; k++) {
+        const s = Math.sin((k / sides) * Math.PI * 2), c = Math.cos((k / sides) * Math.PI * 2);
+        this.corner(profile[i * 2] * s * sx, profile[i * 2 + 1], profile[i * 2] * c * sz, (nr * s) / sx, ny, (nr * c) / sz);
+      }
+      return at;
+    };
+    let below = ring(0, ways[0][0], ways[0][1]);
+    for (let i = 1; i < n; i++) {
+      const way = ways[i - 1], next = ways[i];
+      const round = next && way[0] * next[0] + way[1] * next[1] > SMOOTH_COS;
+      const above = round ? ring(i, way[0] + next[0], way[1] + next[1]) : ring(i, way[0], way[1]);
+      for (let k = 0; k < sides; k++) {
+        const j = (k + 1) % sides;
+        if (profile[i * 2 - 2] > 0) this.tri(below + k, below + j, above + j);
+        if (profile[i * 2] > 0) this.tri(below + k, above + j, above + k);
+      }
+      below = next && !round ? ring(i, next[0], next[1]) : above;
+    }
+    if (!opts.hollow) this.block(0, (low + high) / 2, 0, widest * sx * 0.8, (high - low) / 2, widest * sz * 0.8);
+    this.m = outer;
+    return this;
+  }
+
+  /** A ball, or an egg: half as wide as rx, half as high as ry, half as deep as rz, its middle at x, y, z. */
+  ball(color: number, rx: number, x: number, y: number, z: number, opts: RoundOptions & { ry?: number; rz?: number } = {}): this {
+    const { ry = rx, rz = rx } = opts;
+    const steps = Math.max(4, Math.round((opts.sides ?? (rx < 0.03 ? 8 : 14)) / 2));
+    const profile: number[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI;
+      profile.push(i === 0 || i === steps ? 0 : Math.sin(a) * rx, -Math.cos(a) * ry);
+    }
+    return this.turned(color, profile, x, y, z, { ...opts, sides: opts.sides ?? (rx < 0.03 ? 8 : 14), sz: rz / rx });
+  }
+
+  /** A flat piece cut to a convex outline [x, y, ...] (counterclockwise from the front), d thick, its back-to-front middle at z. */
+  cut(color: number, outline: readonly number[], d: number, x: number, y: number, z: number, turn: Turn = {}): this {
+    const outer = this.m;
+    this.m = moved(outer, x, y, z, turn);
+    this.begin(color);
+    const n = outline.length / 2;
+    let lx = Infinity, hx = -Infinity, ly = Infinity, hy = -Infinity;
+    for (let i = 0; i < n; i++) {
+      lx = Math.min(lx, outline[i * 2]);
+      hx = Math.max(hx, outline[i * 2]);
+      ly = Math.min(ly, outline[i * 2 + 1]);
+      hy = Math.max(hy, outline[i * 2 + 1]);
+    }
+    for (const s of [1, -1]) {
+      const at = this.pos.length / 3;
+      for (let i = 0; i < n; i++) this.corner(outline[i * 2], outline[i * 2 + 1], (s * d) / 2, 0, 0, s);
+      for (let i = 2; i < n; i++) this.tri(at, at + i - 1, at + i, s < 0);
+    }
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const [ax, ay, bx, by] = [outline[i * 2], outline[i * 2 + 1], outline[j * 2], outline[j * 2 + 1]];
+      const at = this.pos.length / 3;
+      for (const [px, py, pz] of [[ax, ay, d / 2], [ax, ay, -d / 2], [bx, by, -d / 2], [bx, by, d / 2]]) this.corner(px, py, pz, by - ay, ax - bx, 0);
+      this.quad(at, at + 1, at + 2, at + 3);
+    }
+    this.block((lx + hx) / 2, (ly + hy) / 2, 0, (hx - lx) / 2, (hy - ly) / 2, d / 2);
+    this.m = outer;
+    return this;
+  }
+
+  /**
+   * A curved sheet running along x: part of a round pipe of radius r, `thick`
+   * thick, `w` long, from angle `from` to `to` (radians, 0 = front, a quarter
+   * turn = up). `ends` closes its two ends.
+   */
+  arch(color: number, r: number, thick: number, from: number, to: number, w: number, x: number, y: number, z: number, opts: Turn & { ends?: boolean } = {}): this {
+    const outer = this.m;
+    this.m = moved(outer, x, y, z, opts);
+    this.begin(color);
+    const steps = Math.max(3, Math.round(((to - from) / Math.PI) * 10));
+    const inner = r - thick;
+    const on = (i: number, radius: number) => {
+      const a = from + ((to - from) * i) / steps;
+      return [Math.sin(a) * radius, Math.cos(a) * radius] as const;
+    };
+    for (const [radius, way] of [[r, 1], [inner, -1]] as const) {
+      const at = this.pos.length / 3;
+      for (let i = 0; i <= steps; i++) {
+        const [py, pz] = on(i, radius);
+        for (const s of [-1, 1]) this.corner((s * w) / 2, py, pz, 0, (way * py) / radius, (way * pz) / radius);
+      }
+      for (let i = 0; i < steps; i++) this.quad(at + i * 2, at + i * 2 + 1, at + i * 2 + 3, at + i * 2 + 2, way < 0);
+    }
+    // The two long edges, then the two ends (a rim, or a whole wall).
+    for (const [i, way] of [[0, -1], [steps, 1]] as const) {
+      const a = from + ((to - from) * i) / steps;
+      const at = this.pos.length / 3;
+      const [oy, oz] = on(i, r), [iy, iz] = on(i, inner);
+      for (const [py, pz] of [[oy, oz], [iy, iz]]) for (const s of [-1, 1]) this.corner((s * w) / 2, py, pz, 0, way * Math.cos(a), -way * Math.sin(a));
+      this.quad(at, at + 1, at + 3, at + 2, way < 0);
+    }
+    for (const s of [-1, 1]) {
+      const at = this.pos.length / 3;
+      if (opts.ends) {
+        const [my, mz] = [(on(0, r)[0] + on(steps, r)[0]) / 2, (on(0, r)[1] + on(steps, r)[1]) / 2];
+        this.corner((s * w) / 2, my, mz, s, 0, 0);
+        for (let i = 0; i <= steps; i++) this.corner((s * w) / 2, ...on(i, r), s, 0, 0);
+        for (let i = 0; i < steps; i++) this.tri(at, at + 1 + i, at + 2 + i, s > 0);
+        // The same wall from inside.
+        const back = this.pos.length / 3;
+        this.corner((s * (w - thick)) / 2, my, mz, -s, 0, 0);
+        for (let i = 0; i <= steps; i++) this.corner((s * (w - thick)) / 2, ...on(i, r), -s, 0, 0);
+        for (let i = 0; i < steps; i++) this.tri(back, back + 1 + i, back + 2 + i, s < 0);
+      } else {
+        for (let i = 0; i <= steps; i++) for (const radius of [r, inner]) this.corner((s * w) / 2, ...on(i, radius), s, 0, 0);
+        for (let i = 0; i < steps; i++) this.quad(at + i * 2, at + i * 2 + 1, at + i * 2 + 3, at + i * 2 + 2, s < 0);
+      }
+    }
+    this.m = outer;
+    return this;
+  }
+
+  /** The finished mesh, with its soft shade. `floor` false leaves out the shade of the floor (for a piece that hangs). */
+  mesh(floor = true): ShapeMesh {
+    const colors = new Float32Array(this.col);
+    this.shade(colors, floor);
+    const count = this.pos.length / 3;
+    const total = FINISHES.reduce((n, f) => n + this.tris[f].length, 0);
+    const indices = count > 65535 ? new Uint32Array(total) : new Uint16Array(total);
+    let at = 0;
+    for (const f of FINISHES) {
+      indices.set(this.tris[f], at);
+      at += this.tris[f].length;
+    }
+    const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < this.pos.length; i++) {
+      min[i % 3] = Math.min(min[i % 3], this.pos[i]);
+      max[i % 3] = Math.max(max[i % 3], this.pos[i]);
+    }
+    return {
+      positions: new Float32Array(this.pos),
+      normals: new Float32Array(this.nor),
+      colors,
+      indices,
+      counts: { solid: this.tris.solid.length, glow: this.tris.glow.length, glass: this.tris.glass.length },
+      min,
+      max,
+    };
+  }
+
+  private begin(color: number): void {
+    this.part++;
+    this.rgb = linearRgb(color);
+  }
+
+  private corner(x: number, y: number, z: number, nx: number, ny: number, nz: number): number {
+    const m = this.m;
+    this.pos.push(m[0] * x + m[1] * y + m[2] * z + m[3], m[4] * x + m[5] * y + m[6] * z + m[7], m[8] * x + m[9] * y + m[10] * z + m[11]);
+    this.nor.push(...unit(m[0] * nx + m[1] * ny + m[2] * nz, m[4] * nx + m[5] * ny + m[6] * nz, m[8] * nx + m[9] * ny + m[10] * nz));
+    this.col.push(...this.rgb);
+    this.partOf.push(this.part);
+    return this.pos.length / 3 - 1;
+  }
+
+  /** Another corner where corner `i` is (or at `place`, in the part's space), with its own normal: a hard edge. */
+  private cornerLike(i: number, nx: number, ny: number, nz: number, place?: readonly number[]): number {
+    if (place) return this.corner(place[0], place[1], place[2], nx, ny, nz);
+    const at = this.corner(0, 0, 0, nx, ny, nz);
+    for (let k = 0; k < 3; k++) this.pos[at * 3 + k] = this.pos[i * 3 + k];
+    return at;
+  }
+
+  private tri(a: number, b: number, c: number, flip = false): void {
+    this.tris[this.finish].push(a, flip ? c : b, flip ? b : c);
+  }
+
+  private quad(a: number, b: number, c: number, d: number, flip = false): void {
+    this.tri(a, b, c, flip);
+    this.tri(a, c, d, flip);
+  }
+
+  private block(x: number, y: number, z: number, hx: number, hy: number, hz: number): void {
+    if (this.finish !== 'solid') return;
+    this.blockers.push({ part: this.part, m: moved(this.m, x, y, z, {}), half: [hx, hy, hz] });
+  }
+
+  /** Darkens each corner by how much of the light around it the other parts, and the floor, keep away. */
+  private shade(colors: Float32Array, floor: boolean): void {
+    const glowing = new Uint8Array(this.pos.length / 3);
+    for (const i of this.tris.glow) glowing[i] = 1;
+    const { blockers } = this;
+    // Every direction in each box's own space, once; and how far a box reaches from its middle.
+    const local = new Float64Array(blockers.length * RAYS * 3), reach = new Float64Array(blockers.length);
+    blockers.forEach(({ m, half }, n) => {
+      reach[n] = Math.sqrt(half[0] ** 2 + half[1] ** 2 + half[2] ** 2);
+      DIRECTIONS.forEach((d, k) => {
+        for (let axis = 0; axis < 3; axis++) local[(n * RAYS + k) * 3 + axis] = m[axis] * d[0] + m[4 + axis] * d[1] + m[8 + axis] * d[2];
+      });
+    });
+    const near = new Float64Array(RAYS), facing = new Float64Array(RAYS), o = new Float64Array(3);
+    for (let i = 0; i < glowing.length; i++) {
+      if (glowing[i]) continue;
+      const nx = this.nor[i * 3], ny = this.nor[i * 3 + 1], nz = this.nor[i * 3 + 2];
+      const px = this.pos[i * 3] + nx * 0.003, py = this.pos[i * 3 + 1] + ny * 0.003, pz = this.pos[i * 3 + 2] + nz * 0.003;
+      for (let k = 0; k < RAYS; k++) {
+        const d = DIRECTIONS[k];
+        facing[k] = d[0] * nx + d[1] * ny + d[2] * nz;
+        near[k] = floor && d[1] < 0 ? Math.max(0, py) / -d[1] : REACH_M;
+      }
+      for (let n = 0; n < blockers.length; n++) {
+        const { part, m, half } = blockers[n];
+        if (part === this.partOf[i]) continue;
+        const dx = px - m[3], dy = py - m[7], dz = pz - m[11];
+        const away2 = dx * dx + dy * dy + dz * dz, r2 = reach[n] * reach[n];
+        if (away2 > (reach[n] + Math.min(REACH_M, reach[n] * SMALL)) ** 2) continue;
+        for (let axis = 0; axis < 3; axis++) o[axis] = m[axis] * dx + m[4 + axis] * dy + m[8 + axis] * dz;
+        for (let k = 0; k < RAYS; k++) {
+          if (facing[k] <= 0.02) continue;
+          // Most directions miss the ball around the box: one dot product tells.
+          const d = DIRECTIONS[k];
+          const along = -(d[0] * dx + d[1] * dy + d[2] * dz);
+          if (away2 > r2 && (along < 0 || away2 - along * along > r2)) continue;
+          near[k] = Math.min(near[k], enters(o, local, (n * RAYS + k) * 3, half));
+        }
+      }
+      let open = 0, all = 0;
+      for (let k = 0; k < RAYS; k++) {
+        if (facing[k] <= 0.02) continue;
+        all += facing[k];
+        open += facing[k] * Math.min(1, near[k] / REACH_M);
+      }
+      const light = 1 - DEPTH * (1 - open / all);
+      for (let k = 0; k < 3; k++) colors[i * 3 + k] *= light;
+    }
+  }
+}
+
+/** A shape and where it stands: its place, its turn (yaw, pitch, roll) and how far it is stretched. */
+export interface PlacedShape {
+  shape: ShapeMesh;
+  at: { x: number; y: number; z: number };
+  turn: Turn;
+  scale: { x: number; y: number; z: number };
+}
+
+/** Many shapes as one mesh: a whole dressed set in at most three draw calls. */
+export function joinShapes(placed: readonly PlacedShape[]): ShapeMesh {
+  const corners = placed.reduce((n, p) => n + p.shape.positions.length / 3, 0);
+  const counts = { solid: 0, glow: 0, glass: 0 };
+  for (const { shape } of placed) for (const f of FINISHES) counts[f] += shape.counts[f];
+  const positions = new Float32Array(corners * 3), normals = new Float32Array(corners * 3), colors = new Float32Array(corners * 3);
+  const total = counts.solid + counts.glow + counts.glass;
+  const indices = corners > 65535 ? new Uint32Array(total) : new Uint16Array(total);
+  const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  const next = { solid: 0, glow: counts.solid, glass: counts.solid + counts.glow };
+  let base = 0;
+  for (const { shape, at, turn, scale } of placed) {
+    const m = moved(NONE, at.x, at.y, at.z, turn);
+    const k = [scale.x || 1, scale.y || 1, scale.z || 1];
+    const n = shape.positions.length / 3;
+    colors.set(shape.colors, base * 3);
+    for (let i = 0; i < n; i++) {
+      const o = (base + i) * 3;
+      const [x, y, z] = [shape.positions[i * 3] * k[0], shape.positions[i * 3 + 1] * k[1], shape.positions[i * 3 + 2] * k[2]];
+      const [nx, ny, nz] = [shape.normals[i * 3] / k[0], shape.normals[i * 3 + 1] / k[1], shape.normals[i * 3 + 2] / k[2]];
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      for (let axis = 0; axis < 3; axis++) {
+        const [a, b, c, d] = [m[axis * 4], m[axis * 4 + 1], m[axis * 4 + 2], m[axis * 4 + 3]];
+        const v = a * x + b * y + c * z + d;
+        positions[o + axis] = v;
+        normals[o + axis] = (a * nx + b * ny + c * nz) / l;
+        min[axis] = Math.min(min[axis], v);
+        max[axis] = Math.max(max[axis], v);
+      }
+    }
+    let from = 0;
+    for (const f of FINISHES) {
+      for (let i = 0; i < shape.counts[f]; i++) indices[next[f] + i] = shape.indices[from + i] + base;
+      next[f] += shape.counts[f];
+      from += shape.counts[f];
+    }
+    base += n;
+  }
+  return { positions, normals, colors, indices, counts, min, max };
+}
+
+/** How far from `o` a ray enters a box centred on the origin (Infinity: it misses). Its direction is at `at` in `way`. */
+function enters(o: Float64Array, way: Float64Array, at: number, half: readonly number[]): number {
+  let from = 0, to = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const d = way[at + k];
+    if (Math.abs(d) < 1e-9) {
+      if (Math.abs(o[k]) > half[k]) return Infinity;
+      continue;
+    }
+    const a = (-half[k] - o[k]) / d, b = (half[k] - o[k]) / d;
+    from = Math.max(from, a < b ? a : b);
+    to = Math.min(to, a < b ? b : a);
+  }
+  return from <= to ? from : Infinity;
+}
