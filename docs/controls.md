@@ -421,7 +421,7 @@ Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors
 
 **AI Prompt Text** downloads `<scene-name>-ai-prompts.txt`: one description for each camera, in plain words, for a program that makes pictures or video. It says the shot size and the angle, who is where in the frame, what they look like, how they stand and what they do, the walls and furniture in the frame, the light as that camera sees it, the lens, the depth of field, the move and the aspect ratio. What SetView cannot know stands in [brackets].
 
-**Time of day.** The presets of the Solar Studio go by the sun, not by the clock: golden hour is when the sun stands 3 degrees above the horizon at the scene's place and date, blue hour when it is 5 degrees below, high noon when it is highest. A preset keeps the place, the date and north. In AR, Golden Hour and High Noon on the sun's pop-up do the same.
+**Time of day.** The presets of the Solar Studio go by the sun, not by the clock: golden hour is when the sun stands 5 degrees above the horizon at the scene's place and date, blue hour when it is 5 degrees below, high noon when it is highest. A preset keeps the place, the date and north. In AR, Golden Hour and High Noon on the sun's pop-up do the same.
 
 ## Desktop 3D preview toolbar (P3.3 upgrade)
 
@@ -431,8 +431,8 @@ Sizes snap to 6 in (or 10 cm), wall heights to a standard flat when close. Doors
 | Walls (N): On/Off | Shows or hides the scene walls |
 | Cut: Off / Cut: CAM | Camera cut preview. In orbit view it cycles Off, then each camera: the walls wild for that camera are hidden, as its Camera View hides them. In a lens view it is on by itself, for the camera you look through (press it to see everything), and also leaves out what Camera View leaves out (paths and marks, camera gizmos, light stands, the floor plan; the scan films as Solid in Occlude). In Video Village each slot is cut for its own camera |
 | Stands (N): On/Off | Light stands and their volumetric beams. The light itself stays |
-| Light: Lamps / Daylight / Work light | What lights the set: its own lamps, with the sun and the sky for a set outdoors, or an even light that shows everything (see below). Remembered on this device |
-| Time of day | Only for a set outdoors: drag it through the day and the sky, the sun and the shadows follow. Letting go is one undo step |
+| Light: Lamps / Daylight / LED walls / Work light | What lights the set: its own lamps, with its LED walls or, for a set outdoors, the sun and the sky; or an even light that shows everything (see below). Remembered on this device |
+| Time of day | For a set outdoors, and for LED walls that show the sky: drag it through the day and the sky, the sun and the shadows follow. Letting go is one undo step |
 | Plan: N% | Floor-plan underlay opacity in the preview only (0, 25, 50, 75, 100%); the saved opacity is unchanged |
 | Walls from scan | Convert room to walls (above) |
 | Match Cam to View | Orbit view only (greyed out in a lens view and in Video Village). Moves the active camera to this view and aims it the same way, roll removed, its lens kept. With no camera it adds one here (CAM A in an empty scene) with the lens Place: Camera would choose. One undo step. Then the view backs off 0.75 m along its own axis so the camera shows in front of you; Look Through in its inspector gives the exact frame |
@@ -454,7 +454,7 @@ The chip at the top right is read-only frame stats, updated four times a second:
 - **Spot** has the cone you set and a hard shadow, **point** shines all around, **area** is a wide, soft panel with a soft shadow.
 - **What blocks light:** walls, people, props, dressing, an uploaded model, a scanned room. Glass does not. Light bounces only as a little even light in the lamps' color, more with more lamps.
 - **Limits.** The eight strongest lamps light the set and the four strongest of them throw shadows; the others shine through walls. A scan or a splat cloud keeps the light it was photographed in.
-- **No lamp on:** the work light. A headset's own browser starts with the work light too.
+- **No lamp on, and no LED walls:** the work light. A headset's own browser starts with the work light too.
 
 ### Outdoors
 
@@ -465,6 +465,25 @@ The chip at the top right is read-only frame stats, updated four times a second:
 - **Color.** The camera's white is daylight: the low sun is warm, shade is blue, tungsten is orange.
 - **At night** the light is a full moon's, across the sky from the sun. The real moon's phase and place are not computed.
 - **Limits.** The land around the set is flat and empty: walls and props make the place. Clouds are a look for the cover you set, not a forecast, and they throw no shadows. A scan or a splat cloud keeps the light it was photographed in.
+
+### LED walls
+
+The walls of an LED volume show a picture: in the preview, in Camera View and takes, in animatics and in the headset. **ICVFX Volume** on the scene page (**ICVFX** in the preview) opens the studio:
+
+| Tab | What it is for |
+|---|---|
+| Stages | Five stock stages, from one flat wall to a full circle with a ceiling. One takes the place of the walls there are; the camera of the stage stays |
+| Walls | What the walls show, and each wall by itself: its kind (curved, flat, on wheels, ceiling, floor), size, pixel pitch, place, turn and brightness. The line under its name counts its pixels |
+| Moiré Check | Whether the camera of the stage sees moiré on the wall it looks at, from its lens, aperture, focus and distance; how near, how far or how focused it would be safe. The numbers can be tried without changing the camera |
+| nDisplay & OpenUSD | The stage as an nDisplay configuration, as a script that sets it up in Unreal (nDisplay runs on Windows and Linux only), and as meshes in USD |
+
+- **What they show.** The sky of the scene, for its place, date, hour and weather (Solar Studio); a test grid with a square for every 50 cm cabinet; or a picture of your own, PNG or JPEG. One that is twice as wide as high is a panorama: it goes all the way round the stage, its middle straight ahead. Any other covers the walls that stand, from the left end to the right.
+- **Right through the lens.** As on a real stage, the picture inside the camera's frame is drawn for that camera: the horizon is level with the lens wherever the camera goes, and it does not slide along the wall. Around the frame the picture is right for somebody in the middle of the stage. In the free view the frame is a blue line on the wall; it belongs to the camera picked in the Moiré Check, else to the active one. Through a lens, in a take and in every shot of an animatic, the whole wall is drawn for the camera that films.
+- **Their light** falls on the set with **Light: Lamps**, in the colors of what they show. A white of 1000 nits is the picture's white; a wall that is dimmer looks dimmer and gives less.
+- **The hour** can be dragged in the preview: the sky on the walls goes along.
+- **A live session** gets the stage and the choice. The file of your own picture stays on your device: the others see the sky until they open a package of the scene.
+- **In a package** the walls go along as models, with their picture. In Unreal they are right through every camera as well ([UNREAL-HANDOFF.md](../UNREAL-HANDOFF.md)).
+- **Limits.** Under the sky there is only bare land: for a street or a skyline, use a picture. The walls' light comes from one side and from all around, without shadows. In the headset the sky has no single clouds.
 
 ## Desktop blocking editor (P1)
 
@@ -581,7 +600,8 @@ Every length prints in feet and inches and in metres; the Units setting on this 
 - **The same cuts as the edit lists.** The EDL, FCPXML and CSV files of NLE & EDL Export have these shots, at these timecodes.
 - **What is in the picture** is what Camera View shows: the set, the scan as it is displayed, haze and beams, moves, zooms and followed actors, without paths, camera bodies and other planning aids. A camera waits at its first mark until its shot begins.
 - **How long it takes.** An MP4 is worked out frame by frame, usually faster than it plays, and has every frame exactly once. A browser that cannot do that (no H.264 or AAC encoder) records the video while it plays, as WebM always is: it then takes as long as it lasts, so keep the tab in front.
-- **Not in it:** depth of field; and an LED wall shows the picture as it was last set, not for each camera.
+- **LED walls** are drawn for each camera in turn, as if the stage followed it.
+- **Not in it:** depth of field.
 
 ## New Scene templates and Send to computer (P3)
 
@@ -593,11 +613,11 @@ Every length prints in feet and inches and in metres; the Units setting on this 
 | 3-Wall Interview Set | Three 10 ft walls open toward the start point, two seated actors facing each other, CAM A (50 mm) and CAM B (85 mm) aimed at the subject, key, fill and back light |
 | 4-Wall Interior Room | A closed 16 x 16 ft room around the start point with a door and a window, two standing actors, CAM A (24 mm) and CAM B (35 mm), key and fill |
 | Street Exterior | Outdoors at golden hour: a brick house front with a door and windows, a sidewalk, a road, a parked car, a tree, a street lamp and a bench, two standing actors, CAM A (35 mm) and CAM B (85 mm); the sun is its only light |
-| ICVFX LED Volume | A 180 degree LED wall (5 m radius) in front of you, switched on and latched to CAM A (35 mm), one actor, a key light |
+| ICVFX LED Volume | A 180 degree LED wall (5 m radius) in front of you with the sky of a golden hour, CAM A (35 mm) as the camera of the stage, one actor, a key light |
 
 The Empty card has focus when the picker opens, so N then Enter makes an empty scene as before. The arrow keys move between the cards, Enter or Space (or a click) creates, Escape or Cancel closes without creating anything. If the picker cannot load, New Scene makes an empty scene.
 
-**Send to computer** (shown while the dev server's LAN drop box answers) posts the scene's `.setview.json`, or a `.setviewpkg` when the scene holds files the JSON cannot carry: a scan, splat clouds, uploaded prop models, a floor-plan image, a Photo original or recorded cue takes. On the other device **Open package** opens it with its files (for a scene that device already holds it asks: update it, or import a copy). A package over 1 GB is refused before anything is uploaded, with a pointer to **Package** on the scene row; files the device no longer holds are listed in a warning, as Package does.
+**Send to computer** (shown while the dev server's LAN drop box answers) posts the scene's `.setview.json`, or a `.setviewpkg` when there is more to the scene than the JSON can carry: files (a scan, splat clouds, uploaded prop models, a floor-plan image, a picture on the LED walls, a Photo original, recorded cue takes), or people, walls, furniture, set dressing and LED walls, which go to Unreal as models. On the other device **Open package** opens it with its files (for a scene that device already holds it asks: update it, or import a copy). A package over 1 GB is refused before anything is uploaded, with a pointer to **Package** on the scene row; files the device no longer holds are listed in a warning, as Package does.
 
 ## Collaboration in AR (P2)
 

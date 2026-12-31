@@ -2313,7 +2313,7 @@ def run_real_import_tests(tmp, pkgs, older, sample_json):
     """
     The real import_scene_to_unreal, UeOps and the ue_* helpers in a second copy of the importer,
     against make_fake_unreal (review ROB-4; the glue tests above re-implement steps 2b to 4): the
-    three scenes npm run verify:unreal imports, and a package from before the set and the people
+    sample scene and its two packages that npm run verify:unreal imports, and a package from before the set and the people
     were in it, pass check() in one project, one after the other (models imported by the GLB
     package, reused by the PLY package; each import replacing the last), and injected failures
     show the wiring of the failure paths: a set or a person that does not import, the steps

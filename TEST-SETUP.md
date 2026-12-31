@@ -90,7 +90,7 @@ npm run build                       # tsc --noEmit + vite build + the 450 kB sta
 python3 -m py_compile Content/Python/*.py
 python3 test/import-test.py         # Unreal importer coordinate oracle
 python3 Content/Python/setview_solar_bridge.py --verify
-npm run embed:python -- --check     # src/generated/importSetviewPy.ts matches the .py
+npm run embed:python -- --check     # the scripts built into the page (src/generated) match Content/Python
 npm run test:bridge                 # scripts/bridge.mjs end to end over loopback: DMX, LiveLink and the /collab relay
 npm run test:bridges                # Python bridges against the TypeScript engines
 ```

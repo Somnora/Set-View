@@ -43,7 +43,7 @@ jobs:
         run: python3 test/import-test.py
       - name: Solar bridge self-check
         run: python3 Content/Python/setview_solar_bridge.py --verify
-      - name: Embedded importer in sync (src/generated/importSetviewPy.ts = Content/Python/import_setview.py)
+      - name: Embedded Unreal scripts in sync (src/generated = Content/Python)
         run: npm run embed:python -- --check
       - name: Browser bridge end to end (scripts/bridge.mjs over loopback)
         run: npm run test:bridge
