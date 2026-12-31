@@ -42,7 +42,8 @@ export async function packageModels(scene: SceneData, bodies?: Bodies): Promise<
 }
 
 async function peopleModels(scene: SceneData, bodies?: Bodies): Promise<ModelFile[]> {
-  const frames = sequenceSeconds(scene) * MODEL_FPS + 1;
+  // From the first frame to the last, and one more: an animation that is over in the last frame starts again there, in Unreal.
+  const frames = sequenceSeconds(scene) * MODEL_FPS + 2;
   const people = await actingPeople(scene, MODEL_FPS, frames, bodies);
   return people.map(({ glb, ...who }, i) => ({ item: { kind: 'model', role: 'actor', path: `models/actor-${i + 1}.glb`, ...who, fps: MODEL_FPS, frames }, data: glb }));
 }
@@ -51,12 +52,12 @@ async function peopleModels(scene: SceneData, bodies?: Bodies): Promise<ModelFil
 async function setModel(scene: SceneData): Promise<ModelFile[]> {
   const pieces: GlbPiece[] = [];
   const things: PlacedModel[] = [];
-  const place = (what: PlacedModel['what'], id: string, name: string, mesh: string, m: THREE.Matrix4): void => {
+  const place = (what: PlacedModel['what'], id: string, name: string, mesh: string, m: THREE.Matrix4, on?: string): void => {
     const position = new THREE.Vector3(), rotation = new THREE.Quaternion(), scale = new THREE.Vector3();
     m.decompose(position, rotation, scale);
     const short = (v: number) => Math.round(v * 1e7) / 1e7;
     const [x, y, z] = position.toArray().map(short), [sx, sy, sz] = scale.toArray().map(short), [qx, qy, qz, qw] = rotation.toArray().map(short);
-    things.push({ what, id, name, mesh, position: [x, y, z], rotation: [qx, qy, qz, qw], scale: [sx, sy, sz] });
+    things.push({ what, id, ...(on && { on }), name, mesh, position: [x, y, z], rotation: [qx, qy, qz, qw], scale: [sx, sy, sz] });
   };
 
   const walls = new ArchitectureRenderer();
@@ -74,7 +75,7 @@ async function setModel(scene: SceneData): Promise<ModelFile[]> {
       doors.flatMap((door) => door.children.map((leaf) => ({ leaf, id: door.name.slice('door_'.length) }))).forEach(({ leaf, id }, n) => {
         const own = `${mesh}_door_${n + 1}`;
         pieces.push({ name: own, object: leaf });
-        place('door', id, `${wall.name} door`, own, leaf.matrixWorld);
+        place('door', id, `${wall.name} door`, own, leaf.matrixWorld, wall.id);
       });
     });
 
@@ -86,8 +87,10 @@ async function setModel(scene: SceneData): Promise<ModelFile[]> {
         const made = shape();
         if (!made) return null;
         const base = kind.replace(/[^A-Za-z0-9]+/g, '_');
+        // Unreal's names do not tell upper from lower case.
+        const taken = new Set(pieces.map((p) => p.name.toLowerCase()));
         let name = base;
-        for (let n = 2; pieces.some((p) => p.name === name); n++) name = `${base}_${n}`;
+        for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base}_${n}`;
         known.set(key, name);
         pieces.push({ name, object: new ShapeModel(made) });
       }

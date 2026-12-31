@@ -2,10 +2,12 @@
 """
 Checks an Unreal import against what SetView expects: reads the scene that
 was imported (a .setview.json or a .setviewpkg) and the import_report.json a
-headless UnrealEditor-Cmd run wrote, and compares every spawned camera, actor,
-light, wall, prop (cube proxies, stepped steps and uploaded models), the scan
-mesh and its moved furniture, the Photo-mode original, and what the cameras and
-actors do when Unreal plays the sequence (test/unreal-play.py), within tolerance.
+headless UnrealEditor-Cmd run wrote, and compares every spawned camera, actor
+(a cylinder, or the person from the package, joint by joint), light, wall, door,
+prop (from the package's set, cube proxies, stepped steps and uploaded models)
+and piece of set dressing, the scan mesh and its moved furniture, the Photo-mode
+original, and what the cameras and actors do when Unreal plays the sequence
+(test/unreal-play.py), within tolerance.
 
   python3 test/check-import-report.py <scene.setview.json|.setviewpkg> <import_report.json>
 
@@ -17,12 +19,14 @@ those helpers against SetView's own TypeScript (three.js for the recentre,
 the node matrices, the PLY reader and setPhoto), so this closes the chain:
 SetView's numbers, then the importer's maths, then what Unreal actually built.
 
-Models, steps and the Photo original are compared twice: each actor's
+The set, models, steps and the Photo original are compared twice: each actor's
 transform against the recipe the importer must use, and the world statistics
 of what Unreal stored (its StaticMesh LOD 0 read back and placed by the actor:
 bounds, area, area-weighted centroid, facing) against the same statistics of
 SetView's own transform chain over the packaged bytes (P + Q (S (.) (v - c))
-for a prop, M v for the original). Facing is judged by winding: Unreal's
+for a prop, M v for the original). A person's joints are compared with the
+skeleton and the keys in their file, worked out here by glTF's own rules, on the
+actor's path. Facing is judged by winding: Unreal's
 windingOutward must be s^3 times SetView's outward term (s = 100 for a glTF
 import, SCALE_M_TO_CM for an OBJ the importer wrote), because a file's normals
 survive a reversed winding and Unreal culls by winding.
@@ -36,6 +40,7 @@ Orientation is compared by basis vectors, not Euler angles: Unreal hands
 gimbal-locked rotators (a lying actor) back as a different but equal triple.
 Exit code 0 when everything matches, 1 with a list of mismatches otherwise.
 """
+import bisect
 import json
 import math
 import os
@@ -55,6 +60,7 @@ AXIS_TOL = 1e-3
 # models, steps and the Photo original (whose scales run from 0.01 to 20).
 SCALE_TOL = 1e-4
 BOUNDS_TOL_CM = 1.0
+JOINT_TOL_CM = 0.5
 CENTROID_TOL_CM = 0.5
 AREA_REL_TOL = 1e-3
 WINDING_REL_TOL = 1e-2
@@ -301,10 +307,11 @@ def setview_steps_mesh(prop: Dict[str, Any]) -> Tuple[List[Vec3], List[int], Lis
     return world, list(tris), out_n
 
 
-def model_source(package_path: str, key: str) -> Tuple[List[Mesh], Vec3, str]:
+def model_source(package_path: str, key: str) -> Tuple[List[Mesh], Vec3, str, List[str]]:
     """A packaged model as SetView reads it: per Unreal StaticMesh (glTF: per mesh node,
     its primitives together; OBJ: one) the model-frame points and triangles, three's
-    recentre offset, and the file type. Raises StatsUnavailable for compressed data."""
+    recentre offset, the file type, and which meshes one can see through. Raises
+    StatsUnavailable for compressed data."""
     idx = m.read_package_index(package_path)
     ent = m.package_prop_entry(idx, key)
     if not ent:
@@ -318,17 +325,19 @@ def model_source(package_path: str, key: str) -> Tuple[List[Mesh], Vec3, str]:
         except m.ModelFormatError as e:  # Draco / meshopt: Unreal decodes them, this checker cannot
             raise StatsUnavailable(str(e))
         meshes = _per_mesh_node(prims)
+        looks = doc.get('materials') or []
+        glass = [p['name'] for p in prims if p['material'] is not None and looks[p['material']].get('alphaMode') == 'BLEND']
         bounds = m.gltf_model_bounds(doc, buffers)
     elif file_type == 'obj':
         geom = m.parse_obj_geometry(_obj_text(data))
         p = geom['positions']
         meshes = [([(p[i], p[i + 1], p[i + 2]) for i in range(0, len(p) - 2, 3)], list(geom['triangles']))]
-        bounds = m.obj_model_bounds(geom)
+        bounds, glass = m.obj_model_bounds(geom), []
     else:
         raise ValueError(f'model {key} is a {file_type!r} file, which the importer does not import')
     if bounds is None:
         raise StatsUnavailable(f'model {key}: no bounds')
-    return meshes, tuple(m.recentre_offset(bounds)), file_type
+    return meshes, tuple(m.recentre_offset(bounds)), file_type, glass
 
 
 def photo_source(package_path: str, plan: Dict[str, Any]) -> List[Mesh]:
@@ -348,6 +357,55 @@ def photo_source(package_path: str, plan: Dict[str, Any]) -> List[Mesh]:
         pts, tris = m.ply_mesh_points(m.read_ply_mesh(data))
         return [([tuple(p) for p in pts], list(tris))]
     raise ValueError(f"no import route for the original's format {plan.get('format')!r}")
+
+
+class Acting:
+    """A person's file from the package: where the joints are at a moment, by glTF's rules
+    (the skeleton, its keys, and between two keys what lies between them)."""
+
+    def __init__(self, glb: bytes):
+        doc, buffers = m.gltf_document(glb, 'glb')
+        self.pictures = m.gltf_image_count(doc)
+        self.cut_out = sorted(look['name'] for look in doc['materials'] if look.get('alphaMode') == 'MASK')
+        self.nodes = doc['nodes']
+        self.above = {child: i for i, node in enumerate(self.nodes) for child in node.get('children') or []}
+        self.index = {node.get('name'): i for i, node in enumerate(self.nodes)}
+        self.keys: Dict[int, Dict[str, Any]] = {}
+        for channel in doc['animations'][0]['channels']:
+            sampler, target = doc['animations'][0]['samplers'][channel['sampler']], channel['target']
+            times = [t for t, in m._accessor_tuples(doc, buffers, sampler['input'], 'no times')]
+            self.keys.setdefault(target['node'], {})[target['path']] = (times, m._accessor_tuples(doc, buffers, sampler['output'], 'no keys'))
+        self.seconds = max(times[-1] for paths in self.keys.values() for times, _values in paths.values())
+
+    def _local(self, i: int, seconds: float) -> List[float]:
+        node = dict(self.nodes[i])
+        for path, (times, values) in self.keys.get(i, {}).items():
+            after = min(bisect.bisect_left(times, seconds - 1e-6), len(times) - 1)
+            before = max(after - 1, 0) if times[after] > seconds + 1e-6 else after
+            u = (seconds - times[before]) / (times[after] - times[before]) if after != before else 0.0
+            value = [a + (b - a) * u for a, b in zip(values[before], values[after])]
+            long = math.hypot(*value) if path == 'rotation' else 1.0
+            node[path] = [v / long for v in value]
+        return m.gltf_node_local_matrix(node)
+
+    def joint(self, name: str, seconds: float) -> Vec3:
+        """In the figure's own space, metres: feet at the origin, facing +Z."""
+        i: Optional[int] = self.index[name]
+        at = (0.0, 0.0, 0.0)
+        while i is not None:
+            at = m.mat4_point(self._local(i, seconds), at)
+            i = self.above.get(i)
+        return at
+
+    def joints_ue(self, actor: Dict[str, Any], scale: float, seconds: float) -> Dict[str, Vec3]:
+        """In Unreal's world (cm), for the actor standing where `actor` says."""
+        p, heading = m.sv_vec(actor.get('position')), float(actor.get('rotationY') or 0.0)
+        c, s = math.cos(heading), math.sin(heading)
+        out = {}
+        for name in m.REPORT_JOINTS:
+            x, y, z = self.joint(name, min(seconds, self.seconds))
+            out[name] = m.sv_to_ue_location({'x': p['x'] + scale * (x * c + z * s), 'y': p['y'] + scale * y, 'z': p['z'] + scale * (z * c - x * s)})
+        return out
 
 
 def expected_world_stats(points_m: List[Vec3], triangles: List[int]) -> Dict[str, Any]:
@@ -480,6 +538,71 @@ def _check_steps(c: Checker, p: Dict[str, Any], got: Dict[str, Any], plan: Dict[
     c.contains(got.get('actorBounds'), stats.get('bounds'), f'{what}: Unreal actor bounds')
 
 
+def _check_shape(c: Checker, got: Dict[str, Any], meshes: List[Mesh], place: Any, scale: float, what: str) -> None:
+    """What Unreal stored of a shape and its actor placed, against the same shape where SetView draws it:
+    `place` moves its points (m) there. `scale`: Unreal's units a metre in the stored mesh."""
+    stats = got.get('stats')
+    if not _stats_usable(c, stats, what):
+        return
+    if not c.stats(stats, expected_world_stats(*_concat([(place(pts), tris) for pts, tris in meshes])), what):
+        return
+    want, absolute = expected_outward(meshes)
+    if want > 0 and _meaningful(want, absolute):
+        _closed_facing(c, stats, want, scale, what)
+    else:
+        c.note(f'{what}: an open shape (SetView outward term {want:.6g} of {absolute:.6g}): facing not compared')
+    c.contains(got.get('actorBounds'), stats.get('bounds'), f'{what}: Unreal actor bounds')
+
+
+def _check_set(c: Checker, got: Any, want: Optional[Dict[str, Any]], package_path: Optional[str], safe: str) -> None:
+    """The set of a package: every thing in it an actor of its own where SetView has it, showing the shape SetView draws."""
+    if want is None or package_path is None:
+        c.eq(got, None, 'set: none expected')
+        return
+    if not isinstance(got, dict):
+        c.eq(got, want['entry'], 'set in the report')
+        return
+    c.eq(got.get('entry'), want['entry'], 'set package entry')
+    c.eq(got.get('error'), want['problem'], 'set error')
+    c.eq(got.get('imported'), want['problem'] is None, 'set imported')
+    things = [t for t in want['things'] if m.INCLUDE_PROPS or t['what'] in ('wall', 'door')] if got.get('imported') and not want['problem'] else []
+    c.eq([(g.get('what'), g.get('id')) for g in got.get('things') or []], [(t['what'], t['id']) for t in things], 'things of the set')
+    if not things:
+        return
+    folder = f'/Game/SetView/{safe}/Set'
+    doc, buffers = m.gltf_document(m.read_package_bytes(package_path, want['entry']), 'glb')
+    shapes: Dict[str, List[Mesh]] = {}
+    colored, glass = set(), set()
+    for prim in m.glb_mesh_triangles(doc, buffers):
+        shapes.setdefault(prim['name'], []).append(([tuple(p) for p in prim['points']], list(prim['triangles'])))
+    for mesh in doc['meshes']:
+        looks = [doc['materials'][p['material']] for p in mesh['primitives']]
+        colored.update([mesh['name']] if any('COLOR_0' in p['attributes'] for p in mesh['primitives']) else [])
+        glass.update([mesh['name']] if any(look.get('alphaMode') == 'BLEND' for look in looks) else [])
+    c.eq(got.get('folder'), folder, 'set asset folder')
+    c.eq(len(got.get('meshes') or []), len(shapes), 'set: a StaticMesh for each shape')
+    c.eq(got.get('textures'), m.gltf_image_count(doc), 'set textures')
+    names = {t['id']: t['name'] for t in things if t['what'] == 'wall'}
+    seen: Dict[str, Any] = {}
+    for t, g in zip(things, got['things']):
+        what = f"{t['what']} {t['name']} of the set"
+        q, size, at = dict(zip('xyzw', t['rotation'])), t['scale'], t['position']
+
+        def place(points: List[Vec3]) -> List[Vec3]:
+            return [tuple(at[k] + r[k] for k in range(3)) for r in (m._quat_rotate(q, tuple(size[k] * v[k] for k in range(3))) for v in points)]
+        c.eq(g.get('label'), t['name'], f'{what}: label')
+        c.eq(g.get('on'), names.get(t.get('on')), f'{what}: hangs on')
+        c.transform(g, m.thing_actor_transform(t), what)
+        c.eq(str(g.get('mesh')).startswith(folder + '/'), True, f"{what}: mesh {g.get('mesh')} inside {folder}")
+        c.eq(g.get('nanite'), False, f"{what}: Unreal draws every triangle{', and its glass as glass' if t['mesh'] in glass else ''} (no Nanite)")
+        c.eq(g.get('vertexColors'), t['mesh'] in colored, f'{what}: keeps its colours')
+        if t['mesh'] in seen:
+            c.eq(g.get('mesh'), seen[t['mesh']], f'{what}: shares its mesh')
+            continue
+        seen[t['mesh']] = g.get('mesh')
+        _check_shape(c, g, shapes[t['mesh']], place, m.GLTF_IMPORT_CM_PER_M, what)
+
+
 def _check_model(c: Checker, p: Dict[str, Any], got: Dict[str, Any], plan: Dict[str, Any], package_path: Optional[str],
                  models: Dict[str, Any], sources: Dict[str, Any], name: str) -> None:
     info = plan.get('model') or {}
@@ -513,7 +636,6 @@ def _check_model(c: Checker, p: Dict[str, Any], got: Dict[str, Any], plan: Dict[
         except Exception as e:  # the plan read this model, so this is a broken package, not a note
             sources[key] = RuntimeError(f'{type(e).__name__}: {e}')
     src = sources[key]
-    stats = got.get('stats')
     if isinstance(src, StatsUnavailable):
         c.note(f'{what}: SetView-side statistics unavailable ({src}): only the transforms were compared')
         return
@@ -521,19 +643,12 @@ def _check_model(c: Checker, p: Dict[str, Any], got: Dict[str, Any], plan: Dict[
         c.checked += 1
         c.fails.append(f'{what}: the packaged model could not be read for the statistics ({src})')
         return
-    if not _stats_usable(c, stats, what):
-        return
-    meshes, offset, file_type = src
-    world = [(setview_prop_points(p, pts, offset), tris) for pts, tris in meshes]
-    if not c.stats(stats, expected_world_stats(*_concat(world)), what):
-        return
-    want, absolute = expected_outward(meshes)
-    if want > 0 and _meaningful(want, absolute):
-        scale = m.GLTF_IMPORT_CM_PER_M if file_type in ('glb', 'gltf') else m.SCALE_M_TO_CM
-        _closed_facing(c, stats, want, scale, what)
-    else:
-        c.note(f'{what}: an open model (SetView outward term {want:.6g} of {absolute:.6g}): facing not compared')
-    c.contains(got.get('actorBounds'), stats.get('bounds'), f'{what}: Unreal actor bounds')
+    meshes, offset, file_type, glass = src
+    _check_shape(c, got, meshes, lambda pts: setview_prop_points(p, pts, offset),
+                 m.GLTF_IMPORT_CM_PER_M if file_type in ('glb', 'gltf') else m.SCALE_M_TO_CM, what)
+    for a in actors:
+        if m._mesh_asset_name(str(a.get('mesh'))) in glass:
+            c.eq(a.get('nanite'), False, f"{what}: glass in {a.get('mesh')} is drawn as glass (no Nanite)")
 
 
 def _check_models_section(c: Checker, models: Any, plans: List[Tuple[Dict[str, Any], Dict[str, Any]]]) -> None:
@@ -706,11 +821,20 @@ def check(scene, report, package_path=None):
     dims = scene.get('propDimensionsM') or {}
     idx = m.read_package_index(package_path) if package_path else None
     photo_enabled = m.photo_import_enabled()
+    safe = m.sanitize_asset_name(str(scene.get('name', 'SetViewScene')).strip())
+    figures = {i: p for i, p in ((idx or {}).get('people') or {}).items() if not p['problem']}
+    acting = {i: Acting(m.read_package_bytes(package_path, p['entry'])) for i, p in figures.items()}
+
+    def check_joints(got, a, seconds, what):
+        want = acting[a['id']].joints_ue(a, figures[a['id']]['scale'], seconds)
+        for joint in m.REPORT_JOINTS:
+            c.vec((got.get('joints') or {}).get(joint), want[joint], JOINT_TOL_CM, f'{what}: {joint}')
 
     c.eq(counts.get('cameras'), len(cams), 'camera count')
     c.eq(counts.get('actors'), len(actors), 'actor count')
     c.eq(counts.get('lights'), len(lights), 'light count')
     c.eq(counts.get('props'), len(props), 'prop count')
+    c.eq(counts.get('people'), len([a for a in actors if a.get('id') in figures]), 'people count')
 
     spawned = report.get('spawned', [])
     for i, cam in enumerate(cams):
@@ -730,13 +854,28 @@ def check(scene, report, package_path=None):
         if not got:
             c.fails.append(f'actor {a.get("name")} missing from the report')
             continue
-        loc, rot = m.actor_placeholder_transform(a)
-        c.vec(got['loc'], loc, LOC_TOL_CM, f'actor {a.get("name")} location')
-        c.orient(got['rot'], as_rot(rot), f'actor {a.get("name")} ({a.get("stance", "standing")})')
+        what = f'actor {a.get("name")}'
+        c.eq(got['label'], a.get('name', 'Actor'), f'{what}: label')
+        if a.get('id') not in figures:
+            loc, rot = m.actor_placeholder_transform(a)
+            c.eq(got['class'], 'StaticMeshActor', f'{what}: class')
+            c.vec(got['loc'], loc, LOC_TOL_CM, f'{what} location')
+            c.orient(got['rot'], as_rot(rot), f'{what} ({a.get("stance", "standing")})')
+            continue
+        figure, person = figures[a['id']], got.get('person') or {}
+        c.eq(got['class'], 'SkeletalMeshActor', f'{what}: class')
+        c.transform(got, m.person_actor_transform(a, figure['scale']), what)
+        c.eq((person.get('entry'), person.get('person')), (figure['entry'], a.get('person')), f'{what}: who plays them')
+        c.eq(str(person.get('mesh')).startswith(f'/Game/SetView/{safe}/People/'), True, f"{what}: mesh {person.get('mesh')}")
+        c.eq(person.get('textures'), acting[a['id']].pictures, f'{what}: textures')
+        c.eq(person.get('cutOut'), acting[a['id']].cut_out, f'{what}: hair is cut out')
+        c.near(person.get('seconds'), (report.get('endFrame', 0) + 1) / m.SEQUENCE_FPS, 1e-3, f"{what}: acts to the end of the sequence's last frame (s)")
+        check_joints(person, a, 0.0, what)
 
     # The sequence as Unreal's own player plays it (test/unreal-play.py adds that to the report).
     frames = m.scene_frames(scene, m.SEQUENCE_FPS)
-    c.eq(report.get('endFrame'), max(len(frames) - 1, m.SEQUENCE_FPS), 'last frame of the sequence')
+    c.eq(report.get('endFrame'), m.sequence_seconds(scene) * m.SEQUENCE_FPS, 'last frame of the sequence')
+    c.eq(len(frames) - 1 <= report.get('endFrame', 0), True, 'the sequence lasts until everybody has arrived')
     if not report.get('played'):
         c.note('the sequence was not played: nothing compared but its length')
     for moment in report.get('played') or []:
@@ -751,6 +890,10 @@ def check(scene, report, package_path=None):
             c.near(got.get('focusCm'), focus, 1e-2, f'{what}: focus')
         for got, a in zip(moment['spawned'][len(cams):], people):
             what = f'actor {a.get("name")} at frame {f}'
+            if a.get('id') in figures:
+                c.transform(got, m.person_actor_transform(a, figures[a['id']]['scale']), what)
+                check_joints(got, a, f / m.SEQUENCE_FPS, what)
+                continue
             loc, rot = m.actor_placeholder_transform(a)
             c.vec(got['loc'], loc, LOC_TOL_CM, f'{what}: location')
             c.orient(got['rot'], as_rot(rot), what)
@@ -772,18 +915,31 @@ def check(scene, report, package_path=None):
             c.near(got.get('outerConeDeg', -1), spec['outerConeDeg'], 0.01, f'light {name} outer cone')
             c.near(got.get('innerConeDeg', -1), spec['innerConeDeg'], 0.01, f'light {name} inner cone')
 
+    whole = (idx or {}).get('set')
+    _check_set(c, report.get('set'), whole, package_path, safe)
+    has_set = bool(whole and not whole['problem'])
+    of_set = [t['what'] for t in whole['things'] if m.INCLUDE_PROPS or t['what'] in ('wall', 'door')] if has_set else []
+    c.eq(counts.get('setThings'), len(of_set), 'things of the set in counts')
+
     gw = report.get('walls') or {}
-    pieces = [m.wall_box_transforms(w) for w in walls]
+    boxes_of = [[piece_aabb(*t) for t in m.wall_box_transforms(w)] for w in walls]
+    # In the set a wall is one piece, and so is every leaf of its doors.
+    n_pieces = [sum(t['what'] in ('wall', 'door') and w.get('id') in (t['id'], t.get('on')) for t in whole['things']) if has_set else len(boxes)
+                for w, boxes in zip(walls, boxes_of)]
     c.eq(gw.get('count'), len(walls), 'wall count')
-    c.eq(gw.get('pieces'), sum(len(p) for p in pieces), 'wall piece count')
-    c.eq(counts.get('wallPieces'), sum(len(p) for p in pieces), 'wall pieces in counts')
+    c.eq(gw.get('pieces'), sum(n_pieces), 'wall piece count')
+    c.eq(counts.get('wallPieces'), sum(n_pieces), 'wall pieces in counts')
     c.eq(gw.get('openings'), sum(len(w.get('doors') or []) + len(w.get('windows') or []) for w in walls), 'opening count')
     all_boxes = []
-    for w, ps, got in zip(walls, pieces, gw.get('walls', [])):
-        boxes = [piece_aabb(*t) for t in ps]
-        all_boxes += boxes
-        c.eq(got['pieces'], len(ps), f'wall {w.get("name")} pieces')
+    for w, boxes, n, got in zip(walls, boxes_of, n_pieces, gw.get('walls', [])):
+        c.eq(got.get('kind'), 'set' if has_set else 'boxes', f'wall {w.get("name")} kind')
+        c.eq(got['pieces'], n, f'wall {w.get("name")} pieces')
         c.eq(got['openings'], len(w.get('doors') or []) + len(w.get('windows') or []), f'wall {w.get("name")} openings')
+        if has_set:
+            lo, hi = union(boxes)  # as the scene has the wall: frames, skirting and open doors reach a little further
+            c.contains(got.get('bounds'), {'min': lo, 'max': hi}, f'wall {w.get("name")} stands where the scene has it')
+            continue
+        all_boxes += boxes
         if boxes and got.get('bounds'):
             lo, hi = union(boxes)
             c.vec(got['bounds']['min'], lo, BOUNDS_TOL_CM, f'wall {w.get("name")} bounds min')
@@ -817,6 +973,8 @@ def check(scene, report, package_path=None):
             _check_steps(c, p, got, plan, kit, name)
         elif plan['kind'] == 'model':
             _check_model(c, p, got, plan, package_path, models, sources, name)
+        elif plan['kind'] == 'set':
+            c.eq((got.get('id'), got.get('label')), (p.get('id'), name), f'prop {name} of the set')
         else:
             _check_proxy(c, p, got, plan, dims, name)
     _check_models_section(c, report.get('models'), plans)
@@ -873,6 +1031,7 @@ def check(scene, report, package_path=None):
     _check_photo(c, scene, report, photo_plan, package_path, scan_expected)
 
     kinds = [plan['kind'] for _p, plan in plans]
+    c.eq(counts.get('propsOfSet'), kinds.count('set'), 'props of the set in counts')
     c.eq(counts.get('propModels'), kinds.count('model'), 'model props in counts')
     c.eq(counts.get('propSteps'), kinds.count('steps'), 'steps props in counts')
     c.eq(counts.get('propProxies'), kinds.count('proxy'), 'proxy props in counts')

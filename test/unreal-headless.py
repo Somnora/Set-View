@@ -7,9 +7,11 @@ and actors do when Unreal plays the sequence:
   1. the sample scene (test/sample_scene.setview.json);
   2. a .setviewpkg of it whose location original is a textured GLB;
   3. a .setviewpkg of it whose original is a vertex-coloured PLY.
-Both packages are built by test/make-sample-package.ts: on top of the scene
-they carry a textured two-mesh GLB placed twice, an OBJ upload, and the Photo
-original registered by a centimetre Z-up conversion and an Align.
+Both packages are built by test/make-sample-package.ts: they carry the set and
+three acting people as models (the first with the people's pictures, which
+macOS's sips makes readable for Unreal), and on top of the scene a two-mesh GLB
+with a picture and some glass placed twice, an OBJ upload, and the Photo original
+registered by a centimetre Z-up conversion and an Align.
 
   npm run verify:unreal
   python3 test/unreal-headless.py [--engine <UnrealEditor-Cmd>] [--project <.uproject>]
@@ -24,8 +26,8 @@ Needs Unreal Engine 5.8 and a project with PythonScriptPlugin and
 SequencerScripting enabled (defaults: the /Volumes/Unreal paths, or
 SETVIEW_UE_EDITOR and SETVIEW_UE_PROJECT). Not part of CI. Each import
 replaces the previous one of the same scene in that project
-(/Game/SetView/Unreal_Handoff_Verification_Scene, with its Kit and Photo
-folders). Uploaded models are shared between scenes in
+(/Game/SetView/Unreal_Handoff_Verification_Scene, with its Set, People, Kit
+and Photo folders). Uploaded models are shared between scenes in
 /Game/SetView/Props/<model id>/v<crc>, which the importer never deletes, so
 the run leaves /Game/SetView/Props/custom_model_1 and
 /Game/SetView/Props/custom_model_2 in the project. This script deletes those
@@ -140,7 +142,11 @@ def report_summary(report_path):
         if photo.get('problem') or photo.get('error'):
             photo_text += f" ({photo.get('problem') or photo.get('error')})"
     scan = r.get('scan') or {}
-    return (f"props {len(props)} ({kinds.count('model')} models, {kinds.count('steps')} steps, {kinds.count('proxy')} proxies); "
+    whole = r.get('set')
+    people = [a['person'] for a in r.get('spawned') or [] if a.get('person')]
+    set_text = 'none' if not whole else f"{len(whole['things'])} things" if whole.get('imported') else f"not imported ({whole.get('error')})"
+    return (f"set: {set_text}; people: {', '.join(p['person'] for p in people) or 'none'} ({sum(p.get('textures') or 0 for p in people)} pictures); "
+            f"props {len(props)} ({kinds.count('set')} of the set, {kinds.count('model')} models, {kinds.count('steps')} steps, {kinds.count('proxy')} proxies); "
             f"models: {model_text}; photo: {photo_text}; scan visible: {scan.get('visible')}; "
             f"sequence played at {len(r.get('played') or [])} moments; warnings: {len(r.get('warnings') or [])}")
 
@@ -160,7 +166,7 @@ def main():
     ok = True
     with tempfile.TemporaryDirectory() as tmp:
         scenes = [os.path.join(REPO, 'test', 'sample_scene.setview.json')]
-        for name, extra in (('sample.setviewpkg', []), ('sample-ply.setviewpkg', ['--photo-format', 'ply'])):
+        for name, extra in (('sample.setviewpkg', ['--pictures'] if shutil.which('sips') else []), ('sample-ply.setviewpkg', ['--photo-format', 'ply'])):
             pkg = os.path.join(tmp, name)
             res = subprocess.run(['node', '--experimental-strip-types', '--no-warnings', os.path.join(REPO, 'test', 'make-sample-package.ts'), pkg] + extra,
                                  capture_output=True, text=True, cwd=REPO)

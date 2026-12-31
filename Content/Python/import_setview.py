@@ -9,15 +9,20 @@ Features:
     the format or of the camera's lens as a desqueezed filmback), focal length,
     T-stop, aspect ratio, focus distance (or focus-target actor), and transform
     (SetView m -> Unreal cm).
-  - Placeholder actors at their marks, facings, heights and all 18 stances of
-    src/pose.ts.
+  - The set and the people of a .setviewpkg as SetView draws them: every wall,
+    door leaf, prop and piece of set dressing an actor with its mesh, doors
+    attached to their walls; every person a skeletal mesh with an animation of
+    all they do, from the sequence's first frame to its last. Imported to
+    /Game/SetView/<scene>/Set and /People, replaced on each import.
+  - Without them (a .setview.json, an older package, a file Unreal does not
+    take): walls with their window and door openings, catalog props and kit
+    boxes as sized boxes, steps (steps_8, steps_16, steps_24) as stepped
+    geometry, and a cylinder for each actor, of their height, at their mark,
+    in all 18 stances of src/pose.ts.
   - A LevelSequence that plays what SetView plays, frame for frame: walks, camera
     moves, zooms, focus pulls, cameras that follow an actor, and a camera cut.
   - Spot / Point / Rect lights from SetView lights ([x, y, z] position,
     rotationY / rotationX aim, intensity, colour temperature, cone angle).
-  - Set walls with their window and door openings; catalog props and kit
-    boxes as sized proxies; steps (steps_8, steps_16, steps_24) as stepped
-    geometry, in every import.
   - Uploaded models from a .setviewpkg (GLB, glTF, OBJ): imported once per
     model id and content into /Game/SetView/Props/<model id>/v<crc> and placed
     where SetView draws them (the model's own size, SetView's recentre, the
@@ -36,8 +41,9 @@ Features:
   - Re-import replaces: every spawned actor is tagged, and the scene's previous
     import is removed from its level before the new one is spawned.
   - Saved/SetViewTemp/import_report.json: what Unreal built, read back (every
-    actor, and for models, steps and the original the world bounds, area,
-    centroid and facing of the imported meshes), for test/check-import-report.py.
+    actor; for the set, models, steps and the original the world bounds, area,
+    centroid and facing of the imported meshes; for people where head, hips,
+    hands and feet are), for test/check-import-report.py.
 
 Usage in Unreal Engine (Content/Python is on sys.path inside the editor):
     import import_setview
@@ -108,6 +114,8 @@ GLTF_IMPORT_CM_PER_M = 100.0
 MODEL_PROPS_ROOT = '/Game/SetView/Props'
 # Read-back statistics are skipped for a mesh with more vertices than this.
 REPORT_STATS_MAX_VERTICES = 250000
+# Of a figure's 59 joints, those whose places the report has (src/movement.ts BONES).
+REPORT_JOINTS = ('Hips', 'Head', 'LeftHand', 'RightHand', 'LeftFoot', 'RightFoot')
 # Node transforms (glTF): a matrix must be translation-rotation-scale within
 # this (relative), and a rotation a unit quaternion within QUAT_NORM_TOL.
 TRS_TOL = 1e-6
@@ -141,6 +149,13 @@ UE_GLTF_SUPPORTED_EXTENSIONS = frozenset({
 # its actors were placed (*_PLACE_FAILED: the imported assets stay).
 WARN_UNSIZED = "{n} prop(s) had no catalog size in the file (propDimensionsM): placed as 1 m cubes"
 WARN_PACKAGE_INDEX = "package index: {problem}"
+WARN_SET_PROBLEM = "the set {entry} was not imported ({problem}): boxes stand for the walls and furniture"
+WARN_SET_IMPORT_FAILED = "Unreal did not import the set {entry} ({error}): boxes stand for the walls and furniture"
+WARN_SET_PLACE_FAILED = "Unreal imported the set {entry} but could not place it ({error}): boxes stand for the walls and furniture"
+WARN_PERSON_PROBLEM = "actor '{name}': {entry} not imported ({problem}): a cylinder stands for them"
+WARN_PERSON_IMPORT_FAILED = "actor '{name}': Unreal did not import {entry} ({error}): a cylinder stands for them"
+WARN_PERSON_PLACE_FAILED = "actor '{name}': Unreal imported {entry} but could not place it ({error}): a cylinder stands for them"
+WARN_MESH_LOOK = "{mesh} may look wrong in Unreal: glass solid grey, hair and leaves see-through ({error})"
 WARN_MODEL_PROBLEM = "prop '{name}' ({key}): model {entry} not imported ({problem}): placed as a {shape}"
 WARN_MODEL_IMPORT_FAILED = "prop '{name}' ({key}): Unreal did not import {entry} ({error}): placed as a {shape}"
 WARN_MODEL_PLACE_FAILED = "prop '{name}' ({key}): Unreal imported {entry} but could not place it ({error}): placed as a {shape}"
@@ -810,6 +825,15 @@ def actor_walks(scene: Dict[str, Any]) -> List[ActorWalk]:
     return [ActorWalk(a, speed if speed > 0 else WALK_SPEED_DEFAULT) for a in scene.get('actors') or [] if isinstance(a, dict)]
 
 
+def sequence_seconds(scene: Dict[str, Any]) -> int:
+    """src/sceneFrames.ts sequenceSeconds: whole seconds, the longest move or cue, and at least 5. The people in a package act that long."""
+    walks = actor_walks(scene)
+    moves = [CameraMove(c, walks) for c in scene.get('cameras') or [] if isinstance(c, dict)]
+    cues = [float(c.get('timestampS') or 0.0) + float(2.0 if c.get('durationS') is None else c['durationS'])
+            for c in scene.get('audioCues') or [] if isinstance(c, dict)]
+    return math.ceil(max([5.0, *(m.duration for m in [*walks, *moves]), *cues]) - 1e-6)
+
+
 def scene_frames(scene: Dict[str, Any], fps: int) -> List[Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], float]]]]:
     """The actors, and the cameras with their focus (cm), at every frame until the last of them is done."""
     walks = actor_walks(scene)
@@ -1299,6 +1323,7 @@ def _utf8(s: str) -> bytes:
 
 _SAFE_PACKAGE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
 PROP_FILE_TYPES = ('glb', 'gltf', 'obj', 'usdz', 'unknown')
+SET_THINGS = ('wall', 'door', 'prop', 'dressing')
 
 
 def package_path_id(id_: str) -> str:
@@ -1327,12 +1352,13 @@ def read_package_index(path: str) -> Dict[str, Any]:
     """
     What a .setviewpkg holds, without reading its large entries: {'path',
     'names' (set of entry names), 'crc' ({name: ZIP CRC-32}), 'manifest',
-    'problem'}. Never raises: an unreadable manifest.json leaves manifest {}
-    (models and the original are then found by bundle.ts's path rules) and a
-    ZIP that cannot be opened again leaves names empty, each with a problem
-    text for WARN_PACKAGE_INDEX.
+    'problem', 'set' (package_set), 'people' (package_people)}. Never raises:
+    an unreadable manifest.json leaves manifest {} (uploads and the original
+    are then found by bundle.ts's path rules, the set and people not at all)
+    and a ZIP that cannot be opened again leaves names empty, each with a
+    problem text for WARN_PACKAGE_INDEX.
     """
-    out: Dict[str, Any] = {'path': path, 'names': set(), 'crc': {}, 'manifest': {}, 'problem': None}
+    out: Dict[str, Any] = {'path': path, 'names': set(), 'crc': {}, 'manifest': {}, 'problem': None, 'set': None, 'people': {}}
     try:
         with zipfile.ZipFile(path) as zf:
             infos = zf.infolist()
@@ -1350,6 +1376,7 @@ def read_package_index(path: str) -> Dict[str, Any]:
     except Exception as e:
         out.update({'names': set(), 'crc': {}, 'manifest': {}})
         out['problem'] = f'the package could not be opened again ({describe_problem(e)}): no models or original imported'
+    out['set'], out['people'] = package_set(out), package_people(out)
     return out
 
 
@@ -1357,6 +1384,51 @@ def _manifest_items(index: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     manifest = (index or {}).get('manifest')
     items = manifest.get('items') if isinstance(manifest, dict) else None
     return [it for it in _list(items) if isinstance(it, dict)]
+
+
+def _numbers(v: Any, n: int) -> bool:
+    return isinstance(v, list) and len(v) == n and all(_is_num(x) and math.isfinite(x) for x in v)
+
+
+def _thing_problem(thing: Any) -> Optional[str]:
+    """Why a thing of the set cannot be placed: it has to say what it is, which mesh shows it and where that stands."""
+    if not isinstance(thing, dict) or thing.get('what') not in SET_THINGS or not all(isinstance(thing.get(k), str) and thing[k] for k in ('id', 'mesh')):
+        return 'the manifest lists something without a kind, an id or a mesh'
+    turn = thing.get('rotation')
+    if (not _numbers(thing.get('position'), 3) or not _numbers(thing.get('scale'), 3) or not _numbers(turn, 4)
+            or 0 in thing['scale'] or abs(sum(v * v for v in turn) - 1) > 1e-3):
+        return f"the manifest has no place for {thing['mesh']}"
+    return None
+
+
+def package_set(index: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    The set a package carries as models (src/packageModels.ts): {'entry', 'things', 'problem'}, None without one.
+    A thing (src/bundle.ts PlacedModel) is {'what', 'id', 'name', 'mesh', 'position' (m), 'rotation' (x, y, z, w), 'scale'},
+    and a door names the wall it hangs in, which comes before it, as 'on'.
+    """
+    for item in _manifest_items(index):
+        if item.get('kind') == 'model' and item.get('role') == 'set':
+            entry, things = item.get('path'), _list(item.get('things'))
+            there = isinstance(entry, str) and entry in index['names']
+            problem = next((p for p in map(_thing_problem, things) if p), None) if there else 'not in the package'
+            return {'entry': entry, 'things': things, 'problem': problem}
+    return None
+
+
+def package_people(index: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """
+    The people a package carries, by actor id: {'entry', 'person' (who plays them), 'scale' (the figure times this is the
+    actor), 'problem'}. All they do from the scene's first frame to its last is baked into the file.
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    for item in _manifest_items(index):
+        if item.get('kind') == 'model' and item.get('role') == 'actor' and isinstance(item.get('actorId'), str):
+            entry, scale = item.get('path'), item.get('scale')
+            there = isinstance(entry, str) and entry in index['names']
+            problem = 'not in the package' if not there else None if _numbers([scale], 1) and scale > 0 else 'the manifest does not say how tall'
+            out[item['actorId']] = {'entry': entry, 'person': item.get('person'), 'scale': scale, 'problem': problem}
+    return out
 
 
 def package_prop_entry(index: Optional[Dict[str, Any]], key: str) -> Optional[Dict[str, str]]:
@@ -2979,23 +3051,38 @@ def _prop_position(prop: Dict[str, Any]) -> Tuple[float, float, float]:
     return (num(raw.get('x')), num(raw.get('y')), num(raw.get('z')))
 
 
-def gltf_prop_actor_transform(prop: Dict[str, Any], offset: Tuple[float, float, float]) -> Tuple[Vec3, Rot, Vec3]:
+def gltf_actor_transform(position: Vec3, q: Dict[str, float], scale: Vec3) -> Tuple[Vec3, Rot, Vec3]:
     """
     Recipe A: (location cm, rotator, scale) of the actor for a GLB or glTF
     model Interchange imported (mesh = 100 (x, z, y) of the baked glTF vertex),
-    so that it stands where SetView draws P + Q (S (.) (v - c)): forward from
-    the model's +X, up from its +Y, scale k (Sx, Sz, Sy) with
-    k = SCALE_M_TO_CM / 100, location P - Q (S (.) c). An unturned model is yaw 90.
+    so that it stands where SetView draws P + Q (S (.) v): forward from the
+    model's +X, up from its +Y, scale k (Sx, Sz, Sy) with k = SCALE_M_TO_CM / 100.
+    An unturned model is yaw 90.
     """
-    q = sv_prop_quat(prop)
-    sx, sy, sz = sv_prop_scale(prop)
-    px, py, pz = _prop_position(prop)
     k = SCALE_M_TO_CM / GLTF_IMPORT_CM_PER_M
-    c = _quat_rotate(q, (sx * offset[0], sy * offset[1], sz * offset[2]))
-    loc = sv_to_ue_location({'x': px - c[0], 'y': py - c[1], 'z': pz - c[2]})
     forward = sv_direction_to_ue(_quat_rotate(q, (1.0, 0.0, 0.0)))
     up = sv_direction_to_ue(_quat_rotate(q, (0.0, 1.0, 0.0)))
-    return loc, ue_basis_to_rotator(forward, None, up), (k * sx, k * sz, k * sy)
+    return (sv_to_ue_location(dict(zip('xyz', position))), ue_basis_to_rotator(forward, None, up),
+            (k * scale[0], k * scale[2], k * scale[1]))
+
+
+def gltf_prop_actor_transform(prop: Dict[str, Any], offset: Tuple[float, float, float]) -> Tuple[Vec3, Rot, Vec3]:
+    """Recipe A for an uploaded model, which SetView recentres: P + Q (S (.) (v - c)), so the actor is at P - Q (S (.) c)."""
+    q, scale = sv_prop_quat(prop), sv_prop_scale(prop)
+    c = _quat_rotate(q, (scale[0] * offset[0], scale[1] * offset[1], scale[2] * offset[2]))
+    px, py, pz = _prop_position(prop)
+    return gltf_actor_transform((px - c[0], py - c[1], pz - c[2]), q, scale)
+
+
+def thing_actor_transform(thing: Dict[str, Any]) -> Tuple[Vec3, Rot, Vec3]:
+    """Recipe A for a thing of the package's set, which says where it stands (package_set)."""
+    return gltf_actor_transform(tuple(thing['position']), dict(zip('xyzw', thing['rotation'])), tuple(thing['scale']))
+
+
+def person_actor_transform(a_data: Dict[str, Any], scale: float) -> Tuple[Vec3, Rot, Vec3]:
+    """Recipe A for an actor's figure from the package: feet on the mark, facing the actor's way. Stances and all they do are in its animation."""
+    p, half = sv_vec(a_data.get('position')), float(a_data.get('rotationY') or 0.0) / 2
+    return gltf_actor_transform((p['x'], p['y'], p['z']), {'x': 0.0, 'y': math.sin(half), 'z': 0.0, 'w': math.cos(half)}, (scale, scale, scale))
 
 
 def body_local_actor_transform(prop: Dict[str, Any]) -> Tuple[Vec3, Rot, Vec3]:
@@ -3181,7 +3268,8 @@ def prop_import_plan(prop: Dict[str, Any], dims_by_asset: Dict[str, Dict[str, fl
                      pkg_index: Optional[Dict[str, Any]],
                      models: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """
-    What the import does with one prop (never raises):
+    What the import does with one prop (never raises): {'kind': 'set', 'key'}
+    when the package's set has it (import_set placed it then); else
     {'kind': 'model', 'key', 'model': model_info} for an upload the package
     carries and Unreal can take (the prop's customModelKey, loaded by SetView
     as 'indexeddb'); else {'kind': 'steps', 'kitId', 'key'} for steps_8/16/24;
@@ -3193,6 +3281,9 @@ def prop_import_plan(prop: Dict[str, Any], dims_by_asset: Dict[str, Dict[str, fl
     key = prop.get('customModelKey') if isinstance(prop, dict) else None
     key = key if isinstance(key, str) and key else None
     try:
+        whole = (pkg_index or {}).get('set')
+        if whole and not whole['problem'] and any(t['what'] == 'prop' and t['id'] == prop.get('id') for t in whole['things']):
+            return {'kind': 'set', 'key': key}
         model = None
         if key is not None and resolve_prop_source_type(prop.get('sourceType'), key) == 'indexeddb':
             if models is not None and key in models:
@@ -3313,7 +3404,8 @@ def expected_static_warnings(scene: Dict[str, Any], pkg_index: Optional[Dict[str
                              photo_enabled: bool = True) -> List[str]:
     """
     Exactly the warnings a clean import appends, in order: the package index
-    problem, the Photo original's (problem or missing), one per refused model
+    problem, the Photo original's (problem or missing), the set's, one per
+    actor whose figure the package does not really carry, one per refused model
     prop in prop order, then the unsized-prop count. Never raises.
     """
     out: List[str] = []
@@ -3325,6 +3417,14 @@ def expected_static_warnings(scene: Dict[str, Any], pkg_index: Optional[Dict[str
             out.append(WARN_PHOTO_PROBLEM.format(entry=photo['entry'], problem=photo['problem']))
         elif photo['missing']:
             out.append(WARN_PHOTO_MISSING.format(blob=photo['blobId']))
+    whole = (pkg_index or {}).get('set')
+    if whole and whole['problem']:
+        out.append(WARN_SET_PROBLEM.format(**whole))
+    people = (pkg_index or {}).get('people') or {}
+    for a in scene.get('actors') or []:
+        person = people.get(a.get('id')) if isinstance(a, dict) else None
+        if person and person['problem']:
+            out.append(WARN_PERSON_PROBLEM.format(name=a.get('name', 'Actor'), **person))
     dims = scene.get('propDimensionsM') or {}
     models: Dict[str, Dict[str, Any]] = {}
     unsized = 0
@@ -3693,24 +3793,90 @@ def ue_material_parents(folder: str) -> List[Dict[str, Any]]:
     return sorted(out, key=lambda d: d['path'])
 
 
+def ue_mesh_editor() -> Any:
+    """StaticMeshEditorSubsystem. In the headless commandlet get_editor_subsystem returns None for it: a direct instance then (measured 2026-12-10)."""
+    try:
+        sub = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    except Exception:
+        sub = None
+    return unreal.StaticMeshEditorSubsystem() if sub is None else sub
+
+
 def ue_has_vertex_colors(static_mesh: Any) -> Optional[bool]:
     """
-    StaticMeshEditorSubsystem.has_vertex_colors. In the headless commandlet
-    get_editor_subsystem returns None for it, so a direct instance is the
-    fallback (measured 2026-12-10); EditorStaticMeshLibrary.has_vertex_colors
-    reports False even when there are colours. None when it cannot be read.
+    None when it cannot be read. (EditorStaticMeshLibrary.has_vertex_colors
+    reports False even when there are colours.)
     """
     try:
-        sub = None
-        try:
-            sub = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
-        except Exception:
-            sub = None
-        if sub is None:
-            sub = unreal.StaticMeshEditorSubsystem()
-        return bool(sub.has_vertex_colors(static_mesh))
+        return bool(ue_mesh_editor().has_vertex_colors(static_mesh))
     except Exception:
         return None
+
+
+def ue_nanite(static_mesh: Any) -> Optional[bool]:
+    """Whether Unreal draws the mesh with Nanite; None when it cannot be read."""
+    try:
+        return bool(ue_mesh_editor().get_nanite_settings(static_mesh).get_editor_property('enabled'))
+    except Exception:
+        return None
+
+
+def ue_looks(mesh: Any) -> List[Any]:
+    """The materials of a static or skeletal mesh."""
+    slots = mesh.static_materials if isinstance(mesh, unreal.StaticMesh) else mesh.materials
+    return [slot.material_interface for slot in slots if slot.material_interface is not None]
+
+
+# Unreal's glTF materials with holes for projects without Substrate: the usual one, and the one for KHR_materials_pbrSpecularGlossiness.
+CUT_OUT_MATERIALS = ('/InterchangeAssets/gltf/MaterialInstances/MI_Default_Mask', '/InterchangeAssets/gltf/MaterialInstances/MI_SpecularGlossiness_Mask')
+
+
+def ue_cut_out(material: Any) -> None:
+    """
+    Hair and leaves are pictures with holes (glTF's alphaMode MASK). A project with Substrate, as new
+    projects are, imports them see-through like glass: strips of hair then hide one another in the wrong
+    order and throw no shadow. They get the material of projects without Substrate, which cuts the
+    holes out and has the same parameters. Measured on UE 5.8, 2026-12-31.
+    """
+    lib = unreal.MaterialEditingLibrary
+    if not isinstance(material, unreal.MaterialInstanceConstant) or 'AlphaMode' not in [str(n) for n in lib.get_scalar_parameter_names(material)]:
+        return
+    if lib.get_material_instance_scalar_parameter_value(material, 'AlphaMode') != 1.0:  # 0 solid, 2 glass
+        return
+    path = CUT_OUT_MATERIALS[bool(lib.get_material_instance_static_switch_parameter_value(material, 'bHasDiffuseSpecGloss'))]
+    parent = unreal.load_asset(path)
+    if parent is None:
+        raise RuntimeError(f'{path} is missing')
+    lib.set_material_instance_parent(material, parent)
+    own = material.get_editor_property('base_property_overrides')
+    own.set_editor_property('override_blend_mode', False)
+    material.set_editor_property('base_property_overrides', own)
+    lib.update_material_instance(material)
+    unreal.EditorAssetLibrary.save_loaded_asset(material)
+
+
+def ue_draw_exactly(mesh: Any, always: bool = False) -> None:
+    """
+    Holes in its pictures are cut out (ue_cut_out). A static mesh with something see-through gets
+    Nanite switched off, which Interchange switches on for all of them: Unreal draws glass on a Nanite
+    mesh in its plain grey default material. `always`: for the set, too, whose meshes are small, and
+    which a computer without Nanite would show from Unreal's coarse stand-in (a quarter of the
+    triangles). Measured on UE 5.8, 2026-12-31.
+    """
+    looks = ue_looks(mesh)
+    for material in looks:
+        ue_cut_out(material)
+    if not isinstance(mesh, unreal.StaticMesh):
+        return
+    # Glass is BLEND_TRANSLUCENT, and with Substrate BLEND_TRANSLUCENT_COLORED_TRANSMITTANCE.
+    if not always and all(m.get_blend_mode() in (unreal.BlendMode.BLEND_OPAQUE, unreal.BlendMode.BLEND_MASKED) for m in looks):
+        return
+    editor = ue_mesh_editor()
+    settings = editor.get_nanite_settings(mesh)
+    if settings.get_editor_property('enabled'):
+        settings.set_editor_property('enabled', False)
+        editor.set_nanite_settings(mesh, settings, True)
+        unreal.EditorAssetLibrary.save_loaded_asset(mesh)
 
 
 def ue_import_into(asset_tools: Any, file_path: str, folder: str) -> List[Any]:
@@ -3734,17 +3900,29 @@ def ue_import_into(asset_tools: Any, file_path: str, folder: str) -> List[Any]:
     return out
 
 
+def ue_joints(actor: Any) -> Dict[str, List[float]]:
+    """Where a figure's head, hips, hands and feet are in the world (cm), as it stands now."""
+    out = {}
+    for name in REPORT_JOINTS:
+        at = actor.skeletal_mesh_component.get_socket_location(name)
+        out[name] = [at.x, at.y, at.z]
+    return out
+
+
 class UeOps:
     """
-    The only Unreal calls the model, steps and Photo glue make
-    (place_model_prop, import_photo_original), so CI can drive that glue with a
-    fake that has the same methods: import_into, static_meshes_in,
-    delete_folder, spawn_mesh_actor, destroy, set_visible, mesh_path, readback.
+    The only Unreal calls the glue for the set, people, models, steps and the
+    Photo original makes (import_set, place_person, place_model_prop,
+    import_photo_original), so CI can drive that glue with a fake that has the
+    same methods: import_into, static_meshes_in, draw_exactly, delete_folder,
+    spawn_mesh_actor, spawn_person, destroy, set_visible, mesh_path, readback,
+    read_person.
     readback(mesh, actor) returns what Unreal holds: the actor's 'label',
     'loc', 'rot' ({pitch, yaw, roll}), 'scale', 'visible', 'actorBounds', the
-    mesh's world 'stats' (mesh_world_stats placed by that transform),
-    'vertexColors', and its import folder's 'textures', 'materials' and
-    'parents' (material parent chains). It never raises.
+    mesh's world 'stats' (mesh_world_stats placed by that transform; None
+    when not asked for), the label of the actor it hangs 'on', 'vertexColors',
+    'nanite', and its import folder's 'textures', 'materials' and 'parents'
+    (material parent chains). It never raises.
     """
 
     def __init__(self, place: Callable[[Any, str], Any], editor_actor_subsystem: Any, asset_tools: Any,
@@ -3762,11 +3940,26 @@ class UeOps:
         self._folder_info.pop(folder, None)
         return ue_import_into(self.asset_tools, file_path, folder)
 
+    def import_person(self, file_path: str, folder: str) -> Tuple[Any, Any]:
+        """(SkeletalMesh, AnimSequence) of a person's file."""
+        made = self.import_into(file_path, folder)
+        mesh, anim = (next((a for a in made if isinstance(a, cls)), None) for cls in (unreal.SkeletalMesh, unreal.AnimSequence))
+        if mesh is None or anim is None:
+            raise _NoPerson(made)
+        self.draw_exactly(mesh)
+        return mesh, anim
+
     def static_meshes_in(self, folder: str) -> List[Any]:
         meshes = ue_static_meshes_in(folder)
         for mesh in meshes:
             self._mesh_folders[self.mesh_path(mesh)] = folder
         return meshes
+
+    def draw_exactly(self, mesh: Any, always: bool = False) -> None:
+        try:
+            ue_draw_exactly(mesh, always)
+        except Exception as e:
+            self.warnings.append(WARN_MESH_LOOK.format(mesh=self.mesh_path(mesh), error=_runtime_error_text(e)))
 
     def delete_folder(self, folder: str) -> None:
         eal = unreal.EditorAssetLibrary
@@ -3774,18 +3967,39 @@ class UeOps:
         if eal.does_directory_exist(folder):
             eal.delete_directory(folder)
 
-    def spawn_mesh_actor(self, mesh: Any, loc: Vec3, rot: Rot, scale: Vec3, label: str, attach_to: Any = None) -> Any:
-        actor = self.editor_actor_subsystem.spawn_actor_from_class(
-            unreal.StaticMeshActor, unreal.Vector(*loc), unreal.Rotator(roll=rot[2], pitch=rot[0], yaw=rot[1]))
-        if actor is None:
-            raise RuntimeError(f'could not spawn {label}')
-        try:
-            self.place(actor, label)
+    def spawn_mesh_actor(self, mesh: Any, loc: Vec3, rot: Rot, scale: Vec3, label: str, attach_to: Any = None,
+                         movable: bool = False) -> Any:
+        def dress(actor: Any) -> None:
             actor.static_mesh_component.set_static_mesh(mesh)
+            if movable:
+                actor.static_mesh_component.set_mobility(unreal.ComponentMobility.MOVABLE)
             actor.set_actor_scale3d(unreal.Vector(*scale))
             if attach_to is not None:
                 actor.attach_to_actor(attach_to, '', unreal.AttachmentRule.KEEP_WORLD, unreal.AttachmentRule.KEEP_WORLD,
                                       unreal.AttachmentRule.KEEP_WORLD, False)
+        return self._spawn(unreal.StaticMeshActor, loc, rot, label, dress)
+
+    def spawn_person(self, mesh: Any, anim: Any, loc: Vec3, rot: Rot, scale: Vec3, label: str) -> Any:
+        """A figure that holds the first moment of its animation: the sequence plays the rest."""
+        def dress(actor: Any) -> None:
+            figure = actor.skeletal_mesh_component
+            figure.set_skinned_asset_and_update(mesh)
+            actor.set_actor_scale3d(unreal.Vector(*scale))
+            figure.set_animation_mode(unreal.AnimationMode.ANIMATION_SINGLE_NODE)
+            still = unreal.SingleAnimationPlayData()
+            for key, value in (('anim_to_play', anim), ('saved_playing', False), ('saved_looping', False), ('saved_position', 0.0)):
+                still.set_editor_property(key, value)
+            figure.set_editor_property('animation_data', still)
+        return self._spawn(unreal.SkeletalMeshActor, loc, rot, label, dress)
+
+    def _spawn(self, cls: Any, loc: Vec3, rot: Rot, label: str, dress: Callable[[Any], None]) -> Any:
+        actor = self.editor_actor_subsystem.spawn_actor_from_class(
+            cls, unreal.Vector(*loc), unreal.Rotator(roll=rot[2], pitch=rot[0], yaw=rot[1]))
+        if actor is None:
+            raise RuntimeError(f'could not spawn {label}')
+        try:
+            self.place(actor, label)
+            dress(actor)
         except Exception:
             # The caller never gets this actor back, so it cannot remove it: do it here.
             try:
@@ -3819,7 +4033,14 @@ class UeOps:
             self._folder_info[folder] = info
         return info
 
-    def readback(self, mesh: Any, actor: Any) -> Dict[str, Any]:
+    def read_person(self, mesh: Any, anim: Any, actor: Any) -> Dict[str, Any]:
+        """What Unreal holds of a figure: its assets, how long it acts, where its joints are in the level, and the materials it cuts holes in."""
+        path = self.mesh_path(mesh)
+        return {'mesh': path, 'animation': self.mesh_path(anim), 'seconds': anim.get_play_length(), 'joints': ue_joints(actor),
+                'textures': self._folder(path.rsplit('/', 2)[0]).get('textures'),
+                'cutOut': sorted(_mesh_asset_name(self.mesh_path(m)) for m in ue_looks(mesh) if m.get_blend_mode() == unreal.BlendMode.BLEND_MASKED)}
+
+    def readback(self, mesh: Any, actor: Any, stats: bool = True) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
         try:
             out['label'] = str(actor.get_actor_label())
@@ -3827,7 +4048,7 @@ class UeOps:
             out['loc'] = [loc.x, loc.y, loc.z]
             out['rot'] = {'pitch': rot.pitch, 'yaw': rot.yaw, 'roll': rot.roll}
             out['scale'] = [scale.x, scale.y, scale.z]
-            out['stats'] = mesh_world_stats(mesh, tuple(out['loc']), (rot.pitch, rot.yaw, rot.roll), tuple(out['scale']))
+            out['stats'] = mesh_world_stats(mesh, tuple(out['loc']), (rot.pitch, rot.yaw, rot.roll), tuple(out['scale'])) if stats else None
         except Exception as e:
             out['stats'] = f'unavailable: {type(e).__name__}: {str(e)[:200]}'
         try:
@@ -3840,7 +4061,13 @@ class UeOps:
             out['visible'] = bool(actor.static_mesh_component.is_visible())
         except Exception:
             out['visible'] = None
+        try:
+            hangs_on = actor.get_attach_parent_actor()
+            out['on'] = None if hangs_on is None else str(hangs_on.get_actor_label())
+        except Exception:
+            out['on'] = None
         out['vertexColors'] = ue_has_vertex_colors(mesh)
+        out['nanite'] = ue_nanite(mesh)
         try:
             out.update(self._folder(self._mesh_folders.get(self.mesh_path(mesh))))
         except Exception:
@@ -3857,13 +4084,20 @@ class _NoStaticMesh(RuntimeError):
         super().__init__('no StaticMesh (Unreal made a SkeletalMesh)' if skeletal else 'no StaticMesh')
 
 
+class _NoPerson(RuntimeError):
+    """An Unreal import of a person's file that gave no figure that acts."""
+
+    def __init__(self, imported: List[Any]) -> None:
+        super().__init__('no SkeletalMesh with an animation, only ' + (', '.join(sorted({type(a).__name__ for a in imported})) or 'nothing'))
+
+
 class _CachedFailure(RuntimeError):
     """A model or kit whose import already failed this run: later props reuse the failure instead of retrying."""
 
 
 def _runtime_error_text(e: BaseException) -> str:
     """{error} of a runtime warning: '<qualified type>: <message, 200 characters>', or the 'no StaticMesh' text."""
-    if isinstance(e, (_NoStaticMesh, _CachedFailure)):
+    if isinstance(e, (_NoStaticMesh, _NoPerson, _CachedFailure)):
         return str(e)
     t = type(e)
     module = getattr(t, '__module__', '') or ''
@@ -3926,8 +4160,124 @@ def _read_actors(ops: 'UeOps', meshes: List[Any], spawned: List[Any], loc: Vec3,
         reads.append(rb)
         actors.append({'label': rb.get('label', _actor_label(ops, label, mesh, i)), 'mesh': ops.mesh_path(mesh),
                        'loc': list(rb.get('loc') or loc), 'rot': rb.get('rot') or _rot_dict(rot),
-                       'scale': list(rb.get('scale') or scale)})
+                       'scale': list(rb.get('scale') or scale), 'nanite': rb.get('nanite')})
     return actors, reads
+
+
+def _destroy_all(ops: 'UeOps', actors: List[Any]) -> None:
+    for actor in reversed(actors):
+        try:
+            ops.destroy(actor)
+        except Exception:
+            pass
+
+
+def import_set(ops: 'UeOps', plan: Optional[Dict[str, Any]], ctx: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Dict[str, List[Any]]]:
+    """
+    The set a package carries (package_set): its file goes into <scene>/Set
+    (replaced each run), and every thing in it becomes an actor of its own,
+    named and placed as SetView has it. A door hangs in its wall and can be
+    moved. Returns (report.set, the actors by wall, prop and dressing id; a
+    wall's doors with it). Never raises: after a failure everything it placed
+    goes again, one warning says why, and the caller builds the set of boxes,
+    as it does for a .setview.json.
+    """
+    if plan is None:
+        return None, {}
+    entry = plan['entry']
+    rep: Dict[str, Any] = {'entry': entry, 'imported': False, 'error': plan['problem'], 'folder': None, 'meshes': [],
+                           'textures': None, 'materials': None, 'things': []}
+    if plan['problem']:
+        ctx['warnings'].append(WARN_SET_PROBLEM.format(**plan))
+        return rep, {}
+    things = [t for t in plan['things'] if INCLUDE_PROPS or t['what'] in ('wall', 'door')]
+    folder = f"{ctx['package_path']}/Set"
+    temp = os.path.join(ctx['temp_root'], 'set', 'set.glb')
+    meshes: List[Any] = []
+    placed: List[Tuple[Dict[str, Any], Any, Any]] = []
+    try:
+        extract_package_entry(ctx['scene_package'], entry, temp)
+        ops.delete_folder(folder)
+        imported = ops.import_into(temp, folder)
+        meshes = list(ops.static_meshes_in(folder))
+        if not meshes:
+            raise _NoStaticMesh(imported)
+        for mesh in meshes:
+            ops.draw_exactly(mesh, always=True)
+        # Unreal's names do not tell upper from lower case, and Interchange names a file's only mesh after the file.
+        by_name = {_mesh_asset_name(ops.mesh_path(mesh)).lower(): mesh for mesh in meshes}
+        names = {t['mesh'].lower() for t in plan['things']}
+        if len(meshes) == len(names) == 1:
+            by_name = {names.pop(): meshes[0]}
+        standing: Dict[str, List[Any]] = {}
+        for t in things:
+            mesh = by_name.get(t['mesh'].lower())
+            if mesh is None:
+                raise ModelFormatError(f"no mesh {t['mesh']} in it")
+            wall = standing.get(t.get('on')) if t['what'] == 'door' else None
+            actor = ops.spawn_mesh_actor(mesh, *thing_actor_transform(t), str(t.get('name') or t['mesh']),
+                                         attach_to=wall[0] if wall else None, movable=t['what'] == 'door')
+            placed.append((t, mesh, actor))
+            standing.setdefault(t['on'] if wall else t['id'], []).append(actor)
+        seen = set()  # a mesh is read back once, however many show it
+        for t, mesh, actor in placed:
+            path = ops.mesh_path(mesh)
+            rb = ops.readback(mesh, actor, stats=path not in seen)
+            seen.add(path)
+            rep['things'].append({'what': t['what'], 'id': t['id'], 'mesh': path, **{
+                k: rb.get(k) for k in ('label', 'on', 'loc', 'rot', 'scale', 'stats', 'actorBounds', 'vertexColors', 'nanite')}})
+            rep.update({k: rb.get(k) for k in ('textures', 'materials')})
+        rep.update({'imported': True, 'folder': folder, 'meshes': [ops.mesh_path(m) for m in meshes]})
+        return rep, standing
+    except Exception as e:
+        _destroy_all(ops, [actor for _t, _mesh, actor in placed])
+        error = _runtime_error_text(e)
+        ctx['warnings'].append((WARN_SET_PLACE_FAILED if meshes else WARN_SET_IMPORT_FAILED).format(entry=entry, error=error))
+        rep.update({'error': error, 'things': []})
+        return rep, {}
+    finally:
+        _remove_file(temp)
+
+
+def place_person(ops: 'UeOps', a_data: Dict[str, Any], person: Dict[str, Any], stem: str, ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    An actor as the person SetView shows (package_people): the file goes into
+    <scene>/People/<stem>, and the figure stands at the actor's place, holding
+    the first moment of its animation. {'actor', 'anim', 'report'}; None, after
+    a warning, when that fails: the caller puts a cylinder there.
+    """
+    name, entry = a_data.get('name', 'Actor'), person['entry']
+    if person['problem']:
+        ctx['warnings'].append(WARN_PERSON_PROBLEM.format(name=name, **person))
+        return None
+    temp = os.path.join(ctx['temp_root'], 'people', stem + '.glb')
+    spawned: List[Any] = []
+    mesh = anim = None
+    try:
+        extract_package_entry(ctx['scene_package'], entry, temp)
+        mesh, anim = ops.import_person(temp, f"{ctx['package_path']}/People")
+        spawned.append(ops.spawn_person(mesh, anim, *person_actor_transform(a_data, person['scale']), name))
+        return {'actor': spawned[0], 'anim': anim, 'report': dict(ops.read_person(mesh, anim, spawned[0]), entry=entry, person=person['person'])}
+    except Exception as e:
+        _destroy_all(ops, spawned)
+        text = WARN_PERSON_PLACE_FAILED if mesh and anim else WARN_PERSON_IMPORT_FAILED
+        ctx['warnings'].append(text.format(name=name, entry=entry, error=_runtime_error_text(e)))
+        return None
+    finally:
+        _remove_file(temp)
+
+
+def people_file_names(actors: List[Dict[str, Any]]) -> Dict[str, str]:
+    """A name for each actor's assets, by actor id: their own, with a number where two are called the same."""
+    names: Dict[str, str] = {}
+    for a in actors:
+        base = name = ascii_asset_name(a.get('name') or '', 'Actor')
+        n = 1
+        while name.lower() in (taken.lower() for taken in names.values()):
+            n += 1
+            name = f'{base}_{n}'
+        names[a.get('id')] = name
+    return names
 
 
 def _ensure_model(ops: 'UeOps', model: Dict[str, Any], state: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -3980,6 +4330,8 @@ def _ensure_model(ops: 'UeOps', model: Dict[str, Any], state: Dict[str, Any], ct
             if not meshes:
                 raise _NoStaticMesh(imported)
             rec['importedThisRun'] = True
+        for mesh in meshes:
+            ops.draw_exactly(mesh)
         rec['meshObjects'] = list(meshes)
         rec['meshes'] = [ops.mesh_path(m) for m in meshes]
         return rec
@@ -4071,11 +4423,7 @@ def place_model_prop(ops: 'UeOps', prop: Dict[str, Any], plan: Dict[str, Any], s
             rec['materialParents'] = reads[0].get('parents') or []
         return entry
     except Exception as e:
-        for actor in spawned:
-            try:
-                ops.destroy(actor)
-            except Exception:
-                pass
+        _destroy_all(ops, spawned)
         error = _runtime_error_text(e)
         warnings = ctx['warnings']
         if plan['kind'] == 'steps':
@@ -4173,11 +4521,7 @@ def import_photo_original(ops: 'UeOps', photo: Optional[Dict[str, Any]], ctx: Di
         })
         return rep
     except Exception as e:
-        for actor in spawned:
-            try:
-                ops.destroy(actor)
-            except Exception:
-                pass
+        _destroy_all(ops, spawned)
         if scan is not None:
             try:
                 ops.set_visible(scan, True)
@@ -4227,12 +4571,13 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
                            scene_package: Optional[str] = None) -> bool:
     """
     Main importer routine executing inside Unreal Engine environment.
-    Creates CineCameraActors, stance-aware placeholder actors keyed in a
-    LevelSequence, lights, walls, props (catalog props as sized boxes, steps as
-    stepped geometry, uploaded models from the package as their own meshes) and
-    the location scan with its Photo-mode original. `scene_package` is the
-    .setviewpkg the scene came from (None for a .setview.json and for the
-    browser export): the uploaded models and the original are read from it.
+    Creates CineCameraActors, the actors, lights, the set, a LevelSequence that
+    plays it all, and the location scan with its Photo-mode original.
+    `scene_package` is the .setviewpkg the scene came from: from it come the
+    walls, doors, furniture and set dressing as SetView draws them, the actors
+    as people who act, uploaded models and the original. Without one (a
+    .setview.json, the browser export) stand-ins take their places: cylinders,
+    wall and prop boxes, and steps as stepped geometry.
     """
     if not IN_UNREAL:
         print("[SetView] Error: Not inside Unreal Engine environment (unreal module not available).")
@@ -4355,6 +4700,14 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         print(f"[SetView] Imported the Photo original {photo_report['entry']} ({photo_report['route']}), "
               f"{'shown' if photo_report.get('visible') else 'hidden'} beside the scan.")
 
+    # 2c. The set as the package has it. Where that does not work, 5b builds it of boxes.
+    set_report, set_actors = import_set(ops, (pkg_index or {}).get('set'), ctx)
+    has_set = bool(set_report and set_report['imported'])
+    if has_set:
+        print(f"[SetView] Imported the set {set_report['entry']}: {len(set_report['things'])} things.")
+    elif set_report:
+        pkg_index = dict(pkg_index, set=None)
+
     # 3. Create CineCameraActors
     cast = [a for a in actors_data if isinstance(a, dict)]
     spawned_cameras: Dict[str, Any] = {}
@@ -4401,12 +4754,25 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         if verbose:
             print(f"[SetView] Created CineCamera '{cam_name}' ({focal_length}mm, T{t_stop}, {fmt_info['name']})")
 
-    # 4. Create Actors (visible placeholder cylinders, stance-aware)
+    # 4. Create Actors: people from the package, else visible placeholder cylinders, stance-aware
     cylinder_mesh = unreal.EditorAssetLibrary.load_asset(CYLINDER_ASSET)
     spawned_actors: Dict[str, Any] = {}
+    people = (pkg_index or {}).get('people') or {}
+    performers: Dict[str, Dict[str, Any]] = {}
+    if people:
+        ops.delete_folder(f"{package_path}/People")
+    file_names = people_file_names(cast)
     for a_data in actors_data:
         actor_name = a_data.get('name', 'Actor')
         stance = a_data.get('stance', 'standing')
+        if a_data['id'] in people:
+            performer = place_person(ops, a_data, people[a_data['id']], file_names[a_data['id']], ctx)
+            if performer:
+                performers[a_data['id']] = performer
+                spawned_actors[a_data['id']] = (performer['actor'], a_data)
+                if verbose:
+                    print(f"[SetView] Placed Actor '{actor_name}' as {performer['report']['person']} stance={stance}")
+                continue
         loc, rot = actor_placeholder_transform(a_data)
 
         act = editor_actor_subsystem.spawn_actor_from_class(
@@ -4466,7 +4832,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         if verbose:
             print(f"[SetView] Created {spec['class']} '{l_name}' ({spec['candela']:.0f} cd, {spec['kelvin']:.0f} K)")
 
-    # 5b. Set walls (with window and door openings) and props, as engine cubes
+    # 5b. Set walls (with window and door openings) and props: from the package's set, else as engine cubes
     cube_mesh = unreal.EditorAssetLibrary.load_asset(CUBE_ASSET)
     spawned_walls = 0
     wall_actors: List[Tuple[Dict[str, Any], List[Any]]] = []
@@ -4474,8 +4840,11 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     for wall in architecture.get('walls') or []:
         if not isinstance(wall, dict):
             continue
-        pieces: List[Any] = []
+        pieces: List[Any] = list(set_actors.get(wall.get('id')) or [])
         wall_actors.append((wall, pieces))
+        spawned_walls += len(pieces)
+        if has_set:
+            continue
         for p_idx, (loc, rot, scale) in enumerate(wall_box_transforms(wall)):
             w_actor = editor_actor_subsystem.spawn_actor_from_class(
                 unreal.StaticMeshActor, unreal.Vector(*loc),
@@ -4531,9 +4900,13 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     # Per run: model_info per key, the imported models and the steps meshes.
     plan_models: Dict[str, Dict[str, Any]] = {}
     state: Dict[str, Any] = {'models': {}, 'kits': {}}
+    set_props = {t['id']: t for t in (set_report or {}).get('things') or [] if t['what'] == 'prop'}
     for prop in _visible_props(scene_data):
         plan = prop_import_plan(prop, dims_by_asset, pkg_index, plan_models)
-        if plan['kind'] in ('model', 'steps'):
+        if plan['kind'] == 'set':
+            entry = {**{k: set_props[prop['id']][k] for k in ('label', 'id', 'loc', 'rot', 'scale')},
+                     'assetId': prop.get('assetId'), 'kind': 'set', 'modelKey': plan['key'], 'fallback': None}
+        elif plan['kind'] in ('model', 'steps'):
             entry = place_model_prop(ops, prop, plan, state, ctx)
         else:
             if plan['problem']:
@@ -4616,7 +4989,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         rate = unreal.FrameRate(SEQUENCE_FPS, 1)
         sequence.set_display_rate(rate)
         frames = scene_frames(scene_data, SEQUENCE_FPS)
-        end_frame = max(len(frames) - 1, SEQUENCE_FPS)
+        end_frame = sequence_seconds(scene_data) * SEQUENCE_FPS
         sequence.set_playback_start(0)
         sequence.set_playback_end(end_frame + 1)
         walks = dict(zip((a.get('id') for a in cast), zip(*(people for people, _cams in frames))))
@@ -4657,11 +5030,21 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
             sequence_key_counts[cam_actor.get_actor_label()] = keys
         for act_id, (act_actor, a_data) in spawned_actors.items():
             binding = sequence.add_possessable(act_actor)
-            places = [actor_placeholder_transform(a) for a in (a_data, *walks[act_id])]
+            performer = performers.get(act_id)
+            if performer:
+                # All they do where they stand; the track below moves them along their path.
+                acting = binding.add_track(unreal.MovieSceneSkeletalAnimationTrack).add_section()
+                acting.set_range(0, end_frame + 1)
+                params = acting.get_editor_property('params')
+                params.set_editor_property('animation', performer['anim'])
+                acting.set_editor_property('params', params)
+                stands = [person_actor_transform(a, people[act_id]['scale']) for a in (a_data, *walks[act_id])]
+                places, size = [(loc, rot) for loc, rot, _scale in stands], stands[0][2]
+            else:
+                places, size = [actor_placeholder_transform(a) for a in (a_data, *walks[act_id])], actor_placeholder_scale(a_data)
             moves = any(p != places[0] for p in places)
             sequence_key_counts[act_actor.get_actor_label()] = (
-                _track(binding, unreal.MovieScene3DTransformTrack, transform_channels(places[1:], actor_placeholder_scale(a_data)))
-                if moves else 0)
+                _track(binding, unreal.MovieScene3DTransformTrack, transform_channels(places[1:], size)) if moves else 0)
 
         # Camera cut: bind the full range to the hero (first) camera so opening
         # the sequence looks through it. Per-cut data would come from the dailies
@@ -4684,14 +5067,17 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     level_subsystem.save_current_level()
 
     spawned_report = []
-    for _sid, (sp_actor, _d) in list(spawned_cameras.items()) + list(spawned_actors.items()):
+    for sid, (sp_actor, _d) in list(spawned_cameras.items()) + list(spawned_actors.items()):
         loc = sp_actor.get_actor_location()
         rot = sp_actor.get_actor_rotation()
+        size = sp_actor.get_actor_scale3d()
         spawned_report.append({
             'label': str(sp_actor.get_actor_label()),
             'class': sp_actor.get_class().get_name(),
             'loc': [loc.x, loc.y, loc.z],
             'rot': {'pitch': rot.pitch, 'yaw': rot.yaw, 'roll': rot.roll},
+            'scale': [size.x, size.y, size.z],
+            **({'person': performers[sid]['report']} if sid in performers else {}),
         })
 
     for entry, (_cam_actor, cine) in zip(spawned_report, spawned_cameras.values()):
@@ -4755,6 +5141,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
             {
                 'name': w.get('name', 'Wall'),
                 'id': w.get('id'),
+                'kind': 'set' if has_set else 'boxes',
                 'pieces': len(ps),
                 'openings': len(w.get('doors') or []) + len(w.get('windows') or []),
                 'bounds': _bounds(ps),
@@ -4802,12 +5189,15 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         'counts': {
             'cameras': len(spawned_cameras),
             'actors': len(spawned_actors),
+            'people': len(performers),
             'lights': spawned_lights,
             'audioCues': len(audio_cues_data),
             'wallPieces': spawned_walls,
             'props': spawned_props,
             'scanImported': scan_actor is not None,
             'removedFromPreviousImport': removed_previous,
+            'setThings': len((set_report or {}).get('things') or []),
+            'propsOfSet': len(set_props),
             'propModels': n_models,
             'propSteps': n_steps,
             'propProxies': sum(1 for p in props_report if p.get('kind') == 'proxy'),
@@ -4818,6 +5208,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         'spawned': spawned_report,
         'lights': lights_report,
         'walls': walls_report,
+        'set': set_report,
         'props': props_report,
         'models': models_report,
         'kit': kit_report,
@@ -4833,9 +5224,9 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
     # log_warning so the summary surfaces in -stdout headless runs, where
     # Display-severity Python prints are filtered out.
     unreal.log_warning(
-        f"[SetView] Imported '{scene_name}': {len(spawned_actors)} actors, "
+        f"[SetView] Imported '{scene_name}': {len(spawned_actors)} actors ({len(performers)} people), "
         f"{len(spawned_cameras)} cameras, {spawned_lights} lights, {spawned_walls} wall pieces, "
-        f"{spawned_props} props ({n_models} models, {n_steps} steps), "
+        f"{spawned_props} props ({len(set_props)} of the set, {n_models} models, {n_steps} steps), "
         f"photo {'imported' if photo_imported else 'none'}, {removed_previous} replaced, {len(warnings)} warnings, "
         f"level {level_path}, report {report_path}")
     print(f"[SetView] Import complete for '{scene_name}'!")
@@ -4890,6 +5281,12 @@ def verify_package_contents(data: Dict[str, Any], package_path: str) -> None:
         print('[Package] prop models: ' + ', '.join(f'{k} ({types[k]}, {uses[k]} prop(s))' for k in keys))
     else:
         print('[Package] prop models: none')
+    whole = index['set']
+    kinds = [t.get('what') for t in whole['things'] if isinstance(t, dict)] if whole else []
+    print('[Package] set: ' + (f"{whole['entry']} ({', '.join(f'{kinds.count(k)} {k}(s)' for k in SET_THINGS)})" if whole else
+                               'none, boxes stand for the walls and furniture'))
+    cast = [(a.get('name', 'Actor'), index['people'].get(a.get('id'))) for a in data.get('actors') or [] if isinstance(a, dict)]
+    print('[Package] people: ' + (', '.join(f"{name} ({p['person'] if p else 'a cylinder'})" for name, p in cast) or 'none'))
     photo = photo_import_plan(data, index, enabled=True)
     if photo is None:
         print('[Package] Photo original: none')

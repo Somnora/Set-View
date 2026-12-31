@@ -314,6 +314,7 @@ def importer_moves_match_ts():
         got, want = imp.scene_frames(row["scene"], row["fps"]), row["frames"]
         frames += len(got)
         assert len(got) == max(len(one) for one in want["actors"] + want["cameras"]), f"move {i}: {len(got)} frames"
+        assert imp.sequence_seconds(row["scene"]) == row["seconds"], f"move {i}: a sequence of {row['seconds']} s"
         for f, (cast, films) in enumerate(got):
             where = f"move {i} frame {f}"
             for a, w in zip(cast, want["actors"]):
@@ -332,6 +333,7 @@ def importer_moves_match_ts():
                 close(focus, w["focusM"] * 100, 1e-6, f"{where} focus")
     follows = sum(1 for r in rows for c in r["scene"]["cameras"] if c.get("lookAtTargetActorId") and len(c["keyframes"]) > 1)
     assert frames > 5000 and follows > 10, (frames, follows)
+    assert len({r["seconds"] for r in rows}) > 6, [r["seconds"] for r in rows]
 
 
 def importer_walls_and_furniture_match_ts():
@@ -603,7 +605,7 @@ def custom_models_match_renderer():
         if name in ("prop-5", "prop-6", "prop-7"):
             entry = imp.package_prop_entry(idx, key)
             assert entry and imp.read_package_bytes(pkg, entry["entry"]) == data, f"{name}: the package does not carry the oracle's bytes"
-            meshes, chk_offset, chk_type = chk.model_source(pkg, key)
+            meshes, chk_offset, chk_type, _glass = chk.model_source(pkg, key)
             assert chk_type == file_type, (name, chk_type)
             vec_close(chk_offset, r["offset"], 1e-12, f"{name} checker recentre")
         elif file_type in ("glb", "gltf"):

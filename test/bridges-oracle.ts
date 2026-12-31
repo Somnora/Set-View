@@ -20,8 +20,9 @@ import { DMX_FIXTURE_PROFILES, type DmxPatchEntry } from '../src/dmxConfig.ts';
 import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
 import { generateNDisplayConfigXml } from '../src/icvfxExports.ts';
 import { STANCES } from '../src/pose.ts';
+import type { AudioCueData } from '../src/audioCues.ts';
 import { ASPECT_NAMES, aspectValue, createActor, createCameraSetup, createScene, SENSOR_FORMATS, type Vec3 } from '../src/model.ts';
-import { sceneFrames } from '../src/sceneFrames.ts';
+import { sceneFrames, sequenceSeconds } from '../src/sceneFrames.ts';
 import { cameraSubject, computeFocusDistance } from '../src/cameraSubject.ts';
 import { cameraFormat } from '../src/lens.ts';
 import { createMulberry32, detectSemanticRegions, dressRegions } from '../src/setDressingEngine.ts';
@@ -222,7 +223,10 @@ function moves() {
       }
     }
     const fps = some(24, 30);
-    return { scene: { walkSpeed: scene.walkSpeed, actors: scene.actors, cameras: scene.cameras }, fps, frames: sceneFrames(scene, fps) };
+    // Lines and sounds, too, some of them over later than everybody's moves.
+    scene.audioCues = Array.from({ length: i % 3 }, (_, k) => ({ timestampS: between(0, 9), ...(k && { durationS: between(0.2, 4) }) })) as unknown as AudioCueData[];
+    const { walkSpeed, actors, cameras, audioCues } = scene;
+    return { scene: { walkSpeed, actors, cameras, audioCues }, fps, frames: sceneFrames(scene, fps), seconds: sequenceSeconds(scene) };
   });
 }
 

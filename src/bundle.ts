@@ -365,6 +365,8 @@ export interface PlacedModel {
   what: 'wall' | 'door' | 'prop' | 'dressing';
   /** Of the wall, the prop or the piece of dressing; a door's leaf has its door's. */
   id: string;
+  /** The wall a door hangs in, which comes before it. */
+  on?: string;
   name: string;
   mesh: string;
   position: [number, number, number];

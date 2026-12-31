@@ -574,7 +574,7 @@ test('P4 sample package: both uploads, the Photo original (GLB or PLY) and Photo
       return b;
     };
     const manifest = JSON.parse(new TextDecoder().decode(read('manifest.json'))) as { items: { kind: string; path: string; format?: string; role?: string }[] };
-    assert.deepEqual(manifest.items.map((i) => i.kind).sort(), ['blob', 'blob', 'prop', 'prop', 'scan']);
+    assert.deepEqual(manifest.items.map((i) => i.kind).sort(), ['blob', 'blob', 'model', 'model', 'model', 'model', 'prop', 'prop', 'scan']);
     const original = manifest.items.find((i) => i.role === 'location-original');
     assert.deepEqual([original?.path, original?.format], [photoEntry, photoFormat === 'ply' ? 'ply-mesh' : 'glb']);
     assert.deepEqual(Array.from(read('props/custom-model-1.glb')), Array.from(buildSamplePropGlb()));

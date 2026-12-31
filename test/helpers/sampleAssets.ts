@@ -287,8 +287,8 @@ export const SAMPLE_PROP_RECENTRE: readonly [number, number, number] = [0.3, 0.2
 
 /**
  * The sample upload (custom-model-1): node 'SampleProp' (translated) holds
- * 'Base', a textured box, and 'Post', a painted box turned 90 degrees about Y
- * and stretched 2x in Y. Two meshes, two materials, a real PNG in the BIN
+ * 'Base', a textured box, and 'Post', a box of red glass turned 90 degrees about
+ * Y and stretched 2x in Y. Two meshes, two materials, a real PNG in the BIN
  * chunk. Model bounds x [0, 0.6], y [0.2, 0.8], z [-0.35, 0.05].
  */
 export function buildSamplePropGlb(): Uint8Array {
@@ -317,7 +317,7 @@ export function buildSamplePropGlb(): Uint8Array {
       ],
       materials: [
         { name: 'Checker', pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0 } },
-        { name: 'Paint', pbrMetallicRoughness: { baseColorFactor: [0.85, 0.25, 0.1, 1], metallicFactor: 0 } },
+        { name: 'Glass', alphaMode: 'BLEND', pbrMetallicRoughness: { baseColorFactor: [0.85, 0.25, 0.1, 0.4], metallicFactor: 0 } },
       ],
       textures: [{ source: 0, sampler: 0 }],
       samplers: [{ magFilter: 9729, minFilter: 9729, wrapS: 10497, wrapT: 10497 }],

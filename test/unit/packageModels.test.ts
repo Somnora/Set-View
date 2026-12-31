@@ -97,7 +97,7 @@ test('the set in a package is the one SetView draws: walls and doors, furniture,
     createPropData('directors_chair', 'Hidden', { x: 4, y: 0, z: 2 }, { visible: false } as never),
     createPropData('custom-1', 'Upload', { x: 5, y: 0, z: 2 }, { customModelKey: 'custom-1', sourceType: 'indexeddb' }),
   );
-  scene.setDressing!.settledItems = [dressing('phone', 'phone_vintage', '#1e293b', 0.8), dressing('lamp', 'lamp_banker', '#15803d', 1, 0.4), dressing('lamp 2', 'lamp_banker', '#15803d', 1.4)];
+  scene.setDressing!.settledItems = [dressing('phone', 'phone_vintage', '#1e293b', 0.8), dressing('lamp', 'lamp_banker', '#15803d', 1, 0.4), dressing('lamp 2', 'lamp_banker', '#15803d', 1.4), dressing('shouted', 'DIRECTORS_CHAIR', '#888888', 2)];
   const { item, glb, at } = setOf((await packageModels(scene)).files);
 
   // Every wall with its doors.
@@ -108,6 +108,7 @@ test('the set in a package is the one SetView draws: walls and doors, furniture,
   for (const w of scene.architecture!.walls) {
     const mine = item.things.filter((t) => (t.what === 'wall' && t.id === w.id) || (t.what === 'door' && !!w.doors?.some((d) => d.id === t.id)));
     sameSurface(w.name, at(mine), drawnTriangles(walls.group.children.find((o) => o.userData.wallId === w.id)!));
+    assert.deepEqual(mine.map((t) => t.on), mine.map((t) => (t.what === 'door' ? w.id : undefined)), 'a door says which wall it hangs in');
   }
   // Each leaf turns about its hinge: at rest it reaches from there to one side only.
   const leaves = item.things.filter((t) => t.what === 'door');
@@ -190,7 +191,7 @@ function peopleScene(): SceneData {
 
 test('the people in a package do what they do in SetView, frame by frame', async () => {
   const scene = peopleScene();
-  const { files } = await packageModels(scene), frames = sequenceSeconds(scene) * MODEL_FPS + 1;
+  const { files } = await packageModels(scene), frames = sequenceSeconds(scene) * MODEL_FPS + 2;
   assert.equal(files.length, 2, 'nobody for the plain figure, and no set where there is none');
   const play = new ScenePlay(scene);
   await play.ready(frames / MODEL_FPS);

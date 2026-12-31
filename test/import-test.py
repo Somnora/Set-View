@@ -502,13 +502,25 @@ def write_package(path, scene, items, entries, manifest_bytes=None):
             zf.writestr(name, data)
 
 
-def repackage(src, dst, replace):
-    """A copy of the .setviewpkg `src` (same entries, same order, STORED) with the bytes of the entries named in `replace` swapped."""
+def repackage(src, dst, replace, drop=()):
+    """A copy of the .setviewpkg `src` (same entries, same order, STORED) with the bytes of the entries named in `replace` swapped, without those in `drop`."""
     with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_STORED) as zout:
         for info in zin.infolist():
             data = replace.get(info.filename)
-            zout.writestr(info.filename, zin.read(info.filename) if data is None else data)
+            if info.filename not in drop:
+                zout.writestr(info.filename, zin.read(info.filename) if data is None else data)
     return dst
+
+
+def with_models(src, dst, edit):
+    """A copy of a package whose model items (the set, then the people) are what `edit` makes of them; what no item names is not in it."""
+    with zipfile.ZipFile(src) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+    models = [i for i in manifest["items"] if i["kind"] == "model"]
+    was = {i["path"] for i in models}
+    models = edit(copy.deepcopy(models))
+    manifest["items"] = [i for i in manifest["items"] if i["kind"] != "model"] + models
+    return repackage(src, dst, {"manifest.json": json.dumps(manifest)}, was - {i["path"] for i in models})
 
 
 def draco_flagged(glb):
@@ -697,7 +709,7 @@ def rot_d(t):
 
 def actor_entries(label, mesh_paths, transform):
     loc, rot, scale = transform
-    return [{"label": label if i == 0 else f"{label} / {p.rsplit('.', 1)[-1]}", "mesh": p, "loc": list(loc), "rot": rot_d(rot), "scale": list(scale)}
+    return [{"label": label if i == 0 else f"{label} / {p.rsplit('.', 1)[-1]}", "mesh": p, "loc": list(loc), "rot": rot_d(rot), "scale": list(scale), "nanite": False}
             for i, p in enumerate(mesh_paths)]
 
 
@@ -713,6 +725,11 @@ def build_packages(tmp):
         assert res.returncode == 0, "make-sample-package.ts failed: " + res.stdout + res.stderr
         out[kind] = path
     return out
+
+
+def older_packages(pkgs, tmp):
+    """The same packages as SetView wrote them before 2026-12-31, without the set and the people as models."""
+    return pkgs and {kind: with_models(path, os.path.join(tmp, f"older-{kind}.setviewpkg"), lambda models: []) for kind, path in pkgs.items()}
 
 
 def load_checker():
@@ -987,6 +1004,40 @@ def corrupt_package(tmp):
     return path, scene, {key: (problem, shape) for key, _ft, _d, problem, shape in uploads}, "PLY body shorter than its header says"
 
 
+def run_models_of_a_package_tests(tmp):
+    print("\n--- The set and the people a manifest names ---")
+    wall = {"what": "wall", "id": "w", "name": "Wall", "mesh": "wall_1", "position": [0, 1, 2], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}
+    a_set = {"kind": "model", "role": "set", "path": "models/set.glb", "things": [wall]}
+    person = {"kind": "model", "role": "actor", "path": "models/actor-1.glb", "actorId": "a", "person": "m-suit", "scale": 1.05}
+
+    def index(*items):
+        path = os.path.join(tmp, "models.setviewpkg")
+        write_package(path, {"id": "s"}, list(items), [("models/set.glb", b"x"), ("models/actor-1.glb", b"x")])
+        return m.read_package_index(path)
+
+    good = index(a_set, person)
+    assert good["set"] == {"entry": "models/set.glb", "things": [wall], "problem": None}, good["set"]
+    assert good["people"] == {"a": {"entry": "models/actor-1.glb", "person": "m-suit", "scale": 1.05, "problem": None}}, good["people"]
+    assert index()["set"] is None and index()["people"] == {}
+    no_name, no_place = "the manifest lists something without a kind, an id or a mesh", "the manifest has no place for wall_1"
+    for change, problem in (({"what": "ghost"}, no_name), ({"id": 5}, no_name), ({"mesh": ""}, no_name), ({"position": [0, 1]}, no_place),
+                            ({"position": [0, 1, "2"]}, no_place), ({"position": [0, 1, math.nan]}, no_place), ({"rotation": [0, 0, 0, 0]}, no_place),
+                            ({"rotation": [1, 1, 0, 0]}, no_place), ({"scale": [1, 0, 1]}, no_place), ({"scale": None}, no_place)):
+        got = index(dict(a_set, things=[wall, dict(wall, **change)]))["set"]["problem"]
+        assert got == problem, (change, got)
+    assert index(dict(a_set, things=[7]))["set"]["problem"] == no_name
+    for path in ("models/other.glb", None, 5, ["models/set.glb"]):
+        assert index(dict(a_set, path=path))["set"]["problem"] == "not in the package", path
+        assert index(dict(person, path=path))["people"]["a"]["problem"] == "not in the package", path
+    for scale in (0, -1, "1", None, math.inf, True):
+        assert index(dict(person, scale=scale))["people"]["a"]["problem"] == "the manifest does not say how tall", scale
+    assert index(dict(person, actorId=5), dict(person, role="extra"))["people"] == {}
+    names = m.people_file_names([{"id": i, "name": n} for i, n in enumerate(("Mara Lind", "mara lind", "Zoë", "Mara_Lind", "", None))])
+    assert len({n.lower() for n in names.values()}) == 6 and names[0] == "Mara_Lind" and all(re.fullmatch(r"\w+", n, re.ASCII) for n in names.values()), names
+    print("  [ok] a set with a part that says too little, and a person without a file or a height, is refused with the reason; "
+          "everybody's files have names of their own")
+
+
 def run_exception_boundary_tests(tmp, pkgs):
     print("\n--- Exception boundary: corrupt uploads and originals are refused, never raised ---")
     path, scene, want, photo_problem = corrupt_package(tmp)
@@ -1024,7 +1075,7 @@ def run_exception_boundary_tests(tmp, pkgs):
 
 class FakeMesh:
     def __init__(self, path, local, info):
-        self.path, self.local, self.info = path, local, info
+        self.path, self.local, self.info, self.nanite = path, local, info, True
 
 
 class FakeActor:
@@ -1075,6 +1126,9 @@ class FakeOps:
         self.folders.setdefault(folder, []).extend(out)
         return out
 
+    def draw_exactly(self, mesh, always=False):
+        mesh.nanite = False
+
     def static_meshes_in(self, folder):
         return sorted(self.folders.get(folder, []), key=lambda x: x.path)
 
@@ -1103,7 +1157,7 @@ class FakeOps:
             raise RuntimeError("readback failed")
         stats, bounds = SimUnreal.placed([(mesh.path, mesh.local)], (actor.loc, actor.rot, actor.scale))
         return {"label": actor.label, "loc": list(actor.loc), "rot": rot_d(actor.rot), "scale": list(actor.scale), "visible": actor.visible,
-                "actorBounds": bounds, "stats": stats, "vertexColors": mesh.info["vertexColors"], "textures": mesh.info["textures"],
+                "actorBounds": bounds, "stats": stats, "vertexColors": mesh.info["vertexColors"], "nanite": mesh.nanite, "textures": mesh.info["textures"],
                 "materials": len(mesh.info["parents"]), "parents": mesh.info["parents"]}
 
 
@@ -1294,7 +1348,7 @@ def run_glue_tests(tmp, pkgs):
 
 # --- 2b. The real import_scene_to_unreal, against a fake `unreal` module -----------------------
 
-def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_visibility=None):
+def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_visibility=None, substrate=True):
     """
     Enough of Unreal's `unreal` module for the real import_scene_to_unreal (review ROB-4): an asset
     registry, actors (transform, label, outliner folder, tags, attachment, bounds, a mesh component
@@ -1302,15 +1356,21 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     SimUnreal's measured maps. A glTF gives one StaticMesh per mesh node,
     <folder>/<file stem>/StaticMeshes/<node> (named after the file when there is one), a
     MaterialInstanceConstant per material (unlit ones parented to MI_Unlit_Opaque -> M_Unlit), a
-    Texture2D per image and vertex colours for COLOR_0; an OBJ gives <folder>/<destination name or
-    file stem>; an asset that exists is never imported over. A LevelSequence keeps its bindings,
-    tracks and keys, and its player moves the actors by them, as measured on UE 5.8 (2026-12-30: a
-    scale without keys plays as 1). get_editor_subsystem returns None for StaticMeshEditorSubsystem,
-    as the headless commandlet does. Injected failures:
+    Texture2D per image and vertex colours for COLOR_0, with Nanite on; one with a skeleton gives a
+    SkeletalMesh and an AnimSequence, both named after the file, and a SkeletalMeshActor's sockets
+    are where the file has the joints at the moment it shows; an OBJ gives <folder>/<destination
+    name or file stem>; an asset that exists is never imported over. A LevelSequence keeps its
+    bindings, tracks and keys, and its player moves the actors by them, as measured on UE 5.8
+    (2026-12-30: a scale without keys plays as 1; 2026-12-31: an animation shorter than its section
+    starts over in the moment it ends). get_editor_subsystem returns None for
+    StaticMeshEditorSubsystem, as the headless commandlet does. `substrate`: the project draws with
+    Substrate, as new ones do, where pictures with holes are imported see-through and glass has a
+    blend mode of its own (measured 2026-12-31). Injected failures:
     fail_import(file, folder) makes that import give nothing (as a failed AssetImportTask does);
     fail_attach(label) and fail_visibility(label) raise RuntimeError for that actor.
     """
     u = types.ModuleType("unreal")
+    acting = load_checker().Acting
     store, live = {}, []
     u.STORE, u.ACTORS, u.IMPORTS, u.LOG = store, live, [], []
 
@@ -1354,16 +1414,46 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         def get_path_name(self):
             return self.path
 
+    class _Struct:
+        """An Unreal struct: Python gets a copy, so a change counts once it is handed back."""
+        def __init__(self, **fields):
+            self.fields = fields
+
+        def get_editor_property(self, key):
+            return self.fields[key]
+
+        def set_editor_property(self, key, value):
+            assert key in self.fields, key
+            self.fields[key] = value
+
     class StaticMesh(_Asset):
-        def __init__(self, path, points, tris, normals, colours=False):
+        def __init__(self, path, points, tris, normals, colours=False, materials=()):
             super().__init__(path)
-            self.points, self.tris, self.normals, self.colours = points, tris, normals, colours
+            self.points, self.tris, self.normals, self.colours, self.nanite = points, tris, normals, colours, True
+            self.static_materials = [types.SimpleNamespace(material_interface=mat) for mat in materials]
 
         def get_num_vertices(self, lod):
             return len(self.points)
 
         def get_num_sections(self, lod):
             return 1
+
+    class SkeletalMesh(_Asset):
+        def __init__(self, path, materials):
+            super().__init__(path)
+            self.materials = [types.SimpleNamespace(material_interface=mat) for mat in materials]
+
+    class AnimSequence(_Asset):
+        def __init__(self, path, data):
+            super().__init__(path)
+            self.acting = acting(data)
+
+        def get_play_length(self):
+            return self.acting.seconds
+
+    class SingleAnimationPlayData(_Struct):
+        def __init__(self):
+            super().__init__(anim_to_play=None, saved_looping=True, saved_playing=True, saved_position=0.0)
 
     class Texture2D(_Asset):
         pass
@@ -1372,14 +1462,51 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         pass
 
     class MaterialInstanceConstant(MaterialInterface):
-        def __init__(self, path, parents):
+        """`alpha`: the glTF material's alphaMode, where Substrate draws it."""
+        def __init__(self, path, parents, alpha=None):
             super().__init__(path)
-            self.parents = list(parents)
+            self.parents, self.alpha = list(parents), alpha
+            self.base_property_overrides = _Struct(override_blend_mode=alpha is not None)
+
+        def get_blend_mode(self):
+            if self.base_property_overrides.fields["override_blend_mode"]:
+                return u.BlendMode.BLEND_OPAQUE if self.alpha == "OPAQUE" else u.BlendMode.BLEND_TRANSLUCENT_COLORED_TRANSMITTANCE
+            kind = (self.path if "/MaterialInstances/" in self.path else self.parents[0]).split(".")[0].split("_")[-1]
+            return {"Mask": u.BlendMode.BLEND_MASKED, "Blend": u.BlendMode.BLEND_TRANSLUCENT}.get(kind, u.BlendMode.BLEND_OPAQUE)
 
         def get_editor_property(self, key):
+            if key == "base_property_overrides":
+                return _Struct(**self.base_property_overrides.fields)
             if key != "parent":
                 raise RuntimeError(f"no property {key}")
             return MaterialInstanceConstant(self.parents[0], self.parents[1:]) if self.parents else None
+
+        def set_editor_property(self, key, value):
+            assert key == "base_property_overrides", key
+            self.base_property_overrides = value
+
+    class MaterialEditingLibrary:
+        @staticmethod
+        def get_scalar_parameter_names(material):
+            return [Name("AlphaCutoff"), *([Name("AlphaMode")] if "M_GLTF" in material.parents[0] else [])]
+
+        @staticmethod
+        def get_material_instance_scalar_parameter_value(material, name):
+            assert name == "AlphaMode" and "M_GLTF" in material.parents[0]
+            return float(["OPAQUE", "MASK", "BLEND"].index(material.alpha))
+
+        @staticmethod
+        def get_material_instance_static_switch_parameter_value(material, name):
+            assert name == "bHasDiffuseSpecGloss"
+            return False
+
+        @staticmethod
+        def set_material_instance_parent(material, parent):
+            material.parents = [parent.path, *parent.parents]
+
+        @staticmethod
+        def update_material_instance(material):
+            pass
 
     class FrameNumber:
         def __init__(self, value):
@@ -1435,16 +1562,35 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         def set_property_name_and_path(self, name, path):
             self.path = path
 
+    class MovieSceneSkeletalAnimationTrack(_Track):
+        class _Acting(_Section):
+            params = _Struct(animation=None)
+
+            def get_editor_property(self, key):
+                return _Struct(**getattr(self, key).fields)
+
+            def set_editor_property(self, key, value):
+                setattr(self, key, value)
+
+        def add_section(self):
+            self.section = self._Acting([])
+            return self.section
+
+        def play(self, actor, _v, frame):
+            figure, anim = actor.skeletal_mesh_component, self.section.params.fields["animation"]
+            seconds, last = anim.get_play_length(), self.section.range[1] / 30
+            figure.anim, figure.moment = anim, frame / 30 if last <= seconds + 1e-4 else math.fmod(frame / 30, seconds)
+
     class MovieScene3DTransformTrack(_Track):
         channels = (0.0,) * 6 + (1.0,) * 3
 
-        def play(self, actor, v):
+        def play(self, actor, v, _frame):
             actor.loc, actor.rot, actor.scale = tuple(v[:3]), (v[4], v[5], v[3]), tuple(v[6:])
 
     class MovieSceneFloatTrack(_Track):
         channels = (0.0,)
 
-        def play(self, lens, v):
+        def play(self, lens, v, _frame):
             if self.path == "CurrentFocalLength":
                 lens.current_focal_length = v[0]
             else:
@@ -1507,10 +1653,11 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
             return LevelSequencePlayer(sequence), None
 
         def set_playback_position(self, at):
+            frame = at.frame.frame_number.value
             for binding in self.sequence.bindings:
                 for track in binding.tracks:
                     assert track.section.range == (0, self.sequence.end)
-                    track.play(binding.bound, [c.at(at.frame.frame_number.value) for c in track.section.channels])
+                    track.play(binding.bound, [c.at(frame) for c in track.section.channels], frame)
 
     def add(asset):
         store[package_of(asset.path)] = asset
@@ -1573,6 +1720,12 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         def get_editor_property(self, key):
             return self.props.get(key)
 
+    def default_parents(alpha):
+        name = f"MI_Default_{alpha.title()}"
+        return [f"/InterchangeAssets/gltf/MaterialInstances/{name}.{name}", "/InterchangeAssets/gltf/M_Default.M_Default"]
+
+    add(MaterialInstanceConstant(default_parents("MASK")[0], default_parents("MASK")[1:]))
+
     def interchange(task):
         path, folder = task.props["filename"], task.props["destination_path"].rstrip("/")
         u.IMPORTS.append({"file": path, "folder": folder, "existed": os.path.isfile(path)})
@@ -1590,17 +1743,33 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
             with open(path, "rb") as fh:
                 data = fh.read()
             doc, _buffers = m.gltf_document(data, ext)
-            meshes = sim.gltf(data, ext)
-            colours = any("COLOR_0" in (p.get("attributes") or {}) for mesh in doc.get("meshes") or [] for p in mesh.get("primitives") or [])
-            for node_name, (pts, tris, nrm) in meshes:
-                name = stem if len(meshes) == 1 else node_name
-                if f"{folder}/{stem}/StaticMeshes/{name}" not in store:
-                    made.append(add(StaticMesh(f"{folder}/{stem}/StaticMeshes/{name}.{name}", pts, tris, nrm, colours)))
+            looks = []
             for i, mat in enumerate(doc.get("materials") or []):
                 name = mat.get("name") or f"Material_{i}"
-                unlit = "KHR_materials_unlit" in (mat.get("extensions") or {})
-                made.append(add(MaterialInstanceConstant(f"{folder}/{stem}/Materials/{name}.{name}",
-                                                         UNLIT_PARENTS if unlit else ["/InterchangeAssets/gltf/Substrate/M_GLTF.M_GLTF"])))
+                alpha, at = mat.get("alphaMode") or "OPAQUE", f"{folder}/{stem}/Materials/{name}.{name}"
+                if "KHR_materials_unlit" in (mat.get("extensions") or {}):
+                    looks.append(add(MaterialInstanceConstant(at, UNLIT_PARENTS)))
+                elif substrate:
+                    looks.append(add(MaterialInstanceConstant(at, ["/InterchangeAssets/gltf/Substrate/M_GLTF.M_GLTF"], alpha)))
+                else:
+                    looks.append(add(MaterialInstanceConstant(at, default_parents(alpha))))
+            made += looks
+            if doc.get("skins"):
+                made += [add(SkeletalMesh(f"{folder}/{stem}/SkeletalMeshes/{stem}.{stem}", looks)),
+                         add(AnimSequence(f"{folder}/{stem}/SkeletalMeshes/{stem}_Anim.{stem}_Anim", data))]
+            else:
+                meshes = sim.gltf(data, ext)
+                parts = {}
+                for node in doc.get("nodes") or []:
+                    if "mesh" in node:
+                        parts[node.get("name")] = doc["meshes"][node["mesh"]].get("primitives") or []
+                for node_name, (pts, tris, nrm) in meshes:
+                    name = stem if len(meshes) == 1 else node_name
+                    prims = parts.get(node_name) or []
+                    if f"{folder}/{stem}/StaticMeshes/{name}" not in store:
+                        made.append(add(StaticMesh(f"{folder}/{stem}/StaticMeshes/{name}.{name}", pts, tris, nrm,
+                                                   any("COLOR_0" in p["attributes"] for p in prims),
+                                                   [looks[p["material"]] for p in prims if "material" in p])))
             for i in range(len(doc.get("images") or [])):
                 made.append(add(Texture2D(f"{folder}/{stem}/Textures/T_{stem}_{i}.T_{stem}_{i}")))
         task.props["imported_object_paths"] = [a.path for a in made]
@@ -1626,6 +1795,12 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     class StaticMeshEditorSubsystem:
         def has_vertex_colors(self, mesh):
             return bool(mesh.colours)
+
+        def get_nanite_settings(self, mesh):
+            return _Struct(enabled=mesh.nanite)
+
+        def set_nanite_settings(self, mesh, settings, apply_changes):
+            mesh.nanite = settings.fields["enabled"]
 
     class _Component:
         def __init__(self, owner):
@@ -1665,6 +1840,25 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         def is_visible(self):
             return self.visible
 
+    class _Figure(_Component):
+        """A SkeletalMeshComponent: an animation at one moment, at first the one it was told to hold."""
+        def __init__(self, owner):
+            super().__init__(owner)
+            self.mesh, self.mode, self.anim, self.moment = None, None, None, 0.0
+
+        def set_skinned_asset_and_update(self, mesh):
+            assert isinstance(mesh, SkeletalMesh)
+            self.mesh = mesh
+
+        def set_animation_mode(self, mode):
+            self.mode = mode
+
+        def get_socket_location(self, name):
+            assert self.mesh and self.mode == "<AnimationMode.ANIMATION_SINGLE_NODE>"
+            anim = self.anim or self.props["animation_data"].fields["anim_to_play"]
+            x, y, z = anim.acting.joint(name, self.moment)
+            return Vector(*self.owner.world((100 * x, 100 * z, 100 * y)))  # as Interchange lays a figure out (measured 2026-12-31)
+
     class _Class:
         def __init__(self, name):
             self.name = name
@@ -1679,7 +1873,7 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         def __init__(self, loc, rot):
             self.loc, self.rot, self.scale = (loc.x, loc.y, loc.z), (rot.pitch, rot.yaw, rot.roll), (1.0, 1.0, 1.0)
             self.label, self.folder, self.tags, self.alive, self.parent = "", "", [], True, None
-            self.static_mesh_component = _MeshComponent(self)
+            self.static_mesh_component, self.skeletal_mesh_component = _MeshComponent(self), _Figure(self)
             self.components = {LightComponent: LightComponent(self), AudioComponent: AudioComponent(self)}
 
         def set_actor_label(self, label):
@@ -1727,23 +1921,31 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
                 raise RuntimeError("attach failed")
             self.parent = parent
 
+        def get_attach_parent_actor(self):
+            return self.parent
+
+        def world(self, point):
+            """A point of the actor's own space in the level (FRotationMatrix rows, this file's own oracle)."""
+            f, r, up = ue_rotation_matrix(*self.rot)
+            a, b, d = (s * v for s, v in zip(self.scale, point))
+            return [self.loc[k] + f[k] * a + r[k] * b + up[k] * d for k in range(3)]
+
         def get_actor_bounds(self, only_colliding):
-            """The world box of the mesh's local box placed by the actor (FRotationMatrix rows, this file's own oracle)."""
+            """The world box of the mesh's local box placed by the actor."""
             mesh = self.static_mesh_component.static_mesh
             if mesh is None or not mesh.points:
                 return Vector(*self.loc), Vector()
-            f, r, up = ue_rotation_matrix(*self.rot)
             lo = [min(p[k] for p in mesh.points) for k in range(3)]
             hi = [max(p[k] for p in mesh.points) for k in range(3)]
-            pts = []
-            for c in itertools.product(*zip(lo, hi)):
-                a, b, d = self.scale[0] * c[0], self.scale[1] * c[1], self.scale[2] * c[2]
-                pts.append([self.loc[k] + f[k] * a + r[k] * b + up[k] * d for k in range(3)])
+            pts = [self.world(c) for c in itertools.product(*zip(lo, hi))]
             mn = [min(p[k] for p in pts) for k in range(3)]
             mx = [max(p[k] for p in pts) for k in range(3)]
             return Vector(*[(mn[k] + mx[k]) / 2 for k in range(3)]), Vector(*[(mx[k] - mn[k]) / 2 for k in range(3)])
 
     class StaticMeshActor(_Actor):
+        pass
+
+    class SkeletalMeshActor(_Actor):
         pass
 
     class SpotLight(_Actor):
@@ -1803,17 +2005,17 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
             return None  # as in the headless commandlet (P0, 2026-12-10); the importer then makes one directly
         return subsystems.setdefault(cls, cls())
 
-    for value in (Vector, Rotator, Name, LinearColor, Paths, StaticMesh, Texture2D, MaterialInterface, MaterialInstanceConstant,
-                  LevelSequence, LevelSequenceFactoryNew, EditorAssetLibrary, AssetImportTask, AssetToolsHelpers,
-                  ProceduralMeshLibrary, StaticMeshEditorSubsystem, LightComponent, AudioComponent, StaticMeshActor, SpotLight,
+    for value in (Vector, Rotator, Name, LinearColor, Paths, StaticMesh, SkeletalMesh, AnimSequence, SingleAnimationPlayData, Texture2D, MaterialInterface, MaterialInstanceConstant,
+                  MaterialEditingLibrary, LevelSequence, LevelSequenceFactoryNew, EditorAssetLibrary, AssetImportTask, AssetToolsHelpers,
+                  ProceduralMeshLibrary, StaticMeshEditorSubsystem, LightComponent, AudioComponent, StaticMeshActor, SkeletalMeshActor, SpotLight,
                   PointLight, RectLight, AmbientSound, CineCameraActor, EditorActorSubsystem, LevelEditorSubsystem, UnrealEditorSubsystem,
                   FrameNumber, FrameTime, FrameRate, MovieScene3DTransformTrack, MovieSceneFloatTrack, MovieSceneCameraCutTrack,
-                  MovieSceneSequencePlaybackSettings, MovieSceneSequencePlaybackParams, LevelSequencePlayer):
+                  MovieSceneSkeletalAnimationTrack, MovieSceneSequencePlaybackSettings, MovieSceneSequencePlaybackParams, LevelSequencePlayer):
         setattr(u, value.__name__, value)
-    for name in ("AttachmentRule", "ComponentMobility", "LightUnits", "CameraFocusMethod", "MovieSceneKeyInterpolation",
+    for name in ("AnimationMode", "AttachmentRule", "BlendMode", "ComponentMobility", "LightUnits", "CameraFocusMethod", "MovieSceneKeyInterpolation",
                  "MovieSceneObjectBindingSpace", "MovieScenePositionType", "UpdatePositionMethod"):
         setattr(u, name, _Enum(name))
-    u.get_editor_subsystem = get_editor_subsystem
+    u.get_editor_subsystem, u.load_asset = get_editor_subsystem, EditorAssetLibrary.load_asset
     u.log_warning = u.LOG.append
     return u
 
@@ -1841,15 +2043,17 @@ def load_importer_in(fake):
     return mod
 
 
-def run_real_import_tests(tmp, pkgs, sample_json):
+def run_real_import_tests(tmp, pkgs, older, sample_json):
     """
     The real import_scene_to_unreal, UeOps and the ue_* helpers in a second copy of the importer,
     against make_fake_unreal (review ROB-4; the glue tests above re-implement steps 2b to 4): the
-    three scenes npm run verify:unreal imports pass check() in one project, one after the other
-    (models imported by the GLB package, reused by the PLY package; each import replacing the
-    last), and injected failures show the wiring of the failure paths: the steps fallback sized
-    by the catalog (ctx dims_by_asset), a model imported but not placed (no actor left behind),
-    a Photo original imported but not shown, and a package whose manifest cannot be read.
+    three scenes npm run verify:unreal imports, and a package from before the set and the people
+    were in it, pass check() in one project, one after the other (models imported by the GLB
+    package, reused by the PLY package; each import replacing the last), and injected failures
+    show the wiring of the failure paths: a set or a person that does not import, the steps
+    fallback sized by the catalog (ctx dims_by_asset), a model imported but not placed (no actor
+    left behind), a Photo original imported but not shown, and a package whose manifest cannot be
+    read.
     """
     print("\n--- The real import_scene_to_unreal against a fake `unreal` module ---")
     if not pkgs:
@@ -1878,24 +2082,33 @@ def run_real_import_tests(tmp, pkgs, sample_json):
 
     fake, ue, saved = project("fake-unreal")
     runs = []
-    for path in (sample_json, pkgs["glb"], pkgs["ply"]):
+    for path in (sample_json, pkgs["glb"], pkgs["ply"], older["glb"]):
         scene = m.load_scene_file(path)
         report = import_file(ue, saved, path)
         res = chk.check(scene, report, path if m.is_scene_package(path) else None)
         assert not res.fails, (os.path.basename(path), res.fails)
         runs.append((report, res.checked))
-    (rj, nj), (rg, ng), (rp, np_) = runs
-    assert rj["photo"] is None and rj["scan"]["visible"] is True and [p["kind"] for p in rj["props"]] == ["proxy", "proxy", "proxy", "steps"]
+    (rj, nj), (rg, ng), (rp, np_), (ro, no) = runs
+    boxes = ["proxy", "proxy", "proxy", "steps"]
+    assert rj["photo"] is None and rj["scan"]["visible"] is True and [p["kind"] for p in rj["props"]] == boxes
+    assert all([p["kind"] for p in r["props"]] == ["set"] * 4 + ["model"] * 3 and r["counts"]["people"] == 3 and r["counts"]["setThings"] == 10
+               for r in (rg, rp)), "furniture from the set, uploads by themselves, three people and a plain figure"
+    assert ro["set"] is None and ro["counts"]["people"] == 0 and [p["kind"] for p in ro["props"]] == boxes + ["model"] * 3
     assert rg["photo"]["route"] == "glb" and rp["photo"]["route"] == "ply" and rp["photo"]["vertexColors"] is True
     assert all(r["importedThisRun"] for r in rg["models"].values()) and not any(r["importedThisRun"] for r in rp["models"].values()), \
         "the GLB package imports the models, the PLY package (same project, same bytes) reuses them"
     assert rg["counts"]["removedFromPreviousImport"] > 0 and rp["counts"]["removedFromPreviousImport"] > 0, "a re-import replaces the last one"
+    _fake, ue, saved = project("fake-unreal-classic", substrate=False)
+    classic = import_file(ue, saved, pkgs["glb"])
+    fails = chk.check(m.load_scene_file(pkgs["glb"]), classic, pkgs["glb"]).fails
+    assert not fails and not any("Substrate" in str(classic["models"][k]["materialParents"]) for k in classic["models"]), ("a project without Substrate", fails)
     alive = [a for a in fake.ACTORS if a.alive]
     safe = rj["safeName"]
     assert alive and all(f"SetView:{safe}" in a.tags and a.folder == f"SetView/{safe}" for a in alive), "every actor tagged and in the scene's folder"
     assert all(i["existed"] for i in fake.IMPORTS) and not any(os.path.exists(i["file"]) for i in fake.IMPORTS), "temp files written, then removed"
-    print(f"  [ok] the real importer in a fake Unreal: the JSON scene and both packages pass check() ({nj}, {ng} and {np_} values); "
-          "models imported once and reused; each import replaced the last; temp files removed")
+    print(f"  [ok] the real importer in a fake Unreal: the JSON scene, both packages and one from before the set and the people were in it "
+          f"pass check() ({nj}, {ng}, {np_} and {no} values), in a project without Substrate, too; models imported once and reused; "
+          f"each import replaced the last; temp files removed")
 
     # The sequence: what moves has tracks, what stays has none, and each way of playing it wrong is caught.
     json_scene = m.load_scene_file(sample_json)
@@ -1905,15 +2118,15 @@ def run_real_import_tests(tmp, pkgs, sample_json):
     keys, frames = rj["sequenceKeyCounts"]["Actor 1 (Director)"], rj["endFrame"] + 1
     assert keys < frames, f"a walk in a straight line takes few keys, not one a frame: {keys} for {frames} frames"
 
-    def halfway(r, i):
-        return r["played"][len(r["played"]) // 2]["spawned"][i]
+    def moving(r, i):
+        return r["played"][3]["spawned"][i]  # frame 75, all of them under way
 
     for edit, needle in (
-        (lambda r: halfway(r, 4).update(scale=[1.0, 1.0, 1.0]), "actor Actor 1 (Director) at frame 70: size"),
-        (lambda r: halfway(r, 4)["loc"].__setitem__(1, 0.0), "actor Actor 1 (Director) at frame 70: location"),
-        (lambda r: halfway(r, 2).update(focalLengthMm=35.0), "camera CAM C at frame 70: focal length"),
-        (lambda r: halfway(r, 1).update(focusCm=110.0), "camera CAM B at frame 70: focus"),
-        (lambda r: halfway(r, 3)["rot"].update(yaw=0.0), "camera CAM D at frame 70 forward"),
+        (lambda r: moving(r, 4).update(scale=[1.0, 1.0, 1.0]), "actor Actor 1 (Director) at frame 75: size"),
+        (lambda r: moving(r, 4)["loc"].__setitem__(1, 0.0), "actor Actor 1 (Director) at frame 75: location"),
+        (lambda r: moving(r, 2).update(focalLengthMm=35.0), "camera CAM C at frame 75: focal length"),
+        (lambda r: moving(r, 1).update(focusCm=110.0), "camera CAM B at frame 75: focus"),
+        (lambda r: moving(r, 3)["rot"].update(yaw=0.0), "camera CAM D at frame 75 forward"),
         (lambda r: r.update(endFrame=100), "last frame of the sequence"),
     ):
         r = copy.deepcopy(rj)
@@ -1922,6 +2135,90 @@ def run_real_import_tests(tmp, pkgs, sample_json):
         assert any(needle in f for f in fails), f"{needle!r} not caught: {fails}"
     print(f"  [ok] the sequence played: walk, zoom, focus pull and pan as SetView has them; a straight walk takes {keys} keys for {frames} frames; "
           "a lost size, place, zoom, focus, aim or length is caught")
+
+    # The set and the people: what an import could get wrong about them is caught.
+    glb_scene, idx = m.load_scene_file(pkgs["glb"]), m.read_package_index(pkgs["glb"])
+    walls, doors, props, dressing = ([i for i, t in enumerate(idx["set"]["things"]) if t["what"] == what] for what in m.SET_THINGS)
+    steps = next(i for i in props if idx["set"]["things"][i]["mesh"] == "steps_16")
+    assert (len(walls), len(doors), len(props), len(dressing)) == (3, 1, 4, 2)
+
+    def thing(r, i):
+        return r["set"]["things"][i]
+
+    def holds_still(r):
+        for moment in r["played"]:
+            moment["spawned"][4]["joints"] = r["played"][0]["spawned"][4]["joints"]
+
+    def mirrored(r):
+        for moment in r["played"]:
+            joints = moment["spawned"][5]["joints"]
+            joints.update(LeftHand=joints["RightHand"], RightHand=joints["LeftHand"])
+
+    for edit, needle in (
+        (holds_still, "actor Actor 1 (Director) at frame 75: LeftFoot"),
+        (mirrored, "actor Actor 2 (Lead) at frame 0: LeftHand"),
+        (lambda r: r["spawned"][6]["person"]["joints"]["Head"].__setitem__(2, 180.0), "actor Actor 3 (On the floor): Head[2]"),
+        (lambda r: r["spawned"][4].update(scale=[1.0, 1.0, 1.1]), "actor Actor 1 (Director) scale[2]"),
+        (lambda r: r["spawned"][4]["person"].update(seconds=10.0), "actor Actor 1 (Director): acts to the end of the sequence's last frame"),
+        (lambda r: r["played"][-1]["spawned"][4].update(joints=r["played"][0]["spawned"][4]["joints"]), "actor Actor 1 (Director) at frame 300: Head"),
+        (lambda r: r["spawned"][5]["person"].update(cutOut=[]), "actor Actor 2 (Lead): hair is cut out"),
+        (lambda r: r["spawned"][7].update({"class": "SkeletalMeshActor"}), "actor Actor 4 (Stand-in): class"),
+        (lambda r: thing(r, doors[0]).update(on=None), "door Back Wall door of the set: hangs on"),
+        (lambda r: thing(r, walls[0])["stats"]["centroid"].__setitem__(1, 5.0), "wall Back Wall of the set centroid"),
+        (lambda r: thing(r, walls[0]).update(nanite=True), "wall Back Wall of the set: Unreal draws every triangle, and its glass as glass"),
+        (lambda r: thing(r, steps)["rot"].update(yaw=thing(r, steps)["rot"]["yaw"] + 180), "prop Steps of the set forward"),
+        (lambda r: thing(r, dressing[1])["scale"].reverse(), "dressing Dressing lamp_banker of the set scale"),
+        (lambda r: thing(r, props[0]).update(vertexColors=False), "prop Director's Chair of the set: keeps its colours"),
+        (lambda r: r["set"]["things"].pop(), "things of the set"),
+        (lambda r: r["props"][5]["actors"][1].update(nanite=True), "is drawn as glass (no Nanite)"),
+    ):
+        r = copy.deepcopy(rg)
+        edit(r)
+        fails = chk.check(glb_scene, r, pkgs["glb"]).fails
+        assert any(needle in f for f in fails), f"{needle!r} not caught: {fails}"
+
+    def models_named(name, change):
+        return with_models(pkgs["glb"], os.path.join(tmp, f"{name}.setviewpkg"), change)
+
+    # The set does not import, or a door of it cannot be hung: nothing of it stays in the level, boxes
+    # stand for all of it as in a package without a set, and one warning says so. The people are there.
+    no_set = models_named("no-set", lambda models: models[1:])
+    for name, failure, warning in (
+        ("import", {"fail_import": lambda path, folder: folder.endswith("/Set")}, m.WARN_SET_IMPORT_FAILED.format(entry="models/set.glb", error="no StaticMesh")),
+        ("place", {"fail_attach": lambda label: label == "Back Wall door"}, m.WARN_SET_PLACE_FAILED.format(entry="models/set.glb", error="RuntimeError: attach failed")),
+    ):
+        fake, ue, saved = project(f"fake-unreal-set-{name}", **failure)
+        report = import_file(ue, saved, pkgs["glb"])
+        assert report["warnings"] == [warning] and report["set"]["imported"] is False and not report["set"]["things"], (name, report["warnings"])
+        assert not [a.label for a in fake.ACTORS if a.alive and "/Set/" in getattr(a.static_mesh_component.static_mesh, "path", "")], f"{name}: parts of the set stay"
+        fails = chk.check(m.load_scene_file(no_set), dict(report, set=None, warnings=[]), no_set).fails
+        assert not fails and report["counts"]["people"] == 3, (name, fails)
+
+    # One person does not import: a cylinder stands for them, the others act.
+    fake, ue, saved = project("fake-unreal-person", fail_import=lambda path, folder: path.endswith("Actor_2_Lead.glb"))
+    report = import_file(ue, saved, pkgs["glb"])
+    assert report["warnings"] == [m.WARN_PERSON_IMPORT_FAILED.format(name="Actor 2 (Lead)", entry="models/actor-2.glb",
+                                                                     error="no SkeletalMesh with an animation, only nothing")], report["warnings"]
+    without_her = models_named("no-lead", lambda models: [i for i in models if i.get("actorId") != "act-2"])
+    fails = chk.check(m.load_scene_file(without_her), dict(report, warnings=[]), without_her).fails
+    assert not fails and report["counts"]["people"] == 2, fails
+
+    # A manifest that says too little: what it says of the set and of a person cannot be used, which costs a warning each.
+    def damaged(models):
+        del models[0]["things"][4]["mesh"]
+        models[1]["path"], models[2]["scale"] = "models/actor-9.glb", 0
+        return models
+    bad = models_named("damaged-models", damaged)
+    fake, ue, saved = project("fake-unreal-damaged")
+    report = import_file(ue, saved, bad)
+    assert report["warnings"] == [
+        m.WARN_SET_PROBLEM.format(entry="models/set.glb", problem="the manifest lists something without a kind, an id or a mesh"),
+        m.WARN_PERSON_PROBLEM.format(name="Actor 1 (Director)", entry="models/actor-9.glb", problem="not in the package"),
+        m.WARN_PERSON_PROBLEM.format(name="Actor 2 (Lead)", entry="models/actor-2.glb", problem="the manifest does not say how tall")], report["warnings"]
+    res = chk.check(m.load_scene_file(bad), report, bad)
+    assert not res.fails and report["counts"]["people"] == 1, res.fails
+    print("  [ok] the set and the people: 16 ways of getting them wrong are caught, from a hand on the wrong side to glass that is not; "
+          "when the set or a person cannot be used, boxes or a cylinder stand there, nothing half done stays, and a warning says why")
 
     # The steps' import fails and their catalog size is not the kit's: the box takes the catalog's.
     scene = m.load_scene_file(sample_json)
@@ -2737,7 +3034,7 @@ def base_report(chk, scene):
         boxes = [chk.piece_aabb(*t) for t in m.wall_box_transforms(w)]
         all_boxes += boxes
         lo, hi = chk.union(boxes)
-        per_wall.append({"name": w["name"], "id": w["id"], "pieces": len(boxes), "openings": len(w.get("doors") or []) + len(w.get("windows") or []), "bounds": {"min": lo, "max": hi}})
+        per_wall.append({"name": w["name"], "id": w["id"], "kind": "boxes", "pieces": len(boxes), "openings": len(w.get("doors") or []) + len(w.get("windows") or []), "bounds": {"min": lo, "max": hi}})
     lo, hi = chk.union(all_boxes)
     meshes = m.decode_scan_data(scene["scanData"])
     placements = scene["scan"]["furniture"]
@@ -2748,14 +3045,15 @@ def base_report(chk, scene):
         pts = [tuple(mesh["positions"][i:i + 3]) for i in range(0, len(mesh["positions"]) - 2, 3)]
         sv_area = [a + b for a, b in zip(sv_area, m.vector_area(pts, list(mesh["indices"])))]
     return {
-        "counts": {"cameras": len(scene["cameras"]), "actors": len(scene["actors"]), "lights": len(lights), "wallPieces": len(all_boxes)},
+        "counts": {"cameras": len(scene["cameras"]), "actors": len(scene["actors"]), "people": 0, "lights": len(lights), "wallPieces": len(all_boxes),
+                   "setThings": 0, "propsOfSet": 0},
         "spawned": spawned,
         "lights": lights,
         "walls": {"count": len(walls), "pieces": len(all_boxes), "openings": sum(w["openings"] for w in per_wall), "bounds": {"min": lo, "max": hi}, "walls": per_wall},
         "scan": {"imported": True, "bounds": {"min": slo, "max": shi}, "facing": {"vectorArea": [0, 0, 0], "normalSum": list(m.sv_direction_to_ue(tuple(sv_area)))}, "visible": True},
         "furniture": m.furniture_ground_truth(moved, placements),
         "warnings": [],
-        "endFrame": len(m.scene_frames(scene, m.SEQUENCE_FPS)) - 1,
+        "endFrame": m.sequence_seconds(scene) * m.SEQUENCE_FPS,
     }
 
 
@@ -3232,7 +3530,7 @@ def run_derived_package_checker_tests(chk, sim, sample_json, pkgs, tmp):
     assert [p["kind"] for p in sideal.report["props"]][-2:] == ["model", "model"], sideal.report["props"]
     res = chk.check(sscene, sideal.report, sf)
     assert not res.fails, res.fails
-    assert [n for n in res.notes if "Strip quad" in n and "open model" in n] and not [n for n in res.notes if "Fan box" in n], res.notes
+    assert [n for n in res.notes if "Strip quad" in n and "open shape" in n] and not [n for n in res.notes if "Fan box" in n], res.notes
     fb = next(i for i, e in enumerate(sideal.report["props"]) if e["id"] == "prop-fanbox")
 
     def fanbox_inside_out(r):
@@ -3337,7 +3635,7 @@ def run_package_tests(sample_json, pkgs):
             assert names[0] == "scene.json", f"scene.json must come first (got {names[0]})"
             assert all(i.compress_type == zipfile.ZIP_STORED for i in infos), "packages are stored, not compressed"
             kinds = sorted(item["kind"] for item in json.loads(zf.read("manifest.json"))["items"])
-            assert kinds == ["blob", "blob", "prop", "prop", "scan"], kinds
+            assert kinds == ["blob", "blob", "model", "model", "model", "model", "prop", "prop", "scan"], kinds
             assert any(n.startswith("blobs/") and n.endswith(".splat") for n in names), names
             for n in (f"props/{SAMPLE_GLB_KEY}.glb", f"props/{SAMPLE_OBJ_KEY}.obj", photo_entry):
                 assert n in names, (n, names)
@@ -3387,7 +3685,7 @@ def run_package_tests(sample_json, pkgs):
     assert close(a["bounds"]["min"] + a["bounds"]["max"], b["bounds"]["min"] + b["bounds"]["max"], 1e-5), (a["bounds"], b["bounds"])
     assert abs(a["area"] - b["area"]) <= 1e-6 * a["area"] and close(a["centroid"], b["centroid"], 1e-5), (a, b)
     assert abs(a["area"] - 17.0) < 1e-4, a["area"]
-    print("  [ok] both packages: stored entries, scene.json first, kinds [blob, blob, prop, prop, scan], a splat cloud, both uploads, "
+    print("  [ok] both packages: stored entries, scene.json first, kinds [blob, blob, 4 models, prop, prop, scan], a splat cloud, both uploads, "
           "real PNGs, the pinned props and source transform; each original under M is the unmoved scan (same AABB, area 17 m2, centroid)")
 
     env = dict(os.environ)
@@ -3396,6 +3694,8 @@ def run_package_tests(sample_json, pkgs):
     assert res.returncode == 0, res.stdout + res.stderr
     for line in ("8 wall pieces", "1 moved furniture",
                  f"[Package] prop models: {SAMPLE_GLB_KEY} (glb, 2 prop(s)), {SAMPLE_OBJ_KEY} (obj, 1 prop(s))",
+                 "[Package] set: models/set.glb (3 wall(s), 1 door(s), 4 prop(s), 2 dressing(s))",
+                 "[Package] people: Actor 1 (Director) (m-jacket), Actor 2 (Lead) (w-suit), Actor 3 (On the floor) (m-denim), Actor 4 (Stand-in) (a cylinder)",
                  f"[Package] Photo original: blobs/{SAMPLE_PHOTO_BLOB}.glb (glb), imported beside the scan",
                  "[Set kit] 1 steps unit(s) modelled as stepped geometry: steps_16"):
         assert line in res.stdout, (line, res.stdout[-2500:])
@@ -3479,9 +3779,11 @@ def run_all_tests():
     with tempfile.TemporaryDirectory() as tmp:
         # Both sample packages are built once and shared by every test below.
         pkgs = build_packages(tmp)
+        older = older_packages(pkgs, tmp)
         run_package_helper_tests(tmp)
-        run_exception_boundary_tests(tmp, pkgs)
-        run_real_import_tests(tmp, pkgs, sample_json)
+        run_models_of_a_package_tests(tmp)
+        run_exception_boundary_tests(tmp, older)
+        run_real_import_tests(tmp, pkgs, older, sample_json)
         run_gltf_tests(pkgs)
         run_node_transform_tests()
         run_obj_and_steps_tests(tmp)
@@ -3491,8 +3793,8 @@ def run_all_tests():
 
         print("\n--- The Unreal report checker, without Unreal ---")
         run_track_tests()
-        run_report_checker_tests(sample_json, pkgs, tmp)
-        run_photo_switch_tests(pkgs, tmp)
+        run_report_checker_tests(sample_json, older, tmp)
+        run_photo_switch_tests(older, tmp)
 
         print("\n--- Root launcher: python3 import_setview.py ---")
         res = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "import_setview.py"), sample_json, "-v"], capture_output=True, text=True)

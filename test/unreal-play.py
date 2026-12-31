@@ -44,6 +44,10 @@ def play(report):
             if spawned['class'] == 'CineCameraActor':
                 lens = actor.get_cine_camera_component()
                 row.update(focalLengthMm=lens.current_focal_length, focusCm=lens.focus_settings.manual_focus_distance)
+            elif spawned['class'] == 'SkeletalMeshActor':
+                row['joints'] = {}
+                for name in spawned['person']['joints']:
+                    row['joints'][name] = _xyz(actor.skeletal_mesh_component.get_socket_location(name))
             rows.append(row)
         moments.append({'frame': frame, 'spawned': rows})
     return moments
