@@ -241,9 +241,9 @@ export class Shape {
     const thin = size.indexOf(Math.min(w, h, d));
     const r = Math.min(opts.r ?? 0.004, 0.45 * Math.min(w, h, d));
     const soft = r > 1e-6;
-    // The flat part of each side, in how many steps: cushions bend, long sides keep their shade local.
+    // The flat part of each side, in how many steps: cushions bend, long sides keep their shade local (a bare part has none).
     const flat = size.map((s) => s / 2 - r);
-    const steps = size.map((s) => Math.max(opts.puff ? 4 : 1, Math.min(8, Math.round(s / (RING_M * 1.4)))));
+    const steps = size.map((s) => Math.max(opts.puff ? 4 : 1, this.isBare ? 1 : Math.min(8, Math.round(s / (RING_M * 1.4)))));
     const swell = size.map((s) => Math.min(puff, s * 0.3));
     const first: number[] = [];
     // Face f looks along axis a = f >> 1, up it for even f. u and v are the axes after it.
@@ -321,7 +321,7 @@ export class Shape {
       const last = path[path.length - 1];
       if (last) {
         const gap = Math.sqrt((at[0] - last[0]) ** 2 + (at[1] - last[1]) ** 2 + (at[2] - last[2]) ** 2);
-        const pieces = Math.min(8, Math.ceil(gap / (RING_M * 1.2)));
+        const pieces = this.isBare ? 1 : Math.min(8, Math.ceil(gap / (RING_M * 1.2)));
         for (let k = 1; k < pieces; k++) path.push(at.map((v, n) => last[n] + ((v - last[n]) * k) / pieces));
       }
       path.push(at);

@@ -149,6 +149,8 @@ export const PURE_MODULES = [
   'shapes',
   'propShapes',
   'outdoorShapes',
+  'gearShapes',
+  'rigShapes',
   'openingShapes',
   'wallFinishes',
   'dressingShapes',
@@ -358,6 +360,11 @@ const AR_ONLY_MODULES = [
 
 /** Loaded on first use (dynamic import), never at boot. */
 const ON_DEMAND_MODULES = [
+  // What cameras, lamps and rigs look like: loaded with the first of each.
+  'gearShapes',
+  'rigShapes',
+  'lightRigRenderer',
+  'cameraGripRenderer',
   // Reading a location file: loaded when one is imported, or its textured original is shown.
   'sceneImport',
   'locationImport',

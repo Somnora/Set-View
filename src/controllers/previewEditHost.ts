@@ -106,13 +106,6 @@ function holdsLight(scene: SceneData, light: LightData): boolean {
   return false;
 }
 
-/** A light's fixture root under the rig (userData.lightId), or null. */
-function fixtureIn(group: THREE.Object3D, id: string): THREE.Object3D | null {
-  const kids = group.children;
-  for (let i = 0; i < kids.length; i++) if (kids[i].userData.lightId === id) return kids[i];
-  return null;
-}
-
 /** A number for a message: at most one decimal. */
 function num(v: number): string {
   return String(Math.round(v * 10) / 10);
@@ -391,13 +384,6 @@ export function previewEditHost(app: App): PreviewEditHost {
     const p0 = light.position;
     const start = poseOf(p0[0], p0[1], p0[2], light.rotationY);
     /** The fixture under the rig, found again if the rig was built or rebuilt meanwhile (null: no rig). */
-    let fixture: THREE.Object3D | null = null;
-    const fixtureRoot = (): THREE.Object3D | null => {
-      const rig = app.layers.lightRig;
-      if (!rig) return null;
-      if (fixture === null || fixture.parent !== rig.group) fixture = fixtureIn(rig.group, id);
-      return fixture;
-    };
     /** Data was written live since the start (D25): a cancel then has storage and peers to put right. */
     let wrote = false;
     return {
@@ -414,13 +400,7 @@ export function previewEditHost(app: App): PreviewEditHost {
         light.position[2] = p.z;
         light.rotationY = p.yaw;
         wrote = true;
-        const root = fixtureRoot();
-        if (root !== null) {
-          root.position.x = p.x;
-          root.position.z = p.z;
-          const head = root.children[1]; // [stand, head] (lightRigRenderer.syncFixture)
-          if (head !== undefined) head.rotation.y = p.yaw;
-        }
+        app.layers.lightRig?.follow(light);
       },
       commit: () => {
         wrote = false;
@@ -434,13 +414,7 @@ export function previewEditHost(app: App): PreviewEditHost {
         light.position[0] = start.x;
         light.position[2] = start.z;
         light.rotationY = start.yaw;
-        const root = fixtureRoot();
-        if (root !== null) {
-          root.position.x = start.x;
-          root.position.z = start.z;
-          const head = root.children[1];
-          if (head !== undefined) head.rotation.y = start.yaw;
-        }
+        app.layers.lightRig?.follow(light);
         if (wrote) {
           wrote = false;
           if (holdsLight(app.sceneData, light)) afterLightRestore(light, ['yaw']);

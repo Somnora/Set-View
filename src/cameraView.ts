@@ -73,6 +73,8 @@ const _wq = new THREE.Quaternion();
 const _held = new THREE.Matrix4();
 
 const FRAME_LINE_DIST = 1.4; // meters from the eye
+/** A camera's name floats this far above the point it films from: over its monitor. */
+const LABEL_ABOVE_M = 0.26;
 const MONITOR_IMG_W = 0.6; // meters
 const RT_BASE_W = 1024;
 
@@ -88,6 +90,8 @@ export interface CapturedStill {
 export interface CamObject {
   data: CameraSetupData;
   root: THREE.Group;
+  /** The camera itself: a plain box until CameraSystem.prepare has what it looks like. */
+  body: THREE.Mesh;
   label: Label;
   frustum: THREE.LineSegments;
   anchor: XRAnchor | null;
@@ -120,7 +124,6 @@ export class CameraSystem {
   readonly monitor = new THREE.Group();
   /** Frame-line overlay; child of the user camera. */
   readonly frameLines = new THREE.Group();
-  /** Grid floor visible ONLY inside the virtual-camera render. */
   /** Under the set in this camera's pictures; the wearer never sees it. */
   private readonly floor = new StageFloor(0.06);
   /** How high the floor lies (stageFloorM); set by the app. */
@@ -146,6 +149,9 @@ export class CameraSystem {
   private session: AnchorSource;
   private contentRoot: THREE.Group;
   private objects = new Map<string, CamObject>();
+  /** What every camera is a copy of, once it is loaded (prepare). */
+  private body: THREE.Mesh | null = null;
+  private bodyLoad: Promise<void> | null = null;
   /** Cached list() view; null after any add / remove. */
   private listCache: CamObject[] | null = null;
   private rtCamera: THREE.PerspectiveCamera;
@@ -245,11 +251,7 @@ export class CameraSystem {
 
   setScene(scene: SceneData): void {
     this.scene = scene;
-    for (const obj of this.objects.values()) {
-      obj.anchor?.delete?.();
-      this.gizmoGroup.remove(obj.root);
-      disposeTree(obj.root);
-    }
+    for (const obj of this.objects.values()) this.takeDown(obj);
     this.objects.clear();
     this.listCache = null;
     this.activeId = null;
@@ -327,9 +329,7 @@ export class CameraSystem {
   remove(id: string): void {
     const obj = this.objects.get(id);
     if (!obj) return;
-    obj.anchor?.delete?.();
-    this.gizmoGroup.remove(obj.root);
-    disposeTree(obj.root);
+    this.takeDown(obj);
     this.objects.delete(id);
     this.listCache = null;
     this.gripVisualizer?.removeCameraRig(id);
@@ -1168,21 +1168,43 @@ export class CameraSystem {
     );
   }
 
+  /**
+   * Fetches what a camera looks like (gearShapes.ts is not part of the page's
+   * first load); those that are there already change to it. AR asks for it at
+   * once: it must not need the network later.
+   */
+  prepare(): Promise<void> {
+    this.bodyLoad ??= Promise.all([import('./gearShapes.ts'), import('./shapeMesh.ts')]).then(
+      ([{ CAMERA_BOXES, cameraShape }, { pickBoxes, ShapeModel }]) => {
+        const body = new ShapeModel(cameraShape(), undefined, pickBoxes(CAMERA_BOXES));
+        for (const o of this.objects.values()) {
+          o.body.removeFromParent();
+          disposeTree(o.body);
+          o.root.add((o.body = body.clone()));
+        }
+        this.body = body;
+      },
+      (err) => {
+        this.bodyLoad = null; // the next camera asks again
+        throw err;
+      },
+    );
+    return this.bodyLoad;
+  }
+
+  /** Takes a camera's gizmo out of the scene and frees it; what every camera is drawn with stays. */
+  private takeDown(obj: CamObject): void {
+    obj.anchor?.delete?.();
+    this.gizmoGroup.remove(obj.root);
+    if (this.body) obj.body.removeFromParent();
+    disposeTree(obj.root);
+  }
+
   private buildGizmo(data: CameraSetupData): CamObject {
     const root = new THREE.Group();
     root.userData.cameraId = data.id;
-    const bodyMat = new THREE.MeshLambertMaterial({ color: 0x2b303c, flatShading: true });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.08), bodyMat);
-    const lens = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.028, 0.028, 0.07, 12).rotateX(Math.PI / 2),
-      new THREE.MeshLambertMaterial({ color: 0x11141a, flatShading: true }),
-    );
-    lens.position.z = -0.075; // cameras look down -Z
-    const accent = new THREE.Mesh(
-      new THREE.BoxGeometry(0.145, 0.012, 0.085),
-      new THREE.MeshBasicMaterial({ color: 0x66ccff }),
-    );
-    accent.position.y = 0.052;
+    if (!this.body) void this.prepare().catch(() => {});
+    const body = this.body?.clone() ?? new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.15, 0.19), new THREE.MeshLambertMaterial({ color: 0x4b535e }));
 
     const frustum = new THREE.LineSegments(
       new THREE.BufferGeometry(),
@@ -1190,14 +1212,14 @@ export class CameraSystem {
     );
 
     const label = makeLabel(cameraGizmoLabelText(data), 0.055);
-    label.sprite.position.y = 0.16;
+    label.sprite.position.y = LABEL_ABOVE_M;
 
-    root.add(body, lens, accent, frustum, label.sprite);
+    root.add(body, frustum, label.sprite);
     root.position.set(data.position.x, data.position.y, data.position.z);
     root.quaternion.set(data.rotation.x, data.rotation.y, data.rotation.z, data.rotation.w);
     this.gizmoGroup.add(root);
 
-    const obj: CamObject = { data, root, label, frustum, anchor: null, move: null, now: cameraNow(data), focusM: 0, flashUntil: 0 };
+    const obj: CamObject = { data, root, body, label, frustum, anchor: null, move: null, now: cameraNow(data), focusM: 0, flashUntil: 0 };
     this.objects.set(data.id, obj);
     this.listCache = null;
     this.rebuildFrustum(obj);

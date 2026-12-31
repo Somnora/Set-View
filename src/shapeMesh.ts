@@ -46,6 +46,11 @@ export function boxShade(w: number, h: number, d: number): ContactShade | null {
   return shapeShade(new Shape().box(0xffffff, w * 0.9, h, d * 0.9, 0, 0, 0).mesh(), 0.6);
 }
 
+/** Boxes for a ShapeModel's rays to meet, from their lowest and highest corners. */
+export function pickBoxes(boxes: readonly (readonly number[])[]): THREE.Box3[] {
+  return boxes.map(([x0, y0, z0, x1, y1, z1]) => new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1)));
+}
+
 const _toOwn = new THREE.Matrix4();
 const _ray = new THREE.Ray();
 const _at = new THREE.Vector3();
@@ -53,13 +58,20 @@ const _at = new THREE.Vector3();
 /** A shape as something to draw. */
 export class ShapeModel extends THREE.Mesh {
   /** What rays meet instead of every triangle, in its own space; null: its triangles. */
-  private readonly boxes: readonly THREE.Box3[] | null;
+  private boxes: readonly THREE.Box3[] | null;
 
   /** `glass`: another glass than the one everything shares. `boxes`: see above. Without a shape: an empty one, for clone(). */
   constructor(shape?: ShapeMesh, glass: THREE.Material = GLASS, boxes: readonly THREE.Box3[] | null = null) {
     if (shape) super(shapeGeometry(shape), shape.counts.glow || shape.counts.glass ? [SOLID, GLOW, glass] : SOLID);
     else super();
     this.boxes = boxes;
+  }
+
+  /** A copy, and a clone(), draws with the same geometry and materials, and is met by the same rays. */
+  override copy(source: ShapeModel, recursive?: boolean): this {
+    super.copy(source, recursive);
+    this.boxes = source.boxes;
+    return this;
   }
 
   override raycast(raycaster: THREE.Raycaster, hits: THREE.Intersection[]): void {

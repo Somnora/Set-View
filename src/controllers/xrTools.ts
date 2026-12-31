@@ -73,7 +73,8 @@ export function installXrTools(app: App): XrApp {
   xr.scanner = new ScanController(scanHost(xr));
   xr.surfaces = new SurfaceQueryRuntime();
   xr.build = new BuildController(buildHost(xr));
-  // While there is a network; the first prop, and the first wall that needs them, ask again.
+  // While there is a network; the first camera, prop, and wall that needs them ask again.
+  void app.cams.prepare().catch(() => {});
   void globalPropRenderer.prepare().catch(() => {});
   void app.architecture.prepare().catch(() => {});
   xr.menuHost = createMenuHost(xr);

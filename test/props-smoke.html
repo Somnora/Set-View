@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- Every shape made in code, drawn the way the app draws it: each on its own
      stand, under the app's two lights. PASS = every catalog prop has a shape, one
-     mesh each, inside its size. ?sheet=1 keeps the pictures large, for looking at. -->
+     mesh each, inside its size; so have the camera, the lamps and their stands.
+     ?sheet=1 keeps the pictures large, for looking at. -->
 <html>
   <head><meta charset="utf-8" /><title>Props</title><style>body{margin:0;background:#14181f;color:#dde;font:12px system-ui}canvas{display:block}#out{position:fixed;left:8px;bottom:8px;max-width:96vw;white-space:pre-wrap}</style></head>
   <body>
@@ -16,10 +17,18 @@
         const { BUILTIN_PROPS } = await import('../src/props.ts');
         const { dressingShape } = await import('../src/dressingShapes.ts');
         const { THEME_PROP_CATALOGS } = await import('../src/setDressingEngine.ts');
+        const { cameraShape, lampHead, lampYoke, standShape } = await import('../src/gearShapes.ts');
         const only = q.get('only')?.split(','), set = q.get('set') ?? 'all';
         const items = [];
-        if (set !== 'dressing') for (const p of BUILTIN_PROPS) items.push({ id: p.id, size: [p.dimensions.width, p.dimensions.height, p.dimensions.depth], make: () => propShape(p.id) });
-        if (set !== 'props') for (const t of Object.values(THEME_PROP_CATALOGS).flat()) items.push({ id: t.propType, size: [t.collisionRadius * 2, t.heightM, t.collisionRadius * 2], dressing: true, make: () => dressingShape(t.propType, parseInt(t.colorOptions[0].slice(1), 16)) });
+        if (set === 'all' || set === 'props') for (const p of BUILTIN_PROPS) items.push({ id: p.id, size: [p.dimensions.width, p.dimensions.height, p.dimensions.depth], make: () => propShape(p.id) });
+        if (set === 'all' || set === 'dressing') for (const t of Object.values(THEME_PROP_CATALOGS).flat()) items.push({ id: t.propType, size: [t.collisionRadius * 2, t.heightM, t.collisionRadius * 2], dressing: true, make: () => dressingShape(t.propType, parseInt(t.colorOptions[0].slice(1), 16)) });
+        if (set === 'all' || set === 'gear') {
+          items.push({ id: 'camera', size: [0.25, 0.32, 0.56], make: cameraShape }, { id: 'stand', size: [0.84, 2, 0.74], make: () => standShape(2) });
+          for (const [type, head, yoke] of [['spot', [0.42, 0.45, 0.39], [0.33, 0.29, 0.06]], ['area', [0.7, 0.42, 0.18], [0.72, 0.35, 0.06]], ['point', [0.32, 0.32, 0.32]]]) {
+            items.push({ id: `${type}_head`, size: head, make: () => lampHead(type) });
+            if (yoke) items.push({ id: `${type}_yoke`, size: yoke, make: () => lampYoke(type) });
+          }
+        }
         if (only) items.splice(0, items.length, ...items.filter((p) => only.includes(p.id)));
         for (const it of items) {
           const t0 = performance.now();

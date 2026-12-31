@@ -1,36 +1,57 @@
 // ---------------------------------------------------------------------------
-// Light fixture proxies (roadmap P4.5): a small stand, head and lens for every
-// scene light, under contentRoot so they stay with the set under glide,
-// teleport and Align. Flat Lambert and unlit basic materials only, shared
-// geometry, rebuilt only when the lights change (never per frame). The beams
-// are volumetrics.ts's; these are what you point at to pick a light.
+// The lamps of a set as things that stand in it (roadmap P4.5): a Fresnel for
+// a spot, a soft panel for an area light, a paper lantern for a light in every
+// direction, each on a stand as tall as it hangs, under contentRoot so that
+// they stay with the set under glide, teleport and Align. Drawn within the
+// flat-Lambert budget, with geometry every lamp of a kind shares, and built
+// only when the lights change (never per frame). The beams are volumetrics.ts's
+// and the light on the set is setLight.ts's; these are what you point at to
+// pick a lamp, and they show how much room it takes.
 //
 // Hidden from virtual camera frames (xrRuntime.hiddenForVirtualCamera): a
 // stand is planning furniture, not something the shot sees.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { LightData } from './model.ts';
 import { kelvinToRgb255 } from './color.ts';
+import { LAMP_FORMS, lampHead, lampYoke, standShape } from './gearShapes.ts';
+import type { LightData, LightType } from './model.ts';
+import { pickBoxes, ShapeModel } from './shapeMesh.ts';
 
-const STAND_RADIUS_M = 0.012;
-const AIM_LENGTH_M = 0.45;
+/** How long the bar is that shows where a lamp points, from its front. */
+const AIM_LENGTH_M = 0.4;
+/** A stand would have to be this tall at least: a lamp lower than that lies on the floor. */
+const LEAST_STAND_M = 0.12;
+
+interface Fixture {
+  root: THREE.Group;
+  type: LightType;
+  /** What stands on the floor, and how tall it is now. */
+  stand: THREE.Object3D;
+  standM: number;
+  /** What pans and tilts, and what only pans. */
+  head: THREE.Object3D;
+  yoke: THREE.Object3D | null;
+  /** The color of what glows in it. */
+  lensMat: THREE.MeshBasicMaterial;
+  ring: THREE.Mesh;
+}
+
+/** What every lamp of one kind is drawn with. */
+interface Kind {
+  head: ShapeModel;
+  yoke: ShapeModel | null;
+  ring: THREE.TorusGeometry;
+}
+
+const notPicked = () => {};
 
 export class LightRigRenderer {
   readonly group = new THREE.Group();
-  private readonly fixtures = new Map<string, { root: THREE.Group; head: THREE.Mesh; lensMat: THREE.MeshBasicMaterial; ring: THREE.Mesh }>();
-  private readonly geo = {
-    stand: new THREE.CylinderGeometry(STAND_RADIUS_M, STAND_RADIUS_M, 1, 8).translate(0, 0.5, 0),
-    spot: new THREE.CylinderGeometry(0.09, 0.11, 0.24, 14).rotateX(Math.PI / 2),
-    point: new THREE.SphereGeometry(0.08, 14, 10),
-    area: new THREE.BoxGeometry(0.42, 0.42, 0.05),
-    lens: new THREE.CircleGeometry(0.085, 18),
-    aim: new THREE.BoxGeometry(0.012, 0.012, AIM_LENGTH_M).translate(0, 0, -AIM_LENGTH_M / 2),
-    ring: new THREE.TorusGeometry(0.17, 0.01, 6, 28),
-  };
+  private readonly fixtures = new Map<string, Fixture>();
+  private readonly kinds = new Map<LightType, Kind>();
+  private readonly aim = new THREE.BoxGeometry(0.01, 0.01, AIM_LENGTH_M).translate(0, 0, -AIM_LENGTH_M / 2);
   private readonly mat = {
-    body: new THREE.MeshLambertMaterial({ color: 0x2a2f38 }),
-    stand: new THREE.MeshLambertMaterial({ color: 0x8a8f98 }),
     aim: new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.8 }),
     selected: new THREE.MeshBasicMaterial({ color: 0xfbbf24 }),
     hovered: new THREE.MeshBasicMaterial({ color: 0x7dd3fc }),
@@ -48,15 +69,10 @@ export class LightRigRenderer {
     return [this.group];
   }
 
-  /** Rebuilds the proxies for these lights (user-paced: placement, an edit, undo, a load). */
+  /** Rebuilds the fixtures for these lights (user-paced: placement, an edit, undo, a load). */
   setLights(lights: readonly LightData[]): void {
     const keep = new Set(lights.map((l) => l.id));
-    for (const [id, f] of this.fixtures) {
-      if (keep.has(id)) continue;
-      this.group.remove(f.root);
-      f.lensMat.dispose();
-      this.fixtures.delete(id);
-    }
+    for (const id of [...this.fixtures.keys()]) if (!keep.has(id)) this.drop(id);
     for (const light of lights) this.syncFixture(light);
     this.applyHighlights();
   }
@@ -79,73 +95,115 @@ export class LightRigRenderer {
   }
 
   /**
-   * Turns one fixture's head to the light's current aim (the right-stick
-   * re-aim, P3, runs this every held frame): a Map lookup and an Euler set,
-   * nothing rebuilt and nothing allocated. It takes the light object, not two
-   * doubles (V8 boxes double arguments it does not inline).
+   * Turns one fixture to the light's current aim (the right-stick re-aim, P3,
+   * runs this every held frame): a Map lookup and two Euler sets, nothing
+   * rebuilt and nothing allocated. It takes the light object, not two doubles
+   * (V8 boxes double arguments it does not inline).
    */
   aimFixture(light: LightData): void {
     const f = this.fixtures.get(light.id);
-    if (f) f.head.rotation.set(light.rotationX, light.rotationY, 0, 'YXZ');
+    if (!f) return;
+    f.head.rotation.set(light.rotationX, light.rotationY, 0, 'YXZ');
+    f.yoke?.rotation.set(0, light.rotationY, 0);
+  }
+
+  /** Puts a fixture where its light is over the floor, and aims it: every move of a drag, which keeps the light's height. */
+  follow(light: LightData): void {
+    const f = this.fixtures.get(light.id);
+    if (!f) return;
+    f.root.position.x = light.position[0];
+    f.root.position.z = light.position[2];
+    this.aimFixture(light);
   }
 
   dispose(): void {
-    for (const f of this.fixtures.values()) f.lensMat.dispose();
-    this.fixtures.clear();
+    for (const id of [...this.fixtures.keys()]) this.drop(id);
+    for (const k of this.kinds.values()) {
+      k.head.geometry.dispose();
+      k.yoke?.geometry.dispose();
+      k.ring.dispose();
+    }
+    this.kinds.clear();
     this.group.clear();
-    for (const g of Object.values(this.geo)) g.dispose();
+    this.aim.dispose();
     for (const m of Object.values(this.mat)) m.dispose();
+  }
+
+  /** What lamps of a kind share: made with the first of them. */
+  private kind(type: LightType): Kind {
+    let k = this.kinds.get(type);
+    if (!k) {
+      const form = LAMP_FORMS[type], yoke = lampYoke(type);
+      k = { head: new ShapeModel(lampHead(type), undefined, pickBoxes(form.boxes)), yoke: yoke && new ShapeModel(yoke), ring: new THREE.TorusGeometry(form.ring, 0.009, 6, 40) };
+      this.kinds.set(type, k);
+    }
+    return k;
+  }
+
+  private drop(id: string): void {
+    const f = this.fixtures.get(id);
+    if (!f) return;
+    this.group.remove(f.root);
+    (f.stand.children[0] as THREE.Mesh | undefined)?.geometry.dispose();
+    f.lensMat.dispose();
+    this.fixtures.delete(id);
+  }
+
+  private build(light: LightData): Fixture {
+    const { type } = light, kind = this.kind(type);
+    const root = new THREE.Group();
+    root.name = `light-fixture-${light.id}`;
+    root.userData.lightId = light.id;
+    const stand = new THREE.Group();
+    stand.name = 'stand';
+    const head = kind.head.clone();
+    // What glows is white in the shape: the light's color goes over it.
+    const lensMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+    const [solid, , glass] = head.material as THREE.Material[];
+    head.material = [solid, lensMat, glass];
+    const aim = new THREE.Mesh(this.aim, this.mat.aim);
+    aim.position.z = -LAMP_FORMS[type].front;
+    aim.visible = type !== 'point';
+    aim.raycast = notPicked;
+    const ring = new THREE.Mesh(kind.ring, this.mat.selected);
+    ring.visible = false;
+    ring.raycast = notPicked;
+    head.add(aim, ring);
+    const yoke = kind.yoke?.clone() ?? null;
+    root.add(stand, head);
+    if (yoke) root.add(yoke);
+    this.group.add(root);
+    return { root, type, stand, standM: 0, head, yoke, lensMat, ring };
   }
 
   private syncFixture(light: LightData): void {
     let f = this.fixtures.get(light.id);
-    if (f && (f.head.userData.type as string) !== light.type) {
-      this.group.remove(f.root);
-      f.lensMat.dispose();
-      this.fixtures.delete(light.id);
+    if (f && f.type !== light.type) {
+      this.drop(light.id);
       f = undefined;
     }
-    if (!f) {
-      const root = new THREE.Group();
-      root.name = `light-fixture-${light.id}`;
-      root.userData.lightId = light.id;
-      const stand = new THREE.Mesh(this.geo.stand, this.mat.stand);
-      stand.name = 'stand';
-      stand.raycast = () => {};
-      const head = new THREE.Mesh(light.type === 'point' ? this.geo.point : light.type === 'area' ? this.geo.area : this.geo.spot, this.mat.body);
-      head.userData.type = light.type;
-      const lensMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-      const lens = new THREE.Mesh(light.type === 'area' ? this.geo.area : this.geo.lens, lensMat);
-      // The lens faces down the head's -Z (the beam direction); an area panel's front face.
-      if (light.type === 'area') lens.scale.set(0.92, 0.92, 0.2);
-      lens.position.z = light.type === 'point' ? 0 : light.type === 'area' ? -0.03 : -0.121;
-      if (light.type !== 'area') lens.rotation.y = Math.PI; // the circle faces +Z; turn it to face along the beam
-      lens.visible = light.type !== 'point';
-      lens.raycast = () => {};
-      const aim = new THREE.Mesh(this.geo.aim, this.mat.aim);
-      aim.visible = light.type !== 'point';
-      aim.raycast = () => {};
-      const ring = new THREE.Mesh(this.geo.ring, this.mat.selected);
-      ring.visible = false;
-      ring.raycast = () => {};
-      head.add(lens, aim, ring);
-      root.add(stand, head);
-      this.group.add(root);
-      f = { root, head, lensMat, ring };
-      this.fixtures.set(light.id, f);
-    }
-    const [x, y, z] = light.position;
+    if (!f) this.fixtures.set(light.id, (f = this.build(light)));
+    const [x, y, z] = light.position, { drop } = LAMP_FORMS[f.type];
     f.root.position.set(x, 0, z);
-    // The stand runs from the floor (or from just under the head when the light hangs low) to the head.
-    const stand = f.root.children[0] as THREE.Mesh;
-    stand.scale.y = Math.max(0.01, y - 0.05);
-    stand.visible = y > 0.15;
+    this.raise(f, y - drop);
     f.head.position.set(0, y, 0);
-    f.head.rotation.set(light.rotationX, light.rotationY, 0, 'YXZ');
+    f.yoke?.position.set(0, y, 0);
+    if (f.yoke) f.yoke.visible = y >= drop;
+    this.aimFixture(light);
     kelvinToRgb255(light.colorKelvin, this.rgb);
     // Brighter lights read brighter (up to full colour at about 2x).
     const k = Math.min(1, 0.45 + 0.3 * light.intensity);
     f.lensMat.color.setRGB((this.rgb.r / 255) * k, (this.rgb.g / 255) * k, (this.rgb.b / 255) * k, THREE.SRGBColorSpace);
+  }
+
+  /** Gives a fixture a stand this tall; none for a lamp on the floor. */
+  private raise(f: Fixture, top: number): void {
+    const tall = top < LEAST_STAND_M ? 0 : top;
+    if (tall === f.standM) return;
+    f.standM = tall;
+    (f.stand.children[0] as THREE.Mesh | undefined)?.geometry.dispose();
+    f.stand.clear();
+    if (tall) f.stand.add(new ShapeModel(standShape(tall)));
   }
 
   private applyHighlights(): void {
