@@ -15,6 +15,7 @@
 //
 //   node --experimental-strip-types test/make-sample-package.ts <out.setviewpkg> [--photo-format glb|ply] [--pictures]
 //
+// The scene is a stage; here it stands outdoors, at noon with the GLB and by moonlight with the PLY.
 // People come without their pictures, which are WebP and which only a browser
 // turns into something Unreal reads; --pictures has macOS (sips) do it.
 //
@@ -37,6 +38,7 @@ import { exportPackage } from '../src/packageIo.ts';
 import type { PictureMaker } from '../src/peopleGlb.ts';
 import { PLAIN_FIGURE, recast } from '../src/people.ts';
 import type { SettledPropItem } from '../src/setDressingEngine.ts';
+import { createSolarEnvironmentConfig } from '../src/solarConfig.ts';
 import { usePeople } from './helpers/people.ts';
 import {
   buildSampleObjText,
@@ -91,6 +93,8 @@ export async function buildSamplePackage(opts: { photoFormat?: SamplePhotoFormat
     dressing('dressing-1', 'phone_vintage', '#1e293b', { position: { x: -0.4, y: 0.75, z: 1.2 }, rotation: { x: 0, y: 0.7, z: 0 }, scale: { x: 1, y: 1, z: 1 } }),
     dressing('dressing-2', 'lamp_banker', '#15803d', { position: { x: 1.1, y: 0, z: 1.4 }, rotation: { x: 0.2, y: -1.3, z: 1.4 }, scale: { x: 1.2, y: 0.8, z: 1.5 } }),
   ];
+  const sky = photoFormat === 'glb' ? 'high_noon_clear' : 'night_moonlight';
+  scene.solar = createSolarEnvironmentConfig(sky, 'los_angeles', { date: scene.solar!.date, outdoors: true });
   const memory = { indexedDB: null };
   const p = new Persistence({ scans: new ScanStore(memory), blobs: new BlobStore(memory), props: new PropStore(memory) });
   p.onError = () => {}; // "kept in memory only": expected here, there is no IndexedDB

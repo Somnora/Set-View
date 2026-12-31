@@ -23,6 +23,12 @@ Features:
     moves, zooms, focus pulls, cameras that follow an actor, and a camera cut.
   - Spot / Point / Rect lights from SetView lights ([x, y, z] position,
     rotationY / rotationX aim, intensity, colour temperature, cone angle).
+  - The light around the set as SetView shows it: a stage with a floor and its
+    lamps' bounce, or with no lamp on an even work light; outdoors the ground,
+    the sun or the moon at the scene's place, date and hour, and Unreal's sky
+    with as much haze as lets the sun through as in SetView (clouds make it
+    white, they are not drawn). A volume fixes the exposure and the white
+    balance. Off with INCLUDE_SURROUNDINGS = False.
   - Uploaded models from a .setviewpkg (GLB, glTF, OBJ): imported once per
     model id and content into /Game/SetView/Props/<model id>/v<crc> and placed
     where SetView draws them (the model's own size, SetView's recentre, the
@@ -81,6 +87,10 @@ except ImportError:
     IN_UNREAL = False
 
 
+Vec3 = Tuple[float, float, float]
+Rot = Tuple[float, float, float]
+
+
 # --- Constants & Specs -------------------------------------------------------
 
 WALK_SPEED_DEFAULT = 1.4  # m/s
@@ -88,10 +98,14 @@ ACTOR_HEIGHT_M_DEFAULT = 1.7
 ACTOR_WIDTH_SCALE = 0.35
 CYLINDER_ASSET = '/Engine/BasicShapes/Cylinder.Cylinder'
 CUBE_ASSET = '/Engine/BasicShapes/Cube.Cube'  # 100 cm, centre pivot
+STAND_IN_COLOR = '#9aa0a6'  # of a box whose own color the scene does not say
 SETVIEW_TAG = 'SetView'
-# SetView light intensity is relative (1.0 = a standard key, range 0.1-10).
-# Unreal lights get it in candelas at this scale: a previz level, not photometry.
-LIGHT_CANDELA_PER_UNIT = 1000.0
+# A lamp's level in SetView is relative: 1.0 is a standard key, 0.1 to 10. From 2.5 m that lights white
+# paper to half of white (src/setLight.ts). On a stage in Unreal white is LUX_PER_UNIT cd/m2 (surroundings).
+LUX_PER_UNIT = 1000.0
+LIGHT_CANDELA_PER_UNIT = 10 * LUX_PER_UNIT
+# So far shines a lamp of level 1 (m). One that is not told goes out 10 m away.
+LAMP_REACH_M = 40.0
 DEFAULT_PROP_DIMENSIONS_M = {'width': 1.0, 'height': 1.0, 'depth': 1.0}
 SEQUENCE_FPS = 30
 # Switches SetView's UE5 Python export sets (src/ue5Bridge.ts generates this
@@ -99,6 +113,8 @@ SEQUENCE_FPS = 30
 GENERATE_LEVEL_SEQUENCE = True
 INCLUDE_PROPS = True
 INCLUDE_AUDIO_CUES = True
+# The light around the set, its floor and the exposure (surroundings). False: for a level with its own.
+INCLUDE_SURROUNDINGS = True
 # The textured original of a location (Photo mode) is imported beside the scan
 # when a .setviewpkg carries it and the scene's source is textured. Set False,
 # or SETVIEW_IMPORT_PHOTO=0 in the environment, to import the scan only. The
@@ -165,6 +181,9 @@ WARN_PHOTO_PROBLEM = "Photo original {entry} not imported ({problem}): the scan 
 WARN_PHOTO_MISSING = "the package does not carry the location's original file ({blob}): the scan shows the location"
 WARN_PHOTO_IMPORT_FAILED = "Unreal did not import the Photo original {entry} ({error}): the scan shows the location"
 WARN_PHOTO_PLACE_FAILED = "Unreal imported the Photo original {entry} but could not place it ({error}): the scan shows the location"
+
+WARN_SURROUNDINGS = "{label} could not be placed ({error}): the level is not lit as SetView shows the scene"
+WARN_COLOR = "{label} could not be colored ({error}): it stays gray"
 
 SENSOR_FORMATS: Dict[str, Dict[str, Any]] = {
     'super35': {'name': 'Super 35', 'gateWidthMm': 24.89, 'gateHeightMm': 18.66, 'cocMm': 0.025, 'squeeze': 1.0},
@@ -474,6 +493,7 @@ def light_spec(l_data: Dict[str, Any]) -> Dict[str, Any]:
         'location': sv_to_ue_location(sv_vec(l_data.get('position'))),
         'rotator': sv_light_rotator(float(l_data.get('rotationY', 0.0) or 0.0), float(l_data.get('rotationX', 0.0) or 0.0)),
         'candela': max(0.0, float(l_data.get('intensity', 1.0) or 0.0)) * LIGHT_CANDELA_PER_UNIT,
+        'reachCm': 100 * LAMP_REACH_M * max(0.25, math.sqrt(max(0.0, float(l_data.get('intensity', 1.0) or 0.0)))),
         'kelvin': max(1700.0, min(12000.0, float(l_data.get('colorKelvin', 5600.0) or 5600.0))),
         'outerConeDeg': outer,
         'innerConeDeg': outer * 0.8,
@@ -1080,14 +1100,13 @@ def furniture_ground_truth(moved_meshes: List[Dict[str, Any]], placements: Any) 
 
 
 def hex_to_rgb(hex_str: str) -> Tuple[float, float, float]:
-    """Converts hex color string (#rrggbb) to linear RGB tuple (0.0 - 1.0)."""
-    hex_str = hex_str.lstrip('#')
-    if len(hex_str) == 6:
-        r = int(hex_str[0:2], 16) / 255.0
-        g = int(hex_str[2:4], 16) / 255.0
-        b = int(hex_str[4:6], 16) / 255.0
-        return (r, g, b)
-    return (1.0, 1.0, 1.0)
+    """'#rrggbb' as shares of 1, as they are written (sRGB: linear_rgb for light); white if it is something else."""
+    digits = str(hex_str).lstrip('#')
+    try:
+        r, g, b = (int(digits[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    except ValueError:
+        return (1.0, 1.0, 1.0)
+    return (r, g, b)
 
 
 def sanitize_asset_name(name: str, fallback: str = 'SetViewScene') -> str:
@@ -1147,6 +1166,331 @@ def actor_placeholder_transform(a_data: Dict[str, Any]) -> Tuple[Tuple[float, fl
 def actor_placeholder_scale(a_data: Dict[str, Any]) -> Tuple[float, float, float]:
     """The scale that makes the engine's 1 m cylinder as tall as the actor."""
     return ACTOR_WIDTH_SCALE, ACTOR_WIDTH_SCALE, actor_height_m(a_data)
+
+
+# --- The light around a set --------------------------------------------------
+#
+# A level with nothing in it but a set and its lamps is black wherever none of them reaches. SetView
+# draws a stage with a little bounce in its lamps' color, a stage with no lamp on in an even work light,
+# and a set outdoors under the sun, or the moon, and a sky; its camera is exposed and balanced for that
+# (src/setLight.ts, src/daylight.ts, src/sky.ts). `surroundings` is the same in Unreal's terms: those
+# lights, the air, a floor, and what the picture takes for white.
+#
+# SetView counts light in units of which pi make white paper white. A unit is LUX_PER_UNIT on a stage,
+# so white is as many cd/m2 there; outdoors, by day, the camera is closed down and both are more.
+
+STAGE_FLOOR = '#6d727a'  # src/stageFloor.ts, as wide as there, and outdoors land all around it (m)
+FLOOR_WIDE, LAND_WIDE = 180.0, 4000.0
+# The work light (src/main.ts): all around, darker from below, and some more from above without a shadow.
+WORK_LIGHT, WORK_LIGHT_BELOW, WORK_LIGHT_ABOVE, WORK_LIGHT_FROM = 1.6, '#3a4152', 1.0, (1.5, 3.0, 1.0)
+MOST_LAMPS = 8  # that light the bounce, the strongest first (src/setLight.ts)
+WORK_LIGHT_K, DAYLIGHT_K = 6500.0, 5600.0
+# The even sky of a stage is a picture of Unreal's, gray all over: so bright, of 1.
+GRAY_SKY, GRAY_SKY_IS = '/Engine/EngineResources/GrayLightTextureCube', 198 / 255
+SUN_LUX, SUN_K, MOON_K = 128000.0, 5900.0, 8200.0  # before the air takes its share
+# Below this the sun is not set, only dimmer: there is nothing left in Unreal's air to make brighter.
+LOWEST_SUN_DEG = -6.0
+# How bright SetView shows its sky with the sun so high (degrees), in the open and under clouds: SKIES in src/sky.ts.
+SKY_SHOWN = ((-18, 0.00244, 0.0032), (-12, 0.00886, 0.01333), (-7, 0.05251, 0.09091), (-4, 0.12258, 0.21529),
+             (-1, 0.19394, 0.34046), (2, 0.23959, 0.43289), (6, 0.267, 0.4684), (20, 0.24681, 0.41077), (60, 0.22356, 0.36047))
+
+
+def _number(v: Any, default: float) -> float:
+    return float(v) if _is_num(v) and math.isfinite(v) else default
+
+
+def brightness(rgb: Vec3) -> float:
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+
+def linear_rgb(hex_color: str) -> Vec3:
+    r, g, b = hex_to_rgb(hex_color)
+    return srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b)
+
+
+def color_bytes(rgb: Vec3) -> Tuple[int, int, int]:
+    """A linear color as Unreal's 8-bit FColor has it."""
+    r, g, b = (round(255 * (12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055)) for c in (max(0.0, min(1.0, c)) for c in rgb))
+    return r, g, b
+
+
+def temperature_rgb(kelvin: float) -> Vec3:
+    """The color Unreal gives a light of this temperature (FLinearColor::MakeFromColorTemperature); its brightness is 1."""
+    t = max(1000.0, min(15000.0, kelvin))
+    u = (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * t * t) / (1 + 8.42420235e-4 * t + 7.08145163e-7 * t * t)
+    v = (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * t * t) / (1 - 2.89741816e-5 * t + 1.61456053e-7 * t * t)
+    x, y = 3 * u / (2 * u - 8 * v + 4), 2 * v / (2 * u - 8 * v + 4)
+    x, z = x / y, (1 - x - y) / y
+    return (max(0.0, 3.2404542 * x - 1.5371385 - 0.4985314 * z), max(0.0, -0.9692660 * x + 1.8760108 + 0.0415560 * z),
+            max(0.0, 0.0556434 * x - 0.2040259 + 1.0572252 * z))
+
+
+def white_balance_k(main_lamp_k: float, share: float = 1.0) -> float:
+    """whiteBalanceK of src/whiteBalance.ts: halfway between daylight and the main lamp, nearer to daylight the less of the lamps shows."""
+    return 1 / (1 / DAYLIGHT_K + (1 / main_lamp_k - 1 / DAYLIGHT_K) * share / 2)
+
+
+def sun_position(solar: Dict[str, Any]) -> Tuple[float, float]:
+    """How high the sun stands and where on the compass (degrees): NOAA's formulas, as solarPositionInto of src/solarEngine.ts has them."""
+    place, date = solar.get('location') or {}, solar.get('date') or {}
+    hour, zone = _number(solar.get('timeOfDayHours'), 12.0), _number(place.get('timezoneOffsetHours'), 0.0)
+    lat, lon = math.radians(_number(place.get('latitude'), 0.0)), _number(place.get('longitude'), 0.0)
+    y, mo, d = (int(_number(date.get(k), v)) for k, v in (('year', 2026), ('month', 6), ('day', 21)))
+    if mo <= 2:
+        y, mo = y - 1, mo + 12
+    century = math.floor(y / 100)
+    day = math.floor(365.25 * (y + 4716)) + math.floor(30.6001 * (mo + 1)) + d + 2 - century + math.floor(century / 4) - 1524.5 + (hour - zone) / 24
+    t = (day - 2451545.0) / 36525.0
+    mean = math.radians((280.46646 + t * (36000.76983 + 0.0003032 * t)) % 360)
+    a = math.radians(357.52911 + t * (35999.05029 - 0.0001537 * t))
+    e = 0.016708634 - t * (0.000042037 + 0.0000001267 * t)
+    center = (math.sin(a) * (1.914602 - t * (0.004817 + 0.000014 * t)) + math.sin(2 * a) * (0.019993 - 0.000101 * t)
+              + math.sin(3 * a) * 0.000289)
+    node = math.radians(125.04 - 1934.136 * t)
+    along = mean + math.radians(center - 0.00569 - 0.00478 * math.sin(node))
+    tilt = math.radians(23 + (26 + (21.448 - t * (46.815 + t * (0.00059 - t * 0.001813))) / 60) / 60 + 0.00256 * math.cos(node))
+    north = math.asin(max(-1.0, min(1.0, math.sin(tilt) * math.sin(along))))
+    v = math.tan(tilt / 2) ** 2
+    ahead = 4 * math.degrees(v * math.sin(2 * mean) - 2 * e * math.sin(a) + 4 * e * v * math.sin(a) * math.cos(2 * mean)
+                             - 0.5 * v * v * math.sin(4 * mean) - 1.25 * e * e * math.sin(2 * a))  # of the clock, minutes
+    turn = math.radians(((hour * 60 + ahead + 4 * lon - 60 * zone) % 1440) / 4 - 180)
+    up = max(-1.0, min(1.0, math.sin(lat) * math.sin(north) + math.cos(lat) * math.cos(north) * math.cos(turn)))
+    from_top = math.acos(up)
+    height, seconds = 90 - math.degrees(from_top), 0.0  # the air bends the light by so much
+    if 5 < height <= 85:
+        slope = math.tan(math.radians(height))
+        seconds = 58.1 / slope - 0.07 / slope ** 3 + 0.000086 / slope ** 5
+    elif -0.575 < height <= 5:
+        seconds = 1735.0 + height * (-518.2 + height * (103.4 + height * (-12.79 + height * 0.711)))
+    elif height <= -0.575:
+        seconds = -20.772 / math.tan(math.radians(max(-5.0, height)))
+    compass = 180.0
+    if math.sin(from_top) > 0.0001 and abs(math.cos(lat)) > 0.0001:
+        compass = math.degrees(math.acos(max(-1.0, min(1.0, (math.sin(north) - math.sin(lat) * up) / (math.cos(lat) * math.sin(from_top))))))
+        if turn > 0:
+            compass = (360 - compass) % 360
+    return height + seconds / 3600, compass
+
+
+def _weather(solar: Dict[str, Any]) -> Tuple[float, float]:
+    """(share of the sky under clouds, haze from 2, clear mountain air, to 10)."""
+    weather = solar.get('weather') or {}
+    haze = _number(solar.get('skyTurbidity'), 0.0) or _number(weather.get('airTurbidity'), 2.5)
+    return max(0.0, min(1.0, _number(weather.get('cloudCoveragePercent'), 0.0) / 100)), max(2.0, min(10.0, haze))
+
+
+def sun_shares(height: float, solar: Dict[str, Any]) -> Tuple[float, float]:
+    """What the air lets through of a sun so high, and of that the clouds (luxInto of src/solarEngine.ts)."""
+    clouds, haze = _weather(solar)
+    air = 1 / (math.sin(math.radians(height)) + 0.50572 * (height + 6.07995) ** -1.6364)
+    return math.exp(-(0.18 + (haze - 2) * 0.04) * air), max(0.005, 1 - clouds) ** 1.8
+
+
+def daylight_lux(height: float, solar: Dict[str, Any]) -> Tuple[float, float]:
+    """(from the sun, on what faces it; from the sky, on what lies flat): luxInto of src/solarEngine.ts, for a sun of its own strength."""
+    if height <= -18:
+        return 0.25, 0.05
+    clouds, haze = _weather(solar)
+    left = 1 - 0.75 * clouds ** 3.4
+    if height <= 0:
+        a, b, c, d = ((2.88, 21.81, -258.11, -858.36) if height > -5 else
+                      (2.7, 12.17, -431.69, -1899.83) if height > -12 else (13.84, 262.72, 1447.42, 2797.93))
+        x = height / 90
+        return 0.0, max(0.1, 10 ** (a + x * (b + x * (c + x * d))) * left)
+    up = math.sin(math.radians(height))
+    clear, through = sun_shares(height, solar)
+    beam = SUN_LUX * clear * min(1.0, height / 0.53)
+    sky = 760 + 15500 * up * math.sqrt(up) / (up + 0.03) * (0.58 + 0.12 * haze)
+    return beam * through, (beam * up + sky) * left - beam * through * up
+
+
+def outdoor_levels(height: float, solar: Dict[str, Any]) -> Dict[str, float]:
+    """
+    The light of a picture outdoors, in SetView's units (exposeOutdoors of src/daylight.ts): `key` from the
+    sun on what faces it, or from the moon (`moon`: how much of it, 0 while there is a sun), `sky` on what
+    lies flat, `lamps` what is left of a lamp's level, `shown` how bright the sky itself is, white being 1.
+    A sun of no strength at all would leave no picture: it has a twentieth here.
+    """
+    clouds, _haze = _weather(solar)
+    strength = max(0.05, _number(solar.get('sunIntensityMultiplier'), 1.0))
+    direct, diffuse = daylight_lux(height, solar)
+    i = 1
+    while i < len(SKY_SHOWN) - 1 and height > SKY_SHOWN[i][0]:
+        i += 1
+    below, above = SKY_SHOWN[i - 1], SKY_SHOWN[i]
+    t = max(0.0, min(1.0, (height - below[0]) / (above[0] - below[0])))
+    in_the_open, covered = (below[k] + (above[k] - below[k]) * t for k in (1, 2))
+    shown = in_the_open + (covered - in_the_open) * clouds
+    exposed = 2.8 * diffuse / (direct + diffuse)
+    opened = min(1.0, max(0.14, math.pi * shown * 1.6) / exposed)
+    sky = exposed * opened * strength
+    moon = max(0.0, min(1.0, (-8 - height) / 6))
+    return {'key': sky * 2 * moon if moon else sky * direct / diffuse, 'sky': sky, 'moon': moon, 'shown': shown,
+            'strength': strength, 'lamps': min(1.0, 2850 * opened / max(1.0, direct + diffuse))}
+
+
+def sun_through_air(height: float, haze: float, haze_km: float) -> Vec3:
+    """
+    What is left on the ground of the red, green and blue of an atmosphere light: Unreal 5.8's own sum
+    (FAtmosphereSetup::GetTransmittanceAtGroundLevel) for its standard planet and air, with so much haze
+    (the share it scatters in a kilometer at the ground; Mie Scattering Scale) thinning out over `haze_km`.
+    """
+    up, start = math.sin(math.radians(height)), 6360.5
+    far = -start * up + math.sqrt(start * start * (up * up - 1) + 6420.0 ** 2)
+    lost = [0.0, 0.0, 0.0]
+    for i in range(15):
+        at = far * i / 15
+        above = math.sqrt(start * start + at * at + 2 * start * up * at) - 6360
+        air, ozone, dust = math.exp(-above / 8), max(0.0, 1 - abs(above - 25) / 15), haze * math.exp(-above / haze_km)
+        for c, (scattered, absorbed) in enumerate(((0.005802, 0.00065), (0.013558, 0.001881), (0.0331, 0.000085))):
+            lost[c] += far / 15 * (dust + air * scattered + ozone * absorbed)
+    r, g, b = (math.exp(max(-700.0, min(700.0, -x))) for x in lost)
+    return r, g, b
+
+
+def haze_that_leaves(share: float, height: float, haze_km: float) -> float:
+    """So much haze that Unreal lets this share of a light so high through, none if it is always less."""
+    least, most = 0.0, 8.0
+    for _ in range(40):
+        haze = (least + most) / 2
+        if brightness(sun_through_air(height, haze, haze_km)) > share:
+            least = haze
+        else:
+            most = haze
+    return most if least else 0.0
+
+
+def sky_in_unreal(height: float, clouds: float) -> float:
+    """
+    About what Unreal's sky gives on what lies flat, lux, with a sun of SUN_LUX so high and the haze
+    `surroundings` makes for it: a fit to its shaders' own sums (SkyAtmosphere.usf, done again with numpy).
+    """
+    if height >= 0:
+        lux = 18000 * (math.sin(math.radians(height)) + 0.012) ** 0.65
+    else:
+        lux = 1015 * 10 ** (0.183 * height - 0.033 * height * height)
+    return lux * (1 - 0.25 * min(1.0, 3 * clouds))
+
+
+def lit_lamps(scene: Dict[str, Any], share: float = 1.0) -> List[Tuple[float, float]]:
+    """(level, kelvin) of the lamps that show with this share of their level left, the strongest first (litLamps of src/setLight.ts)."""
+    specs = [light_spec(l) for l in scene.get('lights') or [] if isinstance(l, dict)]
+    lamps = [(spec['candela'] / LIGHT_CANDELA_PER_UNIT, spec['kelvin']) for spec in specs]
+    return sorted((l for l in lamps if l[0] > (0.02 / share if share < 1 else 0)), key=lambda l: -l[0])[:MOST_LAMPS]
+
+
+def _stage_light(lamps: List[Tuple[float, float]]) -> Tuple[float, List[Tuple[str, str, Dict[str, Any], Rot]]]:
+    """What a stage has besides its lamps: their bounce, or with none on the work light. With the kelvin of the picture's white."""
+    if lamps:
+        total = sum(level for level, _k in lamps)
+        units, kelvin = min(0.7, 0.22 + 0.1 * total), white_balance_k(lamps[0][1])
+        white = temperature_rgb(kelvin)
+        r, g, b = ((w + sum(temperature_rgb(k)[c] * level for level, k in lamps) / total) / 2 for c, w in enumerate(white))
+    else:
+        units, kelvin, white, (r, g, b) = WORK_LIGHT, WORK_LIGHT_K, (1.0, 1.0, 1.0), (1.0, 1.0, 1.0)
+    most = max(r, g, b)
+    lights: List[Tuple[str, str, Dict[str, Any], Rot]] = [('SetView Bounce' if lamps else 'SetView Work Light', 'SkyLight', {
+        'mobility': 'ComponentMobility.MOVABLE', 'source_type': 'SkyLightSourceType.SLS_SPECIFIED_CUBEMAP', 'cubemap': GRAY_SKY,
+        'real_time_capture': False, 'intensity': units * LUX_PER_UNIT / math.pi / GRAY_SKY_IS * most,
+        'light_color': color_bytes((r / most, g / most, b / most)), 'lower_hemisphere_is_black': True,
+        # Of the picture's white, not of the lamps' color, and as a share of the gray sky in its place.
+        'lower_hemisphere_color': tuple(GRAY_SKY_IS * d * w / c for d, w, c in zip(linear_rgb(WORK_LIGHT_BELOW), white, (r, g, b))),
+    }, (0.0, 0.0, 0.0))]
+    if not lamps:
+        x, y, z = sv_direction_to_ue((-WORK_LIGHT_FROM[0], -WORK_LIGHT_FROM[1], -WORK_LIGHT_FROM[2]))
+        lights.append(('SetView Work Light Above', 'DirectionalLight', {
+            'mobility': 'ComponentMobility.MOVABLE', 'intensity': WORK_LIGHT_ABOVE * LUX_PER_UNIT, 'use_temperature': False,
+            'cast_shadows': False, 'atmosphere_sun_light': False,
+        }, (math.degrees(math.atan2(z, math.hypot(x, y))), math.degrees(math.atan2(y, x)), 0.0)))
+    return kelvin, lights
+
+
+def _daylight(solar: Dict[str, Any], height: float, compass: float, day: Dict[str, float], white: float,
+              ground: Vec3) -> List[Tuple[str, str, Dict[str, Any], Rot]]:
+    """
+    The sun or the moon, the air around the earth and the light of its sky. By day it is Unreal's own sky, with so
+    much haze that as much of the sun comes through as in SetView; clouds are more of it, white, not clouds
+    to be seen. From a sun 6 degrees high on down both sky and sky light become as bright as SetView shows
+    them: a film camera opens up at dusk and by moonlight, where the lamps here keep their level.
+    """
+    if day['moon']:
+        up, compass, kelvin, clouds, fade = -height, compass + 180, MOON_K, 0.0, 1.0
+        haze_km = 1.2
+        haze = haze_that_leaves(sun_shares(max(up, 2.0), solar)[0], max(up, 2.0), haze_km)
+        lux = max(day['key'], day['sky'] / 10) * white / brightness(sun_through_air(up, haze, haze_km))
+    else:
+        up, kelvin, clouds, fade = max(height, LOWEST_SUN_DEG), SUN_K, _weather(solar)[0], 1 - max(0.0, min(1.0, height / 6))
+        clear, through = sun_shares(max(height, 2.0), solar)
+        haze_km = 8 - 6.8 * through
+        haze = haze_that_leaves(clear * max(through, math.exp(-5)), max(height, 2.0), haze_km)
+        lux = SUN_LUX * day['strength']
+    shown = math.pi * day['shown'] * white
+    factor = (shown / (sky_in_unreal(up, clouds) * lux / SUN_LUX)) ** fade
+    gain = (day['sky'] * white / shown) ** fade
+    # What the ground sends back: Unreal's sky light has none of it otherwise.
+    direct = lux * max(0.0, math.sin(math.radians(up)))
+    lit = (g * (direct * c * left + day['sky'] * white) / math.pi / gain
+           for g, c, left in zip(ground, temperature_rgb(kelvin), sun_through_air(up, haze, haze_km)))
+    return [
+        ('SetView Moon' if day['moon'] else 'SetView Sun', 'DirectionalLight', {
+            'mobility': 'ComponentMobility.MOVABLE', 'intensity': lux, 'use_temperature': True, 'temperature': kelvin,
+            'cast_shadows': solar.get('castShadows') is not False, 'atmosphere_sun_light': True,
+        }, (-up, (compass + _number(solar.get('northHeadingDeg'), 0.0) + 180) % 360, 0.0)),
+        ('SetView Air', 'SkyAtmosphere', {
+            'mie_scattering_scale': haze, 'mie_absorption_scale': 0.0, 'mie_anisotropy': 0.8, 'mie_exponential_distribution': haze_km,
+            'ground_albedo': color_bytes(ground), 'sky_luminance_factor': (factor, factor, factor),
+        }, (0.0, 0.0, 0.0)),
+        ('SetView Sky Light', 'SkyLight', {
+            'mobility': 'ComponentMobility.MOVABLE', 'source_type': 'SkyLightSourceType.SLS_CAPTURED_SCENE', 'real_time_capture': True,
+            'intensity': gain, 'light_color': (255, 255, 255), 'lower_hemisphere_is_black': True, 'lower_hemisphere_color': tuple(lit),
+        }, (0.0, 0.0, 0.0)),
+    ]
+
+
+def surroundings(scene: Dict[str, Any], scan_low_m: Optional[float] = None) -> Dict[str, Any]:
+    """
+    What is around the set of a scene, in plain values. `things`: a label, an Unreal class, a place (cm), a
+    rotation (pitch, yaw, roll) and the settings of its component (ue_setting says how they are written).
+    `floor`: boxes of the engine's 1 m cube, and their linear color; under a scanned room, whose
+    lowest point is `scan_low_m`, a little lower than that. `whiteNits` and `whiteKelvin`: what the picture
+    takes for white. `sunDeg`: how high the sun stands, outdoors.
+    """
+    solar = scene.get('solar') if isinstance(scene.get('solar'), dict) else {}
+    outdoors = solar.get('enabled') is True and solar.get('outdoors') is True
+    if outdoors:
+        height, compass = sun_position(solar)
+        day = outdoor_levels(height, solar)
+        lamps, white = lit_lamps(scene, day['lamps']), LUX_PER_UNIT / day['lamps']
+        kelvin = white_balance_k(lamps[0][1], day['lamps']) if lamps else DAYLIGHT_K
+        albedo = max(0.0, min(1.0, _number(solar.get('groundAlbedo'), 0.2)))
+        ground = (1.04 * albedo, albedo, 0.93 * albedo)
+        lights = _daylight(solar, height, compass, day, white, ground)
+    else:
+        lamps, white, ground = lit_lamps(scene), LUX_PER_UNIT, linear_rgb(STAGE_FLOOR)
+        kelvin, lights = _stage_light(lamps)
+    lights.append(('SetView Exposure', 'PostProcessVolume', {
+        'auto_exposure_method': 'AutoExposureMethod.AEM_MANUAL', 'auto_exposure_bias': -math.log2(white),
+        'auto_exposure_apply_physical_camera_exposure': False,
+        'temperature_type': 'TemperatureMethod.TEMP_WHITE_BALANCE', 'white_temp': kelvin,
+    }, (0.0, 0.0, 0.0)))
+    # Just under whatever lies on the floor, and the land just under that.
+    top = (0.0 if scan_low_m is None else 100 * (min(0.0, scan_low_m) - 0.03)) - 0.2
+    floor = [{'label': 'SetView Floor', 'loc': (0.0, 0.0, top - 50), 'scale': (FLOOR_WIDE, FLOOR_WIDE, 1.0), 'color': ground}]
+    if outdoors:
+        floor.append({'label': 'SetView Land', 'loc': (0.0, 0.0, top - 1 - 5000), 'scale': (LAND_WIDE, LAND_WIDE, 100.0), 'color': ground})
+    return {'outdoors': outdoors, 'sunDeg': height if outdoors else None, 'lamps': len(lamps),
+            'whiteNits': white, 'whiteKelvin': kelvin, 'floor': floor,
+            'things': [{'label': label, 'class': cls, 'loc': (0.0, 0.0, 300.0 + 50 * i), 'rot': rot, 'settings': settings}
+                       for i, (label, cls, settings, rot) in enumerate(lights)]}
+
+
+def surroundings_text(around: Dict[str, Any]) -> str:
+    lamps = f"{around['lamps']} lamp{'' if around['lamps'] == 1 else 's'}"
+    if not around['outdoors']:
+        return f"a stage in the light of {lamps}" if around['lamps'] else 'a stage in an even work light'
+    if around['sunDeg'] < -8:
+        return f'outdoors, by moonlight, {lamps}'
+    return f"outdoors, the sun {abs(around['sunDeg']):.0f} degrees {'high' if around['sunDeg'] > 0 else 'below the horizon'}, {lamps}"
 
 
 # --- Scene files: .setview.json and .setviewpkg -----------------------------
@@ -1219,10 +1563,6 @@ def load_scene_file(path: str) -> Dict[str, Any]:
 
 
 # --- Errors: why a model or the original is not imported ---------------------
-
-Vec3 = Tuple[float, float, float]
-Rot = Tuple[float, float, float]
-
 
 class ModelFormatError(ValueError):
     """A model or original Unreal will not get. The message is the reason the warnings print."""
@@ -3733,6 +4073,11 @@ def export_scan_to_obj(meshes: List[Dict[str, Any]], obj_path: str) -> bool:
         return False
 
 
+def scan_low(meshes: List[Dict[str, Any]]) -> Optional[float]:
+    """The height of a scan's lowest point, m."""
+    return min((min(mesh['positions'][1::3]) for mesh in meshes if len(mesh['positions']) >= 3), default=None)
+
+
 # --- Unreal glue: uploaded models, steps and the Photo original --------------
 
 def model_asset_folder(key: str, crc: int, rewritten: bool) -> str:
@@ -3933,6 +4278,7 @@ class UeOps:
         self.outliner_folder = outliner_folder
         self.scene_tag = scene_tag
         self.warnings = warnings
+        self._colors: Dict[str, Any] = {}
         self._mesh_folders: Dict[str, str] = {}
         self._folder_info: Dict[str, Dict[str, Any]] = {}
 
@@ -3991,6 +4337,37 @@ class UeOps:
                 still.set_editor_property(key, value)
             figure.set_editor_property('animation_data', still)
         return self._spawn(unreal.SkeletalMeshActor, loc, rot, label, dress)
+
+    def spawn_thing(self, thing: Dict[str, Any]) -> Any:
+        """A light, the air or the exposure of `surroundings`."""
+        return self._spawn(getattr(unreal, thing['class']), thing['loc'], thing['rot'], thing['label'], lambda actor: ue_dress(actor, thing))
+
+    def color(self, actor: Any, rgb: Vec3) -> None:
+        """A plain matte color (linear) for the floor or something that stands for a thing. In /Game/SetView/<scene>/Materials."""
+        name = 'Color_%02x%02x%02x' % color_bytes(rgb)
+        try:
+            made = self._colors.get(name)
+            if made is None:
+                eal, lib, folder = unreal.EditorAssetLibrary, unreal.MaterialEditingLibrary, f'/Game/{self.outliner_folder}/Materials'
+                made = eal.load_asset(f'{folder}/{name}') if eal.does_asset_exist(f'{folder}/{name}') else self.asset_tools.create_asset(
+                    name, folder, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+                lib.set_material_instance_parent(made, unreal.load_asset(COLOR_MATERIAL))
+                lib.set_material_instance_vector_parameter_value(made, 'Color', unreal.LinearColor(*rgb, 1.0))
+                lib.set_material_instance_scalar_parameter_value(made, 'Roughness', 1.0)
+                lib.update_material_instance(made)
+                eal.save_loaded_asset(made)
+                self._colors[name] = made
+            actor.static_mesh_component.set_material(0, made)
+        except Exception as e:
+            self.warnings.append(WARN_COLOR.format(label=actor.get_actor_label(), error=_runtime_error_text(e)))
+
+    def color_of(self, actor: Any) -> Optional[List[float]]:
+        """The (linear) color `color` gave it; None: it has another material."""
+        try:
+            c = unreal.MaterialEditingLibrary.get_material_instance_vector_parameter_value(actor.static_mesh_component.get_material(0), 'Color')
+            return [c.r, c.g, c.b]
+        except Exception:
+            return None
 
     def _spawn(self, cls: Any, loc: Vec3, rot: Rot, label: str, dress: Callable[[Any], None]) -> Any:
         actor = self.editor_actor_subsystem.spawn_actor_from_class(
@@ -4119,7 +4496,8 @@ def _mesh_asset_name(path: str) -> str:
 
 
 def _rot_dict(rot: Any) -> Dict[str, float]:
-    p, y, r = _rot_tuple(rot)
+    """A rotation for the report: from (pitch, yaw, roll) or Unreal's own rotator."""
+    p, y, r = (rot.pitch, rot.yaw, rot.roll) if hasattr(rot, 'pitch') else _rot_tuple(rot)
     return {'pitch': p, 'yaw': y, 'roll': r}
 
 
@@ -4544,6 +4922,124 @@ def import_photo_original(ops: 'UeOps', photo: Optional[Dict[str, Any]], ctx: Di
         _remove_file(temp)
 
 
+# --- Unreal glue: the light around the set, and its floor --------------------
+
+# The engine's own plain material, for colors: a vector parameter Color, a scalar one Roughness.
+COLOR_MATERIAL = '/Engine/BasicShapes/BasicShapeMaterial'
+
+
+def ue_setting(value: Any) -> Any:
+    """A setting as Unreal takes it: 'Enum.NAME', '/Path/Of/Asset', three whole numbers for an 8-bit color, three others for a linear one."""
+    if isinstance(value, tuple):
+        r, g, b = value
+        return unreal.Color(r=r, g=g, b=b, a=255) if isinstance(r, int) else unreal.LinearColor(r, g, b, 1.0)
+    if not isinstance(value, str):
+        return value
+    if value.startswith('/'):
+        asset = unreal.load_asset(value)
+        if asset is None:
+            raise RuntimeError(f'{value} is missing')
+        return asset
+    enum, name = value.split('.')
+    return getattr(getattr(unreal, enum), name)
+
+
+def ue_dress(actor: Any, thing: Dict[str, Any]) -> None:
+    """Gives an actor the settings of a thing of `surroundings`."""
+    settings = [(key, ue_setting(value)) for key, value in thing['settings'].items()]
+    if thing['class'] == 'PostProcessVolume':
+        actor.set_editor_property('unbound', True)
+        look = actor.get_editor_property('settings')
+        for key, value in settings:
+            look.set_editor_property(f'override_{key}', True)
+            look.set_editor_property(key, value)
+        actor.set_editor_property('settings', look)
+        return
+    part = actor.get_component_by_class(getattr(unreal, thing['class'] + 'Component'))
+    for key, value in settings:
+        part.set_editor_property(key, value)
+
+
+def ue_read_dress(actor: Any, thing: Dict[str, Any]) -> Dict[str, Any]:
+    """What Unreal has of it: colors as three numbers, enums and assets as text. `applies`: a volume's settings hold everywhere."""
+    def plain(value: Any, wanted: Any) -> Any:
+        if isinstance(wanted, tuple):
+            return [value.r, value.g, value.b]
+        if isinstance(wanted, str):
+            return str(value.get_path_name()) if wanted.startswith('/') else str(value)
+        return value
+    out: Dict[str, Any] = {'label': str(actor.get_actor_label()), 'class': actor.get_class().get_name(), 'rot': _rot_dict(actor.get_actor_rotation())}
+    if thing['class'] == 'PostProcessVolume':
+        part = actor.get_editor_property('settings')
+        out['applies'] = bool(actor.get_editor_property('unbound')) and all(part.get_editor_property(f'override_{key}') for key in thing['settings'])
+    else:
+        part = actor.get_component_by_class(getattr(unreal, thing['class'] + 'Component'))
+    out['settings'] = {key: plain(part.get_editor_property(key), wanted) for key, wanted in thing['settings'].items()}
+    return out
+
+
+def ue_sun_on_ground(sun: Any, air: Any) -> Optional[List[float]]:
+    """What Unreal says its air leaves of the sun's red, green and blue on the ground."""
+    try:
+        left = air.get_component_by_class(unreal.SkyAtmosphereComponent).get_atmosphere_transmitance_on_ground_at_planet_top(
+            sun.get_component_by_class(unreal.DirectionalLightComponent))
+        return [left.r, left.g, left.b]
+    except Exception:
+        return None
+
+
+def place_surroundings(ops: 'UeOps', scene: Dict[str, Any], scan_low_m: Optional[float], ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Lights the scene's level as SetView does and lays its floor. What does not work is a warning, not a failed import."""
+    around = surroundings(scene, scan_low_m)
+    report: Dict[str, Any] = {'text': surroundings_text(around), **{k: around[k] for k in ('outdoors', 'whiteNits', 'whiteKelvin')},
+                              'things': [], 'floor': [], 'sunOnGround': None}
+    placed: Dict[str, Any] = {}
+    for thing in around['things']:
+        try:
+            placed[thing['class']] = actor = ops.spawn_thing(thing)
+            report['things'].append(ue_read_dress(actor, thing))
+        except Exception as e:
+            ctx['warnings'].append(WARN_SURROUNDINGS.format(label=thing['label'], error=_runtime_error_text(e)))
+    for slab in around['floor']:
+        try:
+            actor = ops.spawn_mesh_actor(unreal.EditorAssetLibrary.load_asset(CUBE_ASSET), slab['loc'], (0.0, 0.0, 0.0), slab['scale'], slab['label'])
+            ops.color(actor, slab['color'])
+            at, size = actor.get_actor_location(), actor.get_actor_scale3d()
+            report['floor'].append({'label': slab['label'], 'loc': [at.x, at.y, at.z], 'scale': [size.x, size.y, size.z], 'color': ops.color_of(actor)})
+        except Exception as e:
+            ctx['warnings'].append(WARN_SURROUNDINGS.format(label=slab['label'], error=_runtime_error_text(e)))
+    if around['outdoors']:
+        report['sunOnGround'] = ue_sun_on_ground(placed.get('DirectionalLight'), placed.get('SkyAtmosphere'))
+    return report
+
+
+def light_open_level(scene_data: Dict[str, Any]) -> bool:
+    """
+    SetView's sun or moon, sky and exposure in the level that is open, and nothing else (setview_solar_bridge.py,
+    and the script of SetView's Solar Studio). A sun, air and sky light the level has get SetView's
+    settings, what it does not have is added. Outdoors, whatever the scene says: that is what it is for.
+    """
+    around = surroundings({**scene_data, 'solar': {**(scene_data.get('solar') or {}), 'enabled': True, 'outdoors': True}})
+    level = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    there = level.get_all_level_actors()
+    for thing in around['things']:
+        pitch, yaw, roll = thing['rot']
+        turned = unreal.Rotator(roll=roll, pitch=pitch, yaw=yaw)
+        # Another volume in the level has its own reasons: only SetView's is changed.
+        actor = next((a for a in there if isinstance(a, getattr(unreal, thing['class']))
+                      and (thing['class'] != 'PostProcessVolume' or str(a.get_actor_label()) == thing['label'])), None)
+        if actor is None:
+            actor = level.spawn_actor_from_class(getattr(unreal, thing['class']), unreal.Vector(*thing['loc']), turned)
+            actor.set_actor_label(thing['label'])
+            actor.set_folder_path(SETVIEW_TAG)
+        else:
+            actor.set_actor_rotation(turned, True)
+        ue_dress(actor, thing)
+    unreal.log_warning(f"[SetView] The level is lit as SetView shows '{scene_data.get('name', 'the scene')}': {surroundings_text(around)}. "
+                       f"The exposure is fixed: white is {around['whiteNits']:.0f} cd/m2.")
+    return True
+
+
 # --- Unreal Engine Importer Logic --------------------------------------------
 
 def remove_previous_import(editor_actor_subsystem: Any, safe_name: str, outliner_folder: str) -> int:
@@ -4642,6 +5138,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
 
     # 2. Import Location Scan Static Mesh (if present)
     scan_actor = None
+    scan_low_m: Optional[float] = None
     furniture_report: List[Dict[str, Any]] = []
     if scan_b64:
         meshes = decode_scan_data(scan_b64)
@@ -4683,6 +5180,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
                     )
                     _place(scan_actor, f"Scan_{safe_name}")
                     scan_actor.static_mesh_component.set_static_mesh(imported_mesh)
+                    scan_low_m = scan_low(meshes)
                     print("[SetView] Spawned location scan static mesh actor.")
 
     # 2b. The location's textured original (Photo mode), beside the scan. The
@@ -4785,18 +5283,14 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
             act.static_mesh_component.set_static_mesh(cylinder_mesh)
         act.set_actor_scale3d(unreal.Vector(*actor_placeholder_scale(a_data)))
         act.static_mesh_component.set_mobility(unreal.ComponentMobility.MOVABLE)  # a sequence moves nothing else
-        mid = act.static_mesh_component.create_dynamic_material_instance(0)
-        if mid:
-            r, g, b = hex_to_rgb(a_data.get('color', '#888888'))
-            # crude sRGB -> linear for a previz tint
-            mid.set_vector_parameter_value(
-                'Color', unreal.LinearColor(r ** 2.2, g ** 2.2, b ** 2.2, 1.0))
+        ops.color(act, linear_rgb(a_data.get('color', '#888888')))
 
         spawned_actors[a_data['id']] = (act, a_data)
         if verbose:
             print(f"[SetView] Placed Actor '{actor_name}' at {loc} stance={stance}")
 
-    # 5. Lights
+    # 5. The light around the set and its floor, then the scene's lamps
+    around_report = place_surroundings(ops, scene_data, scan_low_m, ctx) if INCLUDE_SURROUNDINGS else None
     spawned_lights = 0
     light_actors: List[Tuple[Any, str]] = []
     for idx, l_data in enumerate(lights_data):
@@ -4813,8 +5307,10 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         _place(l_actor, l_name)
         comp = l_actor.get_component_by_class(unreal.LightComponent)
         settings = [
+            ('mobility', unreal.ComponentMobility.MOVABLE),  # nothing here waits for a light build
             ('intensity_units', getattr(unreal.LightUnits, 'CANDELAS', None)),
             ('intensity', spec['candela']),
+            ('attenuation_radius', spec['reachCm']),
             ('use_temperature', True),
             ('temperature', spec['kelvin']),
         ]
@@ -4853,6 +5349,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
             if cube_mesh:
                 w_actor.static_mesh_component.set_static_mesh(cube_mesh)
             w_actor.set_actor_scale3d(unreal.Vector(*scale))
+            ops.color(w_actor, linear_rgb(wall.get('tintHex') or STAND_IN_COLOR))
             spawned_walls += 1
             pieces.append(w_actor)
 
@@ -4883,16 +5380,16 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         if cube_mesh:
             p_actor.static_mesh_component.set_static_mesh(cube_mesh)
         p_actor.set_actor_scale3d(unreal.Vector(*scale))
+        ops.color(p_actor, linear_rgb(prop.get('colorHex') or STAND_IN_COLOR))
         if not sized:
             unsized_props += 1
-        a_loc, a_rot, a_scale = (_vec_of(p_actor.get_actor_location()), p_actor.get_actor_rotation(),
-                                 _vec_of(p_actor.get_actor_scale3d()))
-        rot_d = {'pitch': a_rot.pitch, 'yaw': a_rot.yaw, 'roll': a_rot.roll}
+        a_loc, a_scale = _vec_of(p_actor.get_actor_location()), _vec_of(p_actor.get_actor_scale3d())
+        rot_d = _rot_dict(p_actor.get_actor_rotation())
         label = str(p_actor.get_actor_label())
         return {'label': label, 'id': prop.get('id'), 'assetId': prop.get('assetId'),
                 'loc': a_loc, 'rot': rot_d, 'scale': a_scale, 'kind': 'proxy',
                 'modelKey': prop.get('customModelKey') if isinstance(prop.get('customModelKey'), str) else None,
-                'fallback': None,
+                'fallback': None, 'color': ops.color_of(p_actor),
                 'actors': [{'label': label, 'mesh': CUBE_ASSET, 'loc': a_loc, 'rot': rot_d, 'scale': a_scale}],
                 'stats': None, 'actorBounds': _actor_box(p_actor)}
 
@@ -5077,16 +5574,13 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
             'loc': [loc.x, loc.y, loc.z],
             'rot': {'pitch': rot.pitch, 'yaw': rot.yaw, 'roll': rot.roll},
             'scale': [size.x, size.y, size.z],
-            **({'person': performers[sid]['report']} if sid in performers else {}),
+            **({'person': performers[sid]['report']} if sid in performers else {'color': ops.color_of(sp_actor)} if sid in spawned_actors else {}),
         })
 
     for entry, (_cam_actor, cine) in zip(spawned_report, spawned_cameras.values()):
         entry['filmbackMm'] = [cine.filmback.sensor_width, cine.filmback.sensor_height]
         entry['focalLengthMm'] = cine.current_focal_length
         entry['focusCm'] = cine.focus_settings.manual_focus_distance
-
-    def _rot(r: Any) -> Dict[str, float]:
-        return {'pitch': r.pitch, 'yaw': r.yaw, 'roll': r.roll}
 
     def _vec(v: Any) -> List[float]:
         return [v.x, v.y, v.z]
@@ -5117,12 +5611,14 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
             'class': l_actor.get_class().get_name(),
             'type': l_type,
             'loc': _vec(l_actor.get_actor_location()),
-            'rot': _rot(l_actor.get_actor_rotation()),
+            'rot': _rot_dict(l_actor.get_actor_rotation()),
         }
         if comp is not None:
             entry.update({
                 'intensity': _prop(comp, 'intensity'),
                 'intensityUnits': _prop(comp, 'intensity_units'),
+                'mobility': _prop(comp, 'mobility'),
+                'reachCm': _prop(comp, 'attenuation_radius'),
                 'useTemperature': _prop(comp, 'use_temperature'),
                 'kelvin': _prop(comp, 'temperature'),
             })
@@ -5142,6 +5638,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
                 'name': w.get('name', 'Wall'),
                 'id': w.get('id'),
                 'kind': 'set' if has_set else 'boxes',
+                'color': ops.color_of(ps[0]) if ps and not has_set else None,
                 'pieces': len(ps),
                 'openings': len(w.get('doors') or []) + len(w.get('windows') or []),
                 'bounds': _bounds(ps),
@@ -5207,6 +5704,7 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         'sequenceKeyCounts': sequence_key_counts,
         'spawned': spawned_report,
         'lights': lights_report,
+        'surroundings': around_report,
         'walls': walls_report,
         'set': set_report,
         'props': props_report,
@@ -5227,7 +5725,8 @@ def import_scene_to_unreal(scene_data: Dict[str, Any], verbose: bool = True,
         f"[SetView] Imported '{scene_name}': {len(spawned_actors)} actors ({len(performers)} people), "
         f"{len(spawned_cameras)} cameras, {spawned_lights} lights, {spawned_walls} wall pieces, "
         f"{spawned_props} props ({len(set_props)} of the set, {n_models} models, {n_steps} steps), "
-        f"photo {'imported' if photo_imported else 'none'}, {removed_previous} replaced, {len(warnings)} warnings, "
+        f"photo {'imported' if photo_imported else 'none'}, {around_report['text'] if around_report else 'no light around the set'}, "
+        f"{removed_previous} replaced, {len(warnings)} warnings, "
         f"level {level_path}, report {report_path}")
     print(f"[SetView] Import complete for '{scene_name}'!")
     return True
@@ -5399,6 +5898,9 @@ def verify_scene_data(data: Dict[str, Any], verbose: bool = True) -> bool:
     props = data.get('props') or []
     dims = data.get('propDimensionsM') or {}
     unsized = sum(1 for pr in props if isinstance(pr, dict) and not prop_proxy_transform(pr, dims)[3])
+    if INCLUDE_SURROUNDINGS:
+        around = surroundings(data)
+        print(f"[Light] {surroundings_text(around)}; white is {around['whiteNits']:.0f} cd/m2 at {around['whiteKelvin']:.0f} K")
     print(f"[Set] {len(walls)} walls -> {pieces} wall pieces; {len(props)} props ({unsized} without a catalog size)")
     # Steps are imported as stepped geometry (a .setview.json as well as a package).
     kit_ids = [plan['kitId'] for plan in (prop_import_plan(pr, dims, None) for pr in _visible_props(data))

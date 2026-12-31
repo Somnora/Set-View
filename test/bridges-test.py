@@ -13,6 +13,8 @@ TypeScript engines they mirror, outside Unreal:
   * UE importer: actor (all 18 stances), light, camera and prop rotators, wall
     pieces and furniture placement equal src/ueCoords.ts / architecture.ts /
     scan.ts; the set-dressing rotator agrees with the importer's basis solver.
+  * UE importer, light: sun, sky, moon, a stage's bounce, white balance and
+    floor equal src/solarEngine.ts, sky.ts, daylight.ts, setLight.ts.
   * UE importer, package path (P4), against SetView's REAL renderer code run
     by the oracle: package entry paths (bundle.ts) and prop source types
     (props.ts); the steps blocks (setKit.ts stepBlocks); glTF node matrices
@@ -334,6 +336,40 @@ def importer_moves_match_ts():
     follows = sum(1 for r in rows for c in r["scene"]["cameras"] if c.get("lookAtTargetActorId") and len(c["keyframes"]) > 1)
     assert frames > 5000 and follows > 10, (frames, follows)
     assert len({r["seconds"] for r in rows}) > 6, [r["seconds"] for r in rows]
+
+
+def importer_light_matches_ts():
+    """The sun, the sky, the moon and the lamps beside them, and a stage's bounce and floor."""
+    rows = T["daylight"]
+    seen = {(r["height"] > 0, r["moon"], r["solar"]["weather"]["cloudCoveragePercent"]) for r in rows}
+    assert len(rows) == 24 * 9 and len(seen) > 14, (len(rows), len(seen))
+    for r in rows:
+        solar, what = r["solar"], f'{r["solar"]["location"].get("locationName")} {r["solar"]["timeOfDayHours"]:.2f}'
+        height, compass = imp.sun_position(solar)
+        close(height, r["height"], 1e-6, f"{what}: height")
+        close((compass - r["compass"] + 180) % 360, 180, 1e-6, f"{what}: compass")
+        for got, want, lux in zip(imp.daylight_lux(height, solar), (r["direct"], r["diffuse"]), ("sun", "sky")):
+            close(got, want, 1e-6 * max(1, want), f"{what}: lux of the {lux}")
+        level = imp.outdoor_levels(height, solar)
+        assert bool(level["moon"]) == r["moon"], what
+        for k in ("key", "sky", "lamps"):
+            close(level[k], r[k], 1e-3 * max(0.05, r[k]), f"{what}: {k}")
+        # Unreal's lamp shines the way SetView's sun does, and the moon's the other way round.
+        light = imp.surroundings({"solar": solar})["things"][0]
+        to_light = [-c for c in imp.ue_rotation_axes(light["rot"])[0]]
+        want = [c * (-1 if r["moon"] else 1) for c in imp.sv_direction_to_ue((r["toSun"]["x"], r["toSun"]["y"], r["toSun"]["z"]))]
+        if r["moon"] or height > imp.LOWEST_SUN_DEG:
+            vec_close(to_light, want, 1e-6, f"{what}: direction")
+    assert T["stageFloor"] == imp.STAGE_FLOOR
+    for r in T["whiteBalance"]:
+        close(imp.white_balance_k(r["k"], r["share"]), r["white"], 1e-6, f"white balance {r}")
+    for r in T["stageLight"]:
+        around = imp.surroundings({"lights": r["lights"]})
+        gray = around["things"][0]["settings"]
+        shown = tuple(imp.srgb_to_linear(c / 255) for c in gray["light_color"])
+        close(gray["intensity"] * imp.GRAY_SKY_IS * math.pi / imp.LUX_PER_UNIT * imp.brightness(shown), r["all"], 0.01 * r["all"], "light from all around a stage")
+        above = [t["settings"]["intensity"] / imp.LUX_PER_UNIT for t in around["things"] if t["class"] == "DirectionalLight"]
+        assert above == ([] if r["lights"] else [r["above"]]), (above, r["above"])
 
 
 def importer_walls_and_furniture_match_ts():
@@ -722,6 +758,7 @@ if __name__ == "__main__":
         ("importer filmbacks equal cameraFormat (4 formats, 3 aspects, with and without a lens)", importer_filmbacks_match_ts),
         ("importer subject and focus of a camera equal cameraSubject.ts (160 shots, 18 stances)", importer_shots_match_ts),
         ("importer walks, camera moves, zooms, focus pulls and follows equal sceneFrames.ts, frame by frame (36 scenes)", importer_moves_match_ts),
+        ("importer sun, sky, moon, bounce and floor equal solarEngine.ts, sky.ts, setLight.ts, stageFloor.ts (216 hours, 9 places)", importer_light_matches_ts),
         ("importer wall pieces and furniture equal architecture.ts / scan.ts", importer_walls_and_furniture_match_ts),
         ("set-dressing rotator equals the importer basis solver", setdressing_rotator_matches_importer),
         ("set-dressing boxes hold the pieces as SetView draws them", setdressing_boxes_hold_the_drawn_pieces),

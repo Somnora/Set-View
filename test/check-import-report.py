@@ -59,6 +59,7 @@ AXIS_TOL = 1e-3
 # Absolute for the cube proxies (as before P4); relative for the actors of
 # models, steps and the Photo original (whose scales run from 0.01 to 20).
 SCALE_TOL = 1e-4
+COLOR_TOL = 0.005  # linear; one material serves all colors that are the same in 8 bits
 BOUNDS_TOL_CM = 1.0
 JOINT_TOL_CM = 0.5
 CENTROID_TOL_CM = 0.5
@@ -504,6 +505,7 @@ def _check_proxy(c: Checker, p: Dict[str, Any], got: Dict[str, Any], plan: Dict[
     c.vec(got.get('loc'), loc, LOC_TOL_CM, f'prop {name} location')
     c.orient(got.get('rot'), as_rot(rot), f'prop {name}')
     c.vec(got.get('scale'), scale, SCALE_TOL, f'prop {name} scale')
+    c.vec(got.get('color'), m.linear_rgb(p.get('colorHex') or m.STAND_IN_COLOR), COLOR_TOL, f'prop {name} color')
     if 'fallback' in got:
         c.eq(got.get('fallback'), plan.get('problem'), f'prop {name} fallback reason')
 
@@ -808,6 +810,47 @@ def _check_photo(c: Checker, scene: Dict[str, Any], report: Dict[str, Any], plan
         c.eq(gs.get('visible'), not photo_mode, 'scan hidden exactly when the Photo original stands in for it')
 
 
+def _check_surroundings(c: Checker, got: Any, scene: Dict[str, Any], scan_low_m: Optional[float]) -> None:
+    """
+    The light around the set, the floor and the exposure: every setting as the importer meant it, a volume
+    that holds everywhere, and by day as much sun on the ground, by Unreal's own word, as SetView shows.
+    """
+    c.eq(isinstance(got, dict), m.INCLUDE_SURROUNDINGS, 'the light around the set is reported')
+    if not isinstance(got, dict):
+        return
+    want = m.surroundings(scene, scan_low_m)
+    c.eq(got.get('outdoors'), want['outdoors'], 'outdoors')
+    c.near(got.get('whiteNits', -1), want['whiteNits'], 1e-3 * want['whiteNits'], 'white of the picture')
+    c.eq([t.get('label') for t in got.get('things') or []], [t['label'] for t in want['things']], 'lights around the set')
+    for thing, there in zip(want['things'], got.get('things') or []):
+        what = thing['label']
+        c.eq(there.get('class'), thing['class'], f'{what}: class')
+        c.orient(there['rot'], as_rot(thing['rot']), what)
+        if thing['class'] == 'PostProcessVolume':
+            c.eq(there.get('applies'), True, f'{what}: holds in the whole level')
+        for key, value in thing['settings'].items():
+            back = there['settings'].get(key)
+            if isinstance(value, tuple):
+                for k in range(3):
+                    c.near(back[k], value[k], 0.5 if isinstance(value[k], int) else 1e-5 + 1e-5 * abs(value[k]), f'{what}: {key}[{k}]')
+            elif isinstance(value, bool):
+                c.eq(back, value, f'{what}: {key}')
+            elif isinstance(value, str):
+                c.eq((value if value.startswith('/') else value.split('.')[1]) in str(back), True, f'{what}: {key} is {value}, got {back}')
+            else:
+                c.near(back, value, 1e-5 + 1e-5 * abs(value), f'{what}: {key}')
+    c.eq(len(got.get('floor') or []), len(want['floor']), 'floors')
+    for slab, there in zip(want['floor'], got.get('floor') or []):
+        c.vec(there['loc'], slab['loc'], LOC_TOL_CM, f'{slab["label"]}: location')
+        c.vec(there['scale'], slab['scale'], SCALE_TOL, f'{slab["label"]}: size')
+        c.vec(there['color'], slab['color'], COLOR_TOL, f'{slab["label"]}: color')
+    if want['outdoors'] and want['sunDeg'] > 2:
+        sun = want['things'][0]['settings']['intensity']
+        levels = m.outdoor_levels(want['sunDeg'], scene['solar'])
+        c.near(m.brightness(tuple(got.get('sunOnGround') or (0, 0, 0))) * sun / want['whiteNits'], levels['key'], 0.02 + 0.05 * levels['key'],
+               'as much sun on what faces it as in SetView')
+
+
 def check(scene, report, package_path=None):
     """Every comparison of report against scene; package_path (a .setviewpkg) adds the
     uploaded models and the Photo original, which a .setview.json cannot carry."""
@@ -861,6 +904,7 @@ def check(scene, report, package_path=None):
             c.eq(got['class'], 'StaticMeshActor', f'{what}: class')
             c.vec(got['loc'], loc, LOC_TOL_CM, f'{what} location')
             c.orient(got['rot'], as_rot(rot), f'{what} ({a.get("stance", "standing")})')
+            c.vec(got.get('color'), m.linear_rgb(a.get('color', '#888888')), COLOR_TOL, f'{what}: color')
             continue
         figure, person = figures[a['id']], got.get('person') or {}
         c.eq(got['class'], 'SkeletalMeshActor', f'{what}: class')
@@ -911,9 +955,15 @@ def check(scene, report, package_path=None):
         c.near(got.get('kelvin', -1), spec['kelvin'], 0.5, f'light {name} temperature (K)')
         c.eq(got.get('useTemperature'), True, f'light {name} uses temperature')
         c.eq('CANDELAS' in str(got.get('intensityUnits')), True, f'light {name} intensity in candelas')
+        c.eq('MOVABLE' in str(got.get('mobility')), True, f'light {name} needs no light build')
+        c.near(got.get('reachCm', -1), spec['reachCm'], 0.5, f'light {name} reach')
         if spec['class'] == 'SpotLight':
             c.near(got.get('outerConeDeg', -1), spec['outerConeDeg'], 0.01, f'light {name} outer cone')
             c.near(got.get('innerConeDeg', -1), spec['innerConeDeg'], 0.01, f'light {name} inner cone')
+
+    scan = m.decode_scan_data(scene['scanData']) if scene.get('scanData') else None
+    low = scan_aabb(m.apply_furniture(scan, (scene.get('scan') or {}).get('furniture')))[0][2] / 100 if scan else None
+    _check_surroundings(c, report.get('surroundings'), scene, low)
 
     whole = (idx or {}).get('set')
     _check_set(c, report.get('set'), whole, package_path, safe)
@@ -942,6 +992,7 @@ def check(scene, report, package_path=None):
         all_boxes += boxes
         if boxes and got.get('bounds'):
             lo, hi = union(boxes)
+            c.vec(got.get('color'), m.linear_rgb(w.get('tintHex') or m.STAND_IN_COLOR), COLOR_TOL, f'wall {w.get("name")} color')
             c.vec(got['bounds']['min'], lo, BOUNDS_TOL_CM, f'wall {w.get("name")} bounds min')
             c.vec(got['bounds']['max'], hi, BOUNDS_TOL_CM, f'wall {w.get("name")} bounds max')
     if all_boxes and gw.get('bounds'):

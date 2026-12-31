@@ -1161,6 +1161,10 @@ class FakeOps:
                 "materials": len(mesh.info["parents"]), "parents": mesh.info["parents"]}
 
 
+def box_color(prop):
+    return list(m.linear_rgb(prop.get("colorHex") or m.STAND_IN_COLOR))
+
+
 def fake_spawn_proxy(dims_by_asset, calls):
     """ctx['spawn_proxy'] as import_scene_to_unreal builds it: today's cube, sized by the catalog or by dims."""
     def spawn(prop, dims=None):
@@ -1169,7 +1173,8 @@ def fake_spawn_proxy(dims_by_asset, calls):
         label = prop.get("name", "Prop")
         actor = {"label": label, "mesh": CUBE_MESH, "loc": list(loc), "rot": rot_d(rot), "scale": list(sc)}
         return {"label": label, "id": prop.get("id"), "assetId": prop.get("assetId"), "loc": list(loc), "rot": rot_d(rot), "scale": list(sc),
-                "kind": "proxy", "modelKey": prop.get("customModelKey") or None, "fallback": None, "actors": [actor], "stats": None, "actorBounds": None}
+                "kind": "proxy", "modelKey": prop.get("customModelKey") or None, "fallback": None, "color": box_color(prop),
+                "actors": [actor], "stats": None, "actorBounds": None}
     return spawn
 
 
@@ -1348,7 +1353,10 @@ def run_glue_tests(tmp, pkgs):
 
 # --- 2b. The real import_scene_to_unreal, against a fake `unreal` module -----------------------
 
-def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_visibility=None, substrate=True):
+PLAIN_MATERIAL = "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"
+
+
+def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_visibility=None, fail_light=None, substrate=True):
     """
     Enough of Unreal's `unreal` module for the real import_scene_to_unreal (review ROB-4): an asset
     registry, actors (transform, label, outliner folder, tags, attachment, bounds, a mesh component
@@ -1367,7 +1375,8 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     Substrate, as new ones do, where pictures with holes are imported see-through and glass has a
     blend mode of its own (measured 2026-12-31). Injected failures:
     fail_import(file, folder) makes that import give nothing (as a failed AssetImportTask does);
-    fail_attach(label) and fail_visibility(label) raise RuntimeError for that actor.
+    fail_attach(label) and fail_visibility(label) raise RuntimeError for that actor,
+    fail_light(label, property) for that setting of a light or the air.
     """
     u = types.ModuleType("unreal")
     acting = load_checker().Acting
@@ -1392,8 +1401,13 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         pass
 
     class LinearColor:
-        def __init__(self, *values):
-            self.values = values
+        def __init__(self, r=0.0, g=0.0, b=0.0, a=1.0):
+            self.r, self.g, self.b, self.a = float(r), float(g), float(b), float(a)
+
+    class Color:
+        def __init__(self, *, r, g, b, a):
+            assert all(isinstance(v, int) and 0 <= v <= 255 for v in (r, g, b, a)), (r, g, b, a)
+            self.r, self.g, self.b, self.a = r, g, b, a
 
     class _Enum:
         def __init__(self, name):
@@ -1463,9 +1477,9 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
 
     class MaterialInstanceConstant(MaterialInterface):
         """`alpha`: the glTF material's alphaMode, where Substrate draws it."""
-        def __init__(self, path, parents, alpha=None):
+        def __init__(self, path, parents=(), alpha=None):
             super().__init__(path)
-            self.parents, self.alpha = list(parents), alpha
+            self.parents, self.alpha, self.values = list(parents), alpha, {}
             self.base_property_overrides = _Struct(override_blend_mode=alpha is not None)
 
         def get_blend_mode(self):
@@ -1502,7 +1516,24 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
 
         @staticmethod
         def set_material_instance_parent(material, parent):
-            material.parents = [parent.path, *parent.parents]
+            material.parents = [parent.path, *getattr(parent, "parents", [])]
+
+        # The setters say False even when they worked (measured 2026-12-31): nothing to go by.
+        @staticmethod
+        def set_material_instance_vector_parameter_value(material, name, value):
+            assert name == "Color" and isinstance(value, LinearColor) and material.parents == [PLAIN_MATERIAL]
+            material.values[name] = value
+            return False
+
+        @staticmethod
+        def set_material_instance_scalar_parameter_value(material, name, value):
+            assert name == "Roughness" and material.parents == [PLAIN_MATERIAL]
+            material.values[name] = value
+            return False
+
+        @staticmethod
+        def get_material_instance_vector_parameter_value(material, name):
+            return material.values.get(name) or LinearColor()
 
         @staticmethod
         def update_material_instance(material):
@@ -1666,6 +1697,8 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     corners = [(x, y, z) for x in (-50.0, 50.0) for y in (-50.0, 50.0) for z in (-50.0, 50.0)]
     add(StaticMesh(CUBE_MESH, corners, [], []))
     add(StaticMesh("/Engine/BasicShapes/Cylinder.Cylinder", corners, [], []))
+    add(MaterialInterface(PLAIN_MATERIAL))
+    add(_Asset(f"{m.GRAY_SKY}.{m.GRAY_SKY.rsplit('/', 1)[-1]}"))
 
     class EditorAssetLibrary:
         @staticmethod
@@ -1818,19 +1851,47 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     class AudioComponent(_Component):
         pass
 
+    class _Known(_Component):
+        """A component that takes only what the real one was seen to take (UE 5.8, 2026-12-31)."""
+        known = ()
+
+        def set_editor_property(self, key, value):
+            if fail_light is not None and fail_light(self.owner.label, key):
+                raise RuntimeError(f"{key} not taken")
+            assert key in self.known, f"{type(self).__name__} has no {key}"
+            super().set_editor_property(key, value)
+
+    class DirectionalLightComponent(_Known):
+        known = ("mobility", "intensity", "use_temperature", "temperature", "cast_shadows", "atmosphere_sun_light")
+
+    class SkyLightComponent(_Known):
+        known = ("mobility", "source_type", "cubemap", "real_time_capture", "intensity", "light_color", "lower_hemisphere_is_black", "lower_hemisphere_color")
+
+    class SkyAtmosphereComponent(_Known):
+        known = ("mie_scattering_scale", "mie_absorption_scale", "mie_anisotropy", "mie_exponential_distribution", "ground_albedo", "sky_luminance_factor")
+
+        def get_atmosphere_transmitance_on_ground_at_planet_top(self, sun):
+            up = -sun.owner.rot[0]
+            haze, km = (self.props[k] for k in ("mie_scattering_scale", "mie_exponential_distribution"))
+            return LinearColor(*(m.sun_through_air(up, haze, km) if up > 0 else (0.0, 0.0, 0.0)))
+
     class _MeshComponent(_Component):
         def __init__(self, owner):
             super().__init__(owner)
-            self.static_mesh, self.visible = None, True
+            self.static_mesh, self.visible, self.material = None, True, None
+
+        def set_material(self, slot, material):
+            assert slot == 0 and isinstance(material, MaterialInterface)
+            self.material = material
+
+        def get_material(self, slot):
+            return self.material
 
         def set_static_mesh(self, mesh):
             self.static_mesh = mesh
 
         def set_mobility(self, mobility):
             pass
-
-        def create_dynamic_material_instance(self, index):
-            return None
 
         def set_visibility(self, visible, propagate=False):
             if fail_visibility is not None and fail_visibility(self.owner.label):
@@ -1901,6 +1962,9 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
         def set_actor_scale3d(self, v):
             self.scale = (v.x, v.y, v.z)
 
+        def set_actor_rotation(self, rot, teleport):
+            self.rot = (rot.pitch, rot.yaw, rot.roll)
+
         def get_actor_location(self):
             return Vector(*self.loc)
 
@@ -1960,6 +2024,39 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
     class AmbientSound(_Actor):
         pass
 
+    class DirectionalLight(_Actor):
+        def __init__(self, loc, rot):
+            super().__init__(loc, rot)
+            self.components = {DirectionalLightComponent: DirectionalLightComponent(self)}
+
+    class SkyLight(_Actor):
+        def __init__(self, loc, rot):
+            super().__init__(loc, rot)
+            self.components = {SkyLightComponent: SkyLightComponent(self)}
+
+    class SkyAtmosphere(_Actor):
+        def __init__(self, loc, rot):
+            super().__init__(loc, rot)
+            self.components = {SkyAtmosphereComponent: SkyAtmosphereComponent(self)}
+
+    class PostProcessVolume(_Actor):
+        """Its look is a struct: Python changes a copy."""
+        def __init__(self, loc, rot):
+            super().__init__(loc, rot)
+            known = ("auto_exposure_method", "auto_exposure_bias", "auto_exposure_apply_physical_camera_exposure", "temperature_type", "white_temp")
+            self.own = {"unbound": False, "settings": _Struct(**{k: None for k in known}, **{f"override_{k}": False for k in known})}
+
+        def get_editor_property(self, key):
+            if key not in self.own:
+                return super().get_editor_property(key)
+            return _Struct(**self.own[key].fields) if key == "settings" else self.own[key]
+
+        def set_editor_property(self, key, value):
+            if key in self.own:
+                self.own[key] = value
+            else:
+                super().set_editor_property(key, value)
+
     class CineCameraActor(_Actor):
         def __init__(self, loc, rot):
             super().__init__(loc, rot)
@@ -2005,7 +2102,11 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
             return None  # as in the headless commandlet (P0, 2026-12-10); the importer then makes one directly
         return subsystems.setdefault(cls, cls())
 
-    for value in (Vector, Rotator, Name, LinearColor, Paths, StaticMesh, SkeletalMesh, AnimSequence, SingleAnimationPlayData, Texture2D, MaterialInterface, MaterialInstanceConstant,
+    class MaterialInstanceConstantFactoryNew:
+        pass
+
+    for value in (Color, DirectionalLight, DirectionalLightComponent, SkyLight, SkyLightComponent, SkyAtmosphere, SkyAtmosphereComponent, PostProcessVolume,
+                  MaterialInstanceConstantFactoryNew, Vector, Rotator, Name, LinearColor, Paths, StaticMesh, SkeletalMesh, AnimSequence, SingleAnimationPlayData, Texture2D, MaterialInterface, MaterialInstanceConstant,
                   MaterialEditingLibrary, LevelSequence, LevelSequenceFactoryNew, EditorAssetLibrary, AssetImportTask, AssetToolsHelpers,
                   ProceduralMeshLibrary, StaticMeshEditorSubsystem, LightComponent, AudioComponent, StaticMeshActor, SkeletalMeshActor, SpotLight,
                   PointLight, RectLight, AmbientSound, CineCameraActor, EditorActorSubsystem, LevelEditorSubsystem, UnrealEditorSubsystem,
@@ -2013,7 +2114,7 @@ def make_fake_unreal(saved_dir, sim, fail_import=None, fail_attach=None, fail_vi
                   MovieSceneSkeletalAnimationTrack, MovieSceneSequencePlaybackSettings, MovieSceneSequencePlaybackParams, LevelSequencePlayer):
         setattr(u, value.__name__, value)
     for name in ("AnimationMode", "AttachmentRule", "BlendMode", "ComponentMobility", "LightUnits", "CameraFocusMethod", "MovieSceneKeyInterpolation",
-                 "MovieSceneObjectBindingSpace", "MovieScenePositionType", "UpdatePositionMethod"):
+                 "MovieSceneObjectBindingSpace", "MovieScenePositionType", "UpdatePositionMethod", "SkyLightSourceType", "AutoExposureMethod", "TemperatureMethod"):
         setattr(u, name, _Enum(name))
     u.get_editor_subsystem, u.load_asset = get_editor_subsystem, EditorAssetLibrary.load_asset
     u.log_warning = u.LOG.append
@@ -2135,6 +2236,79 @@ def run_real_import_tests(tmp, pkgs, older, sample_json):
         assert any(needle in f for f in fails), f"{needle!r} not caught: {fails}"
     print(f"  [ok] the sequence played: walk, zoom, focus pull and pan as SetView has them; a straight walk takes {keys} keys for {frames} frames; "
           "a lost size, place, zoom, focus, aim or length is caught")
+
+    # The light around the set, its floor and the picture's exposure.
+    def part(r, i):
+        return r["surroundings"]["things"][i]
+
+    assert [t["label"] for t in rj["surroundings"]["things"]] == ["SetView Bounce", "SetView Exposure"]
+    assert [t["label"] for t in rg["surroundings"]["things"]] == ["SetView Sun", "SetView Air", "SetView Sky Light", "SetView Exposure"]
+    assert part(rp, 0)["label"] == "SetView Moon"
+    by_day, by_night = m.load_scene_file(pkgs["glb"]), m.load_scene_file(pkgs["ply"])
+    for good, of, package, edit, needle in (
+        (rj, json_scene, None, lambda r: part(r, 0)["settings"].update(intensity=1.0), "SetView Bounce: intensity"),
+        (rj, json_scene, None, lambda r: part(r, 0)["settings"].update(light_color=[255, 255, 255]), "SetView Bounce: light_color[2]"),
+        (rj, json_scene, None, lambda r: part(r, 0)["settings"].update(cubemap="None"), "SetView Bounce: cubemap"),
+        (rj, json_scene, None, lambda r: part(r, 1).update(applies=False), "SetView Exposure: holds in the whole level"),
+        (rj, json_scene, None, lambda r: part(r, 1)["settings"].update(auto_exposure_method="<AutoExposureMethod.AEM_HISTOGRAM: 0>"), "SetView Exposure: auto_exposure_method"),
+        (rj, json_scene, None, lambda r: part(r, 1)["settings"].update(white_temp=6500.0), "SetView Exposure: white_temp"),
+        (rj, json_scene, None, lambda r: r["surroundings"]["floor"].clear(), "floors"),
+        (rj, json_scene, None, lambda r: r["surroundings"]["floor"][0]["loc"].__setitem__(2, -50.0), "SetView Floor: location"),
+        (rj, json_scene, None, lambda r: r["surroundings"]["floor"][0].update(color=[0.5, 0.5, 0.5]), "SetView Floor: color"),
+        (rj, json_scene, None, lambda r: r["lights"][0].update(reachCm=1000.0), "light Key Spot Light reach"),
+        (rj, json_scene, None, lambda r: r["lights"][0].update(mobility="<ComponentMobility.STATIONARY: 1>"), "light Key Spot Light needs no light build"),
+        (rj, json_scene, None, lambda r: r["spawned"][4].update(color=None), "actor Actor 1 (Director): color"),
+        (rj, json_scene, None, lambda r: r["walls"]["walls"][0].update(color=[0.1, 0.1, 0.1]), "wall Back Wall color"),
+        (rj, json_scene, None, lambda r: r.update(surroundings=None), "the light around the set is reported"),
+        (rg, by_day, "glb", lambda r: part(r, 0)["rot"].update(yaw=part(r, 0)["rot"]["yaw"] + 180), "SetView Sun forward"),
+        (rg, by_day, "glb", lambda r: part(r, 0)["settings"].update(cast_shadows=False), "SetView Sun: cast_shadows"),
+        (rg, by_day, "glb", lambda r: r["surroundings"].update(sunOnGround=[c / 2 for c in r["surroundings"]["sunOnGround"]]), "as much sun on what faces it"),
+        (rg, by_day, "glb", lambda r: r["surroundings"]["floor"].pop(), "floors"),
+        (rp, by_night, "ply", lambda r: part(r, 2)["settings"].update(real_time_capture=False), "SetView Sky Light: real_time_capture"),
+    ):
+        r = copy.deepcopy(good)
+        edit(r)
+        fails = chk.check(of, r, package and pkgs[package]).fails
+        assert any(needle in f for f in fails), f"{needle!r} not caught: {fails}"
+
+    # What Unreal does not take costs a warning, and nothing half done stays: the rest is there.
+    fake, ue, saved = project("fake-unreal-no-air", fail_light=lambda label, key: label == "SetView Air" and key == "mie_anisotropy")
+    report = import_file(ue, saved, pkgs["glb"])
+    assert report["warnings"] == [m.WARN_SURROUNDINGS.format(label="SetView Air", error="RuntimeError: mie_anisotropy not taken")], report["warnings"]
+    assert [t["label"] for t in report["surroundings"]["things"]] == ["SetView Sun", "SetView Sky Light", "SetView Exposure"]
+    assert report["surroundings"]["sunOnGround"] is None and not [a for a in fake.ACTORS if a.alive and a.label == "SetView Air"]
+    fake, ue, saved = project("fake-unreal-no-color")
+    fake.MaterialEditingLibrary.set_material_instance_parent = lambda *a: 1 / 0
+    report = import_file(ue, saved, sample_json)
+    assert len(report["warnings"]) == 1 + 3 + 8 + 3 and all("could not be colored (ZeroDivisionError" in w for w in report["warnings"]), report["warnings"]
+    fails = chk.check(json_scene, dict(report, warnings=[])).fails
+    assert fails and all("color" in f for f in fails), fails
+
+    # Without it, as somebody with a lit level of their own wants it.
+    fake, ue, saved = project("fake-unreal-unlit")
+    ue.INCLUDE_SURROUNDINGS = False
+    report = import_file(ue, saved, sample_json)
+    assert report["surroundings"] is None and not [a.label for a in fake.ACTORS if a.alive and a.label.startswith("SetView ")]
+
+    # The sun alone, for the level that is open: what it has is set right, what it lacks is added, all else stays.
+    fake, ue, saved = project("fake-unreal-sun")
+    level = fake.get_editor_subsystem(fake.EditorActorSubsystem)
+    own = {}
+    for cls, label in ((fake.DirectionalLight, "My sun"), (fake.PostProcessVolume, "My look"), (fake.StaticMeshActor, "My street")):
+        own[label] = level.spawn_actor_from_class(cls, fake.Vector(1, 2, 3), fake.Rotator(roll=0, pitch=-45, yaw=0))
+        own[label].set_actor_label(label)
+    indoors = copy.deepcopy(by_day)
+    indoors["solar"]["outdoors"] = False
+    for _ in range(2):  # twice: the second time everything is there
+        assert ue.light_open_level(indoors) is True
+        there = {a.label: a for a in fake.ACTORS if a.alive}
+        assert sorted(there) == ["My look", "My street", "My sun", "SetView Air", "SetView Exposure", "SetView Sky Light"], sorted(there)
+    want = m.surroundings(by_day)["things"]
+    assert close(own["My sun"].rot, want[0]["rot"], 1e-9) and own["My sun"].loc == (1, 2, 3)
+    assert own["My sun"].get_component_by_class(fake.DirectionalLightComponent).get_editor_property("intensity") == want[0]["settings"]["intensity"]
+    assert own["My look"].get_editor_property("unbound") is False and "the sun 33 degrees high" in fake.LOG[-1] and "white is" in fake.LOG[-1]
+    print("  [ok] the light around the set: sun, moon, sky, bounce, floor and exposure; 19 ways of getting them wrong are caught; what Unreal does not take "
+          "costs a warning and leaves nothing half done; a level of one's own gets the sun alone")
 
     # The set and the people: what an import could get wrong about them is caught.
     glb_scene, idx = m.load_scene_file(pkgs["glb"]), m.read_package_index(pkgs["glb"])
@@ -3009,6 +3183,22 @@ def run_simulation_tests(tmp):
 
 # --- 9. The report checker on ideal and corrupted reports -------------------------------------
 
+def around_report(scene, scan_low_m):
+    """The light around the set, its floor and the exposure, as a correct import reads them back."""
+    around = m.surroundings(scene, scan_low_m)
+
+    def back(v):
+        if not isinstance(v, str):
+            return list(v) if isinstance(v, tuple) else v
+        return f"{v}.{v.rsplit('/', 1)[-1]}" if v.startswith("/") else f"<{v}: 1>"
+    things = [{"label": t["label"], "class": t["class"], "rot": rot_d(t["rot"]), "settings": {k: back(v) for k, v in t["settings"].items()},
+               **({"applies": True} if t["class"] == "PostProcessVolume" else {})} for t in around["things"]]
+    air = next((t["settings"] for t in around["things"] if t["class"] == "SkyAtmosphere"), None)
+    return {"outdoors": around["outdoors"], "whiteNits": around["whiteNits"], "whiteKelvin": around["whiteKelvin"], "things": things,
+            "floor": [{**f, "loc": list(f["loc"]), "scale": list(f["scale"]), "color": list(f["color"])} for f in around["floor"]],
+            "sunOnGround": air and list(m.sun_through_air(-around["things"][0]["rot"][0], air["mie_scattering_scale"], air["mie_exponential_distribution"]))}
+
+
 def base_report(chk, scene):
     """Cameras, actors, lights, walls, the scan and its furniture as a correct import reports them."""
     spawned = []
@@ -3019,12 +3209,13 @@ def base_report(chk, scene):
                         "focusCm": m.camera_focus_cm(c, scene["actors"])})
     for a in scene["actors"]:
         loc, r = m.actor_placeholder_transform(a)
-        spawned.append({"label": a["name"], "class": "StaticMeshActor", "loc": list(loc), "rot": rot_d(r)})
+        spawned.append({"label": a["name"], "class": "StaticMeshActor", "loc": list(loc), "rot": rot_d(r), "color": list(m.linear_rgb(a["color"]))})
     lights = []
     for l in scene["lights"]:
         sp = m.light_spec(l)
         e = {"label": l["name"], "class": sp["class"], "type": sp["type"], "loc": list(sp["location"]), "rot": rot_d(sp["rotator"]),
-             "intensity": sp["candela"], "intensityUnits": "<LightUnits.CANDELAS: 1>", "useTemperature": True, "kelvin": sp["kelvin"]}
+             "intensity": sp["candela"], "intensityUnits": "<LightUnits.CANDELAS: 1>", "useTemperature": True, "kelvin": sp["kelvin"],
+             "mobility": "<ComponentMobility.MOVABLE: 2>", "reachCm": sp["reachCm"]}
         if sp["class"] == "SpotLight":
             e.update({"outerConeDeg": sp["outerConeDeg"], "innerConeDeg": sp["innerConeDeg"]})
         lights.append(e)
@@ -3034,7 +3225,8 @@ def base_report(chk, scene):
         boxes = [chk.piece_aabb(*t) for t in m.wall_box_transforms(w)]
         all_boxes += boxes
         lo, hi = chk.union(boxes)
-        per_wall.append({"name": w["name"], "id": w["id"], "kind": "boxes", "pieces": len(boxes), "openings": len(w.get("doors") or []) + len(w.get("windows") or []), "bounds": {"min": lo, "max": hi}})
+        per_wall.append({"name": w["name"], "id": w["id"], "kind": "boxes", "color": list(m.linear_rgb(w["tintHex"])),
+                         "pieces": len(boxes), "openings": len(w.get("doors") or []) + len(w.get("windows") or []), "bounds": {"min": lo, "max": hi}})
     lo, hi = chk.union(all_boxes)
     meshes = m.decode_scan_data(scene["scanData"])
     placements = scene["scan"]["furniture"]
@@ -3049,6 +3241,7 @@ def base_report(chk, scene):
                    "setThings": 0, "propsOfSet": 0},
         "spawned": spawned,
         "lights": lights,
+        "surroundings": around_report(scene, slo[2] / 100),
         "walls": {"count": len(walls), "pieces": len(all_boxes), "openings": sum(w["openings"] for w in per_wall), "bounds": {"min": lo, "max": hi}, "walls": per_wall},
         "scan": {"imported": True, "bounds": {"min": slo, "max": shi}, "facing": {"vectorArea": [0, 0, 0], "normalSum": list(m.sv_direction_to_ue(tuple(sv_area)))}, "visible": True},
         "furniture": m.furniture_ground_truth(moved, placements),
@@ -3109,7 +3302,7 @@ class IdealImport:
                 loc, r, sc, _sized = m.prop_proxy_transform(p, dims, plan.get("dims"))
                 actor = {"label": p.get("name", "Prop"), "mesh": CUBE_MESH, "loc": list(loc), "rot": rot_d(r), "scale": list(sc)}
                 props.append({"label": p.get("name", "Prop"), "id": p.get("id"), "assetId": p.get("assetId"), "loc": list(loc), "rot": rot_d(r),
-                              "scale": list(sc), "kind": "proxy", "modelKey": p.get("customModelKey") or None, "fallback": plan.get("problem"),
+                              "scale": list(sc), "kind": "proxy", "modelKey": p.get("customModelKey") or None, "fallback": plan.get("problem"), "color": box_color(p),
                               "actors": [actor], "stats": None, "actorBounds": None})
         report["props"] = props
         report["models"] = models
@@ -3250,7 +3443,7 @@ def run_report_checker_tests(sample_json, pkgs, tmp):
 
     def steps_as_cube(r):
         loc, rot, sc, _ = m.prop_proxy_transform(steps_prop, scene["propDimensionsM"])
-        r["props"][steps_i].update({"kind": "proxy", "loc": list(loc), "rot": rot_d(rot), "scale": list(sc), "stats": None, "actorBounds": None})
+        r["props"][steps_i].update({"kind": "proxy", "loc": list(loc), "rot": rot_d(rot), "scale": list(sc), "color": box_color(scene["props"][steps_i]), "stats": None, "actorBounds": None})
         r["counts"]["propSteps"] -= 1
         r["counts"]["propProxies"] += 1
 

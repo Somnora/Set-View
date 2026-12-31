@@ -620,8 +620,8 @@ function propDimensionsFor(scene: SceneData): Record<string, { width: number; he
  * transform tracks with no keys, no walls, and duplicates on every re-run.
  *
  * Settings applied: fps (whole frames per second), scaleFactor,
- * generateSequencerTracks, includeProps, includeAudioCues. The importer does
- * not build fog, post-process or Nanite settings: useLumen, useNanite and
+ * generateSequencerTracks, includeProps, includeAudioCues. The importer builds
+ * no fog and changes no project settings: useLumen, useNanite and
  * includeVolumetrics are listed in the header and otherwise left to the project.
  */
 export function generateUe5PythonImportScript(scene: SceneData, opts?: Ue5ExportOptions): string {

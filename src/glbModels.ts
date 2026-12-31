@@ -23,7 +23,7 @@ export interface GlbPiece {
   without?: readonly THREE.Object3D[];
 }
 
-/** The lamps come into Unreal at 1000 candela for each unit of SetView's (import_setview.py), so this is what white is there. */
+/** What the picture takes for white on a stage in Unreal, cd/m2 (LUX_PER_UNIT in import_setview.py): what glows is white, too. */
 const GLOW_NITS = 1000;
 
 /** What a part looks like. Parts that look the same share a material. */

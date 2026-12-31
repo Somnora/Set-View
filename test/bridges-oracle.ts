@@ -20,6 +20,13 @@ import { DMX_FIXTURE_PROFILES, type DmxPatchEntry } from '../src/dmxConfig.ts';
 import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
 import { generateNDisplayConfigXml } from '../src/icvfxExports.ts';
 import { STANCES } from '../src/pose.ts';
+import { GLOW_UP } from '../src/daylight.ts';
+import { SetLight } from '../src/setLight.ts';
+import { Sky } from '../src/sky.ts';
+import { createSolarEnvironmentConfig, CURATED_FILMING_LOCATIONS } from '../src/solarConfig.ts';
+import { calculateSunStateInto, createSunState } from '../src/solarEngine.ts';
+import { StageFloor } from '../src/stageFloor.ts';
+import { whiteBalanceK } from '../src/whiteBalance.ts';
 import type { AudioCueData } from '../src/audioCues.ts';
 import { ASPECT_NAMES, aspectValue, createActor, createCameraSetup, createScene, SENSOR_FORMATS, type Vec3 } from '../src/model.ts';
 import { sceneFrames, sequenceSeconds } from '../src/sceneFrames.ts';
@@ -537,8 +544,47 @@ const dressing = (['film_noir_office', 'cyberpunk_alley'] as const).flatMap((the
   });
 });
 
+// The light around a set: outdoors all day long at every filming location, in other weather each time, and on a stage.
+const sky = new Sky();
+const sunState = createSunState();
+const weathers = [[0, 2.5, 1], [35, 4, 1], [70, 3, 0.6], [100, 2, 1], [100, 8, 2.5], [15, 10, 0.3]];
+const daylight = Object.keys(CURATED_FILMING_LOCATIONS).flatMap((place, p) =>
+  Array.from({ length: 24 }, (_, h) => {
+    const [clouds, haze, strength] = weathers[(p + h) % weathers.length];
+    const solar = createSolarEnvironmentConfig('high_noon_clear', place, { date: { year: 2026, month: 1 + ((p * 5 + h) % 12), day: 1 + ((p * 7 + h) % 28) }, outdoors: true });
+    Object.assign(solar, { timeOfDayHours: h + 0.37, northHeadingDeg: p * 40, skyTurbidity: haze, sunIntensityMultiplier: strength });
+    solar.weather.cloudCoveragePercent = clouds;
+    const state = calculateSunStateInto(solar, sunState);
+    const { levels } = sky.update(state, solar);
+    return {
+      solar, height: state.elevationDeg, compass: state.azimuthDeg, toSun: { ...state.sunDirectionVector },
+      direct: state.directSunIlluminanceLux / strength, diffuse: state.diffuseSkyIlluminanceLux / strength,
+      key: levels.key, sky: levels.sky + GLOW_UP * levels.glow, moon: levels.moon, lamps: levels.lamps,
+    };
+  }),
+);
+
+const stageLight = [[], [[1, 5600]], [[2, 3200], [0.4, 6500]], Array.from({ length: 11 }, (_, i) => [0.2 + i * 0.13, 2700 + i * 400])].map((lamps) => {
+  const scene3 = new THREE.Scene();
+  const root = new THREE.Group();
+  const [all, above] = [new THREE.HemisphereLight(0xffffff, 0x3a4152, 1.6), new THREE.DirectionalLight(0xffffff, 1)];
+  scene3.add(all, above, root);
+  const renderer = { shadowMap: {}, info: { render: {} } } as unknown as THREE.WebGLRenderer;
+  const lights = lamps.map(([intensity, colorKelvin], i) => ({ id: `l${i}`, name: '', type: 'spot' as const, position: [0, 2, 2] as [number, number, number], rotationX: 0, rotationY: 0, intensity, colorKelvin, coneAngleDeg: 40 }));
+  let row = {};
+  new SetLight(renderer, scene3, root).shoot({ lamps: lights }, () => {
+    const c = all.color;
+    row = { lights, all: all.intensity * (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b), above: above.intensity };
+  });
+  return row;
+});
+
 process.stdout.write(
   `${JSON.stringify({
+    daylight,
+    stageLight,
+    stageFloor: `#${new StageFloor(0).material.color.getHexString()}`,
+    whiteBalance: [2700, 3200, 5600, 7000].flatMap((k) => [0, 0.3, 1].map((share) => ({ k, share, white: whiteBalanceK(k, share) }))),
     dmxProfiles: DMX_FIXTURE_PROFILES.map((p) => ({
       id: p.id,
       totalChannels: p.totalChannels,

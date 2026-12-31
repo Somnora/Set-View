@@ -56,6 +56,7 @@ test('setLight: the tone curve is in three\'s shader: without it, whatever is br
 test('setLight: a level is the same light from every type of lamp, as Unreal gets it', () => {
   const importer = readFileSync(new URL('../../Content/Python/import_setview.py', import.meta.url), 'utf8');
   assert.match(importer, /'candela': max\(0\.0, float\(l_data\.get\('intensity', 1\.0\) or 0\.0\)\) \* LIGHT_CANDELA_PER_UNIT/);
+  assert.match(importer, /^LIGHT_CANDELA_PER_UNIT = 10 \* LUX_PER_UNIT$/m, 'level 1 is 10 units here');
   const { light, lights } = stage();
   const lamps = [lamp('s', { intensity: 2 }), lamp('p', { type: 'point', intensity: 2 }), lamp('a', { type: 'area', intensity: 2 }), lamp('narrow', { intensity: 2, coneAngleDeg: 10 })];
   light.shoot({ lamps }, () => {
