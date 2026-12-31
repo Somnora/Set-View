@@ -8,7 +8,7 @@
 // picker involved. It exists only on the dev server, never in a static build.
 // ---------------------------------------------------------------------------
 
-import { LOCATION_MESH_KINDS, SPLAT_KINDS, type SceneFileKind } from './sceneImport.ts';
+import { LOCATION_MESH_KINDS, SPLAT_KINDS, type SceneFileKind } from './sceneFileKind.ts';
 
 /** Largest upload the dev server accepts (1 GiB). Room-scale scans are 10 to 300 MB. */
 export const DROP_MAX_BYTES = 1024 * 1024 * 1024;

@@ -9,8 +9,7 @@ import type { SceneData } from '../model.ts';
 import type { LocationRenderer } from '../location.ts';
 import type { Persistence } from '../persistence.ts';
 import type { DebugLog } from '../ui/spatialPrimitives.ts';
-import { disposeModel, parseModelBytes } from '../locationImport.ts';
-import type { SceneFileKind } from '../sceneImport.ts';
+import type { SceneFileKind } from '../sceneFileKind.ts';
 
 /** What the location sync reads and drives in the App. */
 export interface LocationSyncHost {
@@ -162,6 +161,7 @@ export class LocationSync {
       }
       try {
         this.photoLoadCount++;
+        const { disposeModel, parseModelBytes } = await import('../locationImport.ts');
         const model = await parseModelBytes(bytes, source.format as SceneFileKind, { textures: true, renderer: this.host.renderer });
         if (token !== this.token) {
           disposeModel(model.root);

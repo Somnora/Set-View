@@ -68,6 +68,8 @@ export const PURE_MODULES = [
   'bundle',
   'checksum',
   'packageSniff',
+  'sceneFileKind',
+  'sceneImport',
   'lightRig',
   'surfaceQuery',
   'scanGrid',
@@ -347,6 +349,9 @@ const AR_ONLY_MODULES = [
 
 /** Loaded on first use (dynamic import), never at boot. */
 const ON_DEMAND_MODULES = [
+  // Reading a location file: loaded when one is imported, or its textured original is shown.
+  'sceneImport',
+  'locationImport',
   'bundle',
   'packageIo',
   'gaussianSplatTools',

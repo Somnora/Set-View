@@ -4,9 +4,9 @@
  * the one-time Gemini key migration, and the landing's scene toggles.
  */
 import type { App } from '../main.ts';
-import { importLocationBytes, type UnitChoice, type UpAxisChoice } from '../locationImport.ts';
+import type { UnitChoice, UpAxisChoice } from '../locationImport.ts';
 import { createFloorPlanData, type SceneData, type ScanSourceFile } from '../model.ts';
-import { sniffSceneFile } from '../sceneImport.ts';
+import { sniffSceneFile } from '../sceneFileKind.ts';
 import { looksLikePackage } from '../packageSniff.ts';
 import { migrateEmbeddedGeminiKey } from '../geminiKeyMigration.ts';
 
@@ -207,7 +207,12 @@ export async function importLocationFile(app: App, sceneId: string, file: { name
     return false;
   }
   app.landing.showBanner(`Importing "${name}" as the location...`, 'info', key);
-  const res = await importLocationBytes(bytes, { fileName: name, upAxis: opts.upAxis, unit: opts.unit, renderer: app.renderer });
+  const importer = await import('../locationImport.ts').catch(() => null);
+  if (!importer) {
+    app.reportDataIssue(`"${name}" was not imported: the importer did not load. Check the connection and try again.`, key);
+    return false;
+  }
+  const res = await importer.importLocationBytes(bytes, { fileName: name, upAxis: opts.upAxis, unit: opts.unit, renderer: app.renderer });
   if (!res.ok) {
     app.reportDataIssue(`"${name}" was not imported. ${res.message}`, key);
     return false;

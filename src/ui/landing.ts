@@ -1,7 +1,7 @@
 import { escapeHtml } from '../escape.ts';
 import type { SupportReport } from '../xrEntry.ts';
 import type { UnitChoice, UpAxisChoice } from '../locationImport.ts';
-import { describeSceneFileKind, sniffSceneFile, SNIFF_BYTES, type SceneFileKind } from '../sceneImport.ts';
+import { describeSceneFileKind, sniffSceneFile, SNIFF_BYTES, type SceneFileKind } from '../sceneFileKind.ts';
 import { dropActionsFor, dropRefusal, propExtensionFor, type DropEntry } from '../dropBox.ts';
 import { otherUnitSystem, readUnitSystem, writeUnitSystem, type UnitSystem } from '../units.ts';
 import type { SceneData } from '../model.ts';
