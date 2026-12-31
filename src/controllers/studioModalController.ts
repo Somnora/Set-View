@@ -277,6 +277,10 @@ export class StudioModalController {
         this.host.debug.log('Exported OpenUSD LED volume stage');
       },
       host,
+      async (file) => {
+        const { storePicture } = await import('./pictureFiles.ts');
+        return storePicture(this.host.persistence.blobs, file, file.name);
+      },
     );
   }
 

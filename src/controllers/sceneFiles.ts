@@ -5,70 +5,18 @@
  */
 import type { App } from '../main.ts';
 import type { UnitChoice, UpAxisChoice } from '../locationImport.ts';
-import { createFloorPlanData, type SceneData, type ScanSourceFile } from '../model.ts';
-import { sniffSceneFile } from '../sceneFileKind.ts';
+import type { SceneData, ScanSourceFile } from '../model.ts';
 import { looksLikePackage } from '../packageSniff.ts';
 import { migrateEmbeddedGeminiKey } from '../geminiKeyMigration.ts';
 
 /** Send to computer (P3): loaded on first use. */
 const loadLandingActions = () => import('./landingActions.ts');
 
-/** Downloads a scene as .setview.json. The live scene is passed so Export hands out
- *  what is in memory, not an older localStorage copy (or nothing) after a failed save. */
-/**
- * Adds a PNG or JPEG floor plan to a scene (P4.6): the image goes to the blob
- * store, the scene gets a plan at the default scale (10 m across), centred on
- * the scene origin, or where its previous plan lay. One undo step when the
- * scene is the open one.
- */
-export async function importFloorPlanFile(app: App, sceneId: string, file: Blob, fileName: string): Promise<boolean> {
-  let head = new Uint8Array();
-  try {
-    head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
-  } catch {
-    // reported below as unreadable
-  }
-  const kind = sniffSceneFile(head, file.size);
-  if (kind !== 'png' && kind !== 'jpeg') {
-    app.reportDataIssue(`"${fileName}" is not a PNG or JPEG image, so it cannot be a floor plan (export the plan as an image; PDF comes later).`, 'plan');
-    return false;
-  }
-  let width = 0;
-  let height = 0;
-  try {
-    const bitmap = await createImageBitmap(file);
-    width = bitmap.width;
-    height = bitmap.height;
-    bitmap.close();
-  } catch (e) {
-    app.reportDataIssue(`"${fileName}" could not be decoded as an image (${(e as Error)?.message ?? e}).`, 'plan');
-    return false;
-  }
-  const put = await app.persistence.blobs.putBlob({ data: file, format: kind, name: fileName });
-  const live = sceneId === app.sceneData.id;
-  const scene = app.sceneFor(sceneId);
-  if (!scene) return false;
-  const plan = createFloorPlanData({ blobId: put.id, format: kind, name: fileName, widthPx: width, heightPx: height });
-  if (scene.floorPlan) {
-    plan.position = { ...scene.floorPlan.position };
-    plan.rotationY = scene.floorPlan.rotationY;
-  }
-  scene.floorPlan = plan;
-  if (live) {
-    app.layers.refresh('floorPlan');
-    app.contentVersion++;
-    app.collab.broadcast({ type: 'floor_plan_update', plan });
-    app.markDirty();
-  } else {
-    app.persistence.saveNow(scene);
-  }
-  app.refreshLanding();
-  app.landing.showBanner(
-    `Floor plan added to "${scene.name}". In AR (Dress), Plan ▸ Scale sets its true size from two points; Align plan lines it up with the room.${put.saved ? '' : ' It is only held in memory (storage unavailable) and is gone after a reload.'}`,
-    put.saved ? 'info' : 'warn',
-    'plan',
-  );
-  return true;
+/** Adds a PNG or JPEG floor plan to a scene (P4.6). */
+export function importFloorPlanFile(app: App, sceneId: string, file: Blob, fileName: string): void {
+  void import('./pictureFiles.ts')
+    .then((m) => m.importFloorPlanFile(app, sceneId, file, fileName))
+    .catch((e: unknown) => app.reportDataIssue(`the floor plan could not be added: ${(e as Error)?.message ?? e}`, 'plan'));
 }
 
 /** Downloads a scene as a .setviewpkg (roadmap P4.1), and says what it had to leave out. */
@@ -139,6 +87,10 @@ function openImported(app: App, scene: SceneData, saved: boolean): void {
   }
 }
 
+/**
+ * Downloads a scene as .setview.json. The live scene is passed so Export hands out
+ * what is in memory, not an older localStorage copy (or nothing) after a failed save.
+ */
 export function exportSceneFile(app: App, id: string): void {
   void app.persistence.exportScene(id, app.sceneData).then((ok) => {
     if (!ok) {

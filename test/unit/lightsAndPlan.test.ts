@@ -331,7 +331,7 @@ test('no camera films what the studio layers draw for the crew, and films the re
     scene.icvfx = createLedVolumeConfig('horseshoe_270', { enabled: true });
     scene.acoustics = { ...createAcousticsConfig('int_location'), lavalierMics: [createLavalierMicEntity({ actorId: a.id })] };
     let version = 0;
-    const host = { sceneData: scene, contentRoot: new THREE.Group(), scene3: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), bumpContentVersion: () => version++, reportLoadError: assert.fail, selectedLightId: () => null, loadBlob: async () => null, note: () => {} };
+    const host = { sceneData: scene, contentRoot: new THREE.Group(), scene3: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), bumpContentVersion: () => version++, reportLoadError: assert.fail, selectedLightId: () => null, stageCamera: () => undefined, loadBlob: async () => null, note: () => {} };
     const layers = new StudioLayers(host as unknown as ConstructorParameters<typeof StudioLayers>[0]);
     for (const kind of ['icvfx', 'acoustics', 'solar', 'screenplay', 'setDressing', 'comfort', 'lightRig', 'floorPlan'] as const) await layers.ensure(kind);
     const filmed = () => {

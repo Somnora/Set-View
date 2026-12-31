@@ -9,6 +9,7 @@ import { createPropData } from '../../src/props.ts';
 import { generateSyntheticScoutSplatCloud } from '../../src/gaussianSplatTools.ts';
 import { parsePackageManifest, readZip } from '../../src/bundle.ts';
 import { createAudioCue } from '../../src/audioCues.ts';
+import { createLedVolumeConfig } from '../../src/icvfxConfig.ts';
 import { makeScan } from '../helpers/shared.ts';
 import { memoryPersistence, withMemoryStorage } from '../helpers/memStores.ts';
 import { usePeople } from '../helpers/people.ts';
@@ -261,4 +262,38 @@ test('P3: parsePackageManifest accepts an audio-take item and still drops an unk
   assert.ok(m);
   assert.equal(m.items.length, 1);
   assert.deepEqual(m.items[0], { kind: 'blob', path: 'blobs/t.webm', blobId: 't', format: 'webm', name: 'Line.webm', role: 'audio-take' });
+});
+
+test('the picture on the LED walls travels in the package, and one that is lost is named', async () => {
+  const picture = { blobId: 'blob-led', format: 'jpeg' as const, name: 'street.jpg', widthPx: 8000, heightPx: 4000 };
+  const scene = createScene('Volume');
+  scene.icvfx = createLedVolumeConfig('commercial_180', { picture });
+  let whole: Blob | null = null;
+  let without: Blob | null = null;
+  await withMemoryStorage(async () => {
+    const { p } = memoryPersistence();
+    p.saveNow(scene);
+    const lost = (await p.exportPackage(scene.id, scene))!;
+    assert.deepEqual(lost.missing, ['picture on the LED walls (street.jpg)']);
+    without = lost.blob;
+    await p.blobs.putBlob({ id: 'blob-led', data: new Uint8Array([0xff, 0xd8, 0xff, 7]), format: 'jpeg', name: 'street.jpg' });
+    const pkg = (await p.exportPackage(scene.id, scene))!;
+    assert.deepEqual(pkg.missing, []);
+    const zip = readZip(new Uint8Array(await pkg.blob.arrayBuffer()));
+    const manifest = parsePackageManifest(JSON.parse(new TextDecoder().decode(zip.read('manifest.json')!)))!;
+    assert.deepEqual(manifest.items.map((i) => i.kind === 'blob' && [i.role, i.name, i.path]), [['led-picture', 'street.jpg', 'blobs/blob-led.jpeg']]);
+    whole = pkg.blob;
+  });
+  for (const [blob, missing] of [[whole!, []], [without!, ['the picture on the LED walls']]] as const) {
+    await withMemoryStorage(async () => {
+      const { p, blobs } = memoryPersistence();
+      const res = await p.importPackage(await fileOf(blob, 'volume.setviewpkg'));
+      assert.ok(res.ok, res.ok ? '' : res.message);
+      if (!res.ok) return;
+      assert.deepEqual(res.missing, missing);
+      assert.deepEqual(res.scene.icvfx?.picture, picture);
+      const rec = blobs.records.get('blob-led');
+      assert.deepEqual(rec && [...new Uint8Array(await rec.data.arrayBuffer())], missing.length ? undefined : [0xff, 0xd8, 0xff, 7]);
+    });
+  }
 });

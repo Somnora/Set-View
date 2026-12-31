@@ -4,8 +4,9 @@
 // throw shadows, a panel is a wide soft spot, and of the work light only a
 // little bounce is left, in the lamps' color. Level 1 is a standard key, as
 // bright from every type of lamp, as it is in Unreal (LIGHT_CANDELA_PER_UNIT in
-// import_setview.py). Outdoors it is the sun and the sky (sky.ts), and as much
-// of the lamps as shows beside them.
+// import_setview.py). LED walls light the set with their picture, softly and
+// without shadows. Outdoors it is the sun and the sky (sky.ts), and as much of
+// the lamps as shows beside them.
 //
 // For the desktop: the preview with its lens views, and animatics. All shadows
 // are drawn again for every picture, and when a light comes or goes the browser
@@ -13,6 +14,7 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
+import type { LedLight } from './ledPicture.ts';
 import type { LightData } from './model.ts';
 import type { Daylight } from './sky.ts';
 import type { StageFloor } from './stageFloor.ts';
@@ -20,6 +22,8 @@ import { lightColor, whiteBalanceK } from './whiteBalance.ts';
 
 /** Candelas of a lamp at level 1, as three counts them: from 2.5 m it lights a white wall to half of white. */
 const LEVEL_CD = 10;
+/** What that is on the wall. */
+const KEY_LUX = LEVEL_CD / 2.5 ** 2;
 /** So many lamps light the set, the strongest first, and so many of those throw shadows. */
 export const MOST_LAMPS = 8;
 export const MOST_SHADOWS = 4;
@@ -58,6 +62,8 @@ export interface PictureLight {
   lamps: readonly LightData[];
   /** The sun and the sky, for a set outdoors. */
   daylight?: Daylight | null;
+  /** The light of the LED walls; outdoors it is nothing beside the sun. */
+  leds?: LedLight | null;
   /** The stage floor: outdoors it is the ground. */
   floor?: StageFloor | null;
   /** What the crew has on the set: it throws no shadow. */
@@ -102,13 +108,13 @@ export class SetLight {
 
   /**
    * Draws a picture with the set in this light, then has everything as it was:
-   * the headset shares the renderer and the scene. On a stage with no lamp on,
-   * the work light stays.
+   * the headset shares the renderer and the scene. On a stage with no lamp on
+   * and no LED wall, the work light stays.
    */
-  shoot({ lamps, daylight = null, floor = null, crew = [] }: PictureLight, draw: () => void): void {
+  shoot({ lamps, daylight = null, leds = null, floor = null, crew = [] }: PictureLight, draw: () => void): void {
     const share = daylight?.levels.lamps ?? 1;
     const lit = litLamps(lamps, share);
-    if (!lit.length && !daylight) return draw();
+    if (!lit.length && !daylight && !leds) return draw();
     this.rig(lit, share);
     this.root.updateMatrixWorld();
     solid(this.root, new Set(crew), this.reach.makeEmpty());
@@ -128,15 +134,15 @@ export class SetLight {
       ground: (l as THREE.HemisphereLight).groundColor?.clone(),
     }));
 
-    const bounce = this.bounce(lit);
+    const bounce = this.bounce(lit, leds);
     for (const l of house) {
       const all = l as THREE.HemisphereLight;
       if (!all.isHemisphereLight) {
-        l.intensity = 0;
-        if (!daylight) continue;
-        l.intensity = daylight.levels.glow;
-        l.position.copy(daylight.toGlow);
-        l.color.copy(daylight.glowColor);
+        l.intensity = daylight?.levels.glow ?? leds?.level ?? 0;
+        if (daylight || leds) {
+          l.position.copy(daylight?.toGlow ?? leds!.to);
+          l.color.copy(daylight?.glowColor ?? leds!.color);
+        }
       } else if (daylight) {
         const { sky, ground } = daylight.levels;
         l.intensity = sky;
@@ -145,6 +151,10 @@ export class SetLight {
       } else {
         l.intensity = bounce;
         l.color.copy(this.bounceColor);
+        if (leds?.around) {
+          l.intensity += leds.around;
+          l.color.lerp(leds.color, leds.around / l.intensity);
+        }
       }
     }
     if (daylight) this.group.add(daylight.dome);
@@ -269,12 +279,13 @@ export class SetLight {
   }
 
   /** How much light comes back from the set, and its color: half way to white. */
-  private bounce(lit: readonly LightData[]): number {
-    const total = lit.reduce((n, l) => n + l.intensity, 0);
+  private bounce(lit: readonly LightData[], leds: LedLight | null): number {
+    const from: [THREE.Color, number][] = lit.map((l) => [this.lamps.get(l.id)!.color, l.intensity]);
+    if (leds) from.push([leds.color, (leds.level + leds.around) / KEY_LUX]);
+    const total = from.reduce((n, [, level]) => n + level, 0);
     const color = this.bounceColor.setRGB(0, 0, 0);
-    for (const l of lit) {
-      const { r, g, b } = this.lamps.get(l.id)!.color;
-      const share = l.intensity / total / 2;
+    for (const [{ r, g, b }, level] of from) {
+      const share = level / (total || 1) / 2;
       color.r += r * share;
       color.g += g * share;
       color.b += b * share;

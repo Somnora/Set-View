@@ -3,11 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { createScene } from '../../src/model.ts';
+import { collectBlobRefs, createScene, isSceneData, normalizeScene } from '../../src/model.ts';
 import { applyScenePatch } from '../../src/collab.ts';
-import { quatFromYawPitch } from '../../src/previewEdit.ts';
 import { svDirectionToUe, svToUeLocation, ueRotatorToBasis } from '../../src/ueCoords.ts';
-import { calculateMoireRisk, frustumCorners, ledHit, ledPanels, ledSurface, ledViewPoint, type LedPanel, type Vec3D } from '../../src/icvfxEngine.ts';
+import { calculateMoireRisk, ledHit, ledPanels, ledSurface, ledViewPoint, type LedPanel, type Vec3D } from '../../src/icvfxEngine.ts';
 import {
   type LedVolumeConfig,
   type LedVolumePresetId,
@@ -17,6 +16,7 @@ import {
   createLedVolumeWall,
   isLedVolumeConfig,
   isLedVolumeWall,
+  normalizeLedVolumeConfig,
   normalizeLedVolumeWall,
   stockVolumeAhead,
 } from '../../src/icvfxConfig.ts';
@@ -157,6 +157,33 @@ test('icvfx: createLedVolumeConfig stock presets validation', () => {
   assert.equal(mega.config.walls.length, 2);
   assert.equal(mega.config.walls[0].type, 'curved_perimeter');
   assert.equal(mega.config.walls[0].arcAngleDeg, 360);
+});
+
+test('icvfx: what the walls show is the sky, the grid or a picture whose file is kept with the scene', () => {
+  const picture = { blobId: 'blob-led', format: 'jpeg' as const, name: 'street.jpg', widthPx: 8000, heightPx: 4000 };
+  assert.ok(!('picture' in createLedVolumeConfig('commercial_180')), 'the sky, unless one says so');
+  for (const shows of ['grid' as const, picture]) {
+    const config = createLedVolumeConfig('commercial_180', { picture: shows });
+    assert.deepEqual(config.picture, shows);
+    assert.ok(isLedVolumeConfig(config));
+    assert.deepEqual(normalizeLedVolumeConfig(JSON.parse(JSON.stringify(config))).picture, shows);
+  }
+  for (const bad of ['movie', 7, {}, { ...picture, blobId: '' }, { ...picture, format: 'gif' }, { ...picture, widthPx: 0 }, { ...picture, heightPx: 'x' }]) {
+    const config = { ...createLedVolumeConfig('commercial_180'), picture: bad };
+    assert.ok(!isLedVolumeConfig(config), JSON.stringify(bad));
+    assert.ok(!('picture' in normalizeLedVolumeConfig(config as never)), 'back to the sky');
+  }
+  const scene = createScene('led');
+  scene.icvfx = createLedVolumeConfig('commercial_180', { picture });
+  assert.ok(collectBlobRefs([scene]).has('blob-led'), 'its file is not cleaned away');
+  const saved = JSON.parse(JSON.stringify(scene));
+  assert.ok(isSceneData(saved));
+  normalizeScene(saved);
+  assert.deepEqual(saved.icvfx?.picture, picture);
+  // Another stage of the shelf keeps it; a live-sync partner gets it with the stage.
+  const other = createScene('peer');
+  applyScenePatch(other, { type: 'icvfx_update', config: scene.icvfx });
+  assert.deepEqual(other.icvfx?.picture, picture);
 });
 
 test('icvfx: calculateMoireRisk optical limit math and classification', () => {
@@ -327,32 +354,6 @@ test('icvfx: a ray meets the walls where they are drawn', () => {
   assert.ok(hits > 500 && misses > 200, `${hits} hits, ${misses} misses`);
   const off = createLedVolumeWall({ type: 'flat_wall', center: { x: 0, y: 1.6, z: -3 }, enabled: false });
   assert.equal(ledHit(Float64Array.of(0, 1.6, 0, 0, 0, -1, 0), [off]), null, 'a wall that is switched off is not there');
-});
-
-test('icvfx: the outline on the wall is the camera\'s frame, widened by the overscan', () => {
-  const config = createLedVolumeConfig('commercial_180', { cameraOverscanPercent: 0 });
-  const at = { x: 0.4, y: 1.4, z: 1 };
-  const cam = { position: at, quaternion: quatFromYawPitch(0.3, 0.1), fov: 30, aspect: 16 / 9 };
-  const out = new Float64Array(12);
-  const seen = (overscan: number) => {
-    frustumCorners(out, cam, { ...config, cameraOverscanPercent: overscan });
-    const back = new THREE.Quaternion(cam.quaternion.x, cam.quaternion.y, cam.quaternion.z, cam.quaternion.w).invert();
-    return [0, 1, 2, 3].map((i) => {
-      const p = new THREE.Vector3(out[3 * i], out[3 * i + 1], out[3 * i + 2]);
-      assert.ok(Math.abs(Math.hypot(p.x, p.z) - 5) < 1e-6, 'on the curve, whose radius is 5 m');
-      const local = p.sub(v3(at)).applyQuaternion(back);
-      return [local.x / -local.z, local.y / -local.z];
-    });
-  };
-  const tan = Math.tan((15 * Math.PI) / 180);
-  for (const overscan of [0, 20]) {
-    const k = 1 + overscan / 100;
-    const want = [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([x, y]) => [x * tan * cam.aspect * k, y * tan * k]);
-    seen(overscan).forEach((p, i) => p.forEach((v, j) => assert.ok(Math.abs(v - want[i][j]) < 1e-9, `corner ${i}: ${p} for ${want[i]}`)));
-  }
-  // Past every wall: 10 m ahead.
-  frustumCorners(out, { ...cam, quaternion: quatFromYawPitch(Math.PI, 0) }, config);
-  assert.ok(Math.abs(new THREE.Vector3(out[0], out[1], out[2]).distanceTo(v3(at)) - 10) < 1e-9);
 });
 
 interface NDisplayFile {

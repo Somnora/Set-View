@@ -264,7 +264,35 @@
           set(inIcvfx('#moire-stop'), '1.4', 'change');
           check(inIcvfx('#moire-results').textContent !== narrow, 'ICVFX: the aperture counts');
 
+          icvfxTab('geometry');
+          const walls = () => ({ show: inIcvfx('#icvfx-picture').value, about: inIcvfx('#icvfx-picture-about').textContent, button: inIcvfx('#btn-led-picture').textContent });
+          /** Picks a file for the walls, as the browser's own dialog would hand it over. */
+          const pick = async (file, until) => {
+            const list = new DataTransfer();
+            list.items.add(file);
+            inIcvfx('#icvfx-picture-file').files = list.files;
+            inIcvfx('#icvfx-picture-file').dispatchEvent(new Event('change'));
+            return !!(await waitFor(() => until.test(walls().about), 8000));
+          };
+          check(walls().show === 'sky' && /Solar Studio/.test(walls().about), 'ICVFX: the walls show the scene\'s sky');
+          set(inIcvfx('#icvfx-picture'), 'grid', 'change');
+          check(walls().show === 'grid' && /50 cm/.test(walls().about), 'ICVFX: or a test grid');
+          check((await pick(new File(['no picture'], 'notes.png', { type: 'image/png' }), /"notes\.png" is not a PNG or JPEG image/)) && walls().show === 'grid', `ICVFX: a file that is no picture changes nothing (${walls().about})`);
+          const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 32 });
+          canvas.getContext('2d').fillRect(0, 0, 9, 9);
+          const png = new File([await new Promise((done) => canvas.toBlob(done))], 'around.png', { type: 'image/png' });
+          check((await pick(png, /around\.png, 64 x 32 pixels: a panorama/)) && walls().show === 'own' && walls().button === 'Another picture…', `ICVFX: or a picture (${walls().about})`);
+          set(inIcvfx('#icvfx-picture'), 'sky', 'change');
+          set(inIcvfx('#icvfx-picture'), 'own', 'change');
+          check(/around\.png/.test(walls().about), 'ICVFX: which is still there after trying the others');
+          icvfxTab('presets');
+          inIcvfx('[data-preset="commercial_180"]').click();
+          check(walls().show === 'own', 'ICVFX: and on another stage');
+
           icvfxTab('export');
+          const frame = inIcvfx('.icvfx-modal-body').getBoundingClientRect();
+          const cards = Array.from(icvfx.querySelectorAll('.icvfx-export-card'), (c) => c.getBoundingClientRect());
+          check(cards.length === 2 && cards.every((c) => c.width > 200 && c.left >= frame.left && c.right <= frame.right + 1), `ICVFX: both files are on the page (${cards.map((c) => `${Math.round(c.left)} to ${Math.round(c.right)}`)} in ${Math.round(frame.left)} to ${Math.round(frame.right)})`);
           const stage = await download(inIcvfx('#btn-dl-ndisplay'));
           check(stage.name === 'commercial_studio_180_stage.ndisplay' && JSON.parse(stage.text).nDisplay.version === '5.00', `ICVFX: ${stage.name} is JSON of version 5.00`);
           check(JSON.parse(stage.text).nDisplay.customParameters.setview_camera === a.cameras[0].name, 'ICVFX: it names the camera of the inner frustum');

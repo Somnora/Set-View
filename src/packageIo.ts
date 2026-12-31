@@ -144,6 +144,14 @@ export async function exportPackage(p: Persistence, id: string, live?: SceneData
     else missing.push(`floor plan image (${plan.name})`);
   }
 
+  // The picture on the LED walls.
+  const picture = scene.icvfx?.picture;
+  if (typeof picture === 'object') {
+    const rec = await p.blobs.getBlob(picture.blobId);
+    if (rec) add({ kind: 'blob', path: packageBlobPath(picture.blobId, rec.format), blobId: picture.blobId, format: rec.format, name: rec.name, role: 'led-picture' }, rec.data);
+    else missing.push(`picture on the LED walls (${picture.name})`);
+  }
+
   // Recorded cue takes (Audio Cues Studio). add() keeps one copy of a take two cues share.
   for (const cue of scene.audioCues ?? []) {
     const id = cue.audioBlobId;
@@ -323,6 +331,8 @@ file: Blob,
     if (cloud.blobId && !blobsIn.has(cloud.blobId) && !(await p.blobs.hasBlob(cloud.blobId))) missing.push(`splats of the cloud "${cloud.name}"`);
   }
   if (data.floorPlan && !blobsIn.has(data.floorPlan.blobId) && !(await p.blobs.hasBlob(data.floorPlan.blobId))) missing.push('the floor plan image');
+  const picture = data.icvfx?.picture;
+  if (typeof picture === 'object' && !blobsIn.has(picture.blobId) && !(await p.blobs.hasBlob(picture.blobId))) missing.push('the picture on the LED walls');
   for (const cue of data.audioCues ?? []) {
     if (cue.audioBlobId && !blobsIn.has(cue.audioBlobId) && !(await p.blobs.hasBlob(cue.audioBlobId))) missing.push(`the recorded take of "${cue.name}"`);
   }

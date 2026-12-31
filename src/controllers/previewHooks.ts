@@ -22,6 +22,7 @@ export function previewHooks(app: App): PreviewHooks {
     frame: (timeMs) => {
       app.cams.updateRigs(timeMs);
       app.actors.updateAnimations(timeMs);
+      app.layers.updateLed();
     },
     // The desktop blocking editor (P1), one per open. Its code loads with this module, never with the entry.
     edit: (view) => {
@@ -44,6 +45,7 @@ export function previewHooks(app: App): PreviewHooks {
         app.markDirty();
       },
     },
+    leds: () => app.layers.icvfx?.light() ?? null,
     lightRig: () => app.layers.lightRig?.group ?? null,
     floorPlan: () => app.layers.floorPlan ?? null,
     haze: {

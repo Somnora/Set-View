@@ -1,5 +1,5 @@
 
-import type { LedVolumeWall, LedVolumeConfig } from './icvfxConfig.ts';
+import type { LedVolumeWall } from './icvfxConfig.ts';
 import { cocDiameterMm } from './lens.ts';
 export { normalizeLedVolumeWall, createLedVolumeWall, normalizeLedVolumeConfig, createLedVolumeConfig, STOCK_LED_VOLUMES, isLedVolumeConfig, isLedVolumeWall } from './icvfxConfig.ts';
 export type { LedPanelType, LedVolumeWall, LedVolumeConfig, LedVolumePresetId } from './icvfxConfig.ts';
@@ -121,13 +121,6 @@ export interface Vec3D {
   z: number;
 }
 
-interface Quat4D {
-  x: number;
-  y: number;
-  z: number;
-  w: number;
-}
-
 const isCurved = (wall: LedVolumeWall) => wall.type === 'curved_perimeter' && wall.radiusM > 0;
 const liesFlat = (wall: LedVolumeWall) => wall.type === 'ceiling_canopy' || wall.type === 'floor_panel';
 
@@ -155,7 +148,7 @@ export function ledHeightM(wall: LedVolumeWall): number {
  * Where the stage is looked at from: the middle of its curved wall, or half the widest flat wall's width in
  * front of it. 1.6 m above the floor. A wall is lit on the side that faces this point.
  */
-export function ledViewPoint(walls: LedVolumeWall[]): Vec3D {
+export function ledViewPoint(walls: readonly LedVolumeWall[]): Vec3D {
   const upright = walls.filter((w) => w.enabled && !liesFlat(w)).sort((a, b) => ledWidthM(b) - ledWidthM(a));
   const main = upright.find(isCurved) ?? upright[0] ?? walls.find((w) => w.enabled);
   const ahead = main && !isCurved(main) && !liesFlat(main) ? main.widthM / 2 : 0;
@@ -268,7 +261,7 @@ export function ledSurface(wall: LedVolumeWall, viewPoint: Vec3D): { points: Vec
 
 /**
  * The first LED wall a ray meets, or null. `ray` holds where it starts (0 to 2) and its unit direction (3 to 5),
- * and gets how far the wall is (6). Runs for every frame of a running volume, so it allocates nothing.
+ * and gets how far the wall is (6).
  */
 export function ledHit(ray: Float64Array, walls: readonly LedVolumeWall[]): LedVolumeWall | null {
   const dx = ray[3];
@@ -315,43 +308,4 @@ export function ledHit(ray: Float64Array, walls: readonly LedVolumeWall[]): LedV
     nearest = wall;
   }
   return nearest;
-}
-
-const cornerRay = new Float64Array(7);
-
-/**
- * Where the corners of a camera's picture, with the overscan around it, land on the LED walls: x, y, z of the
- * top left one, then clockwise, into `out` (12 numbers). Past every wall it is where they would be 10 m away.
- */
-export function frustumCorners(
-  out: Float64Array,
-  cam: { position: Vec3D; quaternion: Quat4D; fov: number; aspect: number },
-  config: LedVolumeConfig,
-): void {
-  const tanY = Math.tan((cam.fov * Math.PI) / 360) * (1 + Math.max(0, config.cameraOverscanPercent) / 100);
-  const tanX = tanY * cam.aspect;
-  const q = cam.quaternion;
-  const at = cam.position;
-  for (let i = 0; i < 4; i++) {
-    const x = i === 1 || i === 2 ? tanX : -tanX;
-    const y = i < 2 ? tanY : -tanY;
-    // (x, y, -1), turned as the camera is.
-    const tx = 2 * (-q.y - q.z * y);
-    const ty = 2 * (q.z * x + q.x);
-    const tz = 2 * (q.x * y - q.y * x);
-    const dx = x + q.w * tx + q.y * tz - q.z * ty;
-    const dy = y + q.w * ty + q.z * tx - q.x * tz;
-    const dz = -1 + q.w * tz + q.x * ty - q.y * tx;
-    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    cornerRay[0] = at.x;
-    cornerRay[1] = at.y;
-    cornerRay[2] = at.z;
-    cornerRay[3] = dx / len;
-    cornerRay[4] = dy / len;
-    cornerRay[5] = dz / len;
-    if (!ledHit(cornerRay, config.walls)) cornerRay[6] = 10;
-    out[i * 3] = at.x + cornerRay[3] * cornerRay[6];
-    out[i * 3 + 1] = at.y + cornerRay[4] * cornerRay[6];
-    out[i * 3 + 2] = at.z + cornerRay[5] * cornerRay[6];
-  }
 }

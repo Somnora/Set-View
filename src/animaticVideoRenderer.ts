@@ -32,6 +32,7 @@ import { cameraHalfFovRad, cameraYaw, planBounds } from './plan.ts';
 import { ScenePlay } from './scenePlay.ts';
 import { globalSpatialSoundEngine } from './soundEngine.ts';
 import { SetLight } from './setLight.ts';
+import type { LedLight } from './ledPicture.ts';
 import type { Daylight } from './sky.ts';
 import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 import { frameDuration } from './timecode.ts';
@@ -48,6 +49,8 @@ export interface AnimaticSet {
   floorM(): number | null;
   /** The sun and the sky, where the set stands outdoors. */
   daylight(): Daylight | null;
+  /** The light of the LED walls. */
+  leds(): LedLight | null;
   /** The paths and marks: the floor plan shows them. */
   paths: THREE.Object3D;
   /** Before and after a camera's picture: the walls wild for it go, and the scan is filmed. */
@@ -331,7 +334,7 @@ class Film {
     this.floor.place(this.set.floorM()); // now: a hidden scan is filmed
     const draw = () => renderer.render(this.set.scene3, lens);
     try {
-      if (this.light) this.light.shoot({ lamps: this.scene.lights ?? [], daylight: this.set.daylight(), floor: this.floor }, draw);
+      if (this.light) this.light.shoot({ lamps: this.scene.lights ?? [], daylight: this.set.daylight(), leds: this.set.leds(), floor: this.floor }, draw);
       else draw();
     } finally {
       this.set.endCameraPass();

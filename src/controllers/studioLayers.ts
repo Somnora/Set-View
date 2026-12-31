@@ -17,7 +17,7 @@ import { cameraFormat, vFovDeg } from '../lens.ts';
 import { createVRComfortConfig } from '../comfortEngine.ts';
 import { createLedVolumeConfig } from '../icvfxConfig.ts';
 import { createAcousticsConfig } from '../acousticsConfig.ts';
-import { createSolarEnvironmentConfig } from '../solarConfig.ts';
+import { createSolarEnvironmentConfig, type SolarEnvironmentConfig } from '../solarConfig.ts';
 import { createScreenplayConfig, screenplayOverlayWanted } from '../screenplayConfig.ts';
 import { createVRProfilerConfig } from '../profilerConfig.ts';
 import { createSetDressingConfig } from '../setDressingConfig.ts';
@@ -105,6 +105,8 @@ export interface StudioLayersHost {
   selectedLightId(): string | null;
   /** A blob-store file (the floor-plan image, P4.6). */
   loadBlob(blobId: string): Promise<Blob | null>;
+  /** The camera the LED walls are for, where its planned move has it now: this one, else the active, else the first. */
+  stageCamera(id: string | undefined): CameraSetupData | undefined;
   /** Something a layer drew could not be shown (a missing plan image). */
   note(message: string): void;
 }
@@ -168,7 +170,10 @@ export class StudioLayers {
   private hudContainer: HTMLElement | null = null;
   /** The atmosphere the haze was last asked for, so a load that failed is not tried again every frame. */
   private hazeFor: SceneData['atmosphere'];
-  /** Reused camera descriptor for the per-frame ICVFX frustum update. */
+  /** What the sky on the LED walls was last drawn for: the sun's own clock can run, or be dragged. */
+  private ledSky: SolarEnvironmentConfig | null = null;
+  private ledHours = NaN;
+  /** The stage's camera as the LED walls see it, the same object every frame. */
   private readonly icvfxCam = {
     position: new THREE.Vector3(),
     quaternion: new THREE.Quaternion(),
@@ -229,9 +234,10 @@ export class StudioLayers {
     return [icvfx, acoustics, solar, screenplay, setDressing, comfort, lightRig, floorPlan].flatMap((l) => l?.overlayObjects() ?? []);
   }
 
-  /** Resolves once the layers being loaded are there, or have failed to load. */
-  whenReady(): Promise<unknown> {
-    return Promise.allSettled(Object.values(this.loading));
+  /** Resolves once the layers being loaded and the picture on the LED walls are there, or have failed to load. */
+  async whenReady(): Promise<void> {
+    await Promise.allSettled(Object.values(this.loading));
+    await this.inst.icvfx?.whenReady();
   }
 
   /** Loaded (or loading) layers, for tests and the dev hooks. */
@@ -324,15 +330,7 @@ export class StudioLayers {
     const scene = this.host.sceneData;
     const splat = this.inst.splat;
     if (splat) splat.update(camera);
-    const icvfx = this.inst.icvfx;
-    if (icvfx && activeCam && icvfx.getConfig().enabled) {
-      const cam = this.icvfxCam;
-      cam.position.copy(activeCam.position);
-      cam.quaternion.copy(activeCam.rotation);
-      cam.fov = vFovDeg(activeCam.lensFocalLength, activeCam.aspect, cameraFormat(activeCam));
-      cam.aspect = aspectValue(activeCam.aspect);
-      icvfx.update(cam);
-    }
+    this.updateLed();
     // update() returns at once (no allocation) while acoustics are disabled.
     this.inst.acoustics?.update(scene.actors, activeCam, timeMs * 0.001);
     this.inst.solar?.update(dt);
@@ -340,6 +338,30 @@ export class StudioLayers {
     const comfort = this.inst.comfort;
     if (comfort) comfort.update(camera, dt, comfort.getIsVisible() ? this.host.comfortReachTargets() : undefined, stick);
     this.updateHaze(dt, camera);
+  }
+
+  /**
+   * What the LED walls show, per frame: here in the headset, and called by the desktop preview, which draws itself.
+   * The sky follows the sun's clock, and the frame on the walls the stage's camera. No allocation while the sun
+   * stands still; in a time-lapse a few hundred bytes a frame.
+   */
+  updateLed(): void {
+    const { icvfx, solar } = this.inst;
+    if (!icvfx?.getConfig().enabled) return;
+    const sky = solar?.getConfig() ?? this.host.sceneData.solar ?? (this.ledSky ??= createSolarEnvironmentConfig('golden_hour_sunset'));
+    if (sky !== this.ledSky || sky.timeOfDayHours !== this.ledHours) {
+      this.ledSky = sky;
+      this.ledHours = sky.timeOfDayHours;
+      icvfx.setSky(sky);
+    }
+    const from = this.host.stageCamera(icvfx.getConfig().latchedCameraId);
+    if (!from) return icvfx.update(null);
+    const cam = this.icvfxCam;
+    cam.position.copy(from.position);
+    cam.quaternion.copy(from.rotation);
+    cam.fov = vFovDeg(from.lensFocalLength, from.aspect, cameraFormat(from));
+    cam.aspect = aspectValue(from.aspect);
+    icvfx.update(cam);
   }
 
   /** Fog, light beams and dust, per frame: here in the headset, and called by the desktop preview, which draws itself. */
@@ -359,12 +381,14 @@ export class StudioLayers {
     switch (kind) {
       case 'icvfx':
         this.inst.icvfx?.setConfig(scene.icvfx || createLedVolumeConfig('horseshoe_270', { enabled: false }));
+        this.updateLed(); // an animatic has no frame before its first picture
         break;
       case 'acoustics':
         this.inst.acoustics?.setConfig(scene.acoustics || createAcousticsConfig());
         break;
       case 'solar':
         this.inst.solar?.setConfig(scene.solar || createSolarEnvironmentConfig('golden_hour_sunset'));
+        this.updateLed();
         break;
       case 'screenplay':
         this.inst.screenplay?.setConfig(scene.screenplay || createScreenplayConfig());
@@ -454,7 +478,7 @@ export class StudioLayers {
     switch (kind) {
       case 'icvfx': {
         const { LedVolumeRenderer } = await import('../icvfxRenderer.ts');
-        const r = new LedVolumeRenderer(scene.icvfx);
+        const r = new LedVolumeRenderer(scene.icvfx, (id) => h.loadBlob(id), (m) => h.note(m));
         h.contentRoot.add(r.group);
         return r;
       }

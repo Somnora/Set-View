@@ -1,0 +1,256 @@
+<!doctype html>
+<!-- What the LED walls show (src/ledPicture.ts, src/icvfxRenderer.ts), measured in real pixels: the right part of a
+     picture in every direction, for whoever looks from the middle of the stage; inside a camera's frame for that
+     camera, wherever it stands; the back of a wall; the sky through a day; and that the light the walls are said to
+     throw on the set is the light of what they show. ?keep=1 leaves the pictures up. -->
+<html>
+  <head><meta charset="utf-8" /><title>LED wall</title><style>body{margin:0;background:#14181f;color:#dde;font:12px system-ui}img{width:220px;margin:4px}#out{white-space:pre-wrap;padding:8px}</style></head>
+  <body>
+    <pre id="out">LED-WALL-SMOKE running</pre>
+    <script type="module">
+      import * as THREE from 'three';
+      import { createLedVolumeConfig } from '../src/icvfxConfig.ts';
+      import { ledViewPoint } from '../src/icvfxEngine.ts';
+      import { LedVolumeRenderer } from '../src/icvfxRenderer.ts';
+      import { SetLight } from '../src/setLight.ts';
+      import { createSolarEnvironmentConfig } from '../src/solarConfig.ts';
+      const out = document.getElementById('out'), bad = [], lines = [];
+      const check = (ok, what) => (ok ? lines : bad).push(what);
+      try {
+        const keep = new URLSearchParams(location.search).has('keep');
+        const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+        const N = 320;
+        r.setSize(N, N);
+        r.debug.onShaderError = (gl, program, vs, fs) => bad.push(`shader: ${gl.getProgramInfoLog(program)} ${gl.getShaderInfoLog(fs)} ${gl.getShaderInfoLog(vs)}`.slice(0, 400));
+        const gl = r.getContext();
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x202020);
+
+        // --- pictures of our own: a color for every direction, bright above the horizon, half as bright below
+        const paint = async (w, h, draw) => {
+          const c = document.createElement('canvas');
+          [c.width, c.height] = [w, h];
+          draw(c.getContext('2d'));
+          return new Promise((done) => c.toBlob(done, 'image/png'));
+        };
+        const WAYS = { behind: '#0000ff', left: '#ffff00', ahead: '#ff0000', right: '#00ff00' };
+        const files = {
+          round: await paint(1024, 512, (g) => {
+            ['behind', 'left', 'ahead', 'right', 'behind'].forEach((way, i) => {
+              g.fillStyle = WAYS[way];
+              g.fillRect(i * 256 - 128, 0, 256, 512);
+            });
+            g.fillStyle = 'rgba(0,0,0,0.5)';
+            g.fillRect(0, 256, 1024, 256);
+          }),
+          plate: await paint(900, 300, (g) => {
+            [['#ff0000', 0, 0], ['#00ff00', 1, 0], ['#0000ff', 0, 1], ['#ffff00', 1, 1]].forEach(([color, x, y]) => {
+              g.fillStyle = color;
+              g.fillRect(x * 450, y * 150, 450, 150);
+            });
+          }),
+        };
+        const picture = (blobId, widthPx, heightPx) => ({ blobId, format: 'png', name: `${blobId}.png`, widthPx, heightPx });
+        const notes = [];
+        const leds = new LedVolumeRenderer(undefined, async (id) => files[id] ?? null, (m) => notes.push(m));
+        scene.add(leds.group);
+        const show = async (stage, own, over = {}) => {
+          leds.setConfig(createLedVolumeConfig(stage, { picture: own, cameraOverscanPercent: 0, ...over }));
+          await leds.whenReady();
+        };
+        const camera = (at, yawDeg = 0, pitchDeg = 0, fov = 40) => {
+          const cam = new THREE.PerspectiveCamera(fov, 1, 0.05, 60);
+          cam.position.set(...at);
+          cam.rotation.set((pitchDeg * Math.PI) / 180, (yawDeg * Math.PI) / 180, 0, 'YXZ');
+          cam.updateMatrixWorld();
+          return cam;
+        };
+        /** One picture: a lens films without the crew's things, everybody else sees them. */
+        const shoot = (cam, filming, name) => {
+          const crew = leds.overlayObjects();
+          for (const o of crew) o.visible = !filming;
+          r.render(scene, cam);
+          for (const o of crew) o.visible = true;
+          if (keep) document.body.append(Object.assign(new Image(), { src: r.domElement.toDataURL(), title: name }));
+        };
+        const px = new Uint8Array(4);
+        /** The color at a place in the picture: 0, 0 is its middle, 1, 1 its upper right corner. */
+        const at = (x, y) => {
+          gl.readPixels(Math.round(((x + 1) / 2) * (N - 1)), Math.round(((y + 1) / 2) * (N - 1)), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          return [px[0], px[1], px[2]];
+        };
+        const is = (c, hex, share = 1) => {
+          const want = new THREE.Color(hex);
+          const rgb = [want.r, want.g, want.b].map((v) => (v > 0.5 ? 255 * share : 0));
+          return c.every((v, i) => Math.abs(v - rgb[i]) < 14);
+        };
+        /** Where the picture is darker than above, going down its middle: -1 to 1. */
+        const horizon = (x = 0) => {
+          for (let y = 0.5; y > -0.98; y -= 0.01) if (Math.max(...at(x, y)) < 190) return y;
+          return NaN;
+        };
+
+        // --- a panorama, all the way round
+        await show('mega_360', picture('round', 1024, 512));
+        const eye = ledViewPoint(leds.getConfig().walls);
+        for (const [way, yaw] of [['ahead', 0], ['left', 90], ['behind', 180], ['right', -90]]) {
+          shoot(camera([eye.x, eye.y, eye.z], yaw), false, way);
+          check(is(at(0, 0.3), WAYS[way]) && is(at(0, -0.3), WAYS[way], 0.5), `${way}: ${at(0, 0.3)} above ${at(0, -0.3)}`);
+          check(Math.abs(horizon()) < 0.03, `its horizon is level with whoever stands there: ${horizon().toFixed(2)}`);
+        }
+        shoot(camera([eye.x, eye.y, eye.z], 45), false, 'between ahead and left');
+        check(is(at(-0.3, 0.3), WAYS.left) && is(at(0.3, 0.3), WAYS.ahead), 'not mirrored');
+
+        // --- a camera anywhere: through it the background is far away
+        for (const [x, y, z, yaw] of [[3, 0.4, 3, 0], [-4, 3.5, 1, 0], [2, 1, -3, 90], [-3, 2.4, 2, -90]]) {
+          const cam = camera([x, y, z], yaw);
+          const way = yaw === 0 ? 'ahead' : yaw > 0 ? 'left' : 'right';
+          shoot(cam, true, `film from ${x}, ${y}, ${z}`);
+          check(is(at(0, 0.3), WAYS[way]) && Math.abs(horizon()) < 0.03 && Math.abs(horizon(0.6)) < 0.03, `filmed from ${x}, ${y}, ${z}: ${way}, the horizon at ${horizon().toFixed(2)} and ${horizon(0.6).toFixed(2)}`);
+          shoot(cam, false, 'the same place without a camera');
+          check(Math.abs(horizon()) > 0.03, `but the wall itself has it elsewhere: ${horizon().toFixed(2)}`);
+        }
+
+        // --- the stage's camera, seen from the side: its frame on the wall, with a line around
+        const stage = { position: new THREE.Vector3(0, 0.6, 1), quaternion: new THREE.Quaternion(), fov: 30, aspect: 1 };
+        leds.update(stage);
+        const above = camera([stage.position.x, stage.position.y, stage.position.z], 0, 0, 60);
+        const edge = Math.tan(Math.PI / 12) / Math.tan(Math.PI / 6);
+        const line = (c) => c[2] > 180 && c[0] < 110 && c[1] > 120;
+        const crosses = () => [-2, -1, 0, 1, 2].some((k) => line(at(edge + (k * 2) / N, 0.2)));
+        shoot(above, false, 'the frame of the stage camera');
+        check(crosses(), 'a blue line around the frame');
+        const inside = horizon(0), outside = horizon(-0.9);
+        check(Math.abs(inside) < 0.02 && outside > 0.05, `inside it the picture is the camera's, outside the stage's: horizon at ${inside.toFixed(2)} and ${outside.toFixed(2)}`);
+        shoot(above, true, 'filmed: no line');
+        check(!crosses() && Math.abs(horizon(-0.9)) < 0.03, 'no line in a camera\'s picture, which is all its own');
+        leds.update(null);
+        shoot(above, false, 'no camera on the stage');
+        check(!crosses(), 'no camera, no frame');
+
+        // --- the back of a wall
+        await show('commercial_180', picture('round', 1024, 512));
+        const back = camera([0, 2, -12], 180);
+        shoot(back, true, 'the back, filmed');
+        check([[0.02, 0.02], [0.05, -0.04], [-0.07, 0.05]].every(([x, y]) => Math.max(...at(x, y)) < 60), `a camera behind the wall sees its dark back: ${at(0.02, 0.02)}`);
+        shoot(back, false, 'the back, in the free view');
+        let open = 0, all = 0;
+        for (let x = -0.2; x < 0.2; x += 0.013) for (let y = -0.1; y < 0.1; y += 0.013, all++) if (Math.abs(at(x, y)[0] - 0x20) < 4) open++;
+        check(open > all / 3 && open < all, `in the free view one looks in between its frames: ${open} of ${all} points`);
+
+        // --- a floor plan: no ceiling, and the walls as lines
+        await show('mega_360', picture('round', 1024, 512));
+        const ring = leds.getConfig().walls.find((w) => w.type === 'curved_perimeter');
+        const span = ring.radiusM * 1.25;
+        const plan = new THREE.OrthographicCamera(-span, span, span, -span, 0.1, 60);
+        plan.position.set(ring.center.x, 30, ring.center.z);
+        plan.up.set(0, 0, -1);
+        plan.lookAt(ring.center.x, 0, ring.center.z);
+        plan.updateMatrixWorld();
+        shoot(plan, true, 'a floor plan');
+        const empty = (c) => c.every((v) => Math.abs(v - 0x20) < 4);
+        const over = [];
+        for (let x = -0.5; x <= 0.5; x += 0.037) for (let y = -0.5; y <= 0.5; y += 0.037) over.push(empty(at(x, y)));
+        check(leds.getConfig().walls.some((w) => w.type === 'ceiling_canopy' && w.enabled) && over.every(Boolean), `a floor plan looks through the ceiling: ${over.filter(Boolean).length} of ${over.length} points`);
+        const walls = [0, 1, 2, 3, 4, 5, 6, 7].filter((i) => [-2, -1, 0, 1, 2, 3].some((k) => {
+          const a = (i * Math.PI) / 4 + 0.1, far = (ring.radiusM + 0.05) / span + (k * 2) / N;
+          return !empty(at(Math.cos(a) * far, Math.sin(a) * far));
+        }));
+        check(walls.length === 8, `and shows the wall all round: ${walls.length} of 8 places`);
+
+        // --- a picture over the wall
+        await show('commercial_180', picture('plate', 900, 300));
+        shoot(camera([eye.x, 1.8, 0], 0, 0, 90), false, 'a plate');
+        check([[-0.3, 0.45, '#ff0000'], [0.3, 0.45, '#00ff00'], [-0.3, -0.2, '#0000ff'], [0.3, -0.2, '#ffff00']].every(([x, y, c]) => is(at(x, y), c)), `its corners are where they belong: ${[at(-0.3, 0.45), at(0.3, 0.45), at(-0.3, -0.2), at(0.3, -0.2)].join(' | ')}`);
+
+        // --- the sky, the grid, and a file that is not there; all of it in haze too
+        scene.fog = new THREE.FogExp2(0x808080, 0.01);
+        await show('commercial_180', picture('lost', 900, 300));
+        leds.setSky(createSolarEnvironmentConfig('high_noon_clear'));
+        const front = camera([0, 1.7, 0], 0, 0, 40);
+        shoot(front, true, 'noon');
+        const noon = at(0.5, 0.8), land = at(0.5, -0.5);
+        check(/lost\.png/.test(notes.join()) && noon[2] > 150 && noon[2] > noon[0] * 1.2 && land[2] < noon[2], `a lost file leaves the sky, and says so: ${noon} above ${land}`);
+        // A headset draws it without single clouds.
+        r.xr.isPresenting = true;
+        shoot(front, true, 'noon in a headset');
+        const plain = at(0.5, 0.8), plainLand = at(0.5, -0.5);
+        r.xr.isPresenting = false;
+        check(plain.every((v, i) => Math.abs(v - noon[i]) < 40) && plainLand.every((v, i) => Math.abs(v - land[i]) < 40), `in a headset it is the same sky: ${plain} above ${plainLand}`);
+        leds.setSky(createSolarEnvironmentConfig('night_moonlight'));
+        shoot(front, true, 'night');
+        check(Math.max(...at(0.5, 0.8)) < noon[2] / 2, `at night it is dark: ${at(0.5, 0.8)}`);
+        await show('commercial_180', 'grid');
+        shoot(front, false, 'the grid');
+        const steps = new Set(Array.from({ length: 300 }, (_, i) => at(-1 + i / 150, 0.31).join()));
+        check(steps.size > 2, `the test grid has lines: ${steps.size} colors`);
+        scene.fog = null;
+
+        // --- the light on the set is the light of what the walls show
+        const M = 128;
+        const target = new THREE.WebGLRenderTarget(M, M, { type: THREE.FloatType });
+        const rgba = new Float32Array(4 * M * M);
+        /** All that comes from all sides to the middle of the stage: from where, and how much. */
+        const measured = () => {
+          const from = new THREE.Vector3();
+          let all = 0;
+          scene.background = null;
+          const middle = ledViewPoint(leds.getConfig().walls);
+          for (const [yaw, pitch] of [[0, 0], [90, 0], [180, 0], [270, 0], [0, 90], [0, -90]]) {
+            const cam = camera([middle.x, middle.y, middle.z], yaw, pitch, 90);
+            r.setRenderTarget(target);
+            r.setClearColor(0, 0);
+            r.clear();
+            r.render(scene, cam);
+            r.readRenderTargetPixels(target, 0, 0, M, M, rgba);
+            r.setRenderTarget(null);
+            for (let i = 0; i < M * M; i++) {
+              const dir = new THREE.Vector3((((i % M) + 0.5) * 2) / M - 1, ((Math.floor(i / M) + 0.5) * 2) / M - 1, -1);
+              const share = 4 / (M * M) / dir.length() ** 3;
+              const bright = share * (0.2126 * rgba[4 * i] + 0.7152 * rgba[4 * i + 1] + 0.0722 * rgba[4 * i + 2]);
+              all += bright;
+              from.addScaledVector(dir.normalize().applyQuaternion(cam.quaternion), bright);
+            }
+          }
+          scene.background = new THREE.Color(0x202020);
+          return { level: from.length(), to: from.normalize(), all };
+        };
+        leds.update(null);
+        for (const [name, stage, own, sky] of [
+          ['a panorama on a half circle', 'commercial_180', picture('round', 1024, 512)],
+          ['a plate on a half circle', 'commercial_180', picture('plate', 900, 300)],
+          ['noon on a half circle', 'commercial_180', undefined, 'high_noon_clear'],
+          ['golden hour on a horseshoe', 'horseshoe_270', undefined, 'golden_hour_sunset'],
+          ['golden hour on a flat wall', 'flat_backdrop', undefined, 'golden_hour_sunset'],
+        ]) {
+          await show(stage, own);
+          if (sky) leds.setSky(createSolarEnvironmentConfig(sky));
+          const real = measured(), said = leds.light();
+          const saidAll = said.level + 4 * said.around;
+          const off = said.to.clone().multiplyScalar(said.level).distanceTo(real.to.clone().multiplyScalar(real.level)) / real.all;
+          check(off < 0.05 && Math.abs(saidAll / real.all - 1) < 0.15, `${name}: light ${said.level.toFixed(3)} for ${real.level.toFixed(3)}, from all sides ${saidAll.toFixed(3)} for ${real.all.toFixed(3)}, ${(100 * off).toFixed(1)}% off`);
+        }
+
+        // --- somebody on the stage
+        const work = new THREE.DirectionalLight(0xffffff, 1);
+        const root = new THREE.Group();
+        const card = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 0.05), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+        card.position.set(0, 1.7, 0);
+        root.add(leds.group, card);
+        scene.add(new THREE.HemisphereLight(0xffffff, 0x3a4152, 1.6), work, root);
+        await show('commercial_180', undefined);
+        leds.setSky(createSolarEnvironmentConfig('high_noon_clear'));
+        const light = new SetLight(r, scene, root);
+        const seen = (cam) => { light.shoot({ lamps: [], leds: leds.light() }, () => shoot(cam, true, 'a white card on the stage')); return at(0, 0); };
+        const lit = seen(camera([0, 1.7, -2], 180)), shade = seen(camera([0, 1.7, 2], 0));
+        check(lit[1] > shade[1] * 1.4 && shade[1] > 40, `a white card is bright towards the wall, ${lit}, and dim on its other side, ${shade}`);
+
+        const error = gl.getError();
+        check(error === 0, `WebGL error ${error}`);
+        out.textContent = `LED-WALL-SMOKE ${bad.length ? 'FAIL | ' + bad.join(' | ') : 'PASS'} | ${lines.length} of ${lines.length + bad.length} | ${lines.join(' | ')}`;
+      } catch (e) {
+        out.textContent = `LED-WALL-SMOKE ERROR ${e.stack} | ${bad.join(' | ')}`;
+      }
+    </script>
+  </body>
+</html>

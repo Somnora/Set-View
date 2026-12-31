@@ -39,6 +39,7 @@ export function animaticSet(app: App): AnimaticSet {
     paths: app.keyframes.vizGroup,
     floorM: () => stageFloorM(app.location, app.layers.splat),
     daylight: () => app.layers.solar?.daylight() ?? null,
+    leds: () => app.layers.icvfx?.light() ?? null,
     beginCameraPass: (cameraId) => {
       app.location.beginCameraPass();
       app.architecture.beginCameraPass(cameraId);

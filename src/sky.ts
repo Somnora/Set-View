@@ -3,7 +3,7 @@
 // (setLight.ts draws a picture with it). Its colors go by the sun's height, the
 // brightness of the light by the picture's exposure (daylight.ts), the clouds by
 // the scene's weather. For the desktop preview and animatics: a headset has the
-// real sky.
+// real sky. An LED volume shows the same sky on its walls (ledPicture.ts).
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
@@ -51,7 +51,11 @@ void main() {
   gl_Position = (projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0)).xyww;
 }`;
 
-const FRAGMENT = /* glsl */ `
+/**
+ * What the sky and the land under it look like in a direction. `fine` is how much its height changes from one dot of
+ * the picture to the next: hills have a clean edge. CLOUDS draws them one by one, without it they are one even gray.
+ */
+export const SKY_GLSL = /* glsl */ `
 uniform vec3 uSun;
 uniform vec3 uTop;
 uniform vec3 uMiddle;
@@ -62,7 +66,6 @@ uniform vec3 uSunColor;
 uniform float uClouds;
 uniform float uNight;
 uniform float uHaze;
-varying vec3 vDir;
 
 float hash(vec2 p) {
   p = fract(p * vec2(0.1031, 0.1030));
@@ -85,8 +88,7 @@ float billows(vec2 p) {
   return sum;
 }
 
-void main() {
-  vec3 dir = normalize(vDir);
+vec3 skyPicture(vec3 dir, float fine) {
   float up = max(dir.y, 0.0);
   vec2 way = normalize(dir.xz + 1e-5);
   float side = 0.5 + 0.5 * dot(way, normalize(uSun.xz + 1e-5));
@@ -111,6 +113,7 @@ void main() {
   }
   sky += disc * (uNight > 0.5 ? vec3(0.9, 0.92, 1.0) * uNight : uSunColor * 6.0) * clear;
 
+#ifdef CLOUDS
   if (dir.y > 0.0) {
     // One layer high above, so it is thinner and flatter far away.
     vec2 p = dir.xz / (dir.y + 0.14) * 1.3;
@@ -121,9 +124,11 @@ void main() {
     lit = mix(lit, vec3(dot(lit, vec3(0.3333))), 0.6 * uClouds);
     sky = mix(sky, lit * mix(1.0, 0.62, thick * (0.3 + 0.7 * uClouds)), cover * smoothstep(0.0, 0.12, up) * 0.92);
   }
+#else
+  sky = mix(sky, vec3(dot(mix(uMiddle, horizon, 0.7), vec3(0.3333))) * (1.12 - 0.3 * uClouds), 0.92 * uClouds);
+#endif
 
   // Land: low hills in the haze, and the ground that comes from there.
-  float fine = fwidth(dir.y);
   if (dir.y < 0.08 + fine) {
     float far = 0.002 + 0.075 * pow(billows(way * 2.6 + 7.0), 2.0);
     float near = 0.034 * pow(billows(way * 7.0 + 3.0), 2.0);
@@ -132,7 +137,15 @@ void main() {
     sky = mix(sky, land, smoothstep(-fine, fine, near - dir.y));
     sky = mix(sky, uGround, smoothstep(0.0, 0.08, -dir.y));
   }
-  gl_FragColor = vec4(sky, 1.0);
+  return sky;
+}`;
+
+const FRAGMENT = /* glsl */ `
+${SKY_GLSL}
+varying vec3 vDir;
+void main() {
+  vec3 dir = normalize(vDir);
+  gl_FragColor = vec4(skyPicture(dir, fwidth(dir.y)), 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -163,6 +176,7 @@ export class Sky implements Daylight {
     const material = new THREE.ShaderMaterial({
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
+      defines: { CLOUDS: '' },
       uniforms: {
         uSun: { value: new THREE.Vector3(0, 1, 0) },
         uTop: color(),
@@ -182,6 +196,25 @@ export class Sky implements Daylight {
     this.dome.name = 'sky';
     this.dome.frustumCulled = false;
     this.dome.renderOrder = 1000; // last of the solid things: only where nothing covers it
+  }
+
+  /** What SKY_GLSL reads, kept up to date by update(). */
+  get uniforms(): Record<string, THREE.IUniform> {
+    return this.dome.material.uniforms;
+  }
+
+  /** About how bright and of what color the sky is in a direction (unit length): SKY_GLSL without single clouds and hills. */
+  colorAt(dir: THREE.Vector3, out: THREE.Color): THREE.Color {
+    const { uSun, uTop, uMiddle, uSunSide, uFarSide, uGround, uSunColor, uClouds, uNight, uHaze } = this.uniforms;
+    if (dir.y < 0) return out.copy(uGround.value);
+    const flat = Math.hypot(dir.x, dir.z) * Math.hypot(uSun.value.x, uSun.value.z);
+    const side = flat < 1e-6 ? 0.5 : 0.5 + (0.5 * (dir.x * uSun.value.x + dir.z * uSun.value.z)) / flat;
+    const t = Math.sqrt(dir.y);
+    out.copy(uFarSide.value).lerp(uSunSide.value, side * side).lerp(uMiddle.value, t).lerp(_a.copy(uMiddle.value).lerp(uTop.value, t), t);
+    const low = 1 - THREE.MathUtils.smoothstep(uSun.value.y, 0.02, 0.35);
+    const glow = Math.max(0, dir.dot(uSun.value)) ** (12 - 8 * low) * (0.08 + 0.12 * low) * uHaze.value * (1 - dir.y);
+    out.add(_a.copy(uSunColor.value).multiplyScalar(glow * (1 - 0.9 * uClouds.value) * (1 - uNight.value)));
+    return out.lerp(_a.setScalar(luminance(out)), 0.92 * uClouds.value);
   }
 
   /** The light and the sky for where the sun stands now. */

@@ -28,6 +28,10 @@ export function layersHost(app: App): StudioLayersHost {
     },
     hydrateCloud: (cloud) => app.persistence.hydrateCloud(cloud),
     selectedLightId: () => app.selectedLightId,
+    stageCamera: (id) => {
+      const cam = (id && app.cams.get(id)) || app.cams.active || app.cams.list()[0];
+      return cam && app.cams.shotNow(cam);
+    },
     loadBlob: async (id) => (await app.persistence.blobs.getBlob(id))?.data ?? null,
     note: (m) => {
       app.debug.log(m);

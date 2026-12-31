@@ -30,6 +30,8 @@ import { createDefaultVRThresholds } from './profilerConfig.ts';
 import type { PreviewEditController, PreviewEditView } from './previewEditTypes.ts';
 import type { PreviewSelection } from './previewEdit.ts';
 import { litLamps, SetLight } from './setLight.ts';
+import type { LedPicture } from './icvfxConfig.ts';
+import type { LedLight } from './ledPicture.ts';
 import type { Daylight } from './sky.ts';
 import { hourMinute } from './solarConfig.ts';
 import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
@@ -107,6 +109,8 @@ export interface PreviewHooks {
     /** Sets the scene's time of day: one undo step. */
     set(hours: number): void;
   };
+  /** The light of the LED walls, once they stand. */
+  leds?: () => LedLight | null;
   /** Light fixture proxies (P4.5), once loaded. */
   lightRig?: () => THREE.Object3D | null;
   /** The floor-plan underlay (P4.6), once loaded. */
@@ -179,6 +183,8 @@ export class DesktopPreview {
   private litByLamps = true;
   private lampsBtn: HTMLButtonElement | null = null;
   /** The time of day, for a set outdoors. */
+  /** What the LED walls showed when the labels were last written. */
+  private ledsWere: LedPicture | 'sky' | 'grid' | null = null;
   private sunRow: { box: HTMLElement; slider: HTMLInputElement; time: HTMLElement; dragged: boolean } | null = null;
   private sceneData: SceneData | null = null;
   /** null = orbit; otherwise index into sceneData.cameras (lens view). */
@@ -566,8 +572,8 @@ export class DesktopPreview {
   private draw(): void {
     const draw = () => this.renderer.render(this.scene3, this.camera);
     if (!this.litByLamps || !this.setLight) return draw();
-    const { cameraHidden, sun } = this.hooks;
-    this.setLight.shoot({ lamps: this.sceneData?.lights ?? [], daylight: sun?.daylight(), floor: this.floor, crew: cameraHidden?.() }, draw);
+    const { cameraHidden, sun, leds } = this.hooks;
+    this.setLight.shoot({ lamps: this.sceneData?.lights ?? [], daylight: sun?.daylight(), leds: leds?.(), floor: this.floor, crew: cameraHidden?.() }, draw);
   }
 
   /** The stage floor, under whatever this pass shows. */
@@ -893,7 +899,7 @@ export class DesktopPreview {
     if (!sun) return;
     const box = document.createElement('label');
     box.className = 'preview-sun';
-    box.title = 'The time of day of a set outdoors. The place, the date and the weather are in the Sun studio.';
+    box.title = 'The time of day, outdoors or on the LED walls. The place, the date and the weather are in the Sun studio.';
     const time = document.createElement('span');
     const slider = document.createElement('input');
     slider.type = 'range';
@@ -922,7 +928,7 @@ export class DesktopPreview {
   private syncSun(): void {
     const row = this.sunRow;
     if (!row) return;
-    const display = this.outdoors() ? '' : 'none';
+    const display = this.skyShows() ? '' : 'none';
     if (row.box.style.display !== display) {
       row.box.style.display = display;
       this.syncSetLabels();
@@ -1034,6 +1040,17 @@ export class DesktopPreview {
     return `Stands (${this.sceneData?.lights?.length ?? 0}): ${this.lightsShown ? 'On' : 'Off'}`;
   }
 
+  /** What the LED walls show, or null when they are off. */
+  private onLeds(): LedPicture | 'sky' | 'grid' | null {
+    const leds = this.sceneData?.icvfx;
+    return leds?.enabled ? (leds.picture ?? 'sky') : null;
+  }
+
+  /** Whether the time of day shows: over a set outdoors, or as the sky on the LED walls. */
+  private skyShows(): boolean {
+    return this.outdoors() || (this.onLeds() === 'sky' && !!this.sceneData?.solar?.enabled);
+  }
+
   /** Whether the set stands outdoors, in the light of the sun and the sky. */
   private outdoors(): boolean {
     const sun = this.sceneData?.solar;
@@ -1041,7 +1058,9 @@ export class DesktopPreview {
   }
 
   private lampsLabel(): string {
-    const set = this.outdoors() ? 'Daylight' : litLamps(this.sceneData?.lights ?? []).length ? 'Lamps' : '';
+    const leds = this.onLeds();
+    const walls = leds && leds !== 'grid' ? 'LED walls' : '';
+    const set = this.outdoors() ? 'Daylight' : litLamps(this.sceneData?.lights ?? []).length ? 'Lamps' : walls;
     return `Light: ${(this.litByLamps && set) || 'Work light'}`;
   }
 
@@ -1143,6 +1162,11 @@ export class DesktopPreview {
 
   private syncBar(): void {
     if (!this.bar) return;
+    const leds = this.onLeds();
+    if (leds !== this.ledsWere) {
+      this.ledsWere = leds;
+      this.syncSetLabels();
+    }
     if (this.playBtn) this.playBtn.textContent = this.keyframes.playing ? '⏸ Pause' : '▶ Play';
     if (this.loopBtn) {
       this.loopBtn.textContent = this.keyframes.isLooping ? '🔁 Loop [ON]' : '🔁 Loop';

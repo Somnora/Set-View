@@ -471,7 +471,7 @@ export class App {
       },
       onExport: (id) => this.exportSceneFile(id),
       onExportPackage: (id) => sceneFilesCtl.exportScenePackage(this, id),
-      onImportFloorPlan: (id, file) => void sceneFilesCtl.importFloorPlanFile(this, id, file, file.name),
+      onImportFloorPlan: (id, file) => sceneFilesCtl.importFloorPlanFile(this, id, file, file.name),
       onImport: (file) => void sceneFilesCtl.importSceneFile(this, file),
       onRename: (id, name) => {
         if (id === this.sceneData.id) {

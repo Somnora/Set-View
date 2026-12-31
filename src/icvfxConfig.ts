@@ -36,6 +36,20 @@ export interface LedVolumeWall {
   enabled: boolean;
 }
 
+/**
+ * A picture of the user's own on the walls; its file is in the blob store, as the floor plan's is. One twice as wide
+ * as high is a panorama and goes all the way round. Any other lies over all the standing walls, as wide as it must
+ * be to cover them.
+ */
+export interface LedPicture {
+  blobId: string;
+  format: 'png' | 'jpeg';
+  /** Original file name, for the UI. */
+  name: string;
+  widthPx: number;
+  heightPx: number;
+}
+
 export interface LedVolumeConfig {
   enabled: boolean;
   stageName: string;
@@ -44,6 +58,8 @@ export interface LedVolumeConfig {
   targetWhitePoint: 'd55' | 'd60' | 'd65';
   cameraOverscanPercent: number;
   latchedCameraId?: string;
+  /** What the walls show, if not the sky of the scene's place, date and hour. */
+  picture?: 'grid' | LedPicture;
 }
 
 // --- Curated Stock LED Volumes ----------------------------------------------
@@ -431,6 +447,7 @@ export function createLedVolumeConfig(presetId: LedVolumePresetId = 'horseshoe_2
     targetWhitePoint: overrides.targetWhitePoint ?? base.targetWhitePoint,
     cameraOverscanPercent: overrides.cameraOverscanPercent ?? base.cameraOverscanPercent,
     latchedCameraId: overrides.latchedCameraId ?? base.latchedCameraId,
+    ...(overrides.picture && { picture: overrides.picture }),
   };
 }
 
@@ -447,8 +464,18 @@ export function isLedVolumeConfig(raw: unknown): raw is LedVolumeConfig {
     typeof c.targetWhitePoint === 'string' &&
     ['d55', 'd60', 'd65'].includes(c.targetWhitePoint) &&
     typeof c.cameraOverscanPercent === 'number' &&
-    (c.latchedCameraId === undefined || typeof c.latchedCameraId === 'string')
+    (c.latchedCameraId === undefined || typeof c.latchedCameraId === 'string') &&
+    (c.picture === undefined || ledPicture(c.picture) !== undefined)
   );
+}
+
+/** What a stored volume says its walls show, or undefined (the sky) when that is nothing one can show. */
+function ledPicture(raw: unknown): LedVolumeConfig['picture'] {
+  if (raw === 'grid') return raw;
+  const { blobId, format, name, widthPx, heightPx } = (raw ?? {}) as Record<string, unknown>;
+  if (typeof blobId !== 'string' || !blobId || (format !== 'png' && format !== 'jpeg')) return undefined;
+  if (typeof widthPx !== 'number' || typeof heightPx !== 'number' || !(widthPx >= 1 && heightPx >= 1 && isFinite(widthPx * heightPx))) return undefined;
+  return { blobId, format, name: typeof name === 'string' ? name : '', widthPx, heightPx };
 }
 
 export function normalizeLedVolumeConfig(raw: unknown): LedVolumeConfig {
@@ -478,6 +505,7 @@ export function normalizeLedVolumeConfig(raw: unknown): LedVolumeConfig {
     : 10;
 
   const latchedCameraId = typeof c.latchedCameraId === 'string' && c.latchedCameraId.length > 0 ? c.latchedCameraId : undefined;
+  const picture = ledPicture(c.picture);
 
   return {
     enabled,
@@ -487,6 +515,7 @@ export function normalizeLedVolumeConfig(raw: unknown): LedVolumeConfig {
     targetWhitePoint,
     cameraOverscanPercent,
     latchedCameraId,
+    ...(picture && { picture }),
   };
 }
 

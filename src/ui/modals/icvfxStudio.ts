@@ -6,6 +6,7 @@ import { calculateMoireRisk, ledHeightM, ledHit, ledWidthM } from '../../icvfxEn
 import {
   CURVE_AHEAD,
   type LedPanelType,
+  type LedPicture,
   type LedVolumeConfig,
   type LedVolumeWall,
   type LedVolumePresetId,
@@ -149,8 +150,9 @@ const wallSize = (wall: LedVolumeWall) => {
 };
 
 /**
- * The ICVFX Studio: the LED volume of a scene. Stock stages, the walls one by one, a moiré check for the
- * scene's cameras, and the exports for Unreal's nDisplay and OpenUSD.
+ * The ICVFX Studio: the LED volume of a scene. Stock stages, the walls one by one and what they show, a moiré
+ * check for the scene's cameras, and the exports for Unreal's nDisplay and OpenUSD. `storePicture` keeps a
+ * picture of the user's own for the walls; it rejects in words for the user.
  */
 export function openIcvfxStudioModal(
   scene: SceneData,
@@ -158,6 +160,7 @@ export function openIcvfxStudioModal(
   onExportNDisplay?: () => void,
   onExportUsd?: () => void,
   overlayRoot: HTMLElement = document.body,
+  storePicture?: (file: File) => Promise<LedPicture & { saved: boolean }>,
 ): void {
   const shell = createModalShell({ overlayClass: 'icvfx-modal-overlay', dialogClass: 'icvfx-modal-dialog' });
   const { dialog } = shell;
@@ -493,6 +496,68 @@ export function openIcvfxStudioModal(
     return card;
   };
 
+  /** The user's own picture for the walls: it stays at hand while they try the others. */
+  let ownPicture = typeof currentConfig.picture === 'object' ? currentConfig.picture : null;
+  let pictureNote = '';
+
+  const pictureText = (): string => {
+    const now = currentConfig.picture;
+    if (!now) return 'For the place, the date, the hour and the weather of the Solar Studio.';
+    if (now === 'grid') return 'Every square is a cabinet of 50 cm.';
+    const how = Math.abs(now.widthPx / now.heightPx - 2) < 0.02 ? 'a panorama, all the way round the stage' : 'over all the walls that stand';
+    return `${now.name}, ${now.widthPx} x ${now.heightPx} pixels: ${how}.`;
+  };
+
+  /** What the walls show. */
+  const pictureBox = (): HTMLElement => {
+    const box = document.createElement('div');
+    box.className = 'icvfx-picture';
+    const now = !currentConfig.picture ? 'sky' : currentConfig.picture === 'grid' ? 'grid' : 'own';
+    const choices = [['sky', '🌤️ The sky of the scene'], ['grid', '▦ A test grid'], ['own', '🖼️ A picture of yours']];
+    box.innerHTML = `
+      <h3>The walls show</h3>
+      <select id="icvfx-picture" class="icvfx-select" aria-label="The walls show">
+        ${choices.filter(([v]) => v !== 'own' || storePicture || ownPicture).map(([v, label]) => `<option value="${escapeHtml(v)}" ${v === now ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
+      </select>
+      <button class="icvfx-btn-secondary icvfx-btn-sm" id="btn-led-picture" ${storePicture ? '' : 'hidden'}>${now === 'own' ? 'Another picture…' : 'Choose a picture…'}</button>
+      <input type="file" id="icvfx-picture-file" accept="image/png,image/jpeg" hidden />
+      <p class="icvfx-hint ${pictureNote ? 'icvfx-bad' : ''}" id="icvfx-picture-about">${escapeHtml(pictureNote || pictureText())}</p>
+    `;
+    const select = box.querySelector<HTMLSelectElement>('#icvfx-picture')!;
+    const input = box.querySelector<HTMLInputElement>('#icvfx-picture-file')!;
+    const again = (note = '') => {
+      pictureNote = note;
+      box.replaceWith(pictureBox());
+    };
+    const show = (picture: LedVolumeConfig['picture'], note?: string) => {
+      if (picture) currentConfig.picture = picture;
+      else delete currentConfig.picture;
+      again(note);
+    };
+    select.onchange = () => {
+      if (select.value === 'sky') show(undefined);
+      else if (select.value === 'grid') show('grid');
+      else if (ownPicture) show(ownPicture);
+      else {
+        select.value = now; // until there is one
+        input.click();
+      }
+    };
+    box.querySelector<HTMLButtonElement>('#btn-led-picture')!.onclick = () => input.click();
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file || !storePicture) return;
+      storePicture(file).then(
+        ({ saved, ...picture }) => {
+          ownPicture = picture;
+          show(picture, saved ? '' : 'This browser keeps no files: the picture is gone after a reload.');
+        },
+        (e: unknown) => again(`${(e as Error)?.message ?? e}.`),
+      );
+    };
+    return box;
+  };
+
   const renderWalls = (pane: HTMLElement) => {
     pane.className = 'icvfx-geometry-pane';
     const optionHtml = (value: string, now: string, label: string) =>
@@ -521,6 +586,7 @@ export function openIcvfxStudioModal(
           <input type="range" id="icvfx-overscan-slider" min="0" max="50" step="1" value="${currentConfig.cameraOverscanPercent}" class="icvfx-slider" />
         </label>
       </div>
+      <div id="icvfx-picture-place"></div>
       <div class="icvfx-walls-section">
         <div class="icvfx-walls-header">
           <h3>🧱 LED walls (${currentConfig.walls.length})</h3>
@@ -552,6 +618,7 @@ export function openIcvfxStudioModal(
       }));
       renderModal();
     };
+    pane.querySelector<HTMLElement>('#icvfx-picture-place')!.replaceWith(pictureBox());
     pane.querySelector<HTMLElement>('#icvfx-walls-container')!.append(...currentConfig.walls.map(wallCard));
   };
 
