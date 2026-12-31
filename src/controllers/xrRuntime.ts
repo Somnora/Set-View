@@ -43,6 +43,7 @@ import { askForPanel, createWristGlance, panelStandsAside } from '../wristGlance
 import { studioModals } from '../ui/lazyModals.ts';
 import { syncDimensionCard } from './dimensionCard.ts';
 import { LET_GO_FIRST, activeLight, aimHeldLight, beginLightAim, endLightAim, lightAimActive, onLightPress, placeLight, selectLight } from './arLights.ts';
+import { beginActorCarry, carryActor, carrySitters, endActorCarry, endSittersCarry, pointsAtSeat, sceneRay, sitDownAt } from './seating.ts';
 import { pointerSurface, surfaceToolArmed } from './surfaceQuery.ts';
 import { appRoomGhost, cancelAppRoomConversion, pendingRoomWalls } from './roomConvert.ts';
 import { peekBlockoutSession } from './blockout.ts';
@@ -408,6 +409,8 @@ function moveHeld(app: XrApp, _frame: XRFrame, _time: number, dt: number, { poin
   }
 }
 
+const _carryPose = { x: 0.5, y: 0.5, z: 0.5, yaw: 0.5 };
+
 function previewCarry(app: XrApp): void {
   // Carry snap preview (P2.6): where a carried prop or kit piece would land.
   const carried = app.draggedProp;
@@ -425,9 +428,15 @@ function previewCarry(app: XrApp): void {
     app.contentRoot.worldToLocal(_pt);
     const yaw = Math.atan2(e[8], e[10]) - Math.atan2(c[8], c[10]);
     app.build.previewCarrySnap(_pt.x, _pt.y, _pt.z, yaw, carryHalfDepth);
+    _carryPose.x = _pt.x;
+    _carryPose.y = _pt.y;
+    _carryPose.z = _pt.z;
+    _carryPose.yaw = yaw;
+    carrySitters(app, carried.data, _carryPose);
   } else {
     carryHalfDepthFor = null;
     app.build.endCarryPreview();
+    carrySitters(app, null, null);
   }
 }
 
@@ -678,11 +687,7 @@ export function heldStickFrame(app: XrApp, pointer: Hand, dt: number, surface: H
   if (app.draggedActor) {
     if (surface) {
       const local = app.contentRoot.worldToLocal(_pt.copy(surface.point));
-      app.actors.applyPose(
-        app.draggedActor,
-        { x: local.x, y: local.y, z: local.z },
-        app.draggedActor.data.rotationY,
-      );
+      carryActor(app, app.draggedActor, local, app.input.raycaster(pointer, app.raycaster));
     }
     if (Math.abs(axes.x) > 0.15) {
       const rotY = app.draggedActor.data.rotationY - axes.x * dt * 3.0;
@@ -890,7 +895,8 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
     selectLight(app, app.hover.id);
     return;
   }
-  if (app.hover?.kind === 'prop') {
+  // With Place: Actor in hand a chair is a place, not something to select.
+  if (app.hover?.kind === 'prop' && !(app.placeMode === 'actor' && app.views.mode === 'full' && app.interactionMode === 'block' && rc && pointsAtSeat(app, rc))) {
     app.selectProp(app.hover.id);
     return;
   }
@@ -934,6 +940,7 @@ export function onTriggerDown(app: XrApp, hand: Hand): void {
     const viewerLocal = app.contentRoot.worldToLocal(app.lastViewerPos.clone());
     const face = Math.atan2(viewerLocal.x - local.x, viewerLocal.z - local.z);
     const obj = app.actors.spawn({ x: local.x, y: local.y, z: local.z }, face);
+    if (app.build.snapping()) sitDownAt(app, obj, obj.data.position, rc && sceneRay(app, rc));
     app.contentVersion++;
     if (!app.views.isShifted) app.pendingReanchorActors.push(obj);
     app.selectActor(obj.data.id);
@@ -1009,6 +1016,7 @@ function grab(app: XrApp, hand: Hand, target: Hover): boolean {
       obj.overridden = true;
       app.selectActor(obj.data.id);
       noteDragStart(app);
+      beginActorCarry(app, obj);
     }
   } else if (target?.kind === 'prop') {
     const obj = app.props.get(target.id);
@@ -1110,6 +1118,7 @@ function releaseHeld(app: XrApp): void {
   if (app.draggedActor) {
     const obj = app.draggedActor;
     app.draggedActor = null;
+    endActorCarry(obj);
     obj.overridden = app.keyframes.active && obj.data.keyframes.length > 0;
     // Reconcile the rig: a stance changed mid-drag was skipped (overridden
     // was true) — re-pose now that the drag is over so the visual matches
@@ -1164,6 +1173,7 @@ function releaseHeld(app: XrApp): void {
     obj.root.position.set(obj.data.position.x, obj.data.position.y, obj.data.position.z);
     obj.root.rotation.set(0, obj.data.rotationY, 0);
     obj.root.scale.set(obj.data.scale.x, obj.data.scale.y, obj.data.scale.z);
+    endSittersCarry({ ...obj.data.position, yaw: obj.data.rotationY });
     app.collab.broadcast({
       type: 'prop_move',
       propId: obj.data.id,

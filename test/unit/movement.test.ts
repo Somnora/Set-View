@@ -47,7 +47,7 @@ const turned = (a: Pose, b: Pose): number => {
 };
 
 test('Movements: every file is whole, loops without a jump, and gives unit rotations at any moment', async () => {
-  assert.equal(names.length, 78);
+  assert.equal(names.length, 82);
   for (const file of names) {
     const m = await read(file);
     assert.ok(m.seconds > 0.4 && m.seconds < 20, `${file}: ${m.seconds} s`);
@@ -132,7 +132,7 @@ test('Actions: which part of a sitting or walking actor performs them', () => {
   assert.ok(bonesOf('arms').includes('LeftHand') && bonesOf('arms').includes('RightHand'));
   for (const part of ['arms', 'right', 'head'] as const) assert.ok(!bonesOf(part).some((b) => /Hips|Spine|Leg|Foot|Toe|Lid|Jaw/.test(b)), part);
   assert.deepEqual(STANCES.filter((s) => armsAreFree(s.id)).map((s) => s.id), [
-    'lean-left', 'lean-right', 'seated-chair', 'seated_arms_thighs', 'seated_leaning_table', 'seated-lounge', 'seated-cross', 'lying-up',
+    'lean-left', 'lean-right', 'seated-chair', 'seated_arms_thighs', 'seated_leaning_table', 'seated-lounge', 'seated-cross', 'seated-driving', 'seated-car', 'lying-up',
   ]);
   assert.deepEqual(STANCES.filter((s) => isLying(s.id)).map((s) => s.id), ['lying-up', 'lying-down', 'lying-left', 'lying-right']);
   assert.ok(isUpright(undefined) && isUpright('standing') && !isUpright('standing_point'));

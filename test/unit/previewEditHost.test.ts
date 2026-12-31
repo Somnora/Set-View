@@ -1268,6 +1268,114 @@ test('P1 host: Place puts a wall down, 3 m or 10 ft long, its front to the viewe
   assert.equal(app.architecture.wallCount, 2);
 });
 
+test('desktop editor: an actor dragged onto a chair sits down, dragged off it stands up; a step each', async () => {
+  let A = '', chair!: PropData;
+  const h = await harness((s) => {
+    A = createActor(s, { x: 0, y: 0, z: 0 }, 1).id;
+    chair = createPropData('office_chair', "Lead's chair", { x: 2, y: 0, z: 1 }, { rotationY: -1.2 });
+    s.props = [chair];
+  });
+  const { app, host } = h;
+  const actor = () => app.sceneData.actors[0], shown = () => app.actors.get(A)!;
+  const go = (d: PreviewDragHandle, x: number, z: number, free = false): void => {
+    const p = poseAt(x, 0, z, 1);
+    d.settle!(p, free);
+    d.moveTo(p);
+  };
+  const on = mustDrag(host.beginDrag({ kind: 'actor', id: A }));
+  go(on, 1, 0.5);
+  assert.equal(shown().jointStance, 'standing', 'on the way there they stand');
+  go(on, 2.1, 1.1, true);
+  assert.equal(shown().jointStance, 'standing', 'with Shift they stand there too');
+  go(on, 2.1, 1.1);
+  assert.equal(shown().jointStance, 'seated-chair', 'over the chair they sit');
+  assert.deepEqual([shown().root.position.x, shown().root.position.z, shown().root.rotation.y], [2, 1, -1.2], 'in it, facing its way');
+  assert.equal(actor().stance ?? 'standing', 'standing', 'the scene has them where they were until they are let go');
+  const before = h.steps();
+  assert.match(on.commit()!, /sits down \(Lead's chair\)/);
+  assert.equal(h.steps(), before + 1, 'one step');
+  assert.equal(actor().stance, 'seated-chair');
+  assert.deepEqual(actor().position, { x: 2, y: 0, z: 1 });
+  assert.equal(actor().rotationY, -1.2);
+
+  // Off again: called off first, then for good.
+  const off = mustDrag(host.beginDrag({ kind: 'actor', id: A }));
+  go(off, 0, 0);
+  assert.equal(shown().jointStance, 'standing');
+  off.cancel();
+  assert.equal(shown().jointStance, 'seated-chair', 'called off: they sit');
+  assert.equal(shown().root.position.x, 2);
+  const away = mustDrag(host.beginDrag({ kind: 'actor', id: A }));
+  go(away, 2.1, 1);
+  assert.equal(shown().jointStance, 'seated-chair', 'a little aside is still the chair');
+  go(away, -1, 0);
+  assert.equal(away.commit(), null);
+  assert.equal(actor().stance, 'standing');
+  host.undo();
+  assert.equal(actor().stance, 'seated-chair', 'one undo sits them down again');
+  assert.equal(actor().position.x, 2);
+});
+
+test('desktop editor: whoever sits on a chair goes where it goes', async () => {
+  let A = '', B = '', sofa!: PropData;
+  const h = await harness((s) => {
+    sofa = createPropData('couch_leather_3seater', undefined, { x: 0, y: 0, z: 0 });
+    s.props = [sofa];
+    const a = createActor(s, { x: 0.55, y: 0, z: 0.06 }, 0), b = createActor(s, { x: -0.55, y: 0, z: 0.8 }, 0);
+    a.stance = 'seated-lounge';
+    [A, B] = [a.id, b.id];
+  });
+  const { app, host } = h;
+  const at = (id: string) => app.actors.get(id)!.root;
+  const drag = mustDrag(host.beginDrag({ kind: 'prop', id: sofa.id }));
+  drag.moveTo(poseAt(3, 0, 1, Math.PI / 2));
+  assert.ok(close(at(A).position.x, 3.06, 1e-9) && close(at(A).position.z, 1 - 0.55, 1e-9), 'turned with it');
+  assert.ok(close(at(A).rotation.y, Math.PI / 2));
+  assert.equal(at(B).position.z, 0.8, 'who stands in front of it stays');
+  assert.equal(app.sceneData.actors[0].position.x, 0.55, 'only shown so far');
+  drag.cancel();
+  assert.ok(close(at(A).position.x, 0.55) && close(at(A).rotation.y, 0), 'called off');
+  const move = mustDrag(host.beginDrag({ kind: 'prop', id: sofa.id })), before = h.steps();
+  move.moveTo(poseAt(3, 0, 1, Math.PI / 2));
+  move.commit();
+  assert.equal(h.steps(), before + 1, 'one step for the sofa and whoever sits on it');
+  assert.ok(close(app.sceneData.actors[0].position.x, 3.06, 1e-9));
+  assert.equal(app.sceneData.actors[0].stance, 'seated-lounge');
+  host.undo();
+  assert.equal(app.sceneData.actors[0].position.x, 0.55);
+  assert.equal(app.sceneData.props![0].position.x, 0);
+
+  // Somebody walks there and sits down: their last mark goes along, the others stay.
+  const walker = app.sceneData.actors[1];
+  addKeyframe(walker, { x: -3, y: 0, z: 2 }, 0, 'standing');
+  addKeyframe(walker, { x: -0.55, y: 0, z: 0.06 }, 0, 'seated-chair');
+  const again = mustDrag(host.beginDrag({ kind: 'prop', id: sofa.id }));
+  again.moveTo(poseAt(1, 0, 0, 0));
+  again.commit();
+  assert.deepEqual(walker.keyframes.map((k) => +k.position.x.toFixed(6)), [-3, 0.45]);
+  app.keyframes.scrubTo(1);
+  assert.ok(close(at(B).position.x, 0.45, 1e-6), 'and playback goes there');
+});
+
+test('desktop editor: Place: Actor with a click on a chair seats them', async () => {
+  const h = await harness((s) => {
+    s.props = [createPropData('park_bench', undefined, { x: 0, y: 0, z: -2 })];
+  });
+  // The click goes through the seat of the bench and meets the floor behind it.
+  const from = { x: 0.5, y: 2.46, z: 2 }, to = { x: 0.5, y: 0.46, z: -2 }, l = Math.hypot(2, 4);
+  const ray = { origin: from, direction: { x: 0, y: (to.y - from.y) / l, z: (to.z - from.z) / l } };
+  const res = await h.host.place('actor', place('actor', 0.5, -2.92), ray);
+  assert.match(res.message!, /sits down \(Park Bench/);
+  const [a] = h.app.sceneData.actors;
+  assert.ok(close(a.position.x, 0.5) && close(a.position.z, -1.98, 1e-9), `on the bench (${a.position.x}, ${a.position.z})`);
+  assert.equal(a.stance, 'seated-chair');
+  assert.equal(h.steps(), 1);
+  const add = h.patches.find((p) => p.type === 'actor_add') as { actor: { stance?: string } };
+  assert.equal(add.actor.stance, 'seated-chair', 'the others get them seated');
+  await h.host.place('actor', place('actor', 2, 0));
+  assert.equal(h.app.sceneData.actors[1].stance ?? 'standing', 'standing');
+});
+
 test('P1 host: prop scale steps by 1.1 with a prop_update, and says so at the limit', async () => {
   let P = '';
   const h = await harness((s) => {

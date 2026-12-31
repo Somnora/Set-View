@@ -132,7 +132,7 @@ test('P8 continuity core: one side convention for the 180 line, eyelines and the
 
 test('P8 actor pose: the plain figure stands, sits and walks the right way round', () => {
   const j = p8Pose.createJointAngles();
-  assert.equal(P8_STANCES.length, 16);
+  assert.equal(P8_STANCES.length, 18);
   for (const stance of P8_STANCES) {
     p8Pose.stanceJointAngles(stance.id, j);
     const p = p8PoseFor(stance.id);

@@ -186,7 +186,7 @@
       const scanPiece = (re) => { const l = []; app.location.group.traverse((o) => { if (o.isMesh && re.test(o.name)) l.push(o); }); return l; };
 
       // Seven parts, so each stays well under a minute on a busy machine (scripts/smoke-headless.mjs runs them all); ?only=5,9 runs chosen sections.
-      const PARTS = { place: ['1b', '3', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], moves: ['15'], scenes: ['7b', '8', '12b', '4'], hands: ['H'], errors: ['E'] };
+      const PARTS = { place: ['1b', '3', '5d', '7', '9', '12'], build: ['5'], lights: ['6', '5b', '5c'], moves: ['15'], scenes: ['7b', '8', '12b', '4'], hands: ['H'], errors: ['E'] };
       const query = new URLSearchParams(location.search);
       const only = query.get('only')?.split(',') ?? Object.entries(PARTS).find(([k]) => query.has(k))?.[1] ?? null;
       const run = async (name, fn, always = false) => {
@@ -585,6 +585,48 @@
           } finally { Object.assign(store, real); }
           for (let i = 0; i < 5; i++) await undo();
           check(props().length === n0, `five Undos take them all away (${props().length - n0} left)`);
+        });
+
+        await run('5d a chair is to sit on', async () => {
+          await mode('dress'); await roomTo('hidden'); await mode('block');
+          const empty = () => !scene().props?.length && !scene().actors.length;
+          for (let i = 0; i < 20 && !empty(); i++) hook.undo();
+          const chair = (await app.props.addProp('office_chair', { x: -0.4, y: 0, z: -1.5 }, { rotationY: 0.7 })).data;
+          app.markDirty(); app.contentVersion++;
+          await placeArm('actor'); await pick(at(0.6, 0, -1.6)); await placeArm('none');
+          const actor = scene().actors.at(-1), root = () => app.actors.get(actor.id).root, shows = () => app.actors.get(actor.id).jointStance;
+          const off = (a, b) => Math.hypot(a.x - b.x, a.z - b.z), facing = actor.rotationY;
+          check((actor.stance ?? 'standing') === 'standing', 'placed on the floor, they stand');
+          await aim(centerOf(root())); await squeeze(true); await aim(world(at(-0.4, 0.47, -1.5))); await settle(100);
+          check(shows() === 'seated-chair' && off(root().position, chair.position) < 0.01, `carried, and the ray on the chair: they sit (${shows()})`);
+          stick('left', 0, 0); xr.controllers.left.updateButtonValue('trigger', 1); await settle(60);
+          check(shows() === 'standing', 'the other trigger held: no snapping, they stand');
+          xr.controllers.left.updateButtonValue('trigger', 0); await settle(60);
+          await squeeze(false); await settle();
+          check(actor.stance === 'seated-chair' && actor.rotationY === 0.7 && off(actor.position, chair.position) < 0.01, `let go, they sit on it, facing its way (${actor.stance}, ${f2(actor.rotationY)})`);
+          app.contextualRadial.hide();
+          const back = world(at(-0.4 - Math.sin(0.7) * 0.25, 0.8, -1.5 - Math.cos(0.7) * 0.25)), behind = back.clone().add(at(-Math.sin(0.7) * 0.6, 0.35, -Math.cos(0.7) * 0.6));
+          await aim(back, behind); await settle(100);
+          if (check(app.hover?.kind === 'prop', `the ray on the back of the chair is on the chair (${app.hover?.kind})`)) {
+            await squeeze(true); await aim(back.clone().add(at(0.8, 0, 0.4)), behind.clone().add(at(0.8, 0, 0.4))); await settle(100);
+            const p = app.props.get(chair.id).root.getWorldPosition(new THREE.Vector3()), q = root().getWorldPosition(new THREE.Vector3());
+            check(off(p, q) < 0.02, `the chair is carried with whoever sits on it (${f2(off(p, q))} m apart)`);
+            await squeeze(false); await settle();
+            check(off(chair.position, { x: -0.4, z: -1.5 }) > 0.4 && off(actor.position, chair.position) < 0.02 && actor.stance === 'seated-chair', `and they land together (${f2(chair.position.x)}, ${f2(chair.position.z)})`);
+            await undo();
+            check(off(scene().actors[0].position, { x: -0.4, z: -1.5 }) < 0.01 && off(scene().props[0].position, { x: -0.4, z: -1.5 }) < 0.01, 'one Undo takes both back');
+          }
+          const sitter = scene().actors[0];
+          app.contextualRadial.hide();
+          await aim(at(-0.4, 1.05, -1.5).applyMatrix4(app.contentRoot.matrixWorld)); await settle(100);
+          if (check(app.hover?.kind === 'actor', `the ray on their chest is on them (${app.hover?.kind})`)) {
+            await squeeze(true); await aim(world(at(0.7, 0, -1))); await settle(100); await squeeze(false); await settle();
+            check(sitter.stance === 'standing' && off(sitter.position, { x: 0.7, z: -1 }) < 0.1, `taken off the chair, they stand up (${sitter.stance})`);
+          }
+          await placeArm('actor'); await pick(at(-0.4, 0.47, -1.5)); await placeArm('none');
+          check(scene().actors.length === 2 && scene().actors[1].stance === 'seated-chair' && off(scene().actors[1].position, { x: -0.4, z: -1.5 }) < 0.01, 'Place: Actor with the ray on the chair seats them');
+          for (let i = 0; i < 8 && !empty(); i++) hook.undo();
+          check(empty(), 'all undone');
         });
 
         await run('5c a move plays to its end', async () => {

@@ -958,7 +958,7 @@ test('ueCoords: the SetView -> USD Z-up frame is a proper rotation that Unreal\'
 test('ueCoords: actor, prop and light rotators follow the SetView pose (stances, gizmo tilt, light aim)', () => {
   // Every stance: the Unreal basis equals the SetView body basis mapped to UE axes.
   for (const id of STANCES.map((p) => p.id) as StanceId[]) {
-    assert.equal(STANCES.length, 16, "all sixteen stances");
+    assert.equal(STANCES.length, 18, "all the stances");
     const br = poseFor(id).bodyRot;
     const heading = 0.7;
     const rot = svActorToUeRotator(heading, br);

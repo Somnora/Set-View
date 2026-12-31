@@ -12,7 +12,7 @@ import {
 } from '../../src/model.ts';
 import { cycleStance, isLying, isStanceId, poseFor, STANCES, type StanceId } from '../../src/pose.ts';
 
-test('STANCES: all 16 requested poses present, unique ids, finite targets', () => {
+test('STANCES: all 18 poses present, unique ids, finite targets', () => {
   const ids = STANCES.map((p) => p.id);
   const expected: StanceId[] = [
     'standing',
@@ -27,12 +27,14 @@ test('STANCES: all 16 requested poses present, unique ids, finite targets', () =
     'seated_leaning_table',
     'seated-lounge',
     'seated-cross',
+    'seated-driving',
+    'seated-car',
     'lying-up',
     'lying-down',
     'lying-left',
     'lying-right',
   ];
-  assert.equal(STANCES.length, 16);
+  assert.equal(STANCES.length, 18);
   assert.equal(STANCES.length, expected.length);
   const idSet = new Set<string>(ids);
   for (const id of expected) assert.ok(idSet.has(id), `missing stance ${id}`);
@@ -110,7 +112,7 @@ test('poseFor falls back to standing for unknown ids', () => {
   assert.equal(poseFor('nonsense').id, 'standing');
 });
 
-test('cycleStance wraps forward and back over all 16 poses', () => {
+test('cycleStance wraps forward and back over all 18 poses', () => {
   const n = STANCES.length;
   let id: string = 'standing';
   const seen = new Set<string>();
@@ -124,7 +126,7 @@ test('cycleStance wraps forward and back over all 16 poses', () => {
   assert.equal(cycleStance('nonsense', 1), STANCES[1 % n].id); // unknown treated as index 0
 });
 
-test('isStanceId accepts all 16 known ids, rejects junk', () => {
+test('isStanceId accepts all 18 known ids, rejects junk', () => {
   const allStances: StanceId[] = [
     'standing',
     'lean-left',
@@ -138,6 +140,8 @@ test('isStanceId accepts all 16 known ids, rejects junk', () => {
     'seated_leaning_table',
     'seated-lounge',
     'seated-cross',
+    'seated-driving',
+    'seated-car',
     'lying-up',
     'lying-down',
     'lying-left',

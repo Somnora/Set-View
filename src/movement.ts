@@ -185,6 +185,8 @@ export const STANCE_MOVES: Readonly<Record<StanceId, string>> = {
   seated_leaning_table: 'sit-table',
   'seated-lounge': 'sit-lounge',
   'seated-cross': 'sit-floor',
+  'seated-driving': 'car-drive',
+  'seated-car': 'car-ride',
   'lying-up': 'lie-up',
   'lying-down': 'lie-down',
   'lying-left': 'lie-left',

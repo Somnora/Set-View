@@ -157,6 +157,8 @@ export interface PreviewDragHandle {
    * snapped, into `pose`, whose numbers only the handle reads. False where the ray leads nowhere.
    */
   aim?(ray: RayLike, how: DragHow, pose: DragPose): boolean;
+  /** Where the editor would put it, and Shift is up (or down: `free`): it may know a better place there, a seat for one. Changes `pose`. */
+  settle?(pose: DragPose, free: boolean): void;
   /** One arrow key, `x` right and `y` down in the view, by `stepM` (default: over the floor, along the room's axes). */
   nudge?(x: number, y: number, viewYaw: number, stepM: number, pose: DragPose): void;
   /** False once the entity was rebuilt or removed under the gesture (undo, a load, a peer's patch). */
@@ -201,7 +203,8 @@ export interface PreviewEditHost {
   stopPlayback(): void;
   /** `grip`: what of a wall is held (default all of it). */
   beginDrag(sel: PreviewSelection, grip?: WallGrip): PreviewDragHandle | null;
-  place(kind: PlaceKind, pose: PlacePose): Promise<PreviewEditResult>;
+  /** `ray`: the click, which may point at a seat for whoever is placed. */
+  place(kind: PlaceKind, pose: PlacePose, ray?: RayLike): Promise<PreviewEditResult>;
   matchCameraToView(position: Vec3, rotation: Quat): PreviewEditResult;
   remove(sel: PreviewSelection): PreviewEditResult;
   setActorStance(id: string, stance: StanceId): PreviewEditResult;

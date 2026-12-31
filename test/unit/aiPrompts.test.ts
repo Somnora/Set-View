@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTION_WORDS, aiPrompts, cameraPrompt, colorWord, looksLike, STANCE_WORDS } from '../../src/aiPrompts.ts';
+import { ACTION_WORDS, aiPrompts, cameraPrompt, colorWord, looksLike, SEAT_WORDS, STANCE_WORDS } from '../../src/aiPrompts.ts';
 import { createWallData, WALL_FINISH_PRESETS, type WallFinishType } from '../../src/architecture.ts';
 import { lookAtQuat } from '../../src/lens.ts';
 import { lightAimFromDirection } from '../../src/lightRig.ts';
@@ -11,6 +11,7 @@ import { ACTIONS } from '../../src/movement.ts';
 import { PEOPLE } from '../../src/people.ts';
 import { STANCES } from '../../src/pose.ts';
 import { createPropData } from '../../src/props.ts';
+import { SEATS } from '../../src/seats.ts';
 import { createSolarEnvironmentConfig } from '../../src/solarConfig.ts';
 import { createSceneFromTemplate, SCENE_TEMPLATES } from '../../src/templates.ts';
 
@@ -62,6 +63,24 @@ test('AI prompts: the shot, who is where in the frame, how they stand and what t
   assert.match(words, /On the left in the background, a woman in a green top, (facing the camera|in three-quarter view[^.]*), sitting on a chair, reading\./, words);
   assert.match(words, /On the right in the foreground, a woman in a dark suit, seen from behind\./, words);
   assert.equal(words.match(/ a (man|woman) in /g)?.length, 3, words);
+});
+
+test('AI prompts: what people sit on is named, whatever way they sit', () => {
+  assert.deepEqual([...Object.keys(SEAT_WORDS), 'compact_car'].sort(), Object.keys(SEATS).sort(), 'every seat has its words; for a car the stance has them');
+  const { scene, cam, a } = set({ person: 'm-suit', stance: 'seated-chair' });
+  look(cam, { x: 0, y: 1.3, z: 3 }, { x: 0, y: 1.3, z: 0 });
+  assert.match(cameraPrompt(scene, cam), /facing the camera, sitting on a chair\./);
+  scene.props = [createPropData('couch_leather_3seater', undefined, { x: 0, y: 0, z: 0 })];
+  assert.match(cameraPrompt(scene, cam), /facing the camera, sitting on a sofa\./);
+  a.stance = 'seated_leaning_table';
+  assert.match(cameraPrompt(scene, cam), /, sitting on a sofa, leaning forward\./);
+  a.stance = 'seated-lounge';
+  assert.match(cameraPrompt(scene, cam), /, lounging on a sofa\./);
+  a.stance = 'standing';
+  assert.match(cameraPrompt(scene, cam), /facing the camera\./, 'who stands there does not sit');
+  scene.props = [createPropData('compact_car', undefined, { x: -0.37, y: 0, z: 0 })];
+  Object.assign(a, { stance: 'seated-driving', position: { x: 0, y: 0.26, z: 0 } });
+  assert.match(cameraPrompt(scene, cam), /facing the camera, at the wheel of a car\./);
 });
 
 test('AI prompts: a wall hides who is behind it, unless it is wild for that camera, and nobody is made up', () => {

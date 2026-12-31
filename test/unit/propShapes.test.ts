@@ -11,7 +11,7 @@ import { THEME_PROP_CATALOGS } from '../../src/setDressingEngine.ts';
 import { findKitPiece, stepBlocks, STEPS } from '../../src/setKit.ts';
 import type * as THREE from 'three';
 import { joinShapes, linearRgb, mix, Shape, tone, type ShapeMesh } from '../../src/shapes.ts';
-import { checkMesh } from '../helpers/shapeCheck.ts';
+import { checkMesh, topAt } from '../helpers/shapeCheck.ts';
 
 /** Quest 3 draws about a million triangles a frame at 72 fps: a set of fifty pieces must be a small part of that. */
 const MAX_TRIANGLES = 3200;
@@ -21,22 +21,6 @@ const BIG: Readonly<Record<string, number>> = { compact_car: 6000, street_tree: 
 const check = (name: string, m: ShapeMesh) => checkMesh(name, m, BIG[name] ?? MAX_TRIANGLES);
 
 const sizeOf = (m: ShapeMesh) => m.max.map((v, i) => v - m.min[i]);
-
-/** The highest surface straight above a place on the floor, no higher than `below`. */
-function topAt(m: ShapeMesh, x: number, z: number, below = Infinity): number {
-  let top = -Infinity;
-  for (let t = 0; t < m.indices.length; t += 3) {
-    const [a, b, c] = [0, 1, 2].map((k) => m.positions.subarray(m.indices[t + k] * 3, m.indices[t + k] * 3 + 3));
-    const d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
-    if (Math.abs(d) < 1e-12) continue;
-    const u = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d;
-    const v = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d;
-    if (u < 0 || v < 0 || u + v > 1) continue;
-    const y = u * a[1] + v * b[1] + (1 - u - v) * c[1];
-    if (y <= below && y > top) top = y;
-  }
-  return top;
-}
 
 test('shapes: a box, a tube and a turned piece are as big as asked, however their edges are finished', () => {
   const close = (a: number[], b: number[], what: string) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 2e-3, `${what}: ${a.map((x) => x.toFixed(3))} is not ${b}`));

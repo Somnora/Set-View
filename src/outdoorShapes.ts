@@ -99,12 +99,12 @@ function wheel(s: Shape, side: -1 | 1, z: number): void {
 
 function carSeat(s: Shape, x: number, z: number, w: number): void {
   const cloth = 0x4a4d53;
-  s.box(cloth, w, 0.14, 0.5, x, 0.46, z + 0.06, { r: 0.03 });
+  s.box(cloth, w, 0.14, 0.5, x, 0.44, z + 0.06, { r: 0.03 });
   s.at(x, 0.56, z - 0.17, () => {
     s.box(cloth, w, 0.6, 0.11, 0, 0, 0, { r: 0.035 });
     if (w < 0.8) s.box(cloth, w * 0.5, 0.16, 0.08, 0, 0.62, 0.01, { r: 0.03 });
     else s.both((i) => s.box(cloth, 0.24, 0.13, 0.08, i * 0.36, 0.61, 0.01, { r: 0.03 }));
-  }, { rx: -0.2 });
+  }, { rx: -0.29 });
 }
 
 function car(s: Shape, paint: number): void {
@@ -149,14 +149,15 @@ function car(s: Shape, paint: number): void {
       s.bar(BLACK, [side * 0.9055, 0.79, z], [side * 0.8835, 0.965, z], 0.004, 0.007, 0);
     }
   });
-  // Inside: a floor, seats, the dashboard, the wheel.
+  // Inside: a floor and the wall before the engine, seats, the dashboard, the wheel.
   s.box(PLASTIC, 1.6, 0.02, 2.9, 0, SILL + 0.02, -0.5, { r: 0 });
+  s.box(PLASTIC, 1.6, 0.6, 0.02, 0, SILL + 0.02, 0.94, { r: 0 });
   s.both((side) => carSeat(s, side * 0.37, -0.02, 0.5));
   carSeat(s, 0, -0.92, 1.26);
   s.box(PLASTIC, 1.5, 0.27, 0.36, 0, 0.7, 0.76, { r: 0.05 });
   s.box(PLASTIC, 0.2, 0.3, 0.9, 0, 0.27, 0.2, { r: 0 });
   s.box(PLASTIC, 1.5, 0.02, 0.72, 0, 0.93, -1.66, { r: 0 });
-  s.at(0.37, 0.915, 0.44, () => {
+  s.at(0.37, 0.945, 0.36, () => {
     const ring: number[] = [];
     for (let i = 0; i <= 14; i++) ring.push(Math.cos((i / 14) * TURN) * 0.18, Math.sin((i / 14) * TURN) * 0.18, 0);
     s.tube(BLACK, 0.014, ring, { sides: 5 });

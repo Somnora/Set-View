@@ -84,10 +84,11 @@ The first device in a room hosts it. A device that joins gets the host's scene a
 
 ## Major Features & Architecture
 
-### 1. People Who Play the Actors (20 People, 16 Stances, 19 Actions)
+### 1. People Who Play the Actors (20 People, 18 Stances, 19 Actions)
 - **20 people:** modeled from life, ten men and ten women, in day clothes and in uniform. Each new actor is somebody else. **Character Studio** (an actor's **Studio** button on the landing page) chooses who plays an actor, how tall they are, what they are doing and whom or which camera they look at, with a live view; in AR an actor's pop-up has **Change Person** and **Change Action**.
 - **Captured movement:** they breathe, blink and shift their weight, talk with their hands and mouth, turn head and eyes to whom they look at, and walk, stroll or run at the pace of the move with feet that hold the floor. 19 actions, from talking, listening and phoning to dancing, go with sitting and walking where they can. An actor can also perform a BVH motion capture file of your own.
-- **16 stances:** standing, leaning (L/R), pointing, reaching, hands on hips, arms crossed, five ways to sit, and lying four ways.
+- **18 stances:** standing, leaning (L/R), pointing, reaching, hands on hips, arms crossed, five ways to sit, at the wheel of a car and beside it, and lying four ways.
+- **They sit where you put them:** an actor put on a chair, a sofa or a bench sits down facing the right way, one put behind the wheel of the car drives, and the seat takes them along when it is moved. In the headset and in the desktop preview.
 - **Actor Scaling:** Dynamic height adjustment (0.5m to 2.5m) via the wrist menu and desktop prep UI, with scale-aware proximity ghosting.
 - **Per-Keyframe Stance & Scale:** Each keyframe mark stamps stance, scale, facing, and position. Playback smoothly interpolates walking between marks and settles into target stances ("walk to chair and sit").
 

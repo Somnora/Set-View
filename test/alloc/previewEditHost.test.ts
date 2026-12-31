@@ -33,7 +33,10 @@ test('alloc: the preview edit host drag handles move without allocating (moveTo 
     const cam = createCameraSetup(scene, { x: 0, y: 1.6, z: 4 }, quatFromYawPitch(0.4, -0.2), 35, '16:9');
     const light = createLight(scene, [2, 2.2, 1], 0.4, -0.2, 'spot');
     const prop = createPropData('directors_chair', undefined, { x: 1, y: 0, z: 2 }, { rotationY: 0.5, rotationX: 0.1 });
-    scene.props = [prop];
+    // More to sit on, and somebody on the chair: they are looked for, and go along.
+    scene.props = [prop, createPropData('couch_leather_3seater', undefined, { x: -3, y: 0, z: 1 }), createPropData('compact_car', undefined, { x: 5, y: 0, z: -4 })];
+    const sitter = createActor(scene, { x: 1, y: 0.25, z: 2 }, 0.5);
+    sitter.stance = 'seated-chair';
     const contentRoot = new THREE.Group();
     const actors = new ActorManager({} as never, scene);
     actors.setScene(scene);
@@ -84,12 +87,41 @@ test('alloc: the preview edit host drag handles move without allocating (moveTo 
         pose.z = sz - (i % 11) * 0.021;
         pose.yaw = syaw + (i % 23) * 0.05;
         if (!h.valid()) valid = false;
+        h.settle?.(pose, false);
         h.moveTo(pose);
       });
       assert.ok(valid, `${sel.kind}: the handle stayed valid`);
+      if (sel.kind === 'prop') assert.ok(Math.abs(actors.get(sitter.id)!.root.position.x - propRoot.position.x) < 0.1, 'whoever sits on the chair went with it');
       assert.ok(d < HEAP_BUDGET, `${sel.kind} moveTo: heap grew ${d} bytes over 10k calls`);
       h.cancel();
     }
+
+    // The headset: somebody carried past the seats, and a chair carried with somebody on it.
+    const seating = await import('../../src/controllers/seating.ts');
+    const xr = { ...app, build: { snapping: () => true }, views: { isShifted: false }, pendingReanchorActors: [] } as unknown as Parameters<typeof seating.carryActor>[0];
+    const carried = actors.get(actor.id)!, rc = new THREE.Raycaster(), at = { x: 0.5, y: 0, z: 0.5 };
+    let sat = 0;
+    const c0 = heapDelta((i) => {
+      at.x = -3 + ((i % 2000) - 1000) * 0.002; // slowly along the sofa: sitting down itself may allocate
+      at.z = 1 + (i % 7) * 0.02;
+      rc.ray.origin.set(at.x, 1.5, at.z + 2);
+      rc.ray.direction.set(0, -0.4, -0.9).normalize();
+      seating.carryActor(xr, carried, at, rc);
+      if (carried.jointStance === 'seated-lounge' || carried.jointStance === 'seated-chair') sat++;
+    });
+    assert.ok(sat > 500, `they sit now and then (${sat})`);
+    assert.ok(c0 < HEAP_BUDGET, `an actor in the hand: heap grew ${c0} bytes over 10k calls`);
+    seating.endActorCarry(carried);
+    const c1 = heapDelta((i) => {
+      pose.x = 1 + (i % 17) * 0.013;
+      pose.y = 0.1;
+      pose.z = 2 - (i % 11) * 0.021;
+      pose.yaw = 0.5 + (i % 23) * 0.05;
+      seating.carrySitters(xr, prop, pose);
+    });
+    assert.ok(Math.abs(actors.get(sitter.id)!.root.position.x - pose.x) < 0.1, 'carried along');
+    assert.ok(c1 < HEAP_BUDGET, `a chair in the hand: heap grew ${c1} bytes over 10k calls`);
+    seating.carrySitters(xr, null, null);
 
     // touchLock: with no collaboration controller, and through P2's touchEditLock.
     const t0 = heapDelta(() => host.touchLock(actor.id));

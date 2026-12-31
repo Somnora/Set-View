@@ -14,6 +14,7 @@ import { aspectValue, vecDistance, type ActorData, type CameraSetupData, type Li
 import { bodyOf, personInfo, PLAIN_FIGURE } from './people.ts';
 import type { StanceId } from './pose.ts';
 import { getBuiltinPropDefinition, type PropCategory } from './props.ts';
+import { sitsOn } from './seats.ts';
 import { wallAhead } from './setSpace.ts';
 import { calculateSolarEphemeris, type SolarPhase } from './solarEngine.ts';
 
@@ -31,10 +32,25 @@ export const STANCE_WORDS: Record<StanceId, string> = {
   seated_leaning_table: 'sitting, leaning forward',
   'seated-lounge': 'lounging in a seat',
   'seated-cross': 'sitting cross-legged on the floor',
+  'seated-driving': 'at the wheel of a car',
+  'seated-car': 'sitting in a car',
   'lying-up': 'lying on the back',
   'lying-down': 'lying face down',
   'lying-left': 'lying on one side',
   'lying-right': 'lying on one side',
+};
+
+/** Where somebody sits, by the piece they sit on (SEATS in seats.ts). */
+export const SEAT_WORDS: Readonly<Record<string, string>> = {
+  directors_chair: "on a director's chair",
+  office_chair: 'on an office chair',
+  couch_leather_3seater: 'on a sofa',
+  park_bench: 'on a park bench',
+  cafe_chair: 'on a cafe chair',
+  picnic_table: 'at a picnic table',
+  bus_shelter: 'on the bench of a bus shelter',
+  leather_chair: 'in an armchair',
+  chaise_lounge: 'on a chaise longue',
 };
 
 /** Every action (ACTIONS in movement.ts) in words. */
@@ -166,10 +182,19 @@ function walkWords(view: View, actor: ActorData): string {
   return away > 0 ? 'walking away from the camera' : 'walking toward the camera';
 }
 
-function personWords(view: View, actor: ActorData, spot: FrameSpot, subjectAhead: number): string {
+/** "sitting on a sofa, leaning forward": the stance, and what they sit on. */
+function stanceWords(scene: SceneData, actor: ActorData): string {
+  const words = STANCE_WORDS[actor.stance ?? 'standing'] ?? '';
+  const id = sitsOn(scene, actor);
+  const type = scene.props?.find((p) => p.id === id)?.assetId ?? scene.setDressing?.settledItems.find((i) => i.id === id)?.propType;
+  const seat = type && SEAT_WORDS[type];
+  return seat ? words.replace(/^(sitting|lounging)( on a chair| in a seat)?/, `$1 ${seat}`) : words;
+}
+
+function personWords(view: View, scene: SceneData, actor: ActorData, spot: FrameSpot, subjectAhead: number): string {
   const depth = spot.ahead - subjectAhead;
   const place = [spot.across < -0.33 ? 'on the left' : spot.across > 0.33 ? 'on the right' : 'in the middle', depth > 1.5 ? 'in the background' : depth < -0.6 ? 'in the foreground' : ''];
-  const stance = STANCE_WORDS[actor.stance ?? 'standing'] ?? '';
+  const stance = stanceWords(scene, actor);
   const does = [
     actor.stance?.startsWith('lying') ? '' : facingWords(view, actor),
     actor.animationClip === 'crouch' ? '' : stance,
@@ -269,7 +294,7 @@ export function cameraPrompt(scene: SceneData, cam: CameraSetupData): string {
 
   const size = classifyShotSize(cam.lensFocalLength, cam.aspect, cameraFormat(cam), distM, subject?.heightM).shotSizeLabel.split(/ [/(]/)[0];
   const out: string[] = [`${subject ? `${size[0]}${size.slice(1).toLowerCase()}` : 'Shot of the set, nobody in it'}${angleWords(cam, subject?.eyes.y)}.`];
-  for (const s of seen.slice(0, DESCRIBED)) out.push(personWords(view, s.actor, s.spot, subject.spot.ahead));
+  for (const s of seen.slice(0, DESCRIBED)) out.push(personWords(view, scene, s.actor, s.spot, subject.spot.ahead));
   if (seen.length > DESCRIBED) out.push(`And ${seen.length - DESCRIBED} more people.`);
   out.push(setWords(view, scene, on));
 

@@ -47,6 +47,8 @@ const EYES: Record<StanceId, readonly number[]> = {
   seated_leaning_table: [0, 721, 133, -5, 752, 0],
   'seated-lounge': [-2, 737, 92, 16, 732, 93],
   'seated-cross': [-5, 448, 52, 8, 446, 30],
+  'seated-driving': [-3, 640, -72, 0, 635, -59],
+  'seated-car': [-3, 640, -72, 0, 635, -59],
   'lying-up': [-3, 134, -932, 9, 115, -934],
   'lying-down': [52, 63, 938, 48, 75, 940],
   'lying-left': [-897, 109, 131, -908, 137, 105],

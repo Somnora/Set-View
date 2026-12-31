@@ -29,3 +29,19 @@ export function checkMesh(name: string, m: ShapeMesh, mostTriangles: number): vo
   }
   assert.equal(wrong, 0, `${name}: ${wrong} triangles face inwards`);
 }
+
+/** The highest surface straight above a place on the floor, no higher than `below`. */
+export function topAt(m: ShapeMesh, x: number, z: number, below = Infinity): number {
+  let top = -Infinity;
+  for (let t = 0; t < m.indices.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => m.positions.subarray(m.indices[t + k] * 3, m.indices[t + k] * 3 + 3));
+    const d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+    if (Math.abs(d) < 1e-12) continue;
+    const u = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d;
+    const v = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d;
+    if (u < 0 || v < 0 || u + v > 1) continue;
+    const y = u * a[1] + v * b[1] + (1 - u - v) * c[1];
+    if (y <= below && y > top) top = y;
+  }
+  return top;
+}

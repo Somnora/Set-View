@@ -9,7 +9,7 @@ The right hand is the pointer by default (`InputManager.pointerHand()`). "Left" 
 | Input | Action |
 |---|---|
 | Right trigger or pinch | Press the wheel or wrist menu; select; place when a tool is armed |
-| Right grip (hold) | Carry an actor, camera or prop (Block); furniture or a prop (Dress); the miniature (Mini); the monitor (Camera View); a light (Block): hold it and the right stick aims it (P3, see Lights in AR) |
+| Right grip (hold) | Carry an actor, camera or prop (Block; an actor carried onto a chair [sits down](#sitting-down)); furniture or a prop (Dress); the miniature (Mini); the monitor (Camera View); a light (Block): hold it and the right stick aims it (P3, see Lights in AR) |
 | Right stick left or right | Spin what you hold; aim a held light (also up and down); focal length (Camera View, frame lines); snap-turn |
 | Right stick click | Teleport to the reticle (Full view) |
 | A | Commit camera (frame lines); capture PNG (Camera View) |
@@ -116,6 +116,22 @@ A Quest cannot show page dialogs in AR, so the buttons that open a studio (Scrip
 | Motion capture | Open a BVH file (a capture suit, a phone app, Blender) and the actor performs it whenever it is not walking. Save this movement as BVH takes the present one to Blender or Unreal |
 
 In AR, **Change Action** and **Change Person** in the actor's pop-up step through the same lists, one press each. For the moment a person takes to load, and if a file cannot be loaded, a plain figure stands in.
+
+### Sitting down
+
+Put an actor on a chair, a sofa or a bench, or into the car, and they sit down there, facing the way the seat does. Take them off it and they stand up.
+
+| Where | How |
+|---|---|
+| 3D preview | Drag the actor over the seat, or choose Place: Actor and click on the seat. **Shift** during a drag puts them down without sitting |
+| AR (Block) | Carry the actor (right grip) and point at the seat, or arm Place: Actor and pull the trigger on it. The controllers tick when somebody sits down. Holding the **off-hand trigger** puts them down without sitting |
+
+- **What has seats:** the director's, office and cafe chairs, the leather sofa, the park bench, the picnic table, the bus shelter and the compact car, and from the Set Dressing studio the armchair and the chaise longue. A piece that lies on its side has none.
+- **One person to a seat.** A taken seat is passed over for the next free one.
+- **In the car** whoever is behind the wheel drives, the others ride along. Both are also stances of their own (Drive and Ride) for a car you bring as an upload.
+- **On a high chair** and in the car they are lifted to the right height; a child sits higher than a tall man.
+- **The seat takes its people along.** Move or turn the piece and whoever sits on it stays on it, and so does the mark where somebody walks up and sits down. It is one undo step.
+- They keep a way of sitting you have chosen (arms on thighs, leaning forward, lounging) from one chair to the next.
 
 ## Takes and photos
 
@@ -457,7 +473,7 @@ The 3D preview (**Preview** on a scene card) edits the scene with the mouse and 
 | Input | What it does |
 |---|---|
 | Click | Selects the actor, camera, prop, light, wall, door or window under the pointer. A click on the floor, the scan or the sky clears the selection |
-| Drag the selected actor, camera, prop or light | Moves it. The orbit pauses for that drag only. Actors, cameras and lights snap their position (the grid; flush with a wall face; actors also onto a riser, an apple box or a sidewalk) and are never turned by a snap. Props get AR's release snap: flush to wall faces, onto wall ends, onto platform and apple-box tops and the scan's planes, the grid, and the heading squared to a wall within 1 m or to the 15 degree step. The grid is 1 ft (imperial) or 10 cm (metric), from the Units setting |
+| Drag the selected actor, camera, prop or light | Moves it. The orbit pauses for that drag only. Actors, cameras and lights snap their position (the grid; flush with a wall face; actors also onto a riser, an apple box or a sidewalk) and are never turned by a snap. An actor dragged over a seat sits down on it ([Sitting down](#sitting-down)). Props get AR's release snap: flush to wall faces, onto wall ends, onto platform and apple-box tops and the scan's planes, the grid, and the heading squared to a wall within 1 m or to the 15 degree step. The grid is 1 ft (imperial) or 10 cm (metric), from the Units setting |
 | Drag a selected door or window | Moves it along its wall, a window also up and down |
 | Drag a dot of the selected wall | The middle one moves the wall, the ones at its ends stretch it. Walls that meet it come along; with Alt it is this wall alone |
 | Shift during a drag | Suspends snapping, as the off-hand trigger does in AR |

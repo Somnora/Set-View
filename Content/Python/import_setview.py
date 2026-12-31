@@ -9,7 +9,7 @@ Features:
     the format or of the camera's lens as a desqueezed filmback), focal length,
     T-stop, aspect ratio, focus distance (or focus-target actor), and transform
     (SetView m -> Unreal cm).
-  - Placeholder actors at their marks, facings, heights and all 16 stances of
+  - Placeholder actors at their marks, facings, heights and all 18 stances of
     src/pose.ts.
   - A LevelSequence that plays what SetView plays, frame for frame: walks, camera
     moves, zooms, focus pulls, cameras that follow an actor, and a camera cut.
@@ -178,7 +178,7 @@ _HALF_PI = math.pi / 2.0
 # sv_direction_to_ue + ue_basis_to_rotator keeps exactly one definition of the
 # handedness convention, so a stance cannot drift away from it again.
 STANCES: Dict[str, Dict[str, Any]] = {
-    # All 16 stances of src/pose.ts (test/import-test.py checks this table
+    # All 18 stances of src/pose.ts (test/import-test.py checks this table
     # against pose.ts, so a stance added there fails the test until it is here).
     'standing': {'bodyLift': 0.0, 'bodyRot': (0.0, 0.0, 0.0)},
     'lean-left': {'bodyLift': 0.0, 'bodyRot': (0.0, 0.0, 0.2)},
@@ -192,6 +192,8 @@ STANCES: Dict[str, Dict[str, Any]] = {
     'seated_leaning_table': {'bodyLift': -0.42, 'bodyRot': (0.0, 0.0, 0.0)},
     'seated-lounge': {'bodyLift': -0.50, 'bodyRot': (-0.35, 0.0, 0.0)},
     'seated-cross': {'bodyLift': -0.62, 'bodyRot': (0.0, 0.0, 0.0)},
+    'seated-driving': {'bodyLift': -0.432, 'bodyRot': (0.0, 0.0, 0.0)},
+    'seated-car': {'bodyLift': -0.432, 'bodyRot': (0.0, 0.0, 0.0)},
     'lying-up': {'bodyLift': 0.0, 'bodyRot': (-_HALF_PI, 0.0, 0.0)},
     'lying-down': {'bodyLift': 0.0, 'bodyRot': (_HALF_PI, 0.0, 0.0)},
     'lying-left': {'bodyLift': 0.0, 'bodyRot': (0.0, 0.0, _HALF_PI)},
@@ -508,6 +510,8 @@ EYES: Dict[str, Tuple[int, int, int, int, int, int]] = {
     'seated_leaning_table': (0, 721, 133, -5, 752, 0),
     'seated-lounge': (-2, 737, 92, 16, 732, 93),
     'seated-cross': (-5, 448, 52, 8, 446, 30),
+    'seated-driving': (-3, 640, -72, 0, 635, -59),
+    'seated-car': (-3, 640, -72, 0, 635, -59),
     'lying-up': (-3, 134, -932, 9, 115, -934),
     'lying-down': (52, 63, 938, 48, 75, 940),
     'lying-left': (-897, 109, 131, -908, 137, 105),

@@ -10,7 +10,7 @@ TypeScript engines they mirror, outside Unreal:
   * nDisplay: parse_ndisplay_config reads what generateNDisplayConfigXml writes.
   * LiveLink: the TCP server answers a ping on loopback, queues packets, drops a
     client whose line passes MAX_LINE_BYTES, and stop() closes live clients.
-  * UE importer: actor (all 16 stances), light, camera and prop rotators, wall
+  * UE importer: actor (all 18 stances), light, camera and prop rotators, wall
     pieces and furniture placement equal src/ueCoords.ts / architecture.ts /
     scan.ts; the set-dressing rotator agrees with the importer's basis solver.
   * UE importer, package path (P4), against SetView's REAL renderer code run
@@ -279,7 +279,7 @@ def livelink_loopback():
 # --- UE importer and set-dressing parity with ueCoords --------------------------------------
 
 def importer_rotators_match_ts():
-    assert len(T["actorRotators"]) == 16
+    assert len(T["actorRotators"]) == 18
     for row in T["actorRotators"]:
         rotator_close(imp.sv_actor_rotator(row["heading"], row["stance"]), row["rot"], f'stance {row["stance"]}', 1e-5)
     for row in T["lightRotators"]:
@@ -716,9 +716,9 @@ if __name__ == "__main__":
         ("DMX buffers are per Port-Address; slot 512 guard", dmx_buffers_keep_subnets_apart),
         ("nDisplay parser reads generateNDisplayConfigXml", ndisplay_parses_ts_xml),
         ("LiveLink loopback: ping, packets, oversize line, stop closes clients", livelink_loopback),
-        ("importer rotators equal ueCoords (16 stances, lights, cameras, tilted props)", importer_rotators_match_ts),
+        ("importer rotators equal ueCoords (18 stances, lights, cameras, tilted props)", importer_rotators_match_ts),
         ("importer filmbacks equal cameraFormat (4 formats, 3 aspects, with and without a lens)", importer_filmbacks_match_ts),
-        ("importer subject and focus of a camera equal cameraSubject.ts (160 shots, 16 stances)", importer_shots_match_ts),
+        ("importer subject and focus of a camera equal cameraSubject.ts (160 shots, 18 stances)", importer_shots_match_ts),
         ("importer walks, camera moves, zooms, focus pulls and follows equal sceneFrames.ts, frame by frame (36 scenes)", importer_moves_match_ts),
         ("importer wall pieces and furniture equal architecture.ts / scan.ts", importer_walls_and_furniture_match_ts),
         ("set-dressing rotator equals the importer basis solver", setdressing_rotator_matches_importer),

@@ -30,7 +30,7 @@ import type { App } from '../main.ts';
 import type { ActorObject } from '../actors.ts';
 import { cameraFormat } from '../lens.ts';
 import { cameraSpeed, createLight, MAX_CAMERA_KEYFRAMES, MAX_KEYFRAMES, sensorFormat, type LightData, type LightType, type SceneData } from '../model.ts';
-import { poseFor } from '../pose.ts';
+import { poseFor, type StanceId } from '../pose.ts';
 import { getBuiltinPropDefinition, stepPropScaleInto } from '../props.ts';
 import { quatYaw } from '../scan.ts';
 import { LIGHT_MAX_INTENSITY, LIGHT_MIN_INTENSITY, LIGHT_TYPES, lightFieldsPatch, type LightPatchField } from '../lightRig.ts';
@@ -48,7 +48,9 @@ import {
   type LockResult,
 } from '../previewEdit.ts';
 import type { LightEditPatch, PreviewDragHandle, PreviewEditHost, PreviewEditResult } from '../previewEditTypes.ts';
+import { createSeatSpot, seatAt, sitsOn, stanceOnSeat } from '../seats.ts';
 import { previewWalls } from './previewWalls.ts';
+import { sitDownAt, SittersOf } from './seating.ts';
 import type { SurfaceQueryHost } from './surfaceQuery.ts';
 
 /**
@@ -247,6 +249,16 @@ export function previewEditHost(app: App): PreviewEditHost {
     const { root, data } = obj;
     const start = poseOf(data.position.x, data.position.y, data.position.z, data.rotationY);
     const last = poseOf(start.x, start.y, start.z, start.yaw);
+    /** On a seat they sit; off the one they sat on they stand up. */
+    const sat = sitsOn(app.sceneData, data) !== null;
+    const seat = createSeatSpot();
+    let on: string | null = null;
+    let stance = data.stance;
+    const show = (to: StanceId | undefined): void => {
+      if (to === stance) return;
+      stance = to;
+      app.actors.applyStance(obj, to);
+    };
     return {
       kind: 'actor',
       id,
@@ -255,6 +267,16 @@ export function previewEditHost(app: App): PreviewEditHost {
       halfDepthM: ACTOR_HALF_DEPTH_M,
       snapYaw: false,
       valid: () => app.actors.get(id) === obj,
+      settle: (pose, free) => {
+        on = !free && seatAt(app.sceneData, data, pose, seat) ? seat.on : null;
+        if (on !== null) {
+          pose.x = seat.x;
+          pose.y = seat.y;
+          pose.z = seat.z;
+          pose.yaw = seat.yaw;
+        }
+        show(on !== null ? stanceOnSeat(seat, data.stance) : sat ? 'standing' : data.stance);
+      },
       moveTo: (p) => {
         root.position.set(p.x, p.y, p.z);
         root.rotation.y = p.yaw;
@@ -266,14 +288,21 @@ export function previewEditHost(app: App): PreviewEditHost {
       commit: () => {
         // Data and root; actor_move goes out through markDirty's diffBlocking.
         app.actors.applyPose(obj, { x: last.x, y: last.y, z: last.z }, last.yaw);
+        if (stance && stance !== data.stance) app.actors.setStance(obj, stance);
         app.markDirty();
-        return null;
+        return on !== null ? satDown(data.name, on) : null;
       },
       cancel: () => {
         root.position.set(data.position.x, data.position.y, data.position.z);
         root.rotation.y = data.rotationY;
+        show(data.stance);
       },
     };
+  };
+
+  const satDown = (name: string, on: string): string => {
+    const piece = app.props.get(on)?.data.name ?? app.sceneData.setDressing?.settledItems.find((it) => it.id === on)?.name;
+    return `${name} sits down${piece ? ` (${piece})` : ''}. Shift: not on a seat.`;
   };
 
   const cameraHandle = (id: string): PreviewDragHandle | null => {
@@ -316,6 +345,7 @@ export function previewEditHost(app: App): PreviewEditHost {
     const depth = getBuiltinPropDefinition(data.assetId)?.dimensions.depth ?? 0.5;
     const start = poseOf(data.position.x, data.position.y, data.position.z, data.rotationY);
     const last = poseOf(start.x, start.y, start.z, start.yaw);
+    const sitters = new SittersOf(app, data);
     return {
       kind: 'prop',
       id,
@@ -331,8 +361,10 @@ export function previewEditHost(app: App): PreviewEditHost {
         last.y = p.y;
         last.z = p.z;
         last.yaw = p.yaw;
+        sitters.follow(last);
       },
       commit: () => {
+        sitters.stay(last);
         app.props.updateProp(id, { position: { x: last.x, y: last.y, z: last.z }, rotationY: last.yaw });
         app.collab.broadcast({
           type: 'prop_move',
@@ -348,6 +380,7 @@ export function previewEditHost(app: App): PreviewEditHost {
       cancel: () => {
         root.position.set(data.position.x, data.position.y, data.position.z);
         root.rotation.set(data.rotationX ?? 0, data.rotationY, data.rotationZ ?? 0, 'YXZ');
+        sitters.back();
       },
     };
   };
@@ -471,16 +504,17 @@ export function previewEditHost(app: App): PreviewEditHost {
       }
     },
 
-    place: async (kind, pose) => {
+    place: async (kind, pose, ray) => {
       stop();
       const at = pose.position;
       switch (kind) {
         case 'actor': {
           const obj = app.actors.spawn(at, pose.rotationY);
+          const on = sitDownAt(app, obj, at, ray ?? null);
           app.contentVersion++;
           app.collab.broadcast({ type: 'actor_add', actor: obj.data });
           app.markDirty();
-          return { ok: true, message: `${obj.data.name} placed.`, select: { kind: 'actor', id: obj.data.id } };
+          return { ok: true, message: on !== null ? satDown(obj.data.name, on) : `${obj.data.name} placed.`, select: { kind: 'actor', id: obj.data.id } };
         }
         case 'camera': {
           // placeAtPose picks the lens AR's Place: Camera would (the active camera's focal, or Eyes, or 35 mm;

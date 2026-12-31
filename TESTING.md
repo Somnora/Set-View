@@ -296,7 +296,7 @@ The 3D preview edits the scene with the mouse and keyboard (controls: [docs/cont
 
 - `npm test`: `previewEdit` (keys on QWERTY, QWERTZ, AZERTY and non-Latin layouts, nudges, turns, the gesture rules, the drag maths, kit tops, picking per view, the inspector model), `snapContext` (the same snap candidates as the AR build tools), `previewEditor` (picking, drags over the floor, a Ghost scan, deck tops and walls, keys, undo and redo, Match Cam to View, Place, the inspector, lost locks), `previewEditHost` (one undo step and the right patch per edit, playback stopped first), `surfaceGrid` (the desktop rule for the set's shell), `collab` (an actor's height goes out as `actor_move` with `scale`) and `entrySize` (the 450 kB check). Allocation tests: a drag move (the grid's edge check included), an R+drag move, a frame of the editor (idle, a wall selected, and during a drag with the content version bumped every frame), the App-side drag handles, and the desktop surface query.
 - `npm run build` ends with `scripts/check-entry-size.mjs`, which fails when the startup entry reaches 450,000 bytes (`npm run check:entry` runs it alone).
-- Headed smoke `preview?edit` (`npm run smoke:headless -- --headed 'preview?edit'`; passed headed on 2026-12-10, four runs out of four), through the real app: click-select an actor (the inspector lists 16 stances), drag it 1 m onto the 10 cm grid without moving the orbit, Ctrl+Z and Ctrl+Shift+Z (one step each way), R+drag (-30 degrees), a held ArrowRight (one undo step), Match Cam to View (CAM A at the view, `camera_add`, the view backs off 0.75 m), click a seated realistic actor through its pick proxy and Delete it (`actor_remove`), the light's Kelvin in the inspector (`light_update`), a wall (brick, its end dragged by the dot, a typed length, a door added, dragged, opened with the slider and deleted: seven undo steps), Place: Actor and Place: Wall, and the Escape cascade.
+- Headed smoke `preview?edit` (`npm run smoke:headless -- --headed 'preview?edit'`; passed headed on 2026-12-10, four runs out of four), through the real app: click-select an actor (the inspector lists 18 stances), drag it 1 m onto the 10 cm grid without moving the orbit, Ctrl+Z and Ctrl+Shift+Z (one step each way), R+drag (-30 degrees), a held ArrowRight (one undo step), Match Cam to View (CAM A at the view, `camera_add`, the view backs off 0.75 m), click a seated realistic actor through its pick proxy and Delete it (`actor_remove`), the light's Kelvin in the inspector (`light_update`), a wall (brick, its end dragged by the dot, a typed length, a door added, dragged, opened with the slider and deleted: seven undo steps), Place: Actor and Place: Wall, and the Escape cascade.
 
 ### At a laptop
 
@@ -309,6 +309,22 @@ The 3D preview edits the scene with the mouse and keyboard (controls: [docs/cont
 - [ ] Hold Esc during a drag: the move is cancelled and the preview stays open. Hold R, press Cmd+Z, let go of R before Cmd: a click on the floor then clears the selection instead of turning it.
 - [ ] Type into Lens mm while a collaborator edits the scene: the field keeps its focus and your digits. A wall made wild with no camera, then a camera added: Wild for every camera, and one press clears it.
 - [ ] Edit locks with a collaborator in LAN Live Sync: drag an actor in one browser while the other holds it (see "LAN collaboration (P2)" below).
+
+## Sitting down
+
+Controls: [docs/controls.md](docs/controls.md), "Sitting down".
+
+### Verified headset-free
+
+- `npm test`: `seats` (every seat is a cushion of its piece's real shape at the stated height with room for the legs in front; nearest and taken seats, tipped pieces, tall chairs, the car, small and tall people, a ray through a cushion), `previewEditHost` (on a chair, off it, called off, one undo step, a sofa that takes along whoever sits on it and the mark where somebody will sit), `personRenderer` (people at the wheel and beside it: hips, head, eyes, heels on the floor of the car). Memory tests: an actor and a chair in the hand.
+- Headless smoke `ar-emulator?place`: with real controller rays, an actor carried onto a chair sits, not while the off-hand trigger is held, the chair carried with them, taken off again, Place: Actor on the chair, everything undone.
+- Looked at on 2026-12-31: people on every kind of seat and in the car, from several sides.
+
+### On a headset
+
+- [ ] Carry an actor to a chair, point at the seat and let go: they sit, facing the way the chair does, with one tick in the controllers. Carry them away: they stand.
+- [ ] Grip the back of the chair and carry it: whoever sits on it comes along, without lagging behind.
+- [ ] Put somebody behind the wheel of the car (Props, Outdoors & Street) and look in through the window at eye height.
 
 ## Walls, doors and windows
 

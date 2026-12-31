@@ -1,6 +1,6 @@
 # The people
 
-`public/people` holds the 20 people who play SetView's actors and the 39 things they do, each done by a man and by a
+`public/people` holds the 20 people who play SetView's actors and the 41 things they do, each done by a man and by a
 woman. All of it comes from the [Microsoft Rocketbox Avatar Library](https://github.com/microsoft/Microsoft-Rocketbox)
 (MIT; the notice is `public/people/LICENSE.txt` and has to ship with the files): people modeled from life, and movement
 captured from performers. The scripts here make the folder from the library. Nobody needs them to run or build SetView.
@@ -45,6 +45,6 @@ After a change to `moves.json`, `clips.py` or `poses.py` only the movements have
 - 59 bones. The rest of the face, beyond eyes, lids and jaw, hands its weight to the head.
 - A movement is cut where its end meets its beginning, and thinned to the frames and bones it needs. Someone who stands,
   or sits, stays on the actor's mark; a walk keeps its speed, so that the feet hold the floor.
-- Leaning, pointing, reaching, hands on hips (the men's), sitting cross-legged and lying have no performance in the
+- Leaning, pointing, reaching, hands on hips (the men's), sitting cross-legged or in a car and lying have no performance in the
   library. `poses.py` puts arms and legs where they belong on top of a captured performance, so those people breathe and
   shift too, and lays the body on the floor by its real surface.

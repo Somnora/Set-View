@@ -59,6 +59,7 @@ export const PURE_MODULES = [
   'spatialInteraction',
   'architecture',
   'wallEdits',
+  'seats',
   'setKit',
   'props',
   'collab',
@@ -378,6 +379,9 @@ const ON_DEMAND_MODULES = [
   'registration',
   'plan',
   'ui/modalShell',
+  // Who sits where: the headset, the desktop editor, the AI prompts.
+  'seats',
+  'controllers/seating',
   // What can be done to a wall: the headset's pop-up, the desktop editor, the starters.
   'wallEdits',
   'dimensions',

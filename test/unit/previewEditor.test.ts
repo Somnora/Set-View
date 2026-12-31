@@ -1951,7 +1951,7 @@ test('PreviewInspector: the DOM contract (fields, actions, live ranges, blur aft
     assert.equal(root.children[2].className, 'pi-hint');
     const stance = root.find('data-field', 'stance');
     assert.equal(stance.tagName, 'SELECT');
-    assert.equal(stance.children.length, 16, 'all 16 stances');
+    assert.equal(stance.children.length, 18, 'all 18 stances');
     assert.equal(stance.value, 'standing');
     stance.value = 'lying-left';
     stance.fire('change');

@@ -273,6 +273,51 @@ def sit_floor(fig, body):
         fig.hand(side, (-s * 0.25, -0.35, 1), (0, -1, -0.3))
 
 
+#: The seat of a car over the floor under one's heels, against 0.46 m of a chair; how far one leans back in it; and the
+#: middle and radius of its steering wheel, from the driver's place on that floor (src/outdoorShapes.ts has the car).
+CAR_SEAT, CAR_LEAN, WHEEL, WHEEL_R = 0.30, 17, np.array([0, 0.685, 0.34]), 0.18
+
+
+def car(fig, body, made, drives):
+    """In a car: leaning back, the legs out in front. A driver has the hands on the wheel and a foot on the pedal."""
+    fig.calm(0.6)
+    fig.hips[:, [0, 2]] -= fig.hips.mean(0)[[0, 2]]
+    fig.hips[:, 1] -= 0.46 - CAR_SEAT
+    fig.tilt(axis(1, 0, 0, -CAR_LEAN), fig.hips.mean(0))
+    fig.bend(axis(1, 0, 0, CAR_LEAN - 4), ('Neck', 'Head'))
+    legs = ((0.03, 0.62), (-0.01, 0.68)) if drives else ((0.02, 0.62), (0.03, 0.66))
+    for (side, s), (out, ahead) in zip((('Left', 1), ('Right', -1)), legs):
+        tip = 0.5 if drives and side == 'Right' else 0.3
+        fig.lay(side, body, (s * out, ahead), (s * 0.16, 1, 0.25), (s * 0.12, tip, 1), (0, 1, -tip))
+    if not drives:
+        for side, s in (('Left', 1), ('Right', -1)):
+            hip, knee = fig.at(side + 'UpLeg').mean(0), fig.at(side + 'Leg').mean(0)
+            fig.reach(side, 'arm', hip * 0.36 + knee * 0.64 + [-s * 0.03, 0.105, 0], (s * 1, -0.4, -0.7))
+            fig.hand(side, (-s * 0.42, -0.12, 1), (0, -1, -0.1))
+        return
+    # Up along the wheel, which leans away from the driver, and where the hands hold it: a little above its middle.
+    up = qrot(axis(1, 0, 0, np.degrees(0.4)), Y)
+    grip = shape(fig.rig, made['knock'], 'Right', fist_frame(fig.rig, made['knock'], 'Right'))
+    for side, s in (('Left', 1), ('Right', -1)):
+        a = np.radians(24 if s > 0 else 12)
+        rim = WHEEL + WHEEL_R * (np.array([s * np.cos(a), 0, 0]) + up * np.sin(a))
+        fingers = norm(np.array([-s * 0.1, 0.3, 1.0]))
+        fig.reach(side, 'arm', rim - fingers * 0.085 + [s * 0.028, 0.012, 0], (s * 0.75, -1, -0.15))
+        fig.hand(side, fingers, (-s * 1, -0.12, 0.2))
+        fig.fingers(side, grip if side == 'Right' else mirrored(fig, grip))
+
+
+def mirrored(fig, shape):
+    """How the left hand holds what the right one does: every finger's turn from rest, mirrored across the body."""
+    out = {}
+    for n, q in shape.items():
+        right, left = fig.rig.i('Right' + n), fig.rig.i('Left' + n)
+        to_right, to_left = fig.rest_q[right], fig.rest_q[left]
+        turn = qmul(to_right, qmul(qmul(qinv(fig.rig.rest_q[right]), q), qinv(to_right))) * [1, -1, -1, 1]
+        out[n] = norm(qmul(fig.rig.rest_q[left], qmul(qinv(to_left), qmul(turn, to_left))))
+    return out
+
+
 def lie_up(fig, body):
     """On the back, one hand on the stomach."""
     fig.calm(0.35)
@@ -327,7 +372,7 @@ def lie_side(fig, body, side):
 
 def make(name, rig, made, body):
     """One posed movement. `made` holds this body's captured ones; `body` is what Blender read, for its surface."""
-    fig = Figure(rig, made['crossed' if name.startswith('lean') else 'stand'])
+    fig = Figure(rig, made['crossed' if name.startswith('lean') else 'sit' if name.startswith('car') else 'stand'])
     hips_up = fig.hips[:, 1].mean()
     if name == 'lean-left':
         lean(fig, body, -1)
@@ -341,6 +386,8 @@ def make(name, rig, made, body):
         reach(fig, made)
     elif name == 'sit-floor':
         sit_floor(fig, body)
+    elif name in ('car-drive', 'car-ride'):
+        car(fig, body, made, name == 'car-drive')
     elif name == 'lie-up':
         lie_up(fig, body)
     elif name == 'lie-down':

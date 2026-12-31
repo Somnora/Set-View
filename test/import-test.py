@@ -253,13 +253,13 @@ def run_coordinate_tests():
     ts_stances = {}
     for block in re.finditer(r"id: '([^']+)'.*?bodyRot: \{ x: ([^,]+), y: ([^,]+), z: ([^}]+) \},\s*bodyLift: ([^,\n]+),", body, re.S):
         ts_stances[block.group(1)] = ((num(block.group(2)), num(block.group(3)), num(block.group(4))), num(block.group(5)))
-    assert len(ts_stances) == 16, f"expected 16 stances in pose.ts, parsed {len(ts_stances)}"
+    assert len(ts_stances) == 18, f"expected 18 stances in pose.ts, parsed {len(ts_stances)}"
     assert set(ts_stances) == set(m.STANCES), f"stance ids differ: {sorted(set(ts_stances) ^ set(m.STANCES))}"
     for sid, (rot, lift) in ts_stances.items():
         py = m.STANCES[sid]
         assert all(abs(a - b) < 1e-9 for a, b in zip(rot, py["bodyRot"])), f"{sid} bodyRot differs from pose.ts"
         assert abs(lift - py["bodyLift"]) < 1e-9, f"{sid} bodyLift differs from pose.ts"
-    print("  [ok] the importer's 16 stances match src/pose.ts")
+    print("  [ok] the importer's 18 stances match src/pose.ts")
 
     # --- Lights --------------------------------------------------------------
     # A light aims down its local -Z with Euler (rotationX, rotationY, 0, 'YXZ').

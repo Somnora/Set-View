@@ -1003,6 +1003,7 @@ export class PreviewEditor implements PreviewEditController {
       this.lost();
       return;
     }
+    h.settle?.(pose, g.shift);
     h.moveTo(pose);
     this.drag.moved = true;
     this.touchHeld();
@@ -1150,7 +1151,7 @@ export class PreviewEditor implements PreviewEditController {
     cam.getWorldDirection(this.fwd);
     const pose = placementPose(kind, { x: this.hit.x, y: this.hit.y, z: this.hit.z }, cam.position, this.fwd);
     this.armPlace(null);
-    this.host.place(kind, pose).then(
+    this.host.place(kind, pose, this.rc.ray).then(
       (res) => {
         if (this.disposed) return;
         if (res.message) this.view.showMessage(res.message);

@@ -206,7 +206,7 @@
             const { p, must, tall, shade } = await see(`${person} ${stance}`, { person, stance });
             const lying = stance.startsWith('lying');
             must(shade.calls === 1 && shade.dark < 200 && shade.dark > 40 && shade.far < 1 && (lying || shade.rim === 255), `shade ${JSON.stringify(shade)}`);
-            must(lying ? p.high < 75 : p.high > tall * (stance === 'seated-cross' ? 0.5 : 0.75), 'the wrong height');
+            must(lying ? p.high < 75 : p.high > tall * (stance === 'seated-cross' ? 0.5 : stance === 'seated-driving' || stance === 'seated-car' ? 0.68 : 0.75), 'the wrong height');
             must(PICTURED(p), 'without the pictures');
             if (stance === 'lying-left' || stance === 'lying-right') must(p.wide > 120, 'not lying across');
           }

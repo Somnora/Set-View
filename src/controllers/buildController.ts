@@ -340,7 +340,7 @@ export class BuildController {
   }
 
   /** Snapping in effect: on, and not suspended by holding the off-hand trigger (controllers only). */
-  private snapping(): boolean {
+  snapping(): boolean {
     if (!this.snapOn) return false;
     const pointer = this.host.input.pointerHand();
     if (this.host.input.isHand(pointer)) return true; // hands: always on (precision)

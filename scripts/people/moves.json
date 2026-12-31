@@ -36,6 +36,8 @@
     "point": { "pose": "point" },
     "reach": { "pose": "reach" },
     "sit-floor": { "pose": "sit-floor" },
+    "car-drive": { "pose": "car-drive" },
+    "car-ride": { "pose": "car-ride" },
     "lie-up": { "pose": "lie-up" },
     "lie-down": { "pose": "lie-down" },
     "lie-left": { "pose": "lie-left" },

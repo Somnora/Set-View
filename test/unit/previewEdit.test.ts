@@ -956,7 +956,7 @@ test('intensityToStop and stopToIntensity: the half-stop grid stepLightIntensity
 
 // --- the inspector model ----------------------------------------------------------------------------------
 
-test('describeSelection: actor (16 stances, height in both unit systems, marks n/5)', () => {
+test('describeSelection: actor (18 stances, height in both unit systems, marks n/5)', () => {
   const scene = viewScene();
   const actor = scene.actors[0];
   actor.stance = 'seated-chair';
@@ -970,7 +970,7 @@ test('describeSelection: actor (16 stances, height in both unit systems, marks n
   delete actor.stance;
   const plain = describeSelection(scene, { kind: 'actor', id: 'act' }, ctx);
   assert.equal(plain?.kind === 'actor' && plain.stance, 'standing');
-  assert.equal(STANCE_OPTIONS.length, 16);
+  assert.equal(STANCE_OPTIONS.length, 18);
   assert.deepEqual(
     STANCE_OPTIONS.map((o) => o.value),
     STANCES.map((s) => s.id),

@@ -37,7 +37,7 @@
      pattern) on a seeded scene: actor A, a seated realistic actor B, a spot
      light, one wall, no camera, metric units. It opens the preview from the
      scene card and drives the editor with synthetic pointer and key events:
-     click-select A (the inspector shows 16 stances), drag A 1 m along x and z
+     click-select A (the inspector shows 18 stances), drag A 1 m along x and z
      onto the 10 cm grid without moving the orbit, Ctrl+Z and Ctrl+Shift+Z
      (one undo step), R+drag (-30 degrees), a held ArrowRight (+3 cm, one
      step), Match Cam to View (CAM A at the view, camera_add, the view backs
@@ -102,7 +102,7 @@
         const params = new URLSearchParams(location.search);
         const scene = createScene('preview smoke');
         if (params.has('gallery')) {
-          // All 10 stances in a row, facing +Z (toward the default camera side)
+          // All stances in a row, facing +Z (toward the default camera side)
           // — a one-screenshot pose review, no headset needed.
           const { STANCES } = await import('../src/pose.ts');
           // 2.4 m apart: a lying body is ~1.7 m long, so tighter spacing
@@ -710,7 +710,7 @@
           const pill = document.querySelector('.preview-inspector');
           expect(pill && pill.style.display !== 'none', 'select: the inspector is shown');
           const stances = document.querySelectorAll('.preview-inspector select[data-field=stance] option').length;
-          expect(stances === 16, `select: 16 stances in the inspector (${stances})`);
+          expect(stances === 18, `select: 18 stances in the inspector (${stances})`);
           expect(!t.canUndo(), 'select: a selection is not an undo step');
 
           // 5. Drag A 1 m along x and z. The editor keeps the base's screen offset from the pointer, so the
@@ -767,6 +767,42 @@
           t.undo();
           await waitFrames(3);
           expect(Math.abs(actorA().x - a1.x) < 1e-6, `nudge: one undo puts A.x back (${actorA().x})`);
+
+          // 8b. A chair: A dragged onto it sits, the chair dragged takes A along, and both are undone.
+          stage = 'sit';
+          const chair = (await t.app().props.addProp('office_chair', { x: -1.5, y: 0, z: 0.5 }, { rotationY: 0.6 })).data;
+          t.app().markDirty();
+          t.app().contentVersion++;
+          await waitFrames(3);
+          const stanceA = () => t.app().sceneData.actors[0].stance ?? 'standing';
+          await click(pe.screenPoint(a1.x, 1.2, a1.z)); // A again: a new prop selects itself
+          expect(sel()?.id === A.id, `sit: A selected (${JSON.stringify(sel())})`);
+          const byBase = (y, from, to) => [pe.screenPoint(from.x, y, from.z), pe.screenPoint(from.x, 0, from.z), pe.screenPoint(to.x, 0, to.z)];
+          const [grab, wasBase, toBase] = byBase(1.2, a1, { x: -1.4, z: 0.55 });
+          await drag(grab, { x: grab.x + toBase.x - wasBase.x, y: grab.y + toBase.y - wasBase.y });
+          expect(stanceA() === 'seated-chair' && dist(actorA(), chair.position) < 1e-6 && Math.abs(actorA().rotationY - 0.6) < 1e-9, `sit: A sits on the chair, facing its way (${stanceA()}, ${fmt(actorA())})`);
+          // The chair by the top of its back, which A's body does not hide from here.
+          const back = { x: -1.5 - Math.sin(0.6) * 0.27, z: 0.5 - Math.cos(0.6) * 0.27 };
+          pe.setOrbitView({ x: back.x * 2 - chair.position.x - Math.sin(0.6) * 3, y: 3.4, z: back.z * 2 - chair.position.z - Math.cos(0.6) * 3 }, { x: back.x, y: 0.8, z: back.z });
+          await waitFrames(3);
+          const top = pe.screenPoint(back.x, 0.8, back.z);
+          await click(top);
+          if (expect(sel()?.kind === 'prop', `sit: the chair selected (${JSON.stringify(sel())})`)) {
+            const before = { ...chair.position };
+            await drag(top, { x: top.x + 60, y: top.y });
+            const now = t.app().sceneData.props[0].position;
+            expect(dist(now, before) > 0.2 && dist(actorA(), now) < 1e-6 && stanceA() === 'seated-chair', `sit: the chair moved ${dist(now, before).toFixed(2)} m with A on it (${dist(actorA(), now).toFixed(3)} m apart)`);
+            t.undo();
+            await waitFrames(3);
+            expect(dist(actorA(), before) < 1e-6 && dist(t.app().sceneData.props[0].position, before) < 1e-6, 'sit: one undo takes both back');
+          }
+          t.undo();
+          await waitFrames(3);
+          expect(stanceA() === 'standing' && dist(actorA(), a1) < 1e-6, `sit: undone, A stands where it stood (${stanceA()})`);
+          t.undo();
+          await waitFrames(3);
+          pe.setOrbitView(...FIRST_VIEW);
+          await waitFrames(3);
 
           // 9. Match Cam to View: CAM A at the orbit camera's pose, then the view backs off 0.75 m.
           stage = 'match';
@@ -959,7 +995,7 @@
 
           ok = fails.length === 0;
           verdict = ok
-            ? `PREVIEW-SMOKE PASS (edit) select drag undo redo rotate nudge match delete-realistic light wall sun place esc | ${notes.join(' | ')}`
+            ? `PREVIEW-SMOKE PASS (edit) select drag undo redo rotate nudge sit match delete-realistic light wall sun place esc | ${notes.join(' | ')}`
             : `PREVIEW-SMOKE FAIL (edit): ${fails.join('; ')} | ${notes.join(' | ')}`;
         } catch (e) {
           ok = false;

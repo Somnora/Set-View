@@ -28,6 +28,8 @@ export type StanceId =
   | 'seated-chair'
   | 'seated-lounge'
   | 'seated-cross'
+  | 'seated-driving'
+  | 'seated-car'
   | 'seated_arms_thighs'
   | 'seated_leaning_table'
   | 'standing_point'
@@ -267,6 +269,39 @@ export const STANCES: readonly PoseTargets[] = [
     elbowR: 0,
     elbowL: 0,
     legSplay: 0.5,
+  },
+  // In a car the floor under the heels is nearer to the seat than a chair's: the origin is on that floor.
+  {
+    id: 'seated-driving',
+    name: 'In a car (driving)',
+    short: 'Drive',
+    bodyRot: { x: 0, y: 0, z: 0 },
+    bodyLift: -0.432,
+    hip: 1.4,
+    knee: -0.85,
+    spine: -0.25,
+    shoulder: 1.15,
+    shoulderR: 1.15,
+    shoulderL: 1.15,
+    elbowR: 0.35,
+    elbowL: 0.35,
+    legSplay: 0.08,
+  },
+  {
+    id: 'seated-car',
+    name: 'In a car (passenger)',
+    short: 'Ride',
+    bodyRot: { x: 0, y: 0, z: 0 },
+    bodyLift: -0.432,
+    hip: 1.4,
+    knee: -0.85,
+    spine: -0.25,
+    shoulder: 0.6,
+    shoulderR: 0.6,
+    shoulderL: 0.6,
+    elbowR: 0.35,
+    elbowL: 0.35,
+    legSplay: 0.08,
   },
   {
     id: 'lying-up',
