@@ -12,7 +12,7 @@
       try {
         const q = new URLSearchParams(location.search);
         const { propShape } = await import('../src/propShapes.ts');
-        const { shapeGeometry, shapeMaterials } = await import('../src/shapeMesh.ts');
+        const { ShapeModel } = await import('../src/shapeMesh.ts');
         const { BUILTIN_PROPS } = await import('../src/props.ts');
         const { dressingShape } = await import('../src/dressingShapes.ts');
         const { THEME_PROP_CATALOGS } = await import('../src/setDressingEngine.ts');
@@ -42,7 +42,7 @@
         const turn = Number(q.get('turn') ?? 0.6), bad = [], lines = [];
         items.forEach((it, i) => {
           if (!it.shape) return bad.push(`${it.id}: no shape`);
-          const mesh = new THREE.Mesh(shapeGeometry(it.shape), shapeMaterials(it.shape));
+          const mesh = new ShapeModel(it.shape);
           scene.add(mesh);
           const box = mesh.geometry.boundingBox, mid = box.getCenter(new THREE.Vector3()), far = mesh.geometry.boundingSphere.radius / Math.sin((14 * Math.PI) / 180);
           cam.position.set(mid.x + Math.sin(turn) * far * 0.95, mid.y + far * Number(q.get('up') ?? 0.3), mid.z + Math.cos(turn) * far * 0.95);

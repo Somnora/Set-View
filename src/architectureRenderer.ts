@@ -2,11 +2,14 @@
 // Walls, doors and windows from scene data (SceneData.architecture), drawn on
 // the Quest 3 budget (roadmap P2.1).
 //
-//   - Flat MeshLambertMaterial, cached per color (glass: transparent Lambert),
-//     no shadows and no textures, like the rest of the scene.
-//   - Each wall's fixed parts are merged per material, so a plain wall is one
-//     draw call. Openings add one call per extra color (frames, glass), and each
-//     door leaf stays a separate mesh so it can still swing or slide.
+//   - Flat MeshLambertMaterial, one per finish and color. Brick, boards, paper
+//     and the like get a picture that repeats at real size (wallFinishes.ts).
+//   - A wall's blocks are merged into one mesh, so a plain wall is one draw
+//     call. What stands in its openings (openingShapes.ts) is one mesh more,
+//     and each door leaf stays a mesh of its own so it can swing or slide.
+//   - The pictures, the doors and the windows load with the first wall that
+//     needs them (or in prepare()). Until they are there a wall has its plain
+//     color, and an opening a plain frame; a ghost keeps those.
 //   - Every mesh carries userData.wallId for raycasting.
 //   - setArchitecture rebuilds only when the walls changed, so undo, redo and
 //     collab refreshes that do not touch walls cost one string compare.
@@ -20,34 +23,96 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ContactShade, gridShade } from './contactShade.ts';
-import { isWallHiddenForCamera, type ArchitecturalSet, type DoorData, type WallData, type WindowData } from './architecture.ts';
+import { isWallHiddenForCamera, type ArchitecturalSet, type DoorData, type WallData, type WallFinishType, type WindowData } from './architecture.ts';
+import type { MovingPart, OpeningShape, OpeningSpace } from './openingShapes.ts';
+import type { PlacedShape } from './shapes.ts';
 
-interface OpeningSpan {
-  kind: 'window' | 'door';
-  xMin: number;
-  xMax: number;
-  yMin: number;
-  yMax: number;
-  windowData?: WindowData;
-  doorData?: DoorData;
-}
+/** A door or a window, and the part of the wall it takes up. */
+type Opening = { x0: number; x1: number; y0: number; y1: number } & ({ door: DoorData; win?: undefined } | { win: WindowData; door?: undefined });
 
-const FRAME_THICK = 0.04;
 /** The shade along the foot of a wall: how dark, this far out from it (meters). */
 const FOOT_SHADE: readonly (readonly [number, number])[] = [[0, 0.4], [0.06, 0.27], [0.16, 0.15], [0.32, 0.05], [0.55, 0]];
 const DEFAULT_WINDOW_FRAME = '#334155';
-const DEFAULT_DOOR_FINISH = '#78350f';
-const DOOR_FRAME = '#1e293b';
-const DOOR_HANDLE = '#e2e8f0';
+const DEFAULT_DOOR_FINISH = '#7a4d2e';
 const DEFAULT_GLASS = '#e0f2fe';
 const DEFAULT_GLASS_OPACITY = 0.35;
+/** How many finish pictures no wall shows any more are kept for an undo (about 1.4 MB each on the graphics card). */
+const SPARE_PICTURES = 4;
 
-/** Box geometry moved into place (rotated about Z first, then translated). */
-function box(w: number, h: number, d: number, x: number, y: number, z: number, rotZ = 0): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(w, h, d);
-  if (rotZ) g.rotateZ(rotZ);
-  g.translate(x, y, z);
-  return g;
+/** Loaded on demand and then at hand; one that failed is asked for again. */
+class Late<T> {
+  now: T | null = null;
+  private coming: Promise<T> | null = null;
+  private readonly load: () => Promise<T>;
+
+  constructor(load: () => Promise<T>) {
+    this.load = load;
+  }
+
+  get(): Promise<T> {
+    return (this.coming ??= this.load().then(
+      (it) => (this.now = it),
+      (err) => {
+        this.coming = null;
+        throw err;
+      },
+    ));
+  }
+}
+
+const SHAPES = new Late(() => Promise.all([import('./openingShapes.ts'), import('./shapeMesh.ts'), import('./shapes.ts')]));
+const FINISHES = new Late(() => import('./wallFinishes.ts'));
+
+/** Box geometry moved into place. */
+function box(w: number, h: number, d: number, x: number, y: number, z: number): THREE.BufferGeometry {
+  return new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+}
+
+/** Lays a finish's picture on a part of a wall: in meters along the wall and up from its foot, so that it runs on from part to part. */
+function measured(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const at = g.getAttribute('position'), n = g.getAttribute('normal'), uv = new Float32Array(at.count * 2);
+  for (let i = 0; i < at.count; i++) {
+    uv[i * 2] = Math.abs(n.getX(i)) > 0.9 ? at.getZ(i) : at.getX(i);
+    uv[i * 2 + 1] = Math.abs(n.getY(i)) > 0.9 ? at.getZ(i) : at.getY(i);
+  }
+  return g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+/** A piece of wall cut to an outline: a fan [x, y, ...] from its first point, moved to x0, y0, as thick as the wall. */
+function cutPiece(outline: readonly number[], x0: number, y0: number, t: number): THREE.BufferGeometry {
+  const at: number[] = [], normal: number[] = [], index: number[] = [], n = outline.length / 2;
+  const put = (i: number, z: number, nx: number, ny: number, nz: number) => {
+    normal.push(nx, ny, nz);
+    return at.push(x0 + outline[(i % n) * 2], y0 + outline[(i % n) * 2 + 1], z) / 3 - 1;
+  };
+  for (const side of [1, -1]) {
+    const first = at.length / 3;
+    for (let i = 0; i < n; i++) put(i, (side * t) / 2, 0, 0, side);
+    for (let i = 1; i < n - 1; i++) index.push(first, first + i + (side < 0 ? 1 : 0), first + i + (side < 0 ? 0 : 1));
+  }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, dx = outline[j * 2] - outline[i * 2], dy = outline[j * 2 + 1] - outline[i * 2 + 1], l = Math.hypot(dx, dy) || 1;
+    const a = put(i, t / 2, dy / l, -dx / l, 0);
+    put(i, -t / 2, dy / l, -dx / l, 0);
+    put(j, -t / 2, dy / l, -dx / l, 0);
+    put(j, t / 2, dy / l, -dx / l, 0);
+    index.push(a, a + 1, a + 2, a, a + 2, a + 3);
+  }
+  const g = new THREE.BufferGeometry().setIndex(index);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  return g.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+}
+
+/** A wall's doors and windows as they fit into it, from its start to its end. */
+function openingsOf(wall: WallData, lengthM: number): Opening[] {
+  const out: Opening[] = [], h = wall.heightM;
+  const add = (from: number, wide: number, low: number, tall: number, what: { door: DoorData } | { win: WindowData }) => {
+    const x0 = clamp(from, 0, lengthM), x1 = clamp(from + wide, 0, lengthM), y0 = clamp(low, 0, h), y1 = clamp(low + tall, 0, h);
+    if (x1 > x0 && y1 > y0) out.push({ x0, x1, y0, y1, ...what });
+  };
+  for (const win of wall.windows ?? []) add(win.offsetAlongWallM, win.widthM, win.heightFromFloorM, win.heightM, { win });
+  for (const door of wall.doors ?? []) add(door.offsetAlongWallM, door.widthM, 0, door.heightM, { door });
+  return out.sort((a, b) => a.x0 - b.x0);
 }
 
 /** Geometry gathered per material, merged into one mesh each. */
@@ -82,6 +147,16 @@ export class ArchitectureRenderer {
   readonly group = new THREE.Group();
   private wallGroups = new Map<string, THREE.Group>();
   private materials = new Map<string, THREE.MeshLambertMaterial>();
+  /** Doors and windows made before, by what they are and the wall around them: an edit makes only what it changed. */
+  private readonly shapes = new Map<string, OpeningShape>();
+  /** Which of `shapes` the walls on show have. */
+  private readonly inUse = new Set<string>();
+  /** What a door's hinge or slide moves. */
+  private readonly movers = new WeakMap<THREE.Object3D, MovingPart>();
+  /** Walls with plain frames in their openings until SHAPES has arrived. */
+  private readonly plain = new Map<THREE.Group, WallData>();
+  /** Pictures and shapes on their way. */
+  private readonly busy = new Set<Promise<void>>();
   /** The walls last shown by setArchitecture, as JSON; '' forces a rebuild. */
   private shownSignature = '';
   /** The wall data on display (the camera pass reads wild flags from it). */
@@ -96,6 +171,16 @@ export class ArchitectureRenderer {
     this.ghostMat = opts.ghost
       ? new THREE.MeshLambertMaterial({ color: '#38bdf8', transparent: true, opacity: 0.38, depthWrite: false })
       : null;
+  }
+
+  /** Loads what finishes, doors and windows are made of, while there is a network. */
+  async prepare(): Promise<void> {
+    await Promise.all([SHAPES.get(), FINISHES.get()]);
+  }
+
+  /** Resolves when every wall is on show as it should be (an export waits for it), or could not be. */
+  async whenReady(): Promise<void> {
+    while (this.busy.size) await Promise.all(this.busy);
   }
 
   /** Number of walls on display. */
@@ -113,9 +198,23 @@ export class ArchitectureRenderer {
     const signature = JSON.stringify(walls);
     if (signature === this.shownSignature && this.wallGroups.size === walls.length) return;
     this.clearWalls();
+    this.inUse.clear();
     for (const wall of walls) this.group.add(this.createWallMesh(wall));
     this.shownSignature = signature;
     this.shownWalls = walls;
+    this.forget(walls);
+  }
+
+  /** Drops the doors and windows no wall has any more, and all but a few of the pictures. */
+  private forget(walls: readonly WallData[]): void {
+    for (const key of this.shapes.keys()) if (!this.inUse.has(key)) this.shapes.delete(key);
+    const shown = new Set(walls.map((w) => finishKey(w.finish, w.tintHex)));
+    const spare = [...this.materials].filter(([key, m]) => m.map && !shown.has(key));
+    for (const [key, m] of spare.slice(0, -SPARE_PICTURES)) {
+      m.map!.dispose();
+      m.dispose();
+      this.materials.delete(key);
+    }
   }
 
   /**
@@ -163,13 +262,18 @@ export class ArchitectureRenderer {
   createWallMesh(wall: WallData): THREE.Group {
     const wallRoot = new THREE.Group();
     wallRoot.name = `wall_${wall.id}`;
-    wallRoot.userData = { wallId: wall.id };
     this.wallGroups.set(wall.id, wallRoot);
+    this.fill(wallRoot, wall);
+    return wallRoot;
+  }
 
+  /** Builds a wall's parts into its group. */
+  private fill(wallRoot: THREE.Group, wall: WallData): void {
+    wallRoot.userData.wallId = wall.id;
     const dx = wall.end.x - wall.start.x;
     const dz = wall.end.z - wall.start.z;
     const lengthM = Math.hypot(dx, dz);
-    if (lengthM < 1e-4 || !(wall.heightM > 0) || !(wall.thicknessM > 0)) return wallRoot;
+    if (lengthM < 1e-4 || !(wall.heightM > 0) || !(wall.thicknessM > 0)) return;
 
     // Local +X onto the wall direction: a rotation of atan2(dx, dz) - 90 deg about +Y.
     wallRoot.position.set(wall.start.x, wall.start.y, wall.start.z);
@@ -177,47 +281,29 @@ export class ArchitectureRenderer {
 
     const h = wall.heightM;
     const t = wall.thicknessM;
-    const wallMat = this.solid(wall.tintHex);
+    const openings = openingsOf(wall, lengthM);
+    const wallMat = this.finished(wall.finish, wall.tintHex);
     const fixed = new PartBatch();
 
-    const openings: OpeningSpan[] = [];
-    for (const win of wall.windows ?? []) {
-      const xMin = clamp(win.offsetAlongWallM, 0, lengthM);
-      const xMax = clamp(win.offsetAlongWallM + win.widthM, 0, lengthM);
-      const yMin = clamp(win.heightFromFloorM, 0, h);
-      const yMax = clamp(win.heightFromFloorM + win.heightM, 0, h);
-      if (xMax > xMin && yMax > yMin) openings.push({ kind: 'window', xMin, xMax, yMin, yMax, windowData: win });
+    // The wall itself: full-height blocks between openings, one above each
+    // opening and one under each window.
+    const block = (x0: number, x1: number, y0: number, y1: number) => {
+      if (x1 - x0 > 1e-4 && y1 - y0 > 1e-4) fixed.add(wallMat, measured(box(x1 - x0, y1 - y0, t, (x0 + x1) / 2, (y0 + y1) / 2, 0)));
+    };
+    let at = 0;
+    for (const { x0, x1, y0, y1 } of openings) {
+      block(at, x0, 0, h);
+      block(x0, x1, y1, h);
+      block(x0, x1, 0, y0);
+      at = Math.max(at, x1);
     }
-    for (const door of wall.doors ?? []) {
-      const xMin = clamp(door.offsetAlongWallM, 0, lengthM);
-      const xMax = clamp(door.offsetAlongWallM + door.widthM, 0, lengthM);
-      const yMax = clamp(door.heightM, 0, h);
-      if (xMax > xMin && yMax > 0) openings.push({ kind: 'door', xMin, xMax, yMin: 0, yMax, doorData: door });
-    }
-    openings.sort((a, b) => a.xMin - b.xMin);
+    block(at, lengthM, 0, h);
 
-    // The wall itself: full-height blocks between openings, a lintel above each
-    // opening and a sill block under each window.
-    let currentX = 0;
-    for (const op of openings) {
-      if (op.xMin > currentX + 1e-4) {
-        const w = op.xMin - currentX;
-        fixed.add(wallMat, box(w, h, t, currentX + w / 2, h / 2, 0));
-      }
-      const ow = op.xMax - op.xMin;
-      if (op.yMax < h - 1e-4) fixed.add(wallMat, box(ow, h - op.yMax, t, op.xMin + ow / 2, (op.yMax + h) / 2, 0));
-      if (op.kind === 'window' && op.yMin > 1e-4) fixed.add(wallMat, box(ow, op.yMin, t, op.xMin + ow / 2, op.yMin / 2, 0));
-
-      if (op.windowData) {
-        this.addWindow(fixed, op.windowData, t, op.xMin + ow / 2, (op.yMin + op.yMax) / 2, ow, op.yMax - op.yMin);
-      } else if (op.doorData) {
-        wallRoot.add(this.buildDoor(fixed, op.doorData, t, op.xMin, ow, op.yMax));
-      }
-      currentX = Math.max(currentX, op.xMax);
-    }
-    if (lengthM > currentX + 1e-4) {
-      const w = lengthM - currentX;
-      fixed.add(wallMat, box(w, h, t, currentX + w / 2, h / 2, 0));
+    if (openings.length && SHAPES.now && !this.ghostMat) {
+      this.furnish(wallRoot, openings, lengthM, h, t, fixed, wallMat);
+    } else {
+      for (const op of openings) this.addPlain(fixed, op, t);
+      if (openings.length && !this.ghostMat) this.furnishLater(wallRoot, wall);
     }
 
     fixed.build(wallRoot, `wall_solid_${wall.id}`);
@@ -225,11 +311,78 @@ export class ArchitectureRenderer {
     wallRoot.traverse((o) => {
       o.userData.wallId = wall.id;
     });
-    return wallRoot;
+  }
+
+  /** Puts the doors and windows into a wall; the wall over an arch goes to the rest of it in `fixed`. */
+  private furnish(wallRoot: THREE.Group, openings: readonly Opening[], lengthM: number, h: number, t: number, fixed: PartBatch, wallMat: THREE.Material): void {
+    const [{ doorShape, windowShape, hasRoom }, { ShapeModel }, { joinShapes }] = SHAPES.now!;
+    // One mesh for all that stands still, or one for each kind of glass.
+    const still = new Map<THREE.Material, { shapes: PlacedShape[]; boxes: THREE.Box3[] }>();
+    openings.forEach((op, i) => {
+      const { x0, x1, y0, y1, win, door } = op;
+      if (!hasRoom(win ? 'window' : 'door', x1 - x0, y1 - y0)) return this.addPlain(fixed, op, t);
+      const space: OpeningSpace = { w: x1 - x0, h: y1 - y0, t, left: x0 - (openings[i - 1]?.x1 ?? 0), right: (openings[i + 1]?.x0 ?? lengthM) - x1, over: h - y1 };
+      const look = win ? { type: win.type, frameColorHex: win.frameColorHex, glassTintHex: win.glassTintHex } : { type: door.type, finishHex: door.finishHex, openAngleDeg: (door.openAngleDeg ?? 0) < 0 ? -1 : 1 };
+      const key = JSON.stringify([win ? 'window' : 'door', look, Object.values(space).map((m) => Math.round(m * 1e4))]);
+      this.inUse.add(key);
+      let shape = this.shapes.get(key);
+      if (!shape) this.shapes.set(key, (shape = win ? windowShape(win, space) : doorShape(door, space)));
+
+      const glass = this.pane(win?.glassOpacity);
+      const group = still.get(glass) ?? { shapes: [], boxes: [] };
+      still.set(glass, group);
+      group.shapes.push({ shape: shape.fixed, at: { x: x0, y: y0, z: 0 }, turn: {}, scale: { x: 1, y: 1, z: 1 } });
+      for (const outline of shape.infill) fixed.add(wallMat, measured(cutPiece(outline, x0, y0, t)));
+      // Rays take a window for a slab in the wall; through an open door they go on.
+      if (win) return void group.boxes.push(new THREE.Box3(new THREE.Vector3(x0, y0, -t / 2), new THREE.Vector3(x1, y1, t / 2)));
+
+      const hung = new THREE.Group();
+      hung.name = `door_${door.id}`;
+      hung.position.set(x0, 0, 0);
+      for (const part of shape.moving) {
+        const mover = new THREE.Group();
+        mover.name = `door_${part.slideM ? 'slide' : 'hinge'}_${part.side ? `${part.side}_` : ''}${door.id}`;
+        this.movers.set(mover, part);
+        moveTo(mover, part, door.openAngleDeg ?? 0);
+        const leaf = new ShapeModel(part.shape, glass, [new THREE.Box3(new THREE.Vector3(...part.shape.min), new THREE.Vector3(...part.shape.max))]);
+        leaf.name = `door_leaf_${door.id}`;
+        hung.add(mover.add(leaf));
+      }
+      wallRoot.add(hung);
+    });
+    for (const [glass, { shapes, boxes }] of still) {
+      const mesh = new ShapeModel(joinShapes(shapes), glass, boxes);
+      mesh.name = 'wall_openings';
+      mesh.renderOrder = 1; // its glass over other see-through things
+      wallRoot.add(mesh);
+    }
+  }
+
+  /** Builds a wall again as soon as its doors and windows can be made. */
+  private furnishLater(wallRoot: THREE.Group, wall: WallData): void {
+    this.plain.set(wallRoot, wall);
+    if (this.plain.size > 1) return; // on its way for another wall
+    this.track(
+      SHAPES.get().then(() => {
+        const walls = [...this.plain];
+        this.plain.clear();
+        for (const [root, data] of walls) {
+          empty(root);
+          this.fill(root, data);
+        }
+      }),
+    ).catch(() => this.plain.clear()); // they stay plain; the next change of a wall asks again
+  }
+
+  /** Until `work` is over, whenReady waits. */
+  private track(work: Promise<void>): Promise<void> {
+    const settled = work.then(() => {}, () => {}).finally(() => this.busy.delete(settled));
+    this.busy.add(settled);
+    return work;
   }
 
   /** Shade on the floor along both sides of the wall, but for its doors. */
-  private addFootShade(wallRoot: THREE.Group, openings: readonly OpeningSpan[], lengthM: number, t: number): void {
+  private addFootShade(wallRoot: THREE.Group, openings: readonly Opening[], lengthM: number, t: number): void {
     // Across the wall as FOOT_SHADE has it; past either end of a stretch the same way, over a shorter distance.
     const out = FOOT_SHADE.map(([m]) => m), dark = FOOT_SHADE.map(([, d]) => d), full = dark.map((d) => d / dark[0]);
     const zs = [...out.map((m) => -t / 2 - m).reverse(), ...out.map((m) => t / 2 + m)], darkZ = [...[...dark].reverse(), ...dark];
@@ -240,10 +393,10 @@ export class ArchitectureRenderer {
       strips.push(gridShade([...out.map((m) => from - m * 0.6).reverse(), ...out.map((m) => to + m * 0.6)], darkX, zs, darkZ));
     };
     let at = 0;
-    for (const door of openings) {
-      if (door.kind !== 'door') continue;
-      strip(at, door.xMin);
-      at = Math.max(at, door.xMax);
+    for (const op of openings) {
+      if (!op.door) continue;
+      strip(at, op.x0);
+      at = Math.max(at, op.x1);
     }
     strip(at, lengthM);
     if (!strips.length) return;
@@ -252,110 +405,22 @@ export class ArchitectureRenderer {
     wallRoot.add(shade);
   }
 
-  /** Frame, glass and muntins of a window centred at (cx, cy) in the wall's frame. */
-  private addWindow(fixed: PartBatch, win: WindowData, wallT: number, cx: number, cy: number, w: number, h: number): void {
-    const frameMat = this.solid(win.frameColorHex ?? DEFAULT_WINDOW_FRAME);
-    const glassMat = this.glass(win.glassTintHex ?? DEFAULT_GLASS, win.glassOpacity ?? DEFAULT_GLASS_OPACITY);
-    const f = FRAME_THICK;
-    const depth = wallT + 0.02; // stands slightly proud of both faces
-    const innerH = Math.max(0.001, h - f * 2);
-    const glassW = Math.max(0.001, w - f * 2);
-    fixed.add(frameMat, box(w, f, depth, cx, cy + h / 2 - f / 2, 0));
-    fixed.add(frameMat, box(w, f, depth + 0.04, cx, cy - h / 2 + f / 2, 0)); // sill
-    fixed.add(frameMat, box(f, innerH, depth, cx - w / 2 + f / 2, cy, 0));
-    fixed.add(frameMat, box(f, innerH, depth, cx + w / 2 - f / 2, cy, 0));
-    fixed.add(glassMat, box(glassW, innerH, 0.008, cx, cy, 0));
-    if (win.type === 'casement') {
-      fixed.add(frameMat, box(0.025, innerH, depth * 0.7, cx, cy, 0));
-    } else if (win.type === 'sash') {
-      fixed.add(frameMat, box(glassW, 0.035, depth * 0.75, cx, cy, 0));
-    } else if (win.type === 'stained_glass') {
-      fixed.add(frameMat, box(0.02, innerH, 0.015, cx, cy, 0, Math.PI / 4));
-      fixed.add(frameMat, box(0.02, innerH, 0.015, cx, cy, 0, -Math.PI / 4));
-    }
-  }
-
-  /**
-   * A door's frame goes into the wall's fixed parts; its leaf (or leaves) is
-   * returned in a group at the opening, on a hinge or slide the open angle moves.
-   */
-  private buildDoor(fixed: PartBatch, door: DoorData, wallT: number, x0: number, w: number, h: number): THREE.Group {
-    const group = new THREE.Group();
-    group.name = `door_${door.id}`;
-    group.position.set(x0, 0, 0);
-    group.userData.widthM = w; // a sliding door's travel
-    const frameMat = this.solid(DOOR_FRAME);
-    const slabMat = this.solid(door.finishHex ?? DEFAULT_DOOR_FINISH);
-    const f = FRAME_THICK;
-    const depth = wallT + 0.02;
-    fixed.add(frameMat, box(w, f, depth, x0 + w / 2, h - f / 2, 0));
-    fixed.add(frameMat, box(f, h - f, depth, x0 + f / 2, (h - f) / 2, 0));
-    fixed.add(frameMat, box(f, h - f, depth, x0 + w - f / 2, (h - f) / 2, 0));
-
-    const slabW = Math.max(0.001, w - f * 2);
-    const slabH = Math.max(0.001, h - f);
-    const slabT = 0.045;
-    const openDeg = door.openAngleDeg ?? 0;
-
-    if (door.type === 'double_french') {
-      const leafW = slabW / 2;
-      const glassMat = this.glass(DEFAULT_GLASS, DEFAULT_GLASS_OPACITY);
-      for (const side of [1, -1] as const) {
-        const hinge = new THREE.Group();
-        hinge.name = `door_hinge_${side === 1 ? 'left' : 'right'}_${door.id}`;
-        hinge.position.set(side === 1 ? f : w - f, 0, 0);
-        hinge.rotation.y = (side * openDeg * Math.PI) / 180;
-        const leaf = new PartBatch();
-        leaf.add(slabMat, box(leafW, slabH, slabT, (side * leafW) / 2, slabH / 2, 0));
-        leaf.add(glassMat, box(leafW * 0.7, slabH * 0.75, 0.008, (side * leafW) / 2, slabH / 2, 0));
-        leaf.build(hinge, `door_leaf_${door.id}`);
-        group.add(hinge);
-      }
-    } else if (door.type === 'sliding_barn') {
-      fixed.add(frameMat, box(w * 2, 0.04, 0.05, x0 + w, h + 0.05, wallT / 2 + 0.04)); // track
-      const slide = new THREE.Group();
-      slide.name = `door_slide_${door.id}`;
-      slide.position.set(f + (openDeg / 90) * w, 0, wallT / 2 + 0.03);
-      const leaf = new PartBatch();
-      leaf.add(slabMat, box(slabW + 0.1, slabH + 0.05, slabT, slabW / 2, slabH / 2, 0));
-      leaf.build(slide, `door_leaf_${door.id}`);
-      group.add(slide);
-    } else {
-      const hinge = new THREE.Group();
-      hinge.name = `door_hinge_${door.id}`;
-      hinge.position.set(f, 0, 0);
-      hinge.rotation.y = (openDeg * Math.PI) / 180;
-      const leaf = new PartBatch();
-      leaf.add(slabMat, box(slabW, slabH, slabT, slabW / 2, slabH / 2, 0));
-      // Handle: a rosette through the leaf and a lever on each face.
-      const handleMat = this.solid(DOOR_HANDLE);
-      const hx = slabW - 0.08;
-      const plate = new THREE.CylinderGeometry(0.03, 0.03, slabT + 0.01, 12);
-      plate.rotateX(Math.PI / 2);
-      plate.translate(hx, 0.95, 0);
-      leaf.add(handleMat, plate);
-      leaf.add(handleMat, box(0.11, 0.02, 0.02, hx - 0.04, 0.95, slabT / 2 + 0.03));
-      leaf.add(handleMat, box(0.11, 0.02, 0.02, hx - 0.04, 0.95, -slabT / 2 - 0.03));
-      leaf.build(hinge, `door_leaf_${door.id}`);
-      group.add(hinge);
-    }
-    return group;
+  /** An opening as a plain frame with a slab or a pane in it. */
+  private addPlain(fixed: PartBatch, op: Opening, wallT: number): void {
+    const { x0, x1, y0, y1, win, door } = op, f = Math.min(0.04, (x1 - x0) / 3, (y1 - y0) / 3), mid = (x0 + x1) / 2, depth = wallT + 0.02;
+    const frame = this.solid((win ? win.frameColorHex : door.finishHex) ?? (win ? DEFAULT_WINDOW_FRAME : DEFAULT_DOOR_FINISH));
+    fixed.add(frame, box(x1 - x0, f, depth, mid, y1 - f / 2, 0));
+    if (win) fixed.add(frame, box(x1 - x0, f, depth, mid, y0 + f / 2, 0));
+    const low = win ? y0 + f : y0, tall = y1 - f - low;
+    for (const x of [x0 + f / 2, x1 - f / 2]) fixed.add(frame, box(f, tall, depth, x, low + tall / 2, 0));
+    if (win) fixed.add(this.glass(win.glassTintHex ?? DEFAULT_GLASS, win.glassOpacity), box(x1 - x0 - f * 2, tall, 0.008, mid, low + tall / 2, 0));
+    else if (!door.openAngleDeg) fixed.add(frame, box(x1 - x0 - f * 2, tall, 0.045, mid, low + tall / 2, 0));
   }
 
   /** Swings (or slides) a door without rebuilding its wall. */
   updateDoorAngle(wallId: string, doorId: string, angleDeg: number): void {
-    const wallRoot = this.wallGroups.get(wallId);
-    if (!wallRoot) return;
-    const rad = (angleDeg * Math.PI) / 180;
-    const single = wallRoot.getObjectByName(`door_hinge_${doorId}`);
-    if (single) single.rotation.y = rad;
-    const left = wallRoot.getObjectByName(`door_hinge_left_${doorId}`);
-    if (left) left.rotation.y = rad;
-    const right = wallRoot.getObjectByName(`door_hinge_right_${doorId}`);
-    if (right) right.rotation.y = -rad;
-    const slide = wallRoot.getObjectByName(`door_slide_${doorId}`);
-    const width = wallRoot.getObjectByName(`door_${doorId}`)?.userData.widthM as number | undefined;
-    if (slide && width !== undefined) slide.position.x = FRAME_THICK + (angleDeg / 90) * width;
+    const door = this.wallGroups.get(wallId)?.getObjectByName(`door_${doorId}`);
+    for (const mover of door?.children ?? []) moveTo(mover, this.movers.get(mover)!, angleDeg);
   }
 
   /** Rebuilds one wall in place. */
@@ -368,6 +433,7 @@ export class ArchitectureRenderer {
   removeWall(wallId: string): void {
     const existing = this.wallGroups.get(wallId);
     if (!existing) return;
+    this.plain.delete(existing);
     this.group.remove(existing);
     disposeGeometries(existing);
     this.wallGroups.delete(wallId);
@@ -377,7 +443,11 @@ export class ArchitectureRenderer {
   /** Frees every wall and material. The group stays usable (empty). */
   dispose(): void {
     this.clearWalls();
-    for (const m of this.materials.values()) m.dispose();
+    this.shapes.clear();
+    for (const m of this.materials.values()) {
+      m.map?.dispose();
+      m.dispose();
+    }
     this.materials.clear();
     this.ghostMat?.dispose();
   }
@@ -389,7 +459,39 @@ export class ArchitectureRenderer {
       disposeGeometries(wallRoot);
     }
     this.wallGroups.clear();
+    this.plain.clear();
     this.shownSignature = '';
+  }
+
+  /** What a wall is made of: plain paint, or a picture that arrives a moment after the wall. */
+  private finished(finish: WallFinishType, tint: string): THREE.MeshLambertMaterial {
+    if (this.ghostMat) return this.ghostMat;
+    if (isPaint(finish)) return this.solid(tint);
+    const key = finishKey(finish, tint);
+    const have = this.materials.get(key);
+    if (have?.map) return have;
+    const mat = have ?? new THREE.MeshLambertMaterial({ color: safeColor(tint, '#cbd5e1') });
+    this.materials.set(key, mat);
+    this.track(
+      FINISHES.get().then(({ paintFinish }) => {
+        if (mat.map || this.materials.get(key) !== mat) return; // painted for another wall, or not wanted any more
+        const picture = paintFinish(finish, new THREE.Color(safeColor(tint, '#cbd5e1')).getHex());
+        if (!picture) return;
+        const map = new THREE.DataTexture(picture.rgba, picture.across, picture.up);
+        map.colorSpace = THREE.SRGBColorSpace;
+        map.wrapS = map.wrapT = THREE.RepeatWrapping;
+        map.repeat.set(1 / picture.widthM, 1 / picture.heightM); // the walls' UVs are meters
+        map.magFilter = THREE.LinearFilter;
+        map.minFilter = THREE.LinearMipmapLinearFilter;
+        map.generateMipmaps = true;
+        map.anisotropy = 4;
+        map.needsUpdate = true;
+        mat.map = map;
+        mat.color.set(0xffffff);
+        mat.needsUpdate = true;
+      }),
+    ).catch(() => {}); // it stays plain; the next change of a wall asks again
+    return mat;
   }
 
   private solid(hex: string): THREE.MeshLambertMaterial {
@@ -403,17 +505,42 @@ export class ArchitectureRenderer {
     return mat;
   }
 
-  private glass(hex: string, opacity: number): THREE.MeshLambertMaterial {
+  private glass(hex: string, opacity?: number): THREE.MeshLambertMaterial {
     if (this.ghostMat) return this.ghostMat;
-    const o = clamp(Number.isFinite(opacity) ? opacity : DEFAULT_GLASS_OPACITY, 0.05, 1);
+    const o = clamp(Number.isFinite(opacity) ? opacity! : DEFAULT_GLASS_OPACITY, 0.05, 1);
     const key = `glass:${hex}:${o}`;
     let mat = this.materials.get(key);
     if (!mat) {
-      mat = new THREE.MeshLambertMaterial({ color: safeColor(hex, DEFAULT_GLASS), transparent: true, opacity: o, depthWrite: false });
+      const own = hex === OWN_COLORS;
+      mat = new THREE.MeshLambertMaterial({ color: own ? 0xffffff : safeColor(hex, DEFAULT_GLASS), vertexColors: own, transparent: true, opacity: o, depthWrite: false });
       this.materials.set(key, mat);
     }
     return mat;
   }
+
+  /** The glass of a door or window made of shapes: the colors are in the shape. */
+  private pane(opacity?: number): THREE.MeshLambertMaterial {
+    return this.glass(OWN_COLORS, opacity);
+  }
+}
+
+/** Instead of a color: every corner has its own. */
+const OWN_COLORS = 'own';
+
+const isPaint = (finish: WallFinishType) => finish === 'painted_drywall' || finish === 'custom_color';
+/** Under which name a wall's material is kept. */
+const finishKey = (finish: WallFinishType, tint: string) => (isPaint(finish) ? `solid:${tint}` : `${finish}:${tint}`);
+
+/** Puts a door leaf where it is at this angle: 90 degrees is wide open for one that slides, too. */
+function moveTo(mover: THREE.Object3D, part: MovingPart, deg: number): void {
+  mover.position.set(part.x + part.slideM * clamp(Math.abs(deg) / 90, 0, 1), part.y, part.z);
+  mover.rotation.y = part.slideM ? 0 : (part.way * deg * Math.PI) / 180;
+}
+
+/** Takes everything out of a group. */
+function empty(root: THREE.Object3D): void {
+  disposeGeometries(root);
+  root.clear();
 }
 
 function clamp(v: number, lo: number, hi: number): number {

@@ -180,10 +180,12 @@ export async function installDevTestHooks(app: App): Promise<void> {
     }),
     sceneWallCount: () => app.sceneData.architecture?.walls.length ?? 0,
     wallMeshes: () => {
-      const out: { wallId: string; material: string }[] = [];
+      const out: { wallId: string; name: string; material: string; picture: boolean }[] = [];
       app.architecture.group.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh && m.name !== 'contact_shade') out.push({ wallId: m.userData.wallId, material: (m.material as THREE.Material).type });
+        if (!m.isMesh || m.name === 'contact_shade') return;
+        const [mat] = [m.material].flat() as THREE.MeshLambertMaterial[];
+        out.push({ wallId: m.userData.wallId, name: m.name, material: mat.type, picture: !!mat.map });
       });
       return out;
     },

@@ -13,7 +13,7 @@ import { ArchitectureRenderer } from './architectureRenderer.ts';
 import { createArchitecturalSet, type WallData } from './architecture.ts';
 import { dressingShape } from './dressingShapes.ts';
 import { getBuiltinPropDefinition, type PropData } from './props.ts';
-import { shapeGeometry, shapeMaterials, shapeShade } from './shapeMesh.ts';
+import { ShapeModel, shapeShade } from './shapeMesh.ts';
 import { joinShapes, type ShapeMesh } from './shapes.ts';
 
 /** A set blockout candidate shown as a ghost (P4.7): its walls with openings, and its props and kit pieces. */
@@ -115,7 +115,7 @@ export class SetDressingRenderer {
       const { x, y, z } = new THREE.Euler(it.rotation.x, it.rotation.y, it.rotation.z, 'XYZ').reorder('YXZ');
       return { shape: this.shapes.get(kind(it))!, at: it.position, turn: { rx: x, ry: y, rz: z }, scale: it.scale };
     }));
-    this.dressing = new THREE.Mesh(shapeGeometry(shape), shapeMaterials(shape));
+    this.dressing = new ShapeModel(shape);
     this.dressing.name = 'SetDressing';
     const shade = shapeShade(shape);
     if (shade) this.dressing.add(shade);

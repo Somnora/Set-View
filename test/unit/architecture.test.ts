@@ -378,7 +378,7 @@ test('collab.ts: architecture_update and architecture_patch network sync patches
   assert.equal(res3.granted, true);
 });
 
-test('ArchitectureRenderer (P2.1): flat Lambert, merged per material, openings and door pivots', () => {
+test('ArchitectureRenderer (P2.1): flat Lambert, merged per material, openings and door pivots', async () => {
   const renderer = new ArchitectureRenderer();
   const win = createWindowData({ type: 'casement', offsetAlongWallM: 2.0, widthM: 1.2, heightM: 1.4 });
   const door = createDoorData({ type: 'single_swing', offsetAlongWallM: 4.5, widthM: 0.9, heightM: 2.1, openAngleDeg: 45 });
@@ -394,24 +394,25 @@ test('ArchitectureRenderer (P2.1): flat Lambert, merged per material, openings a
 
   const wallMesh = renderer.createWallMesh(wall);
   assert.equal(wallMesh.name, `wall_${wall.id}`);
+  const solidOf = () => wallMesh.getObjectByName(`wall_solid_${wall.id}`) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
+  assert.equal(solidOf().material.map, null, 'the plain color until its picture arrives');
+  await renderer.whenReady();
   const meshes = meshesOf(wallMesh);
-  // Wall, window frame, door frame and glass merged per material; the door
-  // leaf and its handle stay apart so the leaf can swing.
-  assert.equal(meshes.length, 6, 'wall + window frame + door frame + glass + door leaf + handle');
+  // The wall; everything that stands still in its openings; and the door leaf, apart so that it can swing.
+  assert.equal(meshes.length, 3, meshes.map((m) => m.name).join());
   for (const m of meshes) {
-    assert.ok(m.material instanceof THREE.MeshLambertMaterial, `${m.name} is flat Lambert`);
+    const [lit] = [m.material].flat();
+    assert.ok(lit instanceof THREE.MeshLambertMaterial, `${m.name} is flat Lambert`);
     assert.equal(m.castShadow, false);
     assert.equal(m.receiveShadow, false);
     assert.equal(m.userData.wallId, wall.id, 'tagged for raycasting');
-    assert.equal((m.material as THREE.MeshLambertMaterial).map, null, 'no textures');
   }
-  const solid = wallMesh.getObjectByName(`wall_solid_${wall.id}`) as THREE.Mesh;
-  assert.ok(solid?.isMesh);
+  const solid = solidOf();
   // Leading block, window lintel and sill, middle block, door lintel, trailing block: 6 boxes of 24 vertices.
   assert.equal(solid.geometry.getAttribute('position').count, 6 * 24);
-  const glass = meshes.filter((m) => (m.material as THREE.Material).transparent);
-  assert.equal(glass.length, 1);
-  assert.equal(glass[0].renderOrder, 1);
+  const [, , glass] = (wallMesh.getObjectByName('wall_openings') as THREE.Mesh).material as THREE.Material[];
+  assert.ok(glass.transparent);
+  approx(glass.opacity, 0.35);
 
   // The door leaf swings on its hinge without a rebuild.
   const hinge = wallMesh.getObjectByName(`door_hinge_${door.id}`)!;
@@ -435,7 +436,7 @@ test('ArchitectureRenderer (P2.1): flat Lambert, merged per material, openings a
 
   // setArchitecture: shows the set, skips a rebuild when nothing changed,
   // rebuilds when a wall did, and shares one material per color.
-  const twin = createWallData({ start: { x: 0, y: 0, z: 2 }, end: { x: 3, y: 0, z: 2 }, tintHex: wall.tintHex });
+  const twin = createWallData({ start: { x: 0, y: 0, z: 2 }, end: { x: 3, y: 0, z: 2 }, finish: wall.finish, tintHex: wall.tintHex });
   const archSet = createArchitecturalSet('Soundstage B', { walls: [wall, twin] });
   renderer.setArchitecture(archSet);
   assert.equal(renderer.group.children.length, 2);
@@ -446,7 +447,7 @@ test('ArchitectureRenderer (P2.1): flat Lambert, merged per material, openings a
   const wallMats = new Set(
     renderer.group.children.map((c) => ((c.getObjectByName(`wall_solid_${c.userData.wallId}`) as THREE.Mesh).material as THREE.Material).uuid),
   );
-  assert.equal(wallMats.size, 1, 'two walls of one color share a material');
+  assert.equal(wallMats.size, 1, 'two walls of one finish and color share a material');
   renderer.setArchitecture({ ...archSet, walls: [{ ...wall, heightM: 3.8 }, twin] });
   assert.notEqual(renderer.group.children[0], firstChild, 'a changed wall is rebuilt');
   const tall = new THREE.Box3().setFromObject(renderer.group.children[0]);

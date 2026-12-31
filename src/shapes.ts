@@ -86,6 +86,8 @@ interface Blocker {
 }
 
 const NONE: Matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+/** The part number of corners that keep their full colour (Shape.bare). */
+const BARE = -1;
 const FINISHES: readonly Finish[] = ['solid', 'glow', 'glass'];
 
 /** Light from this many directions decides how dark a corner is. */
@@ -194,6 +196,7 @@ export class Shape {
   private part = 0;
   private m: Matrix = NONE;
   private rgb: readonly [number, number, number] = [1, 1, 1];
+  private isBare = false;
 
   /** Parts added by `parts` are placed relative to this point and turn. */
   at(x: number, y: number, z: number, parts: () => void, turn: Turn = {}): this {
@@ -217,6 +220,14 @@ export class Shape {
     this.finish = finish;
     parts();
     this.finish = before;
+    return this;
+  }
+
+  /** Parts too thin to take light from anything, or to be worth working out what they get: a pane, a strip of lead. */
+  bare(parts: () => void): this {
+    this.isBare = true;
+    parts();
+    this.isBare = false;
     return this;
   }
 
@@ -424,10 +435,10 @@ export class Shape {
     return this.turned(color, profile, x, y, z, { ...opts, sides: opts.sides ?? (rx < 0.03 ? 8 : 14), sz: rz / rx });
   }
 
-  /** A flat piece cut to a convex outline [x, y, ...] (counterclockwise from the front), d thick, its back-to-front middle at z. */
-  cut(color: number, outline: readonly number[], d: number, x: number, y: number, z: number, turn: Turn = {}): this {
+  /** A flat piece cut to a convex outline [x, y, ...] (counterclockwise from the front), d thick, its back-to-front middle at z. `rim` false: only its two faces (a pane in its frame). */
+  cut(color: number, outline: readonly number[], d: number, x: number, y: number, z: number, opts: Turn & { rim?: boolean } = {}): this {
     const outer = this.m;
-    this.m = moved(outer, x, y, z, turn);
+    this.m = moved(outer, x, y, z, opts);
     this.begin(color);
     const n = outline.length / 2;
     let lx = Infinity, hx = -Infinity, ly = Infinity, hy = -Infinity;
@@ -442,7 +453,7 @@ export class Shape {
       for (let i = 0; i < n; i++) this.corner(outline[i * 2], outline[i * 2 + 1], (s * d) / 2, 0, 0, s);
       for (let i = 2; i < n; i++) this.tri(at, at + i - 1, at + i, s < 0);
     }
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < n && opts.rim !== false; i++) {
       const j = (i + 1) % n;
       const [ax, ay, bx, by] = [outline[i * 2], outline[i * 2 + 1], outline[j * 2], outline[j * 2 + 1]];
       const at = this.pos.length / 3;
@@ -457,13 +468,13 @@ export class Shape {
   /**
    * A curved sheet running along x: part of a round pipe of radius r, `thick`
    * thick, `w` long, from angle `from` to `to` (radians, 0 = front, a quarter
-   * turn = up). `ends` closes its two ends.
+   * turn = up). `ends` closes its two ends. `steps`: how many flat pieces the curve has.
    */
-  arch(color: number, r: number, thick: number, from: number, to: number, w: number, x: number, y: number, z: number, opts: Turn & { ends?: boolean } = {}): this {
+  arch(color: number, r: number, thick: number, from: number, to: number, w: number, x: number, y: number, z: number, opts: Turn & { ends?: boolean; steps?: number } = {}): this {
     const outer = this.m;
     this.m = moved(outer, x, y, z, opts);
     this.begin(color);
-    const steps = Math.max(3, Math.round(((to - from) / Math.PI) * 10));
+    const steps = opts.steps ?? Math.max(3, Math.round(((to - from) / Math.PI) * 10));
     const inner = r - thick;
     const on = (i: number, radius: number) => {
       const a = from + ((to - from) * i) / steps;
@@ -746,7 +757,7 @@ export class Shape {
     this.pos.push(m[0] * x + m[1] * y + m[2] * z + m[3], m[4] * x + m[5] * y + m[6] * z + m[7], m[8] * x + m[9] * y + m[10] * z + m[11]);
     this.nor.push(...unit(m[0] * nx + m[1] * ny + m[2] * nz, m[4] * nx + m[5] * ny + m[6] * nz, m[8] * nx + m[9] * ny + m[10] * nz));
     this.col.push(...this.rgb);
-    this.partOf.push(this.part);
+    this.partOf.push(this.isBare ? BARE : this.part);
     return this.pos.length / 3 - 1;
   }
 
@@ -768,7 +779,7 @@ export class Shape {
   }
 
   private block(x: number, y: number, z: number, hx: number, hy: number, hz: number): void {
-    if (this.finish !== 'solid') return;
+    if (this.finish !== 'solid' || this.isBare) return;
     this.blockers.push({ part: this.part, m: moved(this.m, x, y, z, {}), half: [hx, hy, hz] });
   }
 
@@ -779,7 +790,7 @@ export class Shape {
     const around = new Blocking(this.blockers, DIRECTIONS, REACH_M);
     const near = new Float64Array(RAYS), facing = new Float64Array(RAYS);
     for (let i = 0; i < glowing.length; i++) {
-      if (glowing[i]) continue;
+      if (glowing[i] || this.partOf[i] === BARE) continue;
       const nx = this.nor[i * 3], ny = this.nor[i * 3 + 1], nz = this.nor[i * 3 + 2];
       const px = this.pos[i * 3] + nx * 0.003, py = this.pos[i * 3 + 1] + ny * 0.003, pz = this.pos[i * 3 + 2] + nz * 0.003;
       for (let k = 0; k < RAYS; k++) {

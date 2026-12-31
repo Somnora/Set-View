@@ -69,7 +69,7 @@ export interface DoorData {
   widthM: number;
   /** Opening height in meters. */
   heightM: number;
-  /** Interactive open angle in degrees [0, 180]. */
+  /** How far it is open, degrees: 0 shut, 90 wide open (a sliding door too); below 0 it swings to the front of the wall. */
   openAngleDeg?: number;
   /** Door slab and trim finish color hex override. */
   finishHex?: string;
@@ -92,7 +92,7 @@ export interface WallData {
   tintHex: string;
   /** PBR surface roughness [0.0, 1.0]. */
   roughness: number;
-  /** UV texture repeat count [u, v]. */
+  /** Kept with the scene, but nothing reads it: a finish is drawn at its real size (wallFinishes.ts). */
   uvTiling: [number, number];
   /** Optional window openings cut into this wall. */
   windows?: WindowData[];
@@ -163,7 +163,7 @@ export const WALL_FINISH_PRESETS: Record<WallFinishType, WallFinishPreset> = {
   exposed_brick: {
     id: 'exposed_brick',
     name: 'Exposed Brick',
-    defaultTintHex: '#991b1b',
+    defaultTintHex: '#965541',
     defaultRoughness: 0.95,
     defaultMetalness: 0.0,
     defaultUvTiling: [4, 4],
@@ -172,7 +172,7 @@ export const WALL_FINISH_PRESETS: Record<WallFinishType, WallFinishPreset> = {
   wood_paneling: {
     id: 'wood_paneling',
     name: 'Wood Paneling',
-    defaultTintHex: '#78350f',
+    defaultTintHex: '#8f6237',
     defaultRoughness: 0.45,
     defaultMetalness: 0.05,
     defaultUvTiling: [2, 1],
@@ -181,7 +181,7 @@ export const WALL_FINISH_PRESETS: Record<WallFinishType, WallFinishPreset> = {
   industrial_concrete: {
     id: 'industrial_concrete',
     name: 'Industrial Concrete',
-    defaultTintHex: '#64748b',
+    defaultTintHex: '#8d8f8e',
     defaultRoughness: 0.9,
     defaultMetalness: 0.1,
     defaultUvTiling: [2, 2],
@@ -190,7 +190,7 @@ export const WALL_FINISH_PRESETS: Record<WallFinishType, WallFinishPreset> = {
   acoustic_foam: {
     id: 'acoustic_foam',
     name: 'Acoustic Foam',
-    defaultTintHex: '#1e293b',
+    defaultTintHex: '#2b2d31',
     defaultRoughness: 0.98,
     defaultMetalness: 0.0,
     defaultUvTiling: [6, 6],
@@ -278,7 +278,7 @@ export const DEFAULT_WINDOW_TYPES: Record<WindowType, WindowTypeDefinition> = {
     defaultGlassTintHex: '#a855f7',
     defaultGlassRoughness: 0.2,
     defaultGlassOpacity: 0.65,
-    defaultFrameColorHex: '#451a03',
+    defaultFrameColorHex: '#4a2f1d',
     description: 'Cathedral style decorative stained glass with leaded came framing.',
   },
   arched: {
@@ -312,7 +312,7 @@ export const DEFAULT_DOOR_TYPES: Record<DoorType, DoorTypeDefinition> = {
     defaultWidthM: 0.9,
     defaultHeightM: 2.1,
     defaultOpenAngleDeg: 0,
-    defaultFinishHex: '#78350f',
+    defaultFinishHex: '#7a4d2e',
     description: 'Standard interior passage door with handle and trim frame.',
   },
   double_french: {
@@ -330,7 +330,7 @@ export const DEFAULT_DOOR_TYPES: Record<DoorType, DoorTypeDefinition> = {
     defaultWidthM: 1.1,
     defaultHeightM: 2.2,
     defaultOpenAngleDeg: 0,
-    defaultFinishHex: '#451a03',
+    defaultFinishHex: '#5f452f',
     description: 'Top-track mounted rustic sliding plank timber door.',
   },
   studio_acoustic: {
@@ -1369,7 +1369,6 @@ export function cycleWallFinish(wall: WallData): WallData {
   };
 }
 
-/** True when the wall must be hidden in this camera's view (wild for all cameras, or for this one). */
 /**
  * Wild for at least one camera: for every camera, or hidden from a named one.
  * The floorplan (not drawn for one camera) dashes such a wall.
@@ -1378,6 +1377,7 @@ export function isWallWildAnywhere(wall: WallData): boolean {
   return wall.wild === true || (wall.hiddenForCameraIds?.length ?? 0) > 0;
 }
 
+/** True when the wall must be hidden in this camera's view (wild for all cameras, or for this one). */
 export function isWallHiddenForCamera(wall: WallData, cameraId: string | null | undefined): boolean {
   if (wall.wild === true) return true;
   return !!cameraId && !!wall.hiddenForCameraIds && wall.hiddenForCameraIds.includes(cameraId);

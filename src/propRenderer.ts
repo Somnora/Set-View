@@ -254,10 +254,10 @@ export class PropRenderer {
     if (!getBuiltinPropDefinition(prop.assetId)) return null;
     const entry = this.acquireModel(`catalog ${prop.assetId} ${prop.colorHex ?? ''}`, async () => {
       try {
-        const [{ propShape }, { shapeGeometry, shapeMaterials, shapeShade }] = await loadShapes();
+        const [{ propShape }, { ShapeModel, shapeShade }] = await loadShapes();
         const shape = propShape(prop.assetId, prop.colorHex);
         if (!shape) return null;
-        const model = new THREE.Group().add(new THREE.Mesh(shapeGeometry(shape), shapeMaterials(shape)));
+        const model = new THREE.Group().add(new ShapeModel(shape));
         const shade = shapeShade(shape);
         if (shade) model.add(shade);
         return model;

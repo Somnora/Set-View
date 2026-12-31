@@ -11,42 +11,16 @@ import { THEME_PROP_CATALOGS } from '../../src/setDressingEngine.ts';
 import { findKitPiece, stepBlocks, STEPS } from '../../src/setKit.ts';
 import type * as THREE from 'three';
 import { joinShapes, linearRgb, mix, Shape, tone, type ShapeMesh } from '../../src/shapes.ts';
+import { checkMesh } from '../helpers/shapeCheck.ts';
 
 /** Quest 3 draws about a million triangles a frame at 72 fps: a set of fifty pieces must be a small part of that. */
 const MAX_TRIANGLES = 3200;
 /** What is as big as a car, and stands in a set once or twice. */
 const BIG: Readonly<Record<string, number>> = { compact_car: 6000, street_tree: 4500 };
 
-const sizeOf = (m: ShapeMesh) => m.max.map((v, i) => v - m.min[i]);
+const check = (name: string, m: ShapeMesh) => checkMesh(name, m, BIG[name] ?? MAX_TRIANGLES);
 
-/** What any mesh made in code must hold, whatever it shows. */
-function checkMesh(name: string, m: ShapeMesh): void {
-  const corners = m.positions.length / 3;
-  assert.equal(m.normals.length, corners * 3, `${name}: a normal at every corner`);
-  assert.equal(m.colors.length, corners * 3, `${name}: a colour at every corner`);
-  assert.equal(m.counts.solid + m.counts.glow + m.counts.glass, m.indices.length, `${name}: every triangle has a finish`);
-  assert.ok(m.indices.length / 3 <= (BIG[name] ?? MAX_TRIANGLES), `${name}: ${m.indices.length / 3} triangles`);
-  for (const [what, list] of [['position', m.positions], ['normal', m.normals], ['colour', m.colors]] as const) assert.ok(list.every(Number.isFinite), `${name}: a ${what} is not a number`);
-  assert.ok(m.colors.every((v) => v >= 0 && v <= 1), `${name}: colours are between 0 and 1`);
-  for (let i = 0; i < corners; i++) {
-    const [x, y, z] = m.normals.subarray(i * 3, i * 3 + 3);
-    assert.ok(Math.abs(x * x + y * y + z * z - 1) < 1e-3, `${name}: normal ${i} is one long`);
-  }
-  // Triangles are wound the way their corners' normals point, or three draws their backs.
-  let wrong = 0;
-  const p = (i: number) => m.positions.subarray(m.indices[i] * 3, m.indices[i] * 3 + 3);
-  const n = (i: number) => m.normals.subarray(m.indices[i] * 3, m.indices[i] * 3 + 3);
-  for (let t = 0; t < m.indices.length; t += 3) {
-    const [a, b, c] = [p(t), p(t + 1), p(t + 2)];
-    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    const area = Math.sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-    if (area < 1e-9) continue;
-    const s = [0, 1, 2].map((k) => n(t)[k] + n(t + 1)[k] + n(t + 2)[k]);
-    if ((f[0] * s[0] + f[1] * s[1] + f[2] * s[2]) / area < -0.05) wrong++;
-  }
-  assert.equal(wrong, 0, `${name}: ${wrong} triangles face inwards`);
-}
+const sizeOf = (m: ShapeMesh) => m.max.map((v, i) => v - m.min[i]);
 
 /** The highest surface straight above a place on the floor, no higher than `below`. */
 function topAt(m: ShapeMesh, x: number, z: number, below = Infinity): number {
@@ -70,16 +44,16 @@ test('shapes: a box, a tube and a turned piece are as big as asked, however thei
     const s = new Shape();
     s.box(0x808080, 0.6, 0.2, 0.4, 0.1, 0.5, -0.2, { r, puff });
     const m = s.mesh();
-    checkMesh(`box r ${r} puff ${puff}`, m);
+    check(`box r ${r} puff ${puff}`, m);
     if (puff >= 0) close([...m.min, ...m.max], [-0.2, 0.5, -0.4, 0.4, 0.7, 0], `box r ${r} puff ${puff}`);
   }
   const tube = new Shape();
   tube.tube(0x808080, 0.05, [0, 0.05, 0, 0, 1, 0], { sides: 12 });
-  checkMesh('tube', tube.mesh());
+  check('tube', tube.mesh());
   close(sizeOf(tube.mesh()), [0.1, 0.95, 0.1], 'tube');
   const bowl = new Shape();
   bowl.turned(0x808080, [0, 0, 0.2, 0, 0.3, 0.2], 0, 1, 0, { sides: 24, hollow: true });
-  checkMesh('bowl', bowl.mesh());
+  check('bowl', bowl.mesh());
   close([bowl.mesh().min[1], bowl.mesh().max[1]], [1, 1.2], 'bowl');
   // Striped: the same point twice is a sharp change of colour, not a face.
   const post = (points: number[], colors?: number[]) => {
@@ -88,7 +62,7 @@ test('shapes: a box, a tube and a turned piece are as big as asked, however thei
     return s.mesh();
   };
   const striped = post([0.1, 0, 0.1, 0.5, 0.1, 0.5, 0.1, 1], [0xff0000, 0xff0000, 0x0000ff, 0x0000ff]);
-  checkMesh('striped post', striped);
+  check('striped post', striped);
   assert.equal(striped.indices.length, post([0.1, 0, 0.1, 0.5, 0.1, 1]).indices.length, 'no faces between the two');
   for (let i = 0; i < striped.positions.length / 3; i++) {
     const [r, , b] = striped.colors.subarray(i * 3, i * 3 + 3);
@@ -103,7 +77,7 @@ test('shapes: a skin runs over its sections on both sides of the middle, round w
   const s = new Shape();
   s.skin((strip) => (strip === 1 ? null : red), [half(-1), half(0), half(1, 0.9)], { mirror: true });
   const m = s.mesh();
-  checkMesh('skin', m);
+  check('skin', m);
   assert.deepEqual([...m.min, ...m.max].map((v) => Math.round(v * 100) / 100), [-0.5, 0, -1, 0.5, 0.8, 1]);
   assert.equal(m.indices.length / 3, 2 * 2 * 2 * 2, 'two of three strips, along two spans, on both sides, two triangles each');
   // The roof is one bend over the middle: its normals there look straight up; the side's look out.
@@ -114,7 +88,7 @@ test('shapes: a skin runs over its sections on both sides of the middle, round w
   const lined = new Shape();
   lined.skin(() => red, [half(-1), half(1)], { mirror: true, lining: 0x202020 });
   const two = lined.mesh();
-  checkMesh('lined skin', two);
+  check('lined skin', two);
   assert.equal(two.indices.length / 3, 2 * 3 * 2 * 2);
   assert.deepEqual(two.max.map((v) => Math.round(v * 100) / 100), [0.5, 0.8, 1], 'the lining is inside');
 });
@@ -127,7 +101,7 @@ test('shapes: leaves fill their egg or their block and never leave it, and are t
       return s.mesh();
     };
     const m = made();
-    checkMesh(`leaves ${square}`, m);
+    check(`leaves ${square}`, m);
     [0.5, 1, -0.5].forEach((c, i) => {
       const r = [0.6, 0.4, 0.3][i];
       assert.ok(m.min[i] >= c - r - 1e-6 && m.max[i] <= c + r + 1e-6, `${square}: ${m.min[i]} to ${m.max[i]} along ${i}`);
@@ -185,7 +159,7 @@ test('propShapes: every catalog prop has a shape of its catalog size, standing o
   for (const p of BUILTIN_PROPS) {
     const m = propShape(p.id);
     assert.ok(m, `${p.id} has a shape`);
-    checkMesh(p.id, m);
+    check(p.id, m);
     const want = [p.dimensions.width, p.dimensions.height, p.dimensions.depth];
     const size = sizeOf(m);
     size.forEach((v, i) => assert.ok(v <= want[i] + 0.011, `${p.id}: ${size.map((x) => x.toFixed(3))} is more than ${want}`));
@@ -269,7 +243,7 @@ test('dressingShapes: every item of every theme has a shape of its real size', (
   for (const t of templates) {
     assert.ok(hasDressingShape(t.propType), `${t.propType} has a shape`);
     const m = dressingShape(t.propType, 0x94a3b8);
-    checkMesh(t.propType, m);
+    check(t.propType, m);
     const tall = m.max[1];
     assert.ok(Math.abs(tall - t.heightM) < Math.max(0.015, t.heightM * 0.03), `${t.propType}: ${tall.toFixed(3)} m tall, ${t.heightM} in the catalog`);
     assert.ok(m.min[1] > -2e-3 && m.min[1] < 4e-3, `${t.propType} starts at its own base (${m.min[1].toFixed(4)})`);

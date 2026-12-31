@@ -48,6 +48,6 @@ export function animaticSet(app: App): AnimaticSet {
       app.location.endCameraPass();
     },
     ready: () =>
-      Promise.all([app.props.whenReady(), app.layers.whenReady(), loadCueTakes(app.sceneData.audioCues ?? [], app.persistence.blobs)]),
+      Promise.all([app.props.whenReady(), app.architecture.whenReady(), app.layers.whenReady(), loadCueTakes(app.sceneData.audioCues ?? [], app.persistence.blobs)]),
   };
 }
