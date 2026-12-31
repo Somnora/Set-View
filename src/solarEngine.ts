@@ -180,7 +180,8 @@ function solarPositionInto(config: SolarEnvironmentConfig, out: SolarPosition): 
     23.0 +
     (26.0 +
       (21.448 -
-        t * (46.815 + t * (0.00059 - t * 0.001813)))) /
+        t * (46.815 + t * (0.00059 - t * 0.001813))) /
+        60.0) /
       60.0;
   const obCorr = obMean + 0.00256 * Math.cos(omega * DEG2RAD);
 

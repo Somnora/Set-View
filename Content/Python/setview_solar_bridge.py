@@ -143,7 +143,7 @@ def calculate_noaa_solar_ephemeris(
         23.0
         + (
             26.0
-            + (21.448 - t * (46.815 + t * (0.00059 - t * 0.001813)))
+            + (21.448 - t * (46.815 + t * (0.00059 - t * 0.001813))) / 60.0
         )
         / 60.0
     )
@@ -389,7 +389,8 @@ def verify_solar_ephemeris_bridge() -> bool:
         day=21,
         time_of_day_hours=12.0,
     )
-    assert 70.0 <= la_solstice['elevationDeg'] <= 85.0, f"LA Summer Solstice noon elevation unexpected: {la_solstice['elevationDeg']}"
+    assert abs(la_solstice['elevationDeg'] - 79.35) < 0.05, f"LA Summer Solstice noon elevation unexpected: {la_solstice['elevationDeg']}"
+    assert abs(la_solstice['declinationDeg'] - 23.44) < 0.011, f"the sun of the summer solstice stands over {la_solstice['declinationDeg']} degrees north"
     assert 5500 <= la_solstice['colorTemperatureKelvin'] <= 6500, f"Noon Kelvin unexpected: {la_solstice['colorTemperatureKelvin']}"
 
     # Winter Solstice in London at Sunset

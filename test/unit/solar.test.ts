@@ -43,10 +43,10 @@ test('Solar Engine: NOAA Ephemeris Calculations for Summer Solstice in Los Angel
   const eph = calculateSolarEphemeris(config);
 
   // Solar elevation at summer solstice noon in LA (~34°N) is ~79.35°
-  assert.ok(eph.elevationDeg > 78 && eph.elevationDeg < 81, `Elevation should be ~79.35°, got ${eph.elevationDeg}`);
+  approx(eph.elevationDeg, 79.35, 0.02);
   approx(eph.zenithDeg, 90 - eph.elevationDeg, 0.01);
-  // Declination at summer solstice is ~ +23.44°
-  approx(eph.declinationDeg, 23.44, 0.5);
+  // The tilt of the Earth's axis: it was 23.59° here once, which put sunrise a minute or two off.
+  approx(eph.declinationDeg, 23.44, 0.01);
   // Azimuth near solar noon in northern hemisphere is near South (180°)
   assert.ok(eph.azimuthDeg > 170 && eph.azimuthDeg < 190, `Azimuth should be near South (180°), got ${eph.azimuthDeg}`);
 
