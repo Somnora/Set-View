@@ -53,11 +53,11 @@
 
 .screenplay-tab-bar {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 8px 16px;
   background: #0b1120;
   border-bottom: 1px solid #1e293b;
-  overflow-x: auto;
 }
 
 .screenplay-tab-btn {
@@ -95,13 +95,13 @@
 
 .screenplay-grid-two-col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 20px;
 }
 
 @media (max-width: 860px) {
   .screenplay-grid-two-col {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -278,6 +278,7 @@
   cursor: pointer;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   transition: background 0.15s ease;
 }
@@ -304,7 +305,7 @@
 }
 
 .screenplay-btn-accent {
-  background: #10b981;
+  background: #047857;
   color: #ffffff;
   border: none;
   padding: 8px 16px;
@@ -319,5 +320,5 @@
 }
 
 .screenplay-btn-accent:hover {
-  background: #059669;
+  background: #065f46;
 }

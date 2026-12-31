@@ -9,7 +9,7 @@
   border: var(--sv-modal-border);
   border-radius: var(--sv-modal-radius);
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
-  width: 1040px;
+  width: 1240px;
   max-width: 96vw;
   max-height: var(--sv-modal-max-height);
   overflow: hidden;
@@ -193,7 +193,7 @@
   gap: 8px;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1180px) {
   .audio-cues-body {
     grid-template-columns: minmax(0, 1fr);
     overflow: auto;

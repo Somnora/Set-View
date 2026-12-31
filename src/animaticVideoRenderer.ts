@@ -385,21 +385,29 @@ class Film {
     ctx.font = `600 ${Math.round(unit)}px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#94a3b8';
+    // Light letters in a dark line: they read over a pale floor and over a dark one.
+    ctx.lineJoin = 'round';
+    const write = (text: string, x: number, y: number): void => {
+      ctx.strokeStyle = 'rgba(11, 17, 32, 0.85)';
+      ctx.lineWidth = unit * 0.28;
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
+    };
+    ctx.fillStyle = '#e2e8f0';
     for (const { data, root } of this.play.cast.all()) {
       const [x, y] = toPage(root.position.x, root.position.z);
-      ctx.fillText(data.name, x, y + 0.45 * scale + unit);
+      write(data.name, x, y + 0.45 * scale + unit);
     }
     for (const cam of this.play.cameras.values()) {
       const color = cam.id === onAirId ? '#f87171' : '#e2e8f0';
       ctx.save();
       ctx.translate(...toPage(cam.position.x, cam.position.z));
       ctx.fillStyle = color;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(1, unit / 8);
       // Heading 0 looks along +Z: down the page.
       const yaw = cameraYaw(cam.rotation);
-      ctx.fillText(cam.name, -Math.sin(yaw) * unit * 1.5, -Math.cos(yaw) * unit * 1.5);
+      write(cam.name, -Math.sin(yaw) * unit * 1.5, -Math.cos(yaw) * unit * 1.5);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, unit / 8);
       ctx.rotate(-yaw);
       const half = cameraHalfFovRad(cam);
       ctx.beginPath();

@@ -220,7 +220,7 @@ export function openSolarStudioModal(
       bottomGrid.innerHTML = `
         <div class="solar-card">
           <div class="solar-card-title">Astronomical Windows</div>
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; font-size:12px;">
+          <div style="display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:8px; font-size:12px;">
             <div><span style="color:#94a3b8;">Sunrise:</span> <strong>${escapeHtml(eph.sunriseTime)}</strong></div>
             <div><span style="color:#94a3b8;">Sunset:</span> <strong>${escapeHtml(eph.sunsetTime)}</strong></div>
             <div><span style="color:#94a3b8;">Solar Noon:</span> <strong>${escapeHtml(eph.solarNoonTime)}</strong></div>
@@ -331,7 +331,7 @@ export function openSolarStudioModal(
               <option value="custom"${hub ? '' : ' selected'}>Custom GPS Coordinates...</option>
             </select>
           </div>
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
+          <div style="display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:8px;">
             <div>
               <label style="font-size:11px; color:#94a3b8; display:block; margin-bottom:4px;">Latitude (°N/S)</label>
               <input type="number" id="solar-lat-input" min="-90" max="90" step="0.0001" value="${currentConfig.location.latitude}" style="width:100%; background:#070d19; border:1px solid #1e293b; color:#f8fafc; padding:6px 8px; border-radius:6px;" />
@@ -341,7 +341,7 @@ export function openSolarStudioModal(
               <input type="number" id="solar-lon-input" min="-180" max="180" step="0.0001" value="${currentConfig.location.longitude}" style="width:100%; background:#070d19; border:1px solid #1e293b; color:#f8fafc; padding:6px 8px; border-radius:6px;" />
             </div>
           </div>
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
+          <div style="display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:8px;">
             <div>
               <label style="font-size:11px; color:#94a3b8; display:block; margin-bottom:4px;">Elevation (meters)</label>
               <input type="number" id="solar-elev-input" min="0" max="8000" step="1" value="${currentConfig.location.elevationM ?? 0}" style="width:100%; background:#070d19; border:1px solid #1e293b; color:#f8fafc; padding:6px 8px; border-radius:6px;" />
@@ -368,7 +368,7 @@ export function openSolarStudioModal(
           </div>
           <div>
             <label style="font-size:11px; color:#94a3b8; display:block; margin-bottom:4px;">Solstices & Equinoxes Quick Select</label>
-            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px;">
+            <div style="display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:6px;">
               <button class="solar-btn-secondary" data-solstice="summer">☀️ Summer Solstice (Jun 21)</button>
               <button class="solar-btn-secondary" data-solstice="winter">❄️ Winter Solstice (Dec 21)</button>
               <button class="solar-btn-secondary" data-solstice="spring">🌱 Spring Equinox (Mar 20)</button>
@@ -505,7 +505,7 @@ export function openSolarStudioModal(
             </div>
             <input type="range" id="solar-fog-slider" min="0" max="100" step="5" value="${currentConfig.weather.fogDensityPercent}" style="width:100%; cursor:pointer;" />
           </div>
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
+          <div style="display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:8px;">
             <div>
               <label style="font-size:11px; color:#94a3b8; display:block; margin-bottom:4px;">Rain Intensity (%)</label>
               <input type="number" id="solar-rain-input" min="0" max="100" step="5" value="${currentConfig.weather.rainIntensityPercent}" style="width:100%; background:#070d19; border:1px solid #1e293b; color:#f8fafc; padding:6px 8px; border-radius:6px;" />

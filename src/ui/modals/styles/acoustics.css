@@ -188,7 +188,7 @@
 
 .acoustics-mic-card-grid {
   display: grid;
-  grid-template-columns: 1.2fr 1.2fr 1.2fr 1.4fr;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 12px;
 }
 
@@ -216,6 +216,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .acoustics-control-group label {
@@ -240,10 +241,12 @@
 }
 
 .acoustics-toggle-btn {
+  flex: 1 1 auto;
+  white-space: nowrap;
   background: #080d1a;
   border: 1px solid #334155;
   color: #94a3b8;
-  padding: 4px 8px;
+  padding: 5px 4px;
   font-size: 11px;
   border-radius: 4px;
   cursor: pointer;
@@ -285,9 +288,28 @@
   50% { border-color: rgba(239, 68, 68, 1.0); box-shadow: 0 0 15px rgba(239, 68, 68, 0.3); }
 }
 
+.acoustics-incursion-card.none {
+  background: #0d1527;
+  border-color: #1e293b;
+}
+
 .acoustics-incursion-title {
   font-size: 14px;
   font-weight: 700;
+}
+
+.acoustics-incursion-figure {
+  font-size: 22px;
+  font-weight: 700;
+  color: #10b981;
+}
+
+.acoustics-incursion-card.warning_near_gate .acoustics-incursion-figure {
+  color: #f59e0b;
+}
+
+.acoustics-incursion-card.breach_in_shot .acoustics-incursion-figure {
+  color: #f87171;
 }
 
 .acoustics-meter-row {
@@ -299,6 +321,42 @@
   border: 1px solid #1e293b;
   border-radius: 6px;
   margin-bottom: 8px;
+}
+
+.acoustics-meter-name {
+  flex: 0 1 230px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.acoustics-meter-name > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acoustics-meter-of {
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  color: #94a3b8;
+}
+
+.acoustics-meter-level {
+  width: 84px;
+  text-align: right;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: #38bdf8;
+}
+
+.acoustics-meter-snr {
+  width: 120px;
+  text-align: right;
+  font-size: 11px;
+  color: #94a3b8;
 }
 
 .acoustics-meter-bar-track {
@@ -318,7 +376,7 @@
 
 .acoustics-rt60-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 

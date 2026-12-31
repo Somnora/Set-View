@@ -59,7 +59,7 @@ import {
   fcpxmlTime,
   sanitizeNleField,
 } from '../../src/nleExport.ts';
-import { frameDuration } from '../../src/timecode.ts';
+import { frameDuration, isDropFrameRate } from '../../src/timecode.ts';
 import {
   escapeUsdString,
   exportUe5BridgePackage,
@@ -405,6 +405,19 @@ test('generateFinalCutProXml: produces valid Apple FCP7 and Premiere XML structu
   assert.ok(xml.includes('<name>Gavel Strike</name>'));
 });
 
+test('an edit list says of 23.976, 29.97 and 59.94, and of no other rate, that it runs a thousandth slow', () => {
+  const scene = createScene('Rates');
+  scene.cameras.push(createCameraSetup(scene, { x: 0, y: 1.6, z: 3 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9'));
+  for (const [fps, base, slow] of [[23.976, 24, true], [24, 24, false], [25, 25, false], [29.97, 30, true], [30, 30, false], [50, 50, false], [59.94, 60, true], [60, 60, false]] as const) {
+    const xml = generateFinalCutProXml(scene, { fps });
+    const rates = [...xml.matchAll(/<timebase>(\d+)<\/timebase>\s*<ntsc>(\w+)<\/ntsc>/g)];
+    assert.ok(rates.length > 1, `${fps}: the sequence and its clips name the rate`);
+    for (const [, timebase, ntsc] of rates) assert.deepEqual([Number(timebase), ntsc], [base, slow ? 'TRUE' : 'FALSE'], `${fps} fps`);
+    // Drop-frame counting is for 29.97 and 59.94 alone.
+    assert.equal(isDropFrameRate(fps), fps === 29.97 || fps === 59.94, `${fps} fps`);
+  }
+});
+
 test('generateFcpxml: produces valid Final Cut Pro X FCPXML v1.9 structure', () => {
   const scene = createScene('Spaceship Bridge');
   const identityRot = { x: 0, y: 0, z: 0, w: 1 };
@@ -572,7 +585,7 @@ test('UE5 Bridge: coordinate conversion and rotator math', () => {
 
   const defaultOpts = resolveUe5ExportOptions();
   assert.equal(defaultOpts.fps, 24);
-  assert.equal(defaultOpts.unrealEngineVersion, '5.4');
+  assert.equal(defaultOpts.unrealEngineVersion, '5.8');
   assert.equal(defaultOpts.generateSequencerTracks, true);
   assert.equal(defaultOpts.useNanite, true);
   assert.equal(defaultOpts.useLumen, true);
@@ -808,7 +821,7 @@ test('generateOpenUsdScene: generates valid USDA ASCII stage with cameras, light
 
   assert.ok(usda.includes('def Xform "Director_Chair"'), 'Must define Prop prim');
   assert.ok(usda.includes('custom string assetId = "directors_chair"'), 'Must preserve prop assetId');
-  assert.ok(usda.includes('custom bool unreal:useNanite = 1'), 'Must configure Nanite flag');
+  assert.ok(!usda.includes('useNanite'), 'no switch that Unreal does not know');
 
   assert.ok(usda.includes('def Scope "Atmosphere"'), 'Must define Atmosphere scope');
   assert.ok(usda.includes('custom string preset = "cinematic_fog"'), 'Must preserve preset');

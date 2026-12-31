@@ -6,7 +6,7 @@
 // Pure: no three.js, no DOM. animaticVideoRenderer.ts draws it.
 // ---------------------------------------------------------------------------
 
-import { framesToTimecode, timecodeToFrames } from './timecode.ts';
+import { framesToTimecode, isDropFrameRate, timecodeToFrames } from './timecode.ts';
 import type { SceneData } from './model.ts';
 import type { AudioCueData } from './audioCues.ts';
 import { shotCameras, shotLengths } from './cameraMove.ts';
@@ -128,8 +128,7 @@ export function createDailiesConfig(
 ): AnimaticRenderOptions {
   const fps = overrides?.fps ?? DEFAULT_DAILIES_FPS;
   const isDrop =
-    overrides?.bitc?.dropFrame ??
-    (Math.abs(fps - 29.97) < 0.05 || Math.abs(fps - 59.94) < 0.05);
+    overrides?.bitc?.dropFrame ?? isDropFrameRate(fps);
 
   const defaultBitc: BurnedInTimecodeConfig = {
     enabled: true,
@@ -224,8 +223,7 @@ export function normalizeDailiesConfig(raw: unknown): AnimaticRenderOptions {
     ? (rawBitc?.position as BurnedInTimecodeConfig['position'])
     : 'bottom_center';
 
-  const isNtsc = Math.abs(fps - 29.97) < 0.05 || Math.abs(fps - 59.94) < 0.05;
-  const dropFrame = typeof rawBitc?.dropFrame === 'boolean' ? rawBitc.dropFrame : isNtsc;
+  const dropFrame = typeof rawBitc?.dropFrame === 'boolean' ? rawBitc.dropFrame : isDropFrameRate(fps);
 
   const bitc: BurnedInTimecodeConfig = {
     enabled: typeof rawBitc?.enabled === 'boolean' ? rawBitc.enabled : true,

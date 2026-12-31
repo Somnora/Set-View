@@ -8,6 +8,7 @@ import {
   type ParsedScreenplay,
   type ScreenplayConfig,
   DEFAULT_SAMPLE_FOUNTAIN_SCRIPT,
+  clockLength,
   countWords,
   createScreenplayConfig,
   normalizeScreenplayConfig,
@@ -256,7 +257,7 @@ export function openScreenplayBreakdownModal(
                 <span><strong>Setting:</strong> ${escapeHtml(activeScene.intExt)}</span>
                 <span><strong>Location:</strong> ${escapeHtml(activeScene.location)}</span>
                 <span><strong>Time:</strong> ${escapeHtml(activeScene.timeOfDay)}</span>
-                <span><strong>Est. Duration:</strong> ${activeScene.estimatedDurationSec}s</span>
+                <span><strong>Est. Duration:</strong> ${escapeHtml(clockLength(activeScene.estimatedDurationSec))}</span>
               </div>
               <div style="font-size:11px; color:#cbd5e1;">
                 <strong>Characters Present:</strong> ${activeScene.characters.length > 0 ? activeScene.characters.map((c) => `<span class="screenplay-badge" style="background:rgba(56,189,248,0.2); color:#38bdf8; margin-right:4px;">${escapeHtml(c)}</span>`).join('') : '<span style="color:#64748b;">None detected</span>'}
@@ -271,7 +272,7 @@ export function openScreenplayBreakdownModal(
                     <div class="screenplay-dialogue-char">
                       ${escapeHtml(d.character)}
                       ${d.parenthetical ? `<span style="font-weight:normal; font-style:italic; color:#94a3b8; font-size:11px;">(${escapeHtml(d.parenthetical)})</span>` : ''}
-                      <span style="float:right; font-size:10px; color:#64748b; font-weight:normal;">~${d.estimatedDurationSec}s (${d.wordCount} words)</span>
+                      <span style="float:right; font-size:10px; color:#64748b; font-weight:normal;">~${d.estimatedDurationSec.toFixed(1)} s (${d.wordCount} words)</span>
                     </div>
                     <div class="screenplay-dialogue-text">"${escapeHtml(d.text)}"</div>
                   </div>

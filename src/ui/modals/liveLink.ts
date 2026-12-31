@@ -86,7 +86,7 @@ export function openLiveLinkModal(
           <div id="ll-last-error" style="font-size: 11px; color: #f87171; margin-top: 4px; ${diag.lastError ? '' : 'display: none;'}">${escapeHtml(diag.lastError ?? '')}</div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px;">
           <div class="livelink-field-group">
             <label>Port</label>
             <input type="number" class="livelink-input" id="ll-server-port" value="${currentConfig.port}" min="1024" max="65535" />
@@ -103,7 +103,7 @@ export function openLiveLinkModal(
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 10px;">
+        <div style="display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); gap: 10px;">
           <div class="livelink-field-group">
             <label>Subject Label</label>
             <input type="text" class="livelink-input" id="ll-subject-name" value="${escapeHtml(currentConfig.subjectName)}" placeholder="SetView_VCam" />
@@ -160,7 +160,7 @@ export function openLiveLinkModal(
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px;">
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-top: 4px;">
           <label class="livelink-toggle-row">
             <span>Stream Focal Length</span>
             <input type="checkbox" id="ll-stream-focal" ${currentConfig.streamFocalLength ? 'checked' : ''} />

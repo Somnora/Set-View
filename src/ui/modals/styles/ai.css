@@ -73,6 +73,12 @@
   outline: none;
 }
 
+/* A field inside its label keeps the width it was given, and a checkbox its own. */
+.ai-modal-toolbar label input {
+  flex: none;
+  min-width: 0;
+}
+
 .ai-modal-toolbar input:focus {
   border-color: var(--accent-blue);
 }

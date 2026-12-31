@@ -103,7 +103,7 @@ export function openWebXRProfilerModal(
 
         <div class="profiler-panel">
           <h3><span>Standalone Meta Quest 3 Hard Constraints</span></h3>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+          <div style="display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:16px;">
             <div class="perf-field-group">
               <label style="font-size:12px; font-weight:600; color:#cbd5e1;">Max Allowable Frame Time (ms):</label>
               <input type="number" step="0.01" id="input-frame-time" value="${currentConfig.thresholds.maxAllowableFrameTimeMs}" style="background:#090e1a; color:#ffffff; border:1px solid #334155; padding:8px 10px; border-radius:6px; font-size:13px;" />

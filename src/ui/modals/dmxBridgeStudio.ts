@@ -541,7 +541,7 @@ export function openDmxBridgeStudioModal(
         <div style="font-size: 11px; color: #94a3b8; line-height: 1.4; margin-top: 6px;">
           A browser cannot send UDP. Packets reach the node only through the local bridge: run <code>npm run bridge</code> on the computer this page is served from (it listens on ${escapeHtml(DEFAULT_BRIDGE_ORIGIN)}). Without it the studio simulates and sends nothing.
         </div>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px;">
           <div class="dmx-field-group">
             <label>Target Port</label>
             <input type="number" class="dmx-input" id="net-target-port" value="${currentConfig.targetPort}" />
@@ -559,7 +559,7 @@ export function openDmxBridgeStudioModal(
       perfSection.className = 'dmx-section';
       perfSection.innerHTML = `
         <h3>⚙️ Universe Routing & Stream Timers</h3>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px;">
           <div class="dmx-field-group">
             <label>Art-Net Subnet (0-15)</label>
             <input type="number" class="dmx-input" id="net-subnet" min="0" max="15" value="${currentConfig.subnet}" />
@@ -569,7 +569,7 @@ export function openDmxBridgeStudioModal(
             <input type="number" class="dmx-input" id="net-uni-offset" min="0" max="15" value="${currentConfig.universeOffset}" />
           </div>
         </div>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px;">
           <div class="dmx-field-group">
             <label>Refresh Rate (Hz)</label>
             <input type="number" class="dmx-input" id="net-refresh-rate" min="1" max="60" value="${currentConfig.refreshRateHz}" />

@@ -226,7 +226,7 @@ export function openGaussianSplatStudioModal(
                 <button class="splat-btn-secondary" id="splat-extract-walls-btn">🏗️ Extract Architectural Walls</button>
               </div>
 
-              <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 6px;">
+              <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-top: 6px;">
                 <div class="splat-field-group">
                   <label>Pos X (m)</label>
                   <input type="number" step="0.1" class="splat-input" id="splat-pos-x" value="${cloud.transform.position.x.toFixed(2)}" />
@@ -241,7 +241,7 @@ export function openGaussianSplatStudioModal(
                 </div>
               </div>
 
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+              <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px;">
                 <div class="splat-field-group">
                   <label>Uniform Scale</label>
                   <input type="number" step="0.05" min="0.1" max="10.0" class="splat-input" id="splat-scale" value="${cloud.transform.scale.toFixed(2)}" />

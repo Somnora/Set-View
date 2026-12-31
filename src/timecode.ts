@@ -40,6 +40,14 @@ export function isDropFrameRate(fps: number): boolean {
   return Math.abs(fps - 30000 / 1001) < 0.01 || Math.abs(fps - 60000 / 1001) < 0.01;
 }
 
+/**
+ * True for the rates that run a thousandth slow: 23.976, 29.97 and 59.94. 24 and 30 are not among
+ * them, though 24 is only 0.024 away: a program told so plays a 24 fps cut a thousandth too slow.
+ */
+export function isNtscRate(fps: number): boolean {
+  return frameDuration(fps).num === 1001;
+}
+
 /** Drop-frame timecode only where the rate has it: at 24 or 25 fps a DF request is ignored. */
 export function effectiveDropFrame(fps: number, dropFrame: boolean | undefined): boolean {
   return !!dropFrame && isDropFrameRate(fps);

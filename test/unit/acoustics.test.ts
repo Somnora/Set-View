@@ -2,9 +2,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createScene } from '../../src/model.ts';
+import { createActor, createScene } from '../../src/model.ts';
 import { hFovDeg, vFovDeg } from '../../src/lens.ts';
-import { boomIncursionForCamera } from '../../src/boomIncursion.ts';
+import { boomHeightAbove, boomIncursionForCamera, boomPlace } from '../../src/boomIncursion.ts';
 import { approx } from '../helpers/shared.ts';
 import { applyScenePatch } from '../../src/collab.ts';
 import { generateEntityContextActions } from '../../src/spatialInteraction.ts';
@@ -32,6 +32,8 @@ import {
   calculateSplAndSnr,
   generateBwfSoundReportCsv,
   generateAes31IxmlManifest,
+  roomSurfaces,
+  voiceAtMic,
 } from '../../src/acousticsReports.ts';
 
 
@@ -256,6 +258,73 @@ test('Acoustics: a scene camera places its top gate with the VERTICAL field of v
   assert.equal(breach.isIncursion, true);
   // Outside the wide frame sideways (beyond 2.39 x the half height): not in shot.
   assert.notEqual(boomIncursionForCamera({ x: 2.5, y: 0.3, z: -depth }, 0.06, camera).severity, 'breach_in_shot');
+});
+
+test('where a boom is for a camera, and how high it has to go to clear the picture', () => {
+  // Level at 1.5 m, looking along -Z.
+  const camera = { position: { x: 0, y: 1.5, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, lensFocalLength: 35, aspect: '16:9' as const, formatId: 'super35' as const };
+  const at = (x: number, y: number, z: number) => boomPlace(boomIncursionForCamera({ x, y, z }, 0.06, camera));
+  assert.equal(at(0, 1.6, -3), 'in');
+  assert.equal(at(0, 2.35, -3), 'near');
+  assert.equal(at(0, 3.5, -3), 'above');
+  assert.equal(at(4, 1.6, -3), 'beside');
+  assert.equal(at(0, 0.2, -3), 'under', 'a microphone on the floor is not in the picture');
+  assert.equal(at(0, 1.6, 2), 'unseen');
+
+  for (const from of [1.6, 2.35, 5]) {
+    const high = boomHeightAbove({ x: 0.3, y: from, z: -3 }, 0.06, camera, 0.2);
+    assert.ok(high !== null, `from ${from}`);
+    const margin = boomIncursionForCamera({ x: 0.3, y: high, z: -3 }, 0.06, camera).marginM;
+    assert.ok(margin >= 0.2 && margin < 0.201, `from ${from}: ${margin}`);
+  }
+  assert.equal(boomHeightAbove({ x: 0, y: 1.6, z: 2 }, 0.06, camera, 0.2), null, 'nothing to clear behind the lens');
+
+  // Tilted down 40 degrees: 8 m up is still out of its picture, and the answer is the lowest height that clears it.
+  const turn = (-40 * Math.PI) / 360;
+  const down = { ...camera, position: { x: 0, y: 4, z: 0 }, rotation: { x: Math.sin(turn), y: 0, z: 0, w: Math.cos(turn) } };
+  const high = boomHeightAbove({ x: 0, y: 1, z: -3 }, 0.06, down, 0.2);
+  assert.ok(high !== null && high > 1 && high < 4, String(high));
+  approx(boomIncursionForCamera({ x: 0, y: high, z: -3 }, 0.06, down).marginM, 0.2, 1e-3);
+});
+
+test('a microphone hears whom it is cued to, else the nearest mouth, off its axis as it points', () => {
+  const scene = createScene('voices');
+  scene.actors.push(createActor(scene, { x: 0, y: 0, z: 0 }, 0), createActor(scene, { x: 3, y: 0, z: 0 }, 0));
+  const [near, far] = scene.actors;
+  // Its axis is +Z: straight down, a quarter turn about X.
+  const down = { x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 };
+  const mic = createBoomMicEntity({ position: { x: 0, y: 2.6, z: 0.05 }, orientation: down });
+  const nearest = voiceAtMic(mic, scene.actors)!;
+  assert.equal(nearest.actor, near);
+  assert.ok(nearest.distanceM > 0.8 && nearest.distanceM < 1.2, String(nearest.distanceM));
+  assert.ok(nearest.offAxisRad < 0.15, 'the mouth is right under it');
+
+  const cued = voiceAtMic({ ...mic, targetActorId: far.id }, scene.actors)!;
+  assert.equal(cued.actor, far);
+  assert.ok(cued.distanceM > 3);
+  assert.equal(cued.offAxisRad, 0, 'a cued boom points at them');
+
+  // Turned to look level along +Z, the same mouth is about a quarter turn off.
+  const level = voiceAtMic({ ...mic, orientation: { x: 0, y: 0, z: 0, w: 1 } }, scene.actors)!;
+  approx(level.offAxisRad, Math.PI / 2, 0.15);
+  assert.equal(voiceAtMic(mic, []), null);
+  assert.equal(voiceAtMic({ ...mic, targetActorId: 'gone' }, scene.actors)!.actor, near, 'somebody deleted: the nearest again');
+});
+
+test('the room of the acoustics studio has the volume asked for, and its three examples are what they are called', () => {
+  for (const volume of [30, 450, 10000]) {
+    const [walls, ceiling, floor] = roomSurfaces(volume, 0.3);
+    // Half as high as wide, half as long again: floor = 1.5 w2, walls = 2.5 w2, volume = 0.75 w3.
+    const width = Math.sqrt(floor.areaM2 / 1.5);
+    approx(0.75 * width ** 3, volume, 1e-6 * volume);
+    approx(walls.areaM2, 2 * (width + 1.5 * width) * (width / 2), 1e-6 * volume);
+    assert.equal(ceiling.areaM2, floor.areaM2);
+    assert.deepEqual([walls.absorptionCoeff, ceiling.absorptionCoeff, floor.absorptionCoeff], [0.3, 0.3, 0.02]);
+  }
+  const rt = (volume: number, soak: number) => calculateRt60Reverberation(volume, roomSurfaces(volume, soak)).sabineSec;
+  assert.ok(rt(450, 0.45) > 0.3 && rt(450, 0.45) < 0.6, 'a stage for dialogue');
+  assert.ok(rt(150, 0.18) > 0.6 && rt(150, 0.18) < 1.2, 'a room as one finds it');
+  assert.ok(rt(1200, 0.08) > 2, 'a hall that echoes');
 });
 
 test('Acoustics Engine: Sound Devices BWF Sound Report CSV & AES31 iXML Generator', () => {

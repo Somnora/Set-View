@@ -3,12 +3,13 @@ import {
   BUILTIN_PROPS,
   PROP_CATEGORIES,
   filterPropsByCategory,
-  formatDimensions,
   searchProps,
   type PropCategory,
   type PropDefinition,
 } from '../../props.ts';
 import { globalPropStore, type CustomPropAssetMeta } from '../../propStore.ts';
+import { formatDims, readUnitSystem } from '../../units.ts';
+import { deviceStorage } from '../deviceStorage.ts';
 import { createModalShell, wireTabBar } from '../modalShell.ts';
 import './styles/props.css';
 
@@ -28,6 +29,7 @@ export function openPropsLibraryModal(
   const shell = createModalShell({ overlayClass: 'props-modal-overlay', dialogClass: 'props-modal-dialog' });
   const { overlay, dialog } = shell;
 
+  const units = readUnitSystem(deviceStorage(), navigator.language);
   let currentCategory: PropCategory | 'all' = 'all';
   let searchQuery = '';
 
@@ -70,18 +72,17 @@ export function openPropsLibraryModal(
       .map((asset) => {
         const catMeta = PROP_CATEGORIES[asset.category] || PROP_CATEGORIES.furniture;
         const isCustom = asset.sourceType === 'indexeddb';
-        const dimsStr = formatDimensions(asset.dimensions);
+        const { width, height, depth } = asset.dimensions;
+        const dimsStr = formatDims(width, height, depth, { system: units, fractionIn: 1 });
         const icon = asset.iconSymbol || catMeta.icon || '📦';
 
         return `
           <div class="props-card" data-asset-id="${escapeHtml(asset.id)}" data-is-custom="${isCustom}">
             <div class="props-card-header">
-              <div>
-                <h3 class="props-card-title">${escapeHtml(icon)} ${escapeHtml(asset.name)}</h3>
-                <span class="props-card-dims">${escapeHtml(dimsStr)}</span>
-              </div>
+              <h3 class="props-card-title">${escapeHtml(icon)} ${escapeHtml(asset.name)}</h3>
               <span class="props-card-badge">${escapeHtml(catMeta.label)}</span>
             </div>
+            <div><span class="props-card-dims" title="Width × height × depth">${escapeHtml(dimsStr)}</span></div>
             <p class="props-card-desc">${escapeHtml(asset.description)}</p>
             <div class="props-card-actions">
               <button class="props-btn-place" data-action="place" data-asset-id="${escapeHtml(asset.id)}" data-is-custom="${isCustom}">

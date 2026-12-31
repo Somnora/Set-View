@@ -7,8 +7,16 @@ import {
   type Ue5ExportOptions,
   type UnrealVersion,
 } from '../../exporters.ts';
+import { UNREAL_VERSIONS } from '../../ue5Bridge.ts';
 import { createModalShell, wireTabBar } from '../modalShell.ts';
 import './styles/ai.css';
+
+/** What each file is for. */
+const FORMAT_NOTES: Record<Ue5ExportFormat, string> = {
+  open_usd: 'For Unreal\'s USD Stage window and every other program that reads OpenUSD: cameras, lights and moves, with boxes for the set, the props and the people.',
+  ue5_python_script: 'The whole scene in one script. In Unreal: Tools, Execute Python Script. Tried in Unreal 5.8. Send to computer makes a package with the real models instead of boxes.',
+  ue5_json_manifest: 'The scene in Unreal\'s axes and centimeters, for a program of your own. Unreal does not read this file by itself.',
+};
 
 /** Opens the interactive Unreal Engine 5 Bridge and OpenUSD Exporter modal. */
 export function openUe5ExportModal(scene: SceneData, overlayRoot?: HTMLElement): void {
@@ -25,14 +33,6 @@ export function openUe5ExportModal(scene: SceneData, overlayRoot?: HTMLElement):
     </div>
     <div class="ai-modal-toolbar">
       <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px;">
-        UE Version:
-        <select id="ue5-version-select" style="background:#090c13; color:#f8fafc; border:1px solid #263044; border-radius:6px; padding:4px 8px; font-size:12px;">
-          <option value="5.5">UE 5.5</option>
-          <option value="5.4" selected>UE 5.4</option>
-          <option value="5.3">UE 5.3</option>
-        </select>
-      </label>
-      <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px;">
         FPS:
         <select id="ue5-fps-select" style="background:#090c13; color:#f8fafc; border:1px solid #263044; border-radius:6px; padding:4px 8px; font-size:12px;">
           <option value="23.976">23.976 fps</option>
@@ -47,18 +47,26 @@ export function openUe5ExportModal(scene: SceneData, overlayRoot?: HTMLElement):
         <input type="checkbox" id="ue5-sequencer" checked />
         Sequencer
       </label>
-      <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer;">
-        <input type="checkbox" id="ue5-lumen" checked />
-        Lumen GI
+      <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px;" title="Unreal counts in centimeters: 100 of them are one meter">
+        Units per meter:
+        <input type="number" id="ue5-scale" value="100" step="1" min="1" max="1000" style="width:60px; padding:4px 8px; font-size:12px;" />
       </label>
-      <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer;">
-        <input type="checkbox" id="ue5-nanite" checked />
-        Nanite
-      </label>
-      <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px;">
-        Scale:
-        <input type="number" id="ue5-scale" value="100.0" step="1" min="1" max="1000" style="width:60px; padding:4px 8px; font-size:12px;" />
-      </label>
+      <span class="ue5-manifest-only" style="display:contents;">
+        <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px;">
+          Unreal version:
+          <select id="ue5-version-select" style="background:#090c13; color:#f8fafc; border:1px solid #263044; border-radius:6px; padding:4px 8px; font-size:12px;">
+            ${UNREAL_VERSIONS.map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('')}
+          </select>
+        </label>
+        <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="ue5-lumen" checked />
+          Lumen
+        </label>
+        <label style="color:#94a3b8; font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="ue5-nanite" checked />
+          Nanite
+        </label>
+      </span>
       <button class="ai-btn-run" id="ue5-download-btn">⬇ Download File</button>
       <button class="ai-btn-copy" id="ue5-copy-btn">📋 Copy</button>
     </div>
@@ -68,6 +76,7 @@ export function openUe5ExportModal(scene: SceneData, overlayRoot?: HTMLElement):
       <button class="ai-tab-btn" data-fmt="ue5_json_manifest">📄 UE5 JSON Manifest (.json)</button>
     </div>
     <div class="ai-modal-body" style="padding:16px;">
+      <p id="ue5-note" style="margin:0 0 10px 0; color:#cbd5e1; font-size:12px; line-height:1.45;"></p>
       <textarea id="ue5-preview-text" class="ai-prompt-preview" readonly style="width:100%; height:420px; font-family:var(--font-mono); font-size:12px; white-space:pre;"></textarea>
     </div>
   `;
@@ -83,6 +92,8 @@ export function openUe5ExportModal(scene: SceneData, overlayRoot?: HTMLElement):
   const downloadBtn = dialog.querySelector<HTMLButtonElement>('#ue5-download-btn')!;
   const copyBtn = dialog.querySelector<HTMLButtonElement>('#ue5-copy-btn')!;
   const previewTextarea = dialog.querySelector<HTMLTextAreaElement>('#ue5-preview-text')!;
+  const note = dialog.querySelector<HTMLElement>('#ue5-note')!;
+  const manifestOnly = dialog.querySelector<HTMLElement>('.ue5-manifest-only')!;
   const closeBtn = dialog.querySelector<HTMLButtonElement>('.ai-modal-close')!;
   const tabButtons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('.ai-tab-btn[data-fmt]'));
 
@@ -94,7 +105,7 @@ export function openUe5ExportModal(scene: SceneData, overlayRoot?: HTMLElement):
 
   function getOptions(): Ue5ExportOptions {
     const fpsVal = parseFloat(fpsSelect.value) || 24;
-    const versionVal = (versionSelect.value as UnrealVersion) || '5.4';
+    const versionVal = versionSelect.value as UnrealVersion;
     const scaleVal = parseFloat(scaleInput.value) || 100.0;
 
     return {
@@ -114,6 +125,8 @@ export function openUe5ExportModal(scene: SceneData, overlayRoot?: HTMLElement):
     const opts = getOptions();
     const result = exportUe5BridgePackage(scene, currentFormat, opts);
     previewTextarea.value = result.content;
+    note.textContent = FORMAT_NOTES[currentFormat];
+    manifestOnly.style.display = currentFormat === 'ue5_json_manifest' ? 'contents' : 'none';
     downloadBtn.textContent = `⬇ Download ${result.filename}`;
   }
 

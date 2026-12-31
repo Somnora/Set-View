@@ -10,7 +10,11 @@
 import { escapeCsvField, escapeXml } from './escape.ts';
 import { CURATED_MIC_PROFILES } from './acousticsConfig.ts';
 import type { MaterialAcousticAbsorption, MicSignalSample } from './acousticsEngine.ts';
-import type { AcousticsConfig, MicCapsuleProfile, MicPolarPattern } from './acousticsConfig.ts';
+import type { AcousticsConfig, BoomMicEntity, MicCapsuleProfile, MicPolarPattern } from './acousticsConfig.ts';
+import { eyesPlace } from './cameraSubject.ts';
+import { quatRotateVector } from './lens.ts';
+import type { ActorData } from './model.ts';
+import { actorHeightM } from './people.ts';
 
 export const MATERIAL_ABSORPTION_TABLE: Record<string, MaterialAcousticAbsorption> = {
   painted_drywall: {
@@ -211,6 +215,46 @@ export function calculateCriticalDistance(
   // Critical distance formula: rc = 0.057 * sqrt((Q * V) / RT60)
   const rc = 0.057 * Math.sqrt((safeQ * safeV) / safeRt60);
   return Math.max(0.1, rc);
+}
+
+/**
+ * The surfaces of a room of this volume, half as high as it is wide and half as long again as wide:
+ * walls and ceiling that soak up as much as asked, over a concrete floor.
+ */
+export function roomSurfaces(volumeM3: number, absorptionCoeff: number): { areaM2: number; absorptionCoeff: number }[] {
+  const width = Math.cbrt(Math.max(1, volumeM3) / 0.75);
+  const square = width * width;
+  return [
+    { areaM2: 2.5 * square, absorptionCoeff }, // all four walls
+    { areaM2: 1.5 * square, absorptionCoeff },
+    { areaM2: 1.5 * square, absorptionCoeff: 0.02 },
+  ];
+}
+
+/** A mouth is about this far under the eyes. */
+const MOUTH_UNDER_EYES_M = 0.07;
+
+/**
+ * Whose voice a microphone picks up, from how far and how far off its axis: the actor it is cued
+ * to, at whom the boom points, else whoever's mouth is nearest. Null on an empty set.
+ */
+export function voiceAtMic(
+  mic: Pick<BoomMicEntity, 'position' | 'orientation' | 'targetActorId'>,
+  actors: readonly ActorData[],
+): { actor: ActorData; distanceM: number; offAxisRad: number } | null {
+  let best: { actor: ActorData; distanceM: number; offAxisRad: number } | null = null;
+  const cued = actors.find((a) => a.id === mic.targetActorId);
+  const mouth = { x: 0, y: 0, z: 0 };
+  for (const actor of cued ? [cued] : actors) {
+    eyesPlace(mouth, actor.position, actor.rotationY, actorHeightM(actor), actor.person, actor.stance);
+    const to = { x: mouth.x - mic.position.x, y: mouth.y - MOUTH_UNDER_EYES_M - mic.position.y, z: mouth.z - mic.position.z };
+    const distanceM = Math.sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+    if (best && distanceM >= best.distanceM) continue;
+    const axis = quatRotateVector(mic.orientation, { x: 0, y: 0, z: 1 });
+    const cos = distanceM > 1e-6 ? (axis.x * to.x + axis.y * to.y + axis.z * to.z) / distanceM : 1;
+    best = { actor, distanceM, offAxisRad: cued ? 0 : Math.acos(Math.min(1, Math.max(-1, cos))) };
+  }
+  return best;
 }
 
 /**

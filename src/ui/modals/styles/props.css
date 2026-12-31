@@ -62,8 +62,8 @@
 
 .props-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  overflow-x: auto;
   padding-bottom: 4px;
 }
 
@@ -195,6 +195,7 @@
   border-radius: 4px;
   border: 1px solid #1e293b;
   display: inline-block;
+  white-space: nowrap;
 }
 
 .props-card-actions {

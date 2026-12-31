@@ -126,6 +126,12 @@ export const PARENTHETICAL_PAUSE_SEC = 0.8;
 export const SCENE_HEADING_BASE_PAUSE_SEC = 2.0;
 
 /** Counts words in a string cleanly. */
+/** A length of film as one says it: "52 s", "2 min 5 s". */
+export function clockLength(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
+}
+
 export function countWords(text: string): number {
   if (!text) return 0;
   const trimmed = text.trim();

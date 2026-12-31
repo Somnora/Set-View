@@ -11,7 +11,7 @@
 // Architecture rule: ZERO Three.js or DOM imports. 100% pure Node.js compatible.
 // ---------------------------------------------------------------------------
 
-import { effectiveDropFrame, frameDuration, framesToTimecode, timecodeToFrames } from './timecode.ts';
+import { effectiveDropFrame, frameDuration, framesToTimecode, isNtscRate, timecodeToFrames } from './timecode.ts';
 import type { ActorData, CameraSetupData, SceneData } from './model.ts';
 import { cameraFormat, depthOfFieldFor, type ShotSize } from './lens.ts';
 import { cameraYaw } from './plan.ts';
@@ -311,7 +311,7 @@ export function generateCmx3600Edl(scene: SceneData, options?: NleExportOptions)
  */
 export function generateFinalCutProXml(scene: SceneData, options?: NleExportOptions): string {
   const fps = options?.fps ?? 24;
-  const isNtsc = Math.abs(fps - 29.97) < 0.05 || Math.abs(fps - 59.94) < 0.05 || Math.abs(fps - 23.976) < 0.05;
+  const isNtsc = isNtscRate(fps);
   const dropFrame = effectiveDropFrame(fps, options?.dropFrame);
   const sequenceName = options?.sequenceName || scene.name || 'SetView Sequence';
   const width = options?.width ?? 1920;

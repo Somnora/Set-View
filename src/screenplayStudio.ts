@@ -18,6 +18,7 @@ import {
   DIALOGUE_WORDS_PER_SEC,
   PARENTHETICAL_PAUSE_SEC,
   SCENE_HEADING_BASE_PAUSE_SEC,
+  clockLength,
   countWords,
 } from './screenplayConfig.ts';
 import type {
@@ -592,7 +593,7 @@ export function generateDirectorDeckHtml(
   const safeHeading = escapeHtml(scene.heading);
   const safeTimeOfDay = escapeHtml(scene.timeOfDay);
   const score = audit.healthScore ?? audit.scorePercent;
-  const durationStr = `${Math.floor(scene.estimatedDurationSec / 60)}m ${Math.round(scene.estimatedDurationSec % 60)}s`;
+  const durationStr = clockLength(scene.estimatedDurationSec);
   const scoreColor = score < 60 ? '#ef4444' : score < 85 ? '#f59e0b' : '#10b981';
 
   const suggestions = audit.framingRecommendations || audit.framingSuggestions;

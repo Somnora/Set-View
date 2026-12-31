@@ -42,18 +42,20 @@ export type { UeRotator };
 
 export type Ue5ExportFormat = 'open_usd' | 'ue5_python_script' | 'ue5_json_manifest';
 
-export type UnrealVersion = '5.3' | '5.4' | '5.5';
+/** Newest first. */
+export const UNREAL_VERSIONS = ['5.8', '5.7', '5.6', '5.5', '5.4', '5.3'] as const;
+export type UnrealVersion = (typeof UNREAL_VERSIONS)[number];
 
 export interface Ue5ExportOptions {
   /** Target frame rate for Sequencer and USD timeCodes (default: 24). */
   fps?: number;
-  /** Target Unreal Engine version (default: '5.4'). */
+  /** Unreal's version, named in the JSON manifest (default: '5.8'). */
   unrealEngineVersion?: UnrealVersion;
   /** Whether to generate LevelSequence tracks with keyframe animation (default: true). */
   generateSequencerTracks?: boolean;
-  /** Whether to enable Nanite flags for static meshes (default: true). */
+  /** Nanite, named in the JSON manifest for whoever reads it (default: true). */
   useNanite?: boolean;
-  /** Whether to configure Lumen dynamic global illumination and reflections (default: true). */
+  /** Lumen, named in the JSON manifest for whoever reads it (default: true). */
   useLumen?: boolean;
   /** Scale multiplier converting SetView meters to Unreal centimeters (default: 100.0). */
   scaleFactor?: number;
@@ -223,7 +225,7 @@ export function hexToRgb(hexStr: string): { r: number; g: number; b: number } {
 export function resolveUe5ExportOptions(options?: Ue5ExportOptions): Required<Ue5ExportOptions> {
   return {
     fps: options?.fps && options.fps > 0 ? options.fps : 24,
-    unrealEngineVersion: options?.unrealEngineVersion ?? '5.4',
+    unrealEngineVersion: options?.unrealEngineVersion ?? '5.8',
     generateSequencerTracks: options?.generateSequencerTracks ?? true,
     useNanite: options?.useNanite ?? true,
     useLumen: options?.useLumen ?? true,
@@ -497,7 +499,6 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
       lines.push('        {');
       lines.push(`            custom string assetId = "${escapeUsdString(prop.assetId)}"`);
       lines.push(`            custom string category = "${escapeUsdString(String(prop.category))}"`);
-      lines.push(`            custom bool unreal:useNanite = ${options.useNanite ? 1 : 0}`);
       // Feet origin, heading plus any gizmo tilt (Euler YXZ). The proxy is in
       // SetView local axes, so scale (x, y, z) is width, height, depth:
       // before, the Z-up proxy took y as depth and z as height.
@@ -552,7 +553,6 @@ export function generateOpenUsdScene(scene: SceneData, opts?: Ue5ExportOptions):
     lines.push(`            custom string scanId = "${escapeUsdString(sc.id)}"`);
     lines.push(`            custom int vertices = ${sc.vertices}`);
     lines.push(`            custom int triangles = ${sc.triangles}`);
-    lines.push(`            custom bool unreal:useNanite = ${options.useNanite ? 1 : 0}`);
     // The bounds box in SetView axes under the SetView -> USD rotation. Mapping
     // min and max separately swapped them on the axis that flips sign, so the
     // old extent had min > max.
@@ -622,7 +622,7 @@ function propDimensionsFor(scene: SceneData): Record<string, { width: number; he
  * Settings applied: fps (whole frames per second), scaleFactor,
  * generateSequencerTracks, includeProps, includeAudioCues. The importer builds
  * no fog and changes no project settings: useLumen, useNanite and
- * includeVolumetrics are listed in the header and otherwise left to the project.
+ * includeVolumetrics have no part in it.
  */
 export function generateUe5PythonImportScript(scene: SceneData, opts?: Ue5ExportOptions): string {
   const options = resolveUe5ExportOptions(opts);
@@ -639,7 +639,7 @@ export function generateUe5PythonImportScript(scene: SceneData, opts?: Ue5Export
   const header = [
     `# SetView -> Unreal Engine 5 scene import, generated for: "${escapePythonString(scene.name)}"`,
     `# Settings: ${Math.round(options.fps)} fps, ${options.scaleFactor} cm per m, LevelSequence ${options.generateSequencerTracks ? 'on' : 'off'}, props ${options.includeProps ? 'on' : 'off'}, audio cues ${options.includeAudioCues ? 'on' : 'off'}.`,
-    `# Not applied by this importer (project settings): Lumen ${options.useLumen ? 'on' : 'off'}, Nanite ${options.useNanite ? 'on' : 'off'}, volumetrics ${options.includeVolumetrics ? 'on' : 'off'}.`,
+    '# Lumen, Nanite and fog stay as your project has them.',
     '#',
     '# In the Unreal Editor: Tools > Execute Python Script, or in the Python console:',
     '#     exec(open("/path/to/this_script.py").read())',

@@ -13,6 +13,7 @@ import {
   createScreenplayConfig,
   isScreenplayConfig,
   normalizeScreenplayConfig,
+  clockLength,
   parseFountainScript,
 } from '../../src/screenplayConfig.ts';
 import {
@@ -677,4 +678,11 @@ test('WebXR Profiler Engine: Spatial Contextual Actions', () => {
 
   const sysActions = generateEntityContextActions('system', 'system-id');
   assert.ok(sysActions.some((a) => a.actionType === 'profiler_open_studio'));
+});
+
+test('a scene is said to last whole seconds, never 52.99999999999999', () => {
+  assert.equal(clockLength(52.99999999999999), '53 s');
+  assert.equal(clockLength(59.6), '1 min', 'not "0 min 60 s"');
+  assert.equal(clockLength(65.2), '1 min 5 s');
+  assert.equal(clockLength(0), '0 s');
 });

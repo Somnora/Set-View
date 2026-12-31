@@ -17,6 +17,9 @@ import './styles/dailies.css';
 const PICTURE_MS = 200;
 
 /** The Dailies Studio: an animatic of the open scene, its settings, and the video once `render` has made it. */
+/** "1 Shot", "3 Shots". */
+const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
+
 export function openDailiesVideoStudioModal(
   scene: SceneData,
   render: (
@@ -263,7 +266,7 @@ export function openDailiesVideoStudioModal(
 
         <!-- Sequence Plan Summary & Cut Events Table -->
         <div class="dailies-section">
-          <h3>📋 Animatic Sequence Plan (${plan.cuts.length} Shots · ${cameraCount} Cams · ${actorCount} Actors · ${audioCueCount} Audio Cues)</h3>
+          <h3>📋 Animatic Sequence Plan (${escapeHtml([count(plan.cuts.length, 'Shot'), count(cameraCount, 'Camera'), count(actorCount, 'Actor'), count(audioCueCount, 'Audio Cue')].join(' · '))})</h3>
           <div style="max-height: 160px; overflow-y: auto;">
             <table class="dailies-table">
               <thead>
