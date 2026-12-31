@@ -48,6 +48,32 @@ test('People: everybody loads: our skeleton, a face, two to four things to draw,
   }
 });
 
+test('People: one who is somebody again within five seconds stays on the GPU, however often that happens', async () => {
+  const actor = createActor(createScene('x'), { x: 0, y: 0, z: 0 }, 0);
+  const here = () => loadPerson(actor, 'm-jacket', { stance: 'standing', walking: false, speed: 0, walkedM: 0 });
+  let person = await here();
+  person.drawnBefore = true;
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    person.dispose(); // an undo takes everybody away and brings them back
+    person = await here();
+    mock.timers.tick(4900);
+    person.dispose(); // another undo: the first wait would end in the middle of it
+    mock.timers.tick(200);
+    person = await here();
+    assert.equal(person.drawnBefore, true, 'still there after the second undo');
+    mock.timers.tick(10_000);
+    assert.equal(person.drawnBefore, true, 'and as long as somebody is this person');
+    person.dispose();
+    mock.timers.tick(5100);
+    person = await here();
+    assert.equal(person.drawnBefore, false, 'gone when nobody was for five seconds');
+  } finally {
+    mock.timers.reset();
+    person.dispose();
+  }
+});
+
 test('People: hair is drawn from one side, because its strips are there twice, once facing each way', async () => {
   let withHair = 0;
   for (const { id } of PEOPLE) {

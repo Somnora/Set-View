@@ -84,6 +84,8 @@ interface BodyAssets {
   users: number;
   /** On the GPU: a new actor who is this person can be shown at once. */
   drawn: boolean;
+  /** Runs while nobody is this person: when it is over, the GPU gets its memory back. */
+  leaving?: ReturnType<typeof setTimeout>;
 }
 
 const bodies = new Map<string, Promise<BodyAssets>>();
@@ -789,8 +791,10 @@ export class Person {
     const { assets } = this;
     if (--assets.users > 0) return;
     // Nobody is this person any more. Unless somebody is again soon (an undo rebuilds every actor), the GPU gets its
-    // memory back; the files stay read.
-    const timer = setTimeout(() => {
+    // memory back; the files stay read. The wait starts anew each time: the end of an earlier one could fall into
+    // the moment of a rebuild, and everybody would be gone from the set until they are on the GPU again.
+    clearTimeout(assets.leaving);
+    assets.leaving = setTimeout(() => {
       if (assets.users > 0) return;
       assets.drawn = false;
       for (const { geometry, material } of assets.parts) {
@@ -798,8 +802,8 @@ export class Person {
         (material as THREE.MeshLambertMaterial).map?.dispose();
         material.dispose();
       }
-    }, 5000) as unknown as { unref?: () => void };
-    timer.unref?.();
+    }, 5000);
+    (assets.leaving as { unref?: () => void }).unref?.();
   }
 }
 
