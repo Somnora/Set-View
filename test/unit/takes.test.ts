@@ -29,6 +29,10 @@ const still = (name: string, text = 'png'): NewShot => ({
   focalLengthMm: 35,
 });
 const rows = (idb: FakeIndexedDb) => idb.rows('setview_takes', 'shots');
+/** Until `ok`, for two seconds at most: a computer busy with other tests takes its time. */
+const until = async (ok: () => boolean) => {
+  for (let i = 0; i < 400 && !ok(); i++) await wait(5);
+};
 
 test('a kept shot is on disk when put() says saved, and a later page lists it newest first', async () => {
   const idb = new FakeIndexedDb();
@@ -91,7 +95,7 @@ test('slow storage: held in memory, then written when it opens; a delete made me
   assert.equal(await store.get(gone.id), null);
   const n = changes;
   idb.release();
-  await wait(30);
+  await until(() => rows(idb).has(put.id) && changes > n);
   assert.deepEqual([...rows(idb).keys()], [put.id]);
   assert.ok((await store.list())[0].stored);
   assert.ok(changes > n, 'the 2D page is told to draw the list again');
@@ -120,7 +124,7 @@ test('a rolling take is on disk part by part; its end writes only its row, and i
   const store = new TakeStore({ indexedDB: asFactory(idb), locks });
   const roll = store.roll(rolling);
   for (const t of ['one-', 'two-', 'three']) roll.add(part(t));
-  await wait(60);
+  await until(() => rows(idb).size === 4);
   assert.equal(rows(idb).size, 4, 'three parts and the rolling row, before the take ends');
   assert.deepEqual(await store.list(), [], 'a take still rolling is not listed');
   assert.equal(held.size, 1);
@@ -148,13 +152,15 @@ test('a page that dies mid-take leaves a take of what was stored; one rolling in
   const dead = new TakeStore({ indexedDB: asFactory(idb), locks: null }); // its lock died with it
   const lost = dead.roll(rolling);
   lost.add(part('one-'));
-  await wait(20);
+  await wait(20); // it lasts from its start to its last part
+  await until(() => rows(idb).size === 2);
   lost.add(part('two'));
   dead.roll({ ...rolling, name: 'nothing-yet.mp4' });
   dead.roll({ ...rolling, name: 'nothing-yet-header.mp4' }).add(part('header'));
   const live = tab.roll({ ...rolling, name: 'live.mp4' });
   live.add(part('live'));
-  await wait(60);
+  await until(() => rows(idb).size === 8);
+  assert.equal(rows(idb).size, 8, 'four rolling rows and four parts');
   assert.equal(held.size, 1);
 
   const next = new TakeStore({ indexedDB: asFactory(idb), locks });
@@ -163,7 +169,7 @@ test('a page that dies mid-take leaves a take of what was stored; one rolling in
   next.onNotice = (m) => notices.push(m);
   next.onChange = () => changes++;
   await next.list();
-  await wait(80);
+  await until(() => changes === 1 && notices.length === 1);
   const list = await next.list();
   assert.deepEqual(list.map((s) => [s.name, s.cut, s.stored, s.size]), [['kitchen.mp4', true, true, 7]]);
   assert.ok(list[0].durationS! >= 0.01 && list[0].durationS! < 1);
@@ -184,7 +190,7 @@ test('storage fills up mid-take: not called saved, and only the rest is written 
   const old = await store.put(still('old.png'));
   const roll = store.roll(rolling);
   roll.add(part('one-'));
-  await wait(40);
+  await until(() => rows(idb).size === 3);
   idb.full = true;
   roll.add(part('two-'));
   await wait(20);
@@ -214,7 +220,7 @@ test('a discarded take leaves nothing; a take whose storage was cleared mid-way 
   assert.equal(held.size, 0);
   const roll = store.roll(rolling);
   roll.add(part('one-'));
-  await wait(40);
+  await until(() => rows(idb).size === 2);
   rows(idb).clear();
   roll.add(part('two'));
   assert.equal((await store.put(ended('one-', 'two'), roll)).saved, true);
