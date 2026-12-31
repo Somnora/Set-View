@@ -635,15 +635,17 @@ interface LuxInput {
   multiplier: number;
 }
 
-/** The clear sky's light as the sun comes up or goes down. */
-const SUNRISE_SKY_LUX = 450;
 /** The sun's disc: it takes so much of a rise until all of it shines. */
 const SUN_WIDE_DEG = 0.53;
 
-/** The illuminance model: direct beam and diffuse sky, unrounded, written into `out`. */
+/**
+ * The illuminance model: direct beam and diffuse sky, unrounded, written into `out`. The clear sky by day is
+ * the IES's formula (Lighting Handbook), before sunrise and after sunset the Almanac's (Explanatory Supplement);
+ * what clouds leave of all the light on the ground is Kasten and Czeplak's, and what they take off the beam is
+ * light of the sky.
+ */
 function luxInto(i: LuxInput, out: { directLux: number; diffuseLux: number }): { directLux: number; diffuseLux: number } {
   const elevationDeg = i.elevationDeg;
-  const cloudCoveragePercent = i.cloudCoveragePercent;
   const turbidity = i.turbidity;
   const sunIntensityMultiplier = i.multiplier;
   if (elevationDeg <= -18) {
@@ -653,12 +655,16 @@ function luxInto(i: LuxInput, out: { directLux: number; diffuseLux: number }): {
     return out;
   }
 
+  const clouds = i.cloudCoveragePercent / 100;
+  const left = 1 - 0.75 * Math.pow(clouds, 3.4);
   if (elevationDeg <= 0) {
-    // Twilight transition
-    const t = (elevationDeg + 18) / 18; // 0 at -18, 1 at 0
-    const twilLux = Math.pow(t, 3.5) * SUNRISE_SKY_LUX * sunIntensityMultiplier;
+    const x = elevationDeg / 90;
+    let log = 0;
+    if (elevationDeg > -5) log = 2.88 + x * (21.81 + x * (-258.11 - x * 858.36));
+    else if (elevationDeg > -12) log = 2.7 + x * (12.17 + x * (-431.69 - x * 1899.83));
+    else log = 13.84 + x * (262.72 + x * (1447.42 + x * 2797.93));
     out.directLux = 0;
-    out.diffuseLux = Math.max(0.1, twilLux);
+    out.diffuseLux = Math.max(0.1, Math.pow(10, log) * left) * sunIntensityMultiplier;
     return out;
   }
 
@@ -673,16 +679,13 @@ function luxInto(i: LuxInput, out: { directLux: number; diffuseLux: number }): {
   const opticalDepth = 0.18 + (turbFactor - 2.0) * 0.04;
 
   // Direct sun beam
-  const directUnclouded = solarConstantLux * Math.exp(-opticalDepth * airMass);
-  const cloudTransmittance = Math.pow(Math.max(0.005, 1.0 - (cloudCoveragePercent / 100)), 1.8);
-  out.directLux = Math.max(0, directUnclouded * cloudTransmittance * sunIntensityMultiplier) * Math.min(1, elevationDeg / SUN_WIDE_DEG);
+  const beam = solarConstantLux * Math.exp(-opticalDepth * airMass) * Math.min(1, elevationDeg / SUN_WIDE_DEG);
+  const direct = beam * Math.pow(Math.max(0.005, 1.0 - clouds), 1.8);
+  out.directLux = direct * sunIntensityMultiplier;
 
-  // Diffuse hemispherical sky illuminance
-  const diffuseBase =
-    solarConstantLux * 0.12 * Math.sin(elevationDeg * DEG2RAD) * (0.8 + (turbFactor / 5.0) * 0.3);
-  const diffuseWithClouds = diffuseBase * (0.5 + (cloudCoveragePercent / 100) * 0.6);
-  // The formula starts from no light at all, but the dawn has brought some.
-  out.diffuseLux = Math.max(SUNRISE_SKY_LUX, diffuseWithClouds) * sunIntensityMultiplier;
+  // Diffuse hemispherical sky illuminance: in the minutes after sunrise less than the IES has, with haze more.
+  const clearSky = 760 + ((15500 * sinEl * Math.sqrt(sinEl)) / (sinEl + 0.03)) * (0.58 + 0.12 * turbFactor);
+  out.diffuseLux = ((beam * sinEl + clearSky) * left - direct * sinEl) * sunIntensityMultiplier;
   return out;
 }
 

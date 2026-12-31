@@ -226,7 +226,7 @@ export const SOLAR_PRESETS: Record<string, SolarPreset> = {
     id: 'golden_hour_sunset',
     name: 'Golden Hour (Sunset)',
     description: 'Low-angle warm sunlight at 2500K-3500K with elongated shadows and warm Rayleigh atmospheric scattering.',
-    time: { sunDeg: 3 },
+    time: { sunDeg: 5 },
     northHeadingDeg: 0,
     weather: {
       cloudCoveragePercent: 15,

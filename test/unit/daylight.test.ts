@@ -40,7 +40,8 @@ test('daylight: lamps are nothing beside a noon sun, help at golden hour, and ru
   const lamps = (preset: string) => skyFor(at(preset)).levels.lamps;
   assert.ok(lamps('high_noon_clear') < 0.05);
   assert.ok(lamps('overcast_soft') > 0.05 && lamps('overcast_soft') < 0.4);
-  assert.ok(lamps('golden_hour_sunset') > 0.4 && lamps('golden_hour_sunset') < 1);
+  assert.ok(lamps('golden_hour_sunset') > 0.15 && lamps('golden_hour_sunset') < 0.4);
+  assert.ok(lamps('magic_hour_sunrise') > 0.4 && lamps('magic_hour_sunrise') < 1, 'the sun just up');
   assert.equal(lamps('blue_hour_dusk'), 1);
   assert.equal(lamps('night_moonlight'), 1);
 });

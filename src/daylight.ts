@@ -46,8 +46,6 @@ export const GLOW_UP = 0.4;
 /** The moon takes over while the last of the dusk goes. */
 const MOON_FROM_DEG = -8;
 const MOON_FULL_DEG = -14;
-/** The model's sky (solarEngine.ts) is a dark blue one; with haze and bounce shade is this much brighter. */
-const REAL_SKY = 2.5;
 /** Daylight as strong as a standard key 2.5 m away on a stage (setLight.ts) leaves a lamp all of its level. */
 const LAMP_LUX = 2850;
 
@@ -59,7 +57,7 @@ export function exposeOutdoors(lux: DaylightLux, strength: number, groundAlbedo:
   const own = strength > 0 ? 1 / strength : 0;
   const moonlight = Math.min(1, (MOON_FROM_DEG - lux.sunElevationDeg) / (MOON_FROM_DEG - MOON_FULL_DEG));
   const direct = lux.directLux * own;
-  const diffuse = Math.max(1e-3, lux.diffuseLux * own * REAL_SKY);
+  const diffuse = Math.max(1e-3, lux.diffuseLux * own);
   const all = direct + diffuse;
   const sky = Math.min((BY_DAY * diffuse) / all, Math.max(NIGHT_SKY, Math.PI * skyShown * SKY_GAIN)) * strength;
   // The moon stands where the sun does not: opposite it.

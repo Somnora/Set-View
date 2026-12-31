@@ -303,9 +303,9 @@ test('Shot Book: running time, sun and audio sections and their gates', () => {
   const sun = section(html, 'sun');
   assert.ok(sun, 'solar enabled: the sun section is in');
   const elevation = (html: string) => Number(/elevation (-?\d+\.\d)°/.exec(html)?.[1]);
-  near(elevation(sun), 3, 0.3, 'golden hour, the sun just up');
+  near(elevation(sun), 5, 0.3, 'golden hour, the sun low');
   assert.ok(!sun.includes('below the horizon'));
-  assert.ok(sun.includes('2026-12-09 16:24:00 (UTC-8)'), `the date and time used: ${/20\d\d-[^<]*/.exec(sun)?.[0]}`);
+  assert.ok(sun.includes('2026-12-09 16:12:00 (UTC-8)'), `the date and time used: ${/20\d\d-[^<]*/.exec(sun)?.[0]}`);
   scene.solar!.timeOfDayHours = 18.25;
   const night = section(buildShotBookHtml(scene, { exportedAt: AT }), 'sun');
   near(elevation(night), -18.4, 0.2, 'sun elevation');

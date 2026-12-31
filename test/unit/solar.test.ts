@@ -159,6 +159,31 @@ test('Sun and sky: from the first of the dawn to noon both only grow, and nothin
   }
 });
 
+/** What sun and sky give on open ground under a clear sky, lux: the table of the Explanatory Supplement to the Astronomical Almanac. */
+function almanacLux(deg: number): number {
+  const [a, b, c, d] = deg > 20 ? [3.74, 3.97, -4.07, 1.47] : deg > 5 ? [3.05, 13.28, -45.98, 64.33] : [2.88, 22.26, -207.64, 1034.3];
+  const x = deg / 90;
+  return 10 ** (a + x * (b + x * (c + x * d)));
+}
+
+test('Sun and sky: on open ground they are as bright as measured, and a closed cover of clouds leaves a quarter', () => {
+  const ground = (deg: number, clouds: number, haze = 2.5) => {
+    const { directLux, diffuseLux } = calculateSolarIlluminance(deg, clouds, haze, 1);
+    return directLux * Math.sin((deg * Math.PI) / 180) + diffuseLux;
+  };
+  for (let deg = 0.5; deg <= 90; deg += 0.5) {
+    const share = ground(deg, 0) / almanacLux(deg);
+    assert.ok(share > 0.75 && share < 1.3, `${deg} deg: ${Math.round(ground(deg, 0))} lux, by the table ${Math.round(almanacLux(deg))}`);
+    assert.ok(Math.abs(ground(deg, 100) / ground(deg, 0) - 0.25) < 0.001, `${deg} deg, overcast`);
+    for (const clouds of [10, 30, 50, 70, 90]) assert.ok(ground(deg, clouds) <= ground(deg, clouds - 10) + 1e-6, 'more clouds, less light');
+  }
+  // A clear blue sky alone: about 10,000 lux with the sun at 25 degrees, 3000 at 3, 10 at the blue hour.
+  for (const [deg, lux] of [[25, 9500], [3, 2900], [0, 760], [-5, 10], [-12, 0.1]] as const) {
+    const { diffuseLux } = calculateSolarIlluminance(deg, 0, 2.5, 1);
+    assert.ok(diffuseLux > lux * 0.8 && diffuseLux < lux * 1.25, `the sky at ${deg} deg: ${diffuseLux}`);
+  }
+});
+
 test('Solar Engine: Presets and Curated Locations Catalog', () => {
   const presetList = Object.values(SOLAR_PRESETS);
   const locationList = Object.values(CURATED_FILMING_LOCATIONS);
@@ -260,7 +285,7 @@ test('Solar Engine: Spatial Contextual Actions', () => {
 
 test('Solar presets: the light is what its name says at every filming location, all year round', () => {
   const wanted: Record<string, (e: SolarEphemerisResult) => boolean> = {
-    golden_hour_sunset: (e) => e.solarPhase === 'golden_hour' && e.elevationDeg > 1.5 && e.elevationDeg < 5 && e.azimuthDeg > 180,
+    golden_hour_sunset: (e) => e.solarPhase === 'golden_hour' && e.elevationDeg > 4 && e.elevationDeg < 6 && e.azimuthDeg > 180,
     magic_hour_sunrise: (e) => e.solarPhase === 'golden_hour' && e.elevationDeg > 0.5 && e.elevationDeg < 4 && e.azimuthDeg < 180,
     blue_hour_dusk: (e) => e.solarPhase === 'civil_twilight' && e.azimuthDeg > 180,
     high_noon_clear: (e) => Math.abs(e.hourAngleDeg) < 1,
@@ -272,7 +297,7 @@ test('Solar presets: the light is what its name says at every filming location, 
         const e = calculateSolarEphemeris(config);
         // Iceland has days on which the sun never climbs that high, or never sinks that low.
         const noon = calculateSolarEphemeris(createSolarEnvironmentConfig('high_noon_clear', id, { date: config.date }));
-        if (Math.abs(location.latitude) > 60 && (noon.elevationDeg < 4 || month === 6 || month === 5 || month === 7)) continue;
+        if (Math.abs(location.latitude) > 60 && (noon.elevationDeg < 6 || month === 6 || month === 5 || month === 7)) continue;
         assert.ok(right(e), `${preset}, ${id}, month ${month}: ${config.timeOfDayHours.toFixed(2)} h, ${e.elevationDeg.toFixed(1)} deg, ${e.solarPhase}`);
       }
     }
