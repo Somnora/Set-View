@@ -6,13 +6,19 @@
 // a shared-width framing chart). The vertical extent follows from the chosen
 // aspect ratio. Depth-of-field uses the format's circle of confusion.
 //
-// Anamorphic note: horizontal AoV uses gateWidth·squeeze (a 2x anamorphic 50mm
-// frames like a 25mm spherical). We still derive the vertical extent from the
-// target (desqueezed) aspect, which is what the delivered frame looks like.
+// Anamorphic note: horizontal AoV uses frameWidthMm, the gate width times the
+// squeeze, or less when the frame would be taller than the sensor. We still
+// derive the vertical extent from the target (desqueezed) aspect, which is what
+// the delivered frame looks like.
+//
+// The aspect and the camera's own lens (Camera Grip & Lens page) both count, so
+// a camera's frame starts from cameraFormat(cam), never from its formatId alone.
 // ---------------------------------------------------------------------------
 
+import type { LensOpticalProfile } from './cameraGripConfig.ts';
 import {
   aspectValue,
+  SENSOR_FORMATS,
   sensorFormat,
   type AspectName,
   type CameraSetupData,
@@ -29,10 +35,57 @@ function fmtOf(format: SensorFormat | string): SensorFormat {
   return typeof format === 'string' ? sensorFormat(format) : format;
 }
 
+/** What cameraFormat reads of a camera. */
+export type FramingCamera = Pick<CameraSetupData, 'formatId' | 'aspect'> & {
+  lensProfile?: Pick<LensOpticalProfile, 'anamorphicSqueeze'>;
+};
+
+// cameraFormat runs per frame, so its answers are kept: per format and aspect, and per lens until the lens, the
+// camera's format or its aspect changes.
+const plainFormats = new Map<SensorFormat, Partial<Record<AspectName, SensorFormat>>>();
+const lensFormats = new WeakMap<object, { base: SensorFormat; aspect: AspectName; format: SensorFormat }>();
+
+/**
+ * The format a camera frames with: its sensor format, with the squeeze of its
+ * lens when that lens is anamorphic. The lens's squeeze takes the place of the
+ * format's own (a 2x lens on S35 Anamorphic 2x is still 2x, not 4x).
+ *
+ * A frame is as wide as the sensor allows and never taller than it; past that
+ * the sides are cropped. On Super 35 (24.89 x 18.66 mm) a 2x squeeze frames
+ * 2.39:1 at 44.6 mm, not 49.8, and 4:3 no wider than a spherical lens does.
+ */
+export function cameraFormat(cam: FramingCamera): SensorFormat {
+  const base = sensorFormat(cam.formatId);
+  const lens = cam.lensProfile;
+  if (!lens || !(lens.anamorphicSqueeze > 1)) {
+    let kept = plainFormats.get(base);
+    if (!kept) plainFormats.set(base, (kept = {}));
+    return (kept[cam.aspect] ??= fitHeight(base, cam.aspect));
+  }
+  const kept = lensFormats.get(lens);
+  if (kept && kept.base === base && kept.aspect === cam.aspect && kept.format.squeeze === lens.anamorphicSqueeze) return kept.format;
+  const format = squeezedFormat(base, cam.aspect, lens.anamorphicSqueeze);
+  lensFormats.set(lens, { base, aspect: cam.aspect, format });
+  return format;
+}
+
+function squeezedFormat(base: SensorFormat, aspect: AspectName, squeeze: number): SensorFormat {
+  // S35 Anamorphic 2x is a Super 35 sensor with a squeeze built in: here the lens brings the squeeze.
+  const gate = base.squeeze > 1 ? (SENSOR_FORMATS.find((f) => f.squeeze === 1 && f.gateWidthMm === base.gateWidthMm) ?? base) : base;
+  const times = `${+squeeze.toFixed(2)}×`;
+  const full = { ...gate, id: base.id, name: `${gate.name} ${times} anamorphic`, short: `${gate.short} ${times}`, squeeze };
+  return fitHeight({ ...full, frameWidthMm: gate.gateWidthMm * squeeze }, aspect);
+}
+
+/** `f` itself when its frame fits the sensor's height; the thousandth keeps 4:3 on Super 35, which is the whole sensor. */
+function fitHeight(f: SensorFormat, aspect: AspectName): SensorFormat {
+  const widest = f.gateHeightMm * aspectValue(aspect);
+  return f.frameWidthMm > widest * 1.001 ? { ...f, frameWidthMm: widest } : f;
+}
+
 /** Horizontal field of view in radians for a focal length on a format. */
 export function hFovRad(focalMm: number, format: SensorFormat | string): number {
-  const f = fmtOf(format);
-  return 2 * Math.atan((f.gateWidthMm * f.squeeze) / (2 * focalMm));
+  return 2 * Math.atan(fmtOf(format).frameWidthMm / (2 * focalMm));
 }
 
 export function hFovDeg(focalMm: number, format: SensorFormat | string): number {
@@ -140,6 +193,15 @@ export function cocDiameterMm(focalMm: number, fNumber: number, focusM: number, 
   return ((F * F * Math.abs(subjectM - focusM)) / (fNumber * subjectM * (focusM - F))) * 1000;
 }
 
+/**
+ * Radius of a lens's opening, in meters, for drawing through it (lensBlur.ts): seen from all over it, a point
+ * becomes the disk that cocDiameterMm gives.
+ */
+export function lensOpeningM(focalMm: number, fNumber: number, focusM: number): number {
+  const F = focalMm / 1000;
+  return focusM > F && fNumber > 0 ? (F * focusM) / (2 * fNumber * (focusM - F)) : 0;
+}
+
 // --- Shot framing & coverage telemetry --------------------------------------
 
 export type ShotSize = 'ECU' | 'CU' | 'MCU' | 'MS' | 'MLS' | 'WS' | 'EWS';
@@ -173,8 +235,23 @@ export function shotSizeDescription(size: ShotSize): string {
 }
 
 /**
- * Classifies shot scale (ECU through EWS) based on lens optics, sensor gate,
- * distance, and subject height.
+ * What a shot is called, by how tall the subject would be next to the frame
+ * (percent): the frame of a close-up holds a head and shoulders, about a
+ * quarter of a person; to the waist is a medium shot, to the knees a cowboy,
+ * from there the whole body, and far away the person is under a third of it.
+ */
+const SHOT_SIZES: readonly (readonly [number, ShotSize])[] = [
+  [650, 'ECU'], // up to 27 cm of a 1.75 m person: brow to chin
+  [310, 'CU'], // up to 56 cm
+  [210, 'MCU'], // up to 83 cm
+  [145, 'MS'], // up to 1.2 m
+  [105, 'MLS'], // up to 1.67 m
+  [33, 'WS'], // up to 5.3 m
+];
+
+/**
+ * Names the shot size (ECU through EWS) from the lens, the sensor, the distance
+ * to the subject's face and the height the subject has standing up.
  */
 export function classifyShotSize(
   focalMm: number,
@@ -192,14 +269,7 @@ export function classifyShotSize(
   const fieldHeightM = 2 * dist * Math.tan(fovV / 2);
   const subjectFrameCoveragePct = fieldHeightM > 0 ? (height / fieldHeightM) * 100 : 0;
 
-  let shotSize: ShotSize = 'WS';
-  if (subjectFrameCoveragePct >= 150) shotSize = 'ECU';
-  else if (subjectFrameCoveragePct >= 80) shotSize = 'CU';
-  else if (subjectFrameCoveragePct >= 50) shotSize = 'MCU';
-  else if (subjectFrameCoveragePct >= 35) shotSize = 'MS';
-  else if (subjectFrameCoveragePct >= 25) shotSize = 'MLS';
-  else if (subjectFrameCoveragePct >= 14) shotSize = 'WS';
-  else shotSize = 'EWS';
+  const shotSize = SHOT_SIZES.find(([atLeast]) => subjectFrameCoveragePct >= atLeast)?.[1] ?? 'EWS';
 
   return {
     shotSize,
@@ -233,6 +303,20 @@ export function quatRotateVector(q: Quat, v: Vec3): Vec3 {
     y: v.y + qw * ty + (qz * tx - qx * tz),
     z: v.z + qw * tz + (qx * ty - qy * tx),
   };
+}
+
+/** How a camera at `from` is turned to look straight at `to`, its horizon level. */
+export function lookAtQuat(from: Vec3, to: Vec3): Quat {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  const yaw = Math.atan2(-dx, -dz) / 2;
+  const pitch = Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) / 2;
+  const sy = Math.sin(yaw);
+  const cy = Math.cos(yaw);
+  const sx = Math.sin(pitch);
+  const cx = Math.cos(pitch);
+  return { x: cy * sx, y: sy * cx, z: -sy * sx, w: cy * cx };
 }
 
 /**
@@ -321,7 +405,7 @@ export function findCamerasInFrustums(
         observer.rotation,
         observer.lensFocalLength,
         observer.aspect,
-        observer.formatId,
+        cameraFormat(observer),
         nearM,
         farM,
       );

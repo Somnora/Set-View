@@ -1,0 +1,512 @@
+<!doctype html>
+<!-- The Audio Cues Studio (P3) through the real app: opened from the landing
+     prep bar's "🔊 Audio Cues" (ui/landingPrep.ts, ui/lazyModals.ts), edited
+     through its own DOM, committed through StudioModalController.commitEdit.
+       1. The dialog mounts on body and the topmost element at its centre is
+          inside it.
+       2. + Dialogue adds a cue: one audio_cue_update, an undo step. A rename
+          (input + change) is a second patch and exactly one more undo step
+          (undo restores the old name, redo the new one). Attach to the camera,
+          then to the actor: a patch each.
+       3. ▶ plays the cue without throwing, and previewCue resolves within 1 s
+          although the AudioContext never starts (no user activation here: the
+          bounded resume wait, D14).
+       4. ● Record take, 1.2 s, ■ Stop: the cue gets audioBlobId, the take is in
+          the blob store (IndexedDB), decoded into the sound engine (no gesture
+          needed: OfflineAudioContext), and the cue lasts about 1.2 s.
+       5. ⬇ DAW stem CSV: <scene>_audio_edl.csv, the header row, the cue name
+          quoted (RFC 4180).
+       6. 🗑 deletes it (audio_cue_remove); undo brings it back with its take.
+       7. Escape closes the studio.
+       8. The scene loader (main.ts applySceneToSubsystems, D30): opening a
+          scene without takes evicts the decoded take; opening this scene again
+          decodes it from storage.
+     Added with the P3 review fixes:
+       2. World keeps the sound where it is heard (camera, then actor, then
+          World: the actor's point, not the old camera point). Keys typed in
+          the studio stop at its dialog, and N sent to the page behind it opens
+          no New Scene picker. A held press on + SFX right after a transcript
+          edit (the edit's change fires on the blur the press causes) adds the
+          cue: the pressed button is still in the document at pointerup.
+       4. Focus stays in the dialog when Record take turns into Stop. Clear
+          take on the open scene asks nothing; Restore take puts it back.
+       9. Scene B opened while A's take is still decoding (decodes held back):
+          nothing is cached yet, so only the takesLoaded condition in main.ts
+          runs B's evicting load, and the late decode is not cached.
+      10. A stored scene C whose cue has the take, studio opened with B live:
+          its take is decoded; Clear take asks first (Cancel keeps it, OK
+          saves it cleared, nothing sent); Restore take puts it back; closing
+          the studio drops the decoded take.
+     The microphone and MediaRecorder are page fakes installed before boot:
+     getUserMedia returns an empty MediaStream, and the recorder hands back a
+     16-bit mono 8 kHz WAV of a 440 Hz sine as long as it ran. So the take
+     pipeline after capture (store, decode, commit, persist) runs on real
+     bytes, but real capture is a manual step (TESTING.md).
+     HEADED (IndexedDB may never open in headless Chrome on this Mac). The
+     seeded scenes replace this origin's SetView storage for the run and the
+     old storage is put back on pagehide.
+     Serve: npm run smoke:headless -- audio-cues --headed (starts vite.http.config.ts) -->
+<html>
+  <head><meta charset="utf-8" /><title>Audio Cues smoke</title></head>
+  <body>
+    <div id="landing"></div>
+    <div id="overlay" hidden></div>
+    <pre id="out" style="position:fixed;top:4px;left:8px;z-index:100000;color:#9f6;background:#000c;max-width:60vw;white-space:pre-wrap;font-size:11px;pointer-events:none">running…</pre>
+    <script type="module">
+      import { createActor, createCameraSetup, createScene } from '../src/model.ts';
+
+      const out = document.getElementById('out');
+      const lines = [];
+      let failed = false;
+      const check = (cond, msg) => {
+        lines.push(`${cond ? 'ok  ' : 'FAIL'} ${msg}`);
+        if (!cond) failed = true;
+      };
+      const note = (msg) => lines.push(`     ${msg}`);
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, ms = 8000) => {
+        const end = performance.now() + ms;
+        for (;;) {
+          const v = await fn();
+          if (v || performance.now() > end) return v;
+          await sleep(50);
+        }
+      };
+      const buttonByText = (root, text) => Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === text);
+
+      // --- page fakes, before boot: a mic and a recorder that make a real WAV ---
+      const wavBlob = (seconds) => {
+        const rate = 8000;
+        const n = Math.max(1, Math.round(rate * seconds));
+        const buf = new ArrayBuffer(44 + n * 2);
+        const v = new DataView(buf);
+        const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+        str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE');
+        str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+        v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+        str(36, 'data'); v.setUint32(40, n * 2, true);
+        for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * 12000), true);
+        return new Blob([buf], { type: 'audio/wav' });
+      };
+      let micRequests = 0;
+      if (!navigator.mediaDevices) Object.defineProperty(navigator, 'mediaDevices', { value: {}, configurable: true });
+      navigator.mediaDevices.getUserMedia = async () => {
+        micRequests++;
+        return new MediaStream();
+      };
+      class FakeMediaRecorder {
+        static isTypeSupported() {
+          return false;
+        }
+        constructor(stream) {
+          this.stream = stream;
+          this.mimeType = 'audio/wav';
+          this.state = 'inactive';
+          this.ondataavailable = null;
+          this.onstop = null;
+          this.onerror = null;
+          this.startedAt = 0;
+        }
+        start() {
+          this.state = 'recording';
+          this.startedAt = performance.now();
+        }
+        stop() {
+          if (this.state === 'inactive') throw new DOMException('The recorder is not recording', 'InvalidStateError');
+          this.state = 'inactive';
+          const elapsedS = (performance.now() - this.startedAt) / 1000;
+          setTimeout(() => {
+            this.ondataavailable?.({ data: wavBlob(elapsedS) });
+            this.onstop?.();
+          }, 20);
+        }
+        addEventListener() {}
+        removeEventListener() {}
+      }
+      window.MediaRecorder = FakeMediaRecorder;
+
+      // Capture downloads instead of saving them.
+      const blobsByUrl = new Map();
+      const downloads = [];
+      const createObjectURL = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (obj) => {
+        const url = createObjectURL(obj);
+        if (obj instanceof Blob) blobsByUrl.set(url, obj);
+        return url;
+      };
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) downloads.push({ name: this.download, blob: blobsByUrl.get(this.href) ?? null });
+      };
+      // A failed preview logs '[setview] cue preview failed'; an uncaught error or rejection is a failure too.
+      const problems = [];
+      const warn = console.warn.bind(console);
+      console.warn = (...args) => {
+        if (String(args[0]).includes('cue preview failed')) problems.push(String(args[1] ?? args[0]));
+        warn(...args);
+      };
+      addEventListener('error', (e) => problems.push(`error: ${e.message}`));
+      addEventListener('unhandledrejection', (e) => problems.push(`unhandled rejection: ${e.reason?.message ?? e.reason}`));
+
+      try {
+        // --- seed: scene A (an actor and a camera) as current, and an empty scene B ---
+        const saved = {};
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('setview.')) saved[k] = localStorage.getItem(k);
+        }
+        for (const k of Object.keys(saved)) localStorage.removeItem(k);
+        addEventListener('pagehide', () => {
+          for (const k of Object.keys(localStorage)) if (k.startsWith('setview.') && !(k in saved)) localStorage.removeItem(k);
+          for (const [k, v] of Object.entries(saved)) localStorage.setItem(k, v);
+        });
+        const a = createScene('Audio Cues smoke');
+        const actor = createActor(a, { x: 0, y: 0, z: -3 }, 0);
+        const cam = createCameraSetup(a, { x: 0, y: 1.6, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+        const b = createScene('Audio Cues smoke B');
+        const t0 = Date.now();
+        a.updatedAt = t0;
+        b.updatedAt = t0 - 1000;
+        for (const s of [a, b]) localStorage.setItem('setview.scene.' + s.id, JSON.stringify(s));
+        localStorage.setItem('setview.currentScene', a.id);
+        localStorage.setItem(
+          'setview.sceneIndex',
+          JSON.stringify([
+            { id: a.id, name: a.name, updatedAt: a.updatedAt, actors: 1, cameras: 1 },
+            { id: b.id, name: b.name, updatedAt: b.updatedAt, actors: 0, cameras: 0 },
+          ]),
+        );
+
+        await import('../src/main.ts');
+        const hook = await waitFor(() => window.__setviewTest, 8000);
+        check(!!hook, 'dev test hook installed');
+        const cues = () => hook.sceneSnapshot().audioCues ?? [];
+        const sentSince = (n) => hook.sentPatches().slice(n).map((p) => JSON.parse(p));
+        const rowLoad = (id) => document.querySelector(`details.prep[data-scene-id="${id}"]`)?.closest('.scene')?.querySelector('button.load');
+
+        // --- 1. open the studio from the landing prep bar ---
+        const det = await waitFor(() => document.querySelector(`details.prep[data-scene-id="${a.id}"]`));
+        det.open = true;
+        const openBtn = await waitFor(() => buttonByText(det, '🔊 Audio Cues'));
+        check(!!openBtn, 'the prep bar has 🔊 Audio Cues');
+        check(!!buttonByText(det, 'Open Audio Cues Studio'), 'the Audio Cues card has Open Audio Cues Studio');
+        if (problems.length) note(`before the studio opened (not counted): ${problems.splice(0).join('; ')}`);
+        openBtn.click();
+        const root = await waitFor(() => document.querySelector('.audio-cues-modal-overlay'));
+        check(!!root && root.parentElement === document.body, `the studio mounts on body (${root?.parentElement?.tagName})`);
+        const dialog = root?.querySelector('.audio-cues-modal-dialog') ?? root;
+        const r = dialog.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, Math.max(r.top, 0) / 2 + Math.min(r.bottom, innerHeight) / 2);
+        check(r.width > 0 && r.height > 0 && !!hit && dialog.contains(hit), `centre hit inside the dialog (${Math.round(r.width)}x${Math.round(r.height)}, ${hit?.tagName}.${hit?.className})`);
+        const q = (key) => dialog.querySelector(`[data-key="${key}"]`);
+        const change = (el, value) => {
+          if (typeof value === 'boolean') el.checked = value;
+          else el.value = value;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        const status = () => dialog.querySelector('.audio-cues-status-text')?.textContent ?? '';
+
+        // --- 2. add, rename, attach ---
+        let sent = hook.sentPatches().length;
+        q('add-dialogue').click();
+        const cue = await waitFor(() => cues()[0]);
+        check(!!cue && cue.type === 'dialogue' && cue.name === 'Dialogue 1', `+ Dialogue adds "Dialogue 1" (${cue?.name})`);
+        check(cue?.attachedActorId === actor.id, 'the dialogue cue speaks from the first actor');
+        let p = sentSince(sent);
+        check(p.length === 1 && p[0].type === 'audio_cue_update' && p[0].cue.id === cue.id, `one audio_cue_update (${p.map((x) => x.type)})`);
+        check(hook.canUndo(), 'canUndo after the add');
+
+        const NAME = 'Line, "one"';
+        sent = hook.sentPatches().length;
+        await waitFor(() => q('name'));
+        change(q('name'), NAME);
+        await waitFor(() => cues()[0]?.name === NAME, 2000);
+        p = sentSince(sent);
+        check(cues()[0]?.name === NAME, `renamed to ${cues()[0]?.name}`);
+        check(p.length === 1 && p[0].type === 'audio_cue_update' && p[0].cue.name === NAME, `the rename is one more patch (${p.map((x) => x.type)})`);
+        hook.undo();
+        check(cues()[0]?.name === 'Dialogue 1', `one undo restores the old name (${cues()[0]?.name})`);
+        hook.redo();
+        check(cues()[0]?.name === NAME, `redo brings the rename back (${cues()[0]?.name})`);
+        await sleep(50);
+
+        sent = hook.sentPatches().length;
+        change(q('attach'), `camera:${cam.id}`);
+        await waitFor(() => cues()[0]?.attachedCameraId === cam.id, 2000);
+        check(cues()[0]?.attachedCameraId === cam.id && !cues()[0]?.attachedActorId, 'attached to the camera');
+        await sleep(50);
+        // World keeps the sound where it is heard: the camera's point, then (after the actor) the actor's, not the
+        // world point stored while the camera held it.
+        const near = (u, v) => !!u && !!v && Math.abs(u.x - v.x) < 1e-9 && Math.abs(u.y - v.y) < 1e-9 && Math.abs(u.z - v.z) < 1e-9;
+        change(q('attach'), 'world');
+        await waitFor(() => cues()[0] && !cues()[0].attachedCameraId, 2000);
+        check(near(cues()[0]?.position, cam.position), `World from the camera stays at the camera (${JSON.stringify(cues()[0]?.position)})`);
+        await sleep(50);
+        change(q('attach'), `actor:${actor.id}`);
+        await waitFor(() => cues()[0]?.attachedActorId === actor.id, 2000);
+        await sleep(50);
+        change(q('attach'), 'world');
+        await waitFor(() => cues()[0] && !cues()[0].attachedActorId, 2000);
+        const head = { x: actor.position.x, y: actor.position.y + 1.5, z: actor.position.z };
+        check(near(cues()[0]?.position, head), `World from the actor stays at the actor, not the old camera point (${JSON.stringify(cues()[0]?.position)})`);
+        await sleep(50);
+        const xyz = [q('x')?.value, q('y')?.value, q('z')?.value].join();
+        check(xyz === [head.x, head.y, head.z].join(), `the X, Y, Z fields show it (${xyz})`);
+        change(q('attach'), `actor:${actor.id}`);
+        await waitFor(() => cues()[0]?.attachedActorId === actor.id, 2000);
+        check(cues()[0]?.attachedActorId === actor.id && !cues()[0]?.attachedCameraId, 'attached to the actor again');
+        p = sentSince(sent);
+        check(p.length === 5 && p.every((x) => x.type === 'audio_cue_update'), `a patch per attach (${p.map((x) => x.type)})`);
+        await sleep(50);
+
+        // Keys stay in the studio: the landing's Enter (Enter AR) and N (New Scene) never see them, and N sent to
+        // the page behind the studio (focus lost to body) opens nothing while it is open.
+        const reached = [];
+        const spy = (e) => reached.push(e.key);
+        addEventListener('keydown', spy);
+        dialog.focus();
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true }));
+        q('add-sfx').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true }));
+        await sleep(400);
+        removeEventListener('keydown', spy);
+        check(reached.join() === 'n', `keys typed in the studio stop at it (window saw: ${reached.join() || 'nothing'}; only the page's own N is expected)`);
+        const picker = document.querySelector('.template-picker-overlay');
+        check(!picker, 'no New Scene picker behind the studio');
+        if (picker) document.querySelector('.template-picker-cancel')?.click();
+
+        // A held press right after an edit: the transcript's change fires on the blur the press causes (between its
+        // mousedown and mouseup); the browser clicks the pressed button only if it is still the same node then.
+        sent = hook.sentPatches().length;
+        const transcript = q('transcript');
+        transcript.value = 'Held-press line';
+        const addSfx = q('add-sfx');
+        const press = { bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0 };
+        addSfx.dispatchEvent(new PointerEvent('pointerdown', { ...press, buttons: 1 }));
+        transcript.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(80);
+        const stillThere = addSfx.isConnected;
+        addSfx.dispatchEvent(new PointerEvent('pointerup', { ...press, buttons: 0 }));
+        if (stillThere) addSfx.click();
+        check(stillThere, 'the pressed + SFX is still in the document when the press ends (no rebuild mid-press)');
+        await waitFor(() => cues().length === 2, 2000);
+        check(cues()[0]?.transcript === 'Held-press line', `the edit was saved (${cues()[0]?.transcript})`);
+        check(cues().length === 2 && cues()[1]?.type === 'sfx', `and the press added the SFX cue (${cues().map((c) => c.type)})`);
+        p = sentSince(sent);
+        check(p.length === 2 && p.every((x) => x.type === 'audio_cue_update'), `a patch each (${p.map((x) => x.type)})`);
+        await sleep(50);
+        // Back to one cue, the dialogue one selected, for the steps below.
+        const extra = cues()[1];
+        if (extra) q(`delete:${extra.id}`)?.click();
+        await waitFor(() => cues().length === 1, 2000);
+        q(`edit:${cue.id}`)?.click();
+        await sleep(50);
+
+        // --- 3. preview ---
+        q(`play:${cue.id}`).click();
+        check(status().startsWith('Playing'), `▶ plays (${status()})`);
+        const { previewCue } = await import('../src/cueTakes.ts');
+        const started = performance.now();
+        const resolved = await Promise.race([
+          previewCue(cues()[0], { x: 0, y: 1.5, z: -3 }, null, { getBlob: async () => null }).then(() => true),
+          sleep(1000).then(() => false),
+        ]);
+        check(resolved, `previewCue resolves within 1 s with the context not running (${Math.round(performance.now() - started)} ms)`);
+        await sleep(300);
+        check(problems.length === 0, `no preview failure or uncaught error (${problems.join('; ') || 'none'})`);
+        q('stop-audio').click();
+
+        // --- 4. a take ---
+        q('take-record').focus();
+        q('take-record').click();
+        check(dialog.contains(document.activeElement), `focus stays in the studio when Record take turns into Stop (${document.activeElement?.tagName}.${document.activeElement?.className})`);
+        const stopBtn = await waitFor(() => (q('take-stop')?.textContent.startsWith('■ Stop (') ? q('take-stop') : null), 4000);
+        check(!!stopBtn, `recording (${q('take-stop')?.textContent ?? status()})`);
+        check(micRequests === 1, `one microphone request (${micRequests})`);
+        await sleep(1200);
+        sent = hook.sentPatches().length;
+        q('take-stop')?.click();
+        const withTake = await waitFor(() => (cues()[0]?.audioBlobId ? cues()[0] : null), 10000);
+        check(!!withTake, `the cue has a take (${status()})`);
+        if (withTake) {
+          const id = withTake.audioBlobId;
+          const bytes = await hook.blobBytes(id);
+          const decoded = await waitFor(() => hook.hasAudioClip(id), 3000);
+          note(`take ${id}: ${bytes} bytes stored, decoded ${!!decoded}, ${withTake.durationS} s`);
+          check(bytes > 1000, `the take is in the blob store (${bytes} bytes)`);
+          check(!!decoded, 'the take is decoded into the sound engine');
+          check(Math.abs(withTake.durationS - 1.2) <= 0.3, `the cue lasts about 1.2 s (${withTake.durationS})`);
+          p = sentSince(sent);
+          check(p.length === 1 && p[0].type === 'audio_cue_update' && p[0].cue.audioBlobId === id, `one patch carries the take (${p.map((x) => x.type)})`);
+          await waitFor(() => status().startsWith('Take recorded'), 2000);
+          check(status().startsWith('Take recorded'), `status: ${status()}`);
+
+          // Clear take on the open scene: no question (it is an undo step); Restore take puts the recording back.
+          let asked = 0;
+          const realConfirm = window.confirm;
+          window.confirm = () => {
+            asked++;
+            return true;
+          };
+          try {
+            sent = hook.sentPatches().length;
+            q('take-clear')?.click();
+            await waitFor(() => !cues()[0]?.audioBlobId, 2000);
+            check(!cues()[0]?.audioBlobId && asked === 0, `Clear take on the open scene: the synth tone again, nothing asked (${asked})`);
+            const restoreTake = await waitFor(() => q('restore-take'), 2000);
+            check(!!restoreTake, 'the status line offers Restore take');
+            restoreTake?.click();
+            await waitFor(() => cues()[0]?.audioBlobId === id, 3000);
+            check(cues()[0]?.audioBlobId === id, `Restore take puts the recording back (${cues()[0]?.audioBlobId})`);
+            p = sentSince(sent);
+            check(p.length === 2 && p.every((x) => x.type === 'audio_cue_update'), `a patch each (${p.map((x) => x.type)})`);
+          } finally {
+            window.confirm = realConfirm;
+          }
+          await sleep(50);
+        }
+
+        // --- 5. DAW stem CSV ---
+        await sleep(50);
+        q('csv').click();
+        const csv = downloads.find((d) => d.name.endsWith('_audio_edl.csv'));
+        check(csv?.name === 'Audio_Cues_smoke_audio_edl.csv', `CSV file ${csv?.name}`);
+        const csvText = csv?.blob ? await csv.blob.text() : '';
+        check(csvText.startsWith('Track,Cue Name,Type,SMPTE In,SMPTE Out,Start (s),Duration (s),Volume,Spatial,Transcript\n'), 'the CSV starts with its header');
+        check(csvText.includes('"Line, ""one"""'), 'the cue name is quoted (RFC 4180)');
+
+        // --- 6. delete, undo ---
+        const takeId = cues()[0]?.audioBlobId;
+        sent = hook.sentPatches().length;
+        q(`delete:${cue.id}`).click();
+        await waitFor(() => cues().length === 0, 2000);
+        check(cues().length === 0, '🗑 deletes the cue');
+        p = sentSince(sent);
+        check(p.length === 1 && p[0].type === 'audio_cue_remove' && p[0].cueId === cue.id, `one audio_cue_remove (${p.map((x) => x.type)})`);
+        hook.undo();
+        check(cues()[0]?.id === cue.id && cues()[0]?.audioBlobId === takeId, 'undo brings the cue back with its take');
+
+        // --- 7. Escape closes ---
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const closed = await waitFor(() => !document.querySelector('.audio-cues-modal-overlay'), 2000);
+        check(closed, 'Escape closes the studio');
+
+        // --- 8. the scene loader evicts and reloads takes ---
+        if (takeId) {
+          const toB = await waitFor(() => rowLoad(b.id));
+          toB?.click();
+          await waitFor(() => hook.currentSceneId() === b.id, 3000);
+          check(hook.currentSceneId() === b.id, 'opened scene B (no takes)');
+          const evicted = await waitFor(() => !hook.hasAudioClip(takeId), 3000);
+          check(evicted, 'opening a scene without takes evicts the decoded take');
+          const toA = await waitFor(() => rowLoad(a.id));
+          toA?.click();
+          await waitFor(() => hook.currentSceneId() === a.id, 3000);
+          check(hook.currentSceneId() === a.id, 'opened scene A again');
+          const reloaded = await waitFor(() => hook.hasAudioClip(takeId), 5000);
+          check(reloaded, 'its take is decoded again from storage');
+        }
+
+        // --- 9. scene B opened while A's take is still decoding ---
+        // Decodes are held back; A (its take not cached) opens, then B (no takes) before A's decode finishes.
+        // Nothing is cached when B opens, so only main.ts's takesLoaded condition runs B's evicting load, which
+        // keeps the late decode out of the cache.
+        if (takeId) {
+          const realDecode = BaseAudioContext.prototype.decodeAudioData;
+          let letGo = () => {};
+          const heldBack = new Promise((r) => {
+            letGo = r;
+          });
+          let decodes = 0;
+          OfflineAudioContext.prototype.decodeAudioData = function (...args) {
+            decodes++;
+            return realDecode.apply(this, args).then((buffer) => heldBack.then(() => buffer));
+          };
+          try {
+            (await waitFor(() => rowLoad(b.id)))?.click();
+            await waitFor(() => hook.currentSceneId() === b.id && !hook.hasAudioClip(takeId), 3000);
+            check(hook.currentSceneId() === b.id && !hook.hasAudioClip(takeId), 'scene B open, the take dropped');
+            const d0 = decodes;
+            (await waitFor(() => rowLoad(a.id)))?.click();
+            await waitFor(() => hook.currentSceneId() === a.id && decodes > d0, 5000);
+            check(hook.currentSceneId() === a.id && decodes > d0, `scene A open, its take decoding (${decodes - d0})`);
+            (await waitFor(() => rowLoad(b.id)))?.click();
+            await waitFor(() => hook.currentSceneId() === b.id, 3000);
+            check(hook.currentSceneId() === b.id && !hook.hasAudioClip(takeId), 'scene B open again before that decode finished');
+          } finally {
+            letGo();
+            delete OfflineAudioContext.prototype.decodeAudioData;
+          }
+          await sleep(800);
+          check(!hook.hasAudioClip(takeId), "the late decode of A's take is not cached (B's evicting load ran)");
+          (await waitFor(() => rowLoad(a.id)))?.click();
+          await waitFor(() => hook.currentSceneId() === a.id, 3000);
+          check(!!(await waitFor(() => hook.hasAudioClip(takeId), 5000)), 'scene A again: its take decodes and stays');
+        }
+
+        // --- 10. a stored scene's studio ---
+        if (takeId) {
+          const { newStudioCue } = await import('../src/audioCueEdit.ts');
+          const c = createScene('Audio Cues smoke C');
+          c.audioCues = [{ ...newStudioCue(c, 'sfx', { id: 'smoke-c-cue' }), audioBlobId: takeId }];
+          c.updatedAt = Date.now() - 2000;
+          localStorage.setItem('setview.scene.' + c.id, JSON.stringify(c));
+          const index = JSON.parse(localStorage.getItem('setview.sceneIndex') ?? '[]');
+          index.push({ id: c.id, name: c.name, updatedAt: c.updatedAt, actors: 0, cameras: 0 });
+          localStorage.setItem('setview.sceneIndex', JSON.stringify(index));
+          const storedC = () => JSON.parse(localStorage.getItem('setview.scene.' + c.id) ?? 'null');
+          // B (no takes) open: the live scene uses no take, so what stays cached is the studio's doing.
+          (await waitFor(() => rowLoad(b.id)))?.click();
+          await waitFor(() => hook.currentSceneId() === b.id && !hook.hasAudioClip(takeId), 3000);
+          check(hook.currentSceneId() === b.id && !hook.hasAudioClip(takeId), 'scene B open, no take decoded');
+          const cDet = await waitFor(() => document.querySelector(`details.prep[data-scene-id="${c.id}"]`));
+          check(!!cDet, 'scene C is listed');
+          if (cDet) {
+            cDet.open = true;
+            (await waitFor(() => buttonByText(cDet, '🔊 Audio Cues')))?.click();
+            const cDialog = await waitFor(() => document.querySelector('.audio-cues-modal-overlay .audio-cues-modal-dialog'));
+            const cq = (key) => cDialog?.querySelector(`[data-key="${key}"]`);
+            check(!!(await waitFor(() => hook.hasAudioClip(takeId), 5000)), "C's take is decoded while its studio is open (to preview it)");
+            let asked = 0;
+            let answer = false;
+            const realConfirm = window.confirm;
+            window.confirm = () => {
+              asked++;
+              return answer;
+            };
+            try {
+              sent = hook.sentPatches().length;
+              (await waitFor(() => cq('take-clear')))?.click();
+              await sleep(150);
+              check(asked === 1 && storedC()?.audioCues?.[0]?.audioBlobId === takeId, `Clear take on a stored scene asks first; Cancel keeps the take (${asked})`);
+              answer = true;
+              cq('take-clear')?.click();
+              await waitFor(() => storedC() && !storedC().audioCues?.[0]?.audioBlobId, 2000);
+              check(asked === 2 && !storedC()?.audioCues?.[0]?.audioBlobId, 'OK clears it and saves the scene');
+              const cRestore = await waitFor(() => cq('restore-take'), 2000);
+              check(!!cRestore, 'Restore take is offered');
+              cRestore?.click();
+              await waitFor(() => storedC()?.audioCues?.[0]?.audioBlobId === takeId, 3000);
+              check(storedC()?.audioCues?.[0]?.audioBlobId === takeId, 'Restore take puts the recording back on the stored scene');
+              check(hook.sentPatches().length === sent, 'a stored scene sends nothing to collaborators');
+              check(hook.currentSceneId() === b.id && (hook.sceneSnapshot().audioCues ?? []).length === 0, 'the open scene is untouched');
+            } finally {
+              window.confirm = realConfirm;
+            }
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            check(!!(await waitFor(() => !document.querySelector('.audio-cues-modal-overlay'), 2000)), 'Escape closes it');
+            check(!!(await waitFor(() => !hook.hasAudioClip(takeId), 3000)), "closing it drops C's decoded take (scene B uses none)");
+          }
+        }
+        check(problems.length === 0, `no uncaught error (${problems.join('; ') || 'none'})`);
+
+        out.textContent = `AUDIOCUES-SMOKE ${failed ? 'FAIL' : 'PASS'}\n${lines.join('\n')}`;
+        if (failed) out.style.color = '#f66';
+      } catch (e) {
+        out.textContent = `AUDIOCUES-SMOKE ERROR ${e.message}\n${lines.join('\n')}`;
+        out.style.color = '#f66';
+        console.error(e);
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,234 @@
+<!doctype html>
+<!-- LAN Live Sync (P2) through the REAL app and a real bridge relay, with no
+     headset: the App joins a room on the bridge behind the dev server's proxy
+     (/__setview_bridge/collab), and a second CollabSession in this page plays
+     the other device ("Peer B").
+       1. Fallback: a session pointed at a path with no relay behind it falls
+          back to This Device Only and says the bridge did not answer.
+       2. The App joins SMOKE1: LAN Live Sync, connected, and it hosts.
+       3. Peer B joins and gets the App's scene as its one snapshot.
+       4. App to B: a placed light arrives as light_add, a moved actor as
+          actor_move.
+       5. B to App: B's actor_move moves the App's actor with a targeted
+          refresh (the actor's root object is the same one).
+       6. Locks: while B holds the actor, the App's lock request is refused
+          with B's name; once B lets go it is granted.
+       7. A refused edit converges (D31): the App moves the actor B holds; the
+          relay refuses it (one waiting edit, nothing reaches B); when B lets
+          go, the App sends it again and B gets it.
+       8. Pings and presence: B's ping shows one marker, the App's ping
+          reaches B, and B's head pose shows one avatar.
+       9. B leaves: no peers and no avatars are left.
+      10. The App leaves: disconnected.
+     Every wait polls on a timer (no requestAnimationFrame).
+     Needs the bridge: npm run smoke:headless -- collab-lan starts one on a
+     free port and points the dev server's proxy at it. With --base, run
+     npm run bridge first.
+     Serve: npm run smoke:headless -- collab-lan -->
+<html>
+  <head><meta charset="utf-8" /><title>collab LAN smoke</title></head>
+  <body>
+    <div id="landing"></div>
+    <div id="overlay" hidden></div>
+    <pre id="out" style="position:fixed;top:4px;right:8px;z-index:100000;color:#9f6;background:#000c;max-width:60vw;white-space:pre-wrap;font-size:11px">running…</pre>
+    <script type="module">
+      import { createActor, createScene } from '../src/model.ts';
+      import { CollabSession } from '../src/network.ts';
+
+      const out = document.getElementById('out');
+      const lines = [];
+      let failed = false;
+      const check = (cond, msg) => {
+        lines.push(`${cond ? 'ok  ' : 'FAIL'} ${msg}`);
+        if (!cond) failed = true;
+        return !!cond;
+      };
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (fn, ms = 3000) => {
+        const end = Date.now() + ms;
+        for (;;) {
+          const v = await fn();
+          if (v || Date.now() > end) return v;
+          await sleep(50);
+        }
+      };
+      const NO_BRIDGE = 'no LAN bridge (run through npm run smoke:headless, which starts one, or npm run bridge with --base)';
+
+      // Storage as it was, put back when the page goes (the join saves a profile; edits autosave).
+      const saved = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('setview.')) saved[k] = localStorage.getItem(k);
+      }
+      addEventListener('pagehide', () => {
+        for (const k of Object.keys(localStorage)) if (k.startsWith('setview.') && !(k in saved)) localStorage.removeItem(k);
+        for (const [k, v] of Object.entries(saved)) localStorage.setItem(k, v);
+      });
+
+      const sessions = [];
+      let c = null;
+      try {
+        await import('../src/main.ts');
+        const hook = await until(() => window.__setviewTest, 10000);
+        if (!hook) throw new Error('no __setviewTest hooks (not the dev server?)');
+        c = await hook.collab();
+
+        // --- 1. No relay at that path: This Device Only, and why ---
+        const probe = new CollabSession({
+          relayUrl: location.origin.replace(/^http/, 'ws') + '/__setview_bridge/collab-missing',
+          roomCode: 'SMOKE0',
+          transport: 'auto',
+        });
+        sessions.push(probe);
+        void probe.joinRoom('SMOKE0', 'Probe', 'observer');
+        await until(() => probe.mode === 'device' && probe.state === 'connected', 5000);
+        check(probe.mode === 'device' && probe.state === 'connected', `1. no relay there: This Device Only, connected (mode ${probe.mode}, state ${probe.state})`);
+        check(/bridge/i.test(probe.fallbackReason ?? ''), `1. and it says why (${probe.fallbackReason})`);
+        probe.disconnect();
+
+        // The actor the steps move: the scene's first, else one added as a peer's actor_add adds it.
+        let actorId = hook.sceneSnapshot().actors?.[0]?.id ?? null;
+        if (!actorId) {
+          const a = createActor(createScene('collab smoke'), { x: 0, y: 0, z: -2 }, 0);
+          hook.applyRemotePatch({ type: 'actor_add', actor: a });
+          actorId = hook.sceneSnapshot().actors?.find((x) => x.id === a.id)?.id ?? null;
+        }
+        if (!actorId) throw new Error('no actor to move');
+        const actorIndex = () => hook.sceneSnapshot().actors.findIndex((x) => x.id === actorId);
+        const actorPos = () => hook.actorPositions()[actorIndex()] ?? null;
+
+        // --- 2. The App joins: LAN Live Sync, host ---
+        c.join('SMOKE1', 'App', 'director');
+        const joined = await until(() => {
+          const s = c.status();
+          return s.state === 'connected' || s.state === 'error' ? s : null;
+        }, 6000);
+        if (!joined || joined.mode !== 'lan') {
+          throw new Error(`${NO_BRIDGE} [mode ${joined?.mode ?? c.status().mode}, state ${c.status().state}, ${c.status().fallbackReason ?? c.status().lastError ?? ''}]`);
+        }
+        check(joined.modeLabel === 'LAN Live Sync', `2. App: ${joined.modeLabel}, ${joined.state}, room ${joined.room}`);
+        check(joined.self.isHost && joined.hostName === 'App', `2. the App hosts (host ${joined.hostName})`);
+
+        // --- 3. Peer B joins and gets the App's scene ---
+        const got = { patches: [], snapshots: [], pings: [], locks: [] };
+        const B = new CollabSession({
+          roomCode: 'SMOKE1',
+          localName: 'Peer B',
+          localRole: 'dp',
+          transport: 'lan',
+          onPatch: (p) => got.patches.push(p),
+          onSnapshotReceived: (scene) => got.snapshots.push(scene),
+          onLaserPing: (p) => got.pings.push(p),
+          onLockEvent: (ev) => got.locks.push(ev),
+        });
+        sessions.push(B);
+        void B.joinRoom('SMOKE1', 'Peer B', 'dp');
+        await until(() => B.state === 'connected' && got.snapshots.length > 0, 6000);
+        check(B.state === 'connected' && B.mode === 'lan', `3. B: ${B.mode}, ${B.state}`);
+        check(got.snapshots.length === 1 && got.snapshots[0]?.id === hook.currentSceneId(), `3. B got one snapshot of the App's scene (${got.snapshots.length}, ${got.snapshots[0]?.id} vs ${hook.currentSceneId()})`);
+        const listed = await until(() => c.status().peers.find((p) => p.name === 'Peer B'), 3000);
+        check(listed?.role === 'dp' && !listed.isHost, `3. the App lists B (${listed ? `${listed.name}, ${listed.role}` : 'nobody'})`);
+
+        // --- 4. App to B: a placed light, a moved actor ---
+        const typesSince = (n) => got.patches.slice(n).map((p) => p.type).join(', ') || 'nothing';
+        const xr = await hook.arTools();
+        let mark = got.patches.length;
+        xr.placeLightAt(1, 0, -2);
+        const lightAdd = await until(() => got.patches.slice(mark).find((p) => p.type === 'light_add'), 3000);
+        check(!!lightAdd, `4. Place: Light reaches B as light_add (${typesSince(mark)})`);
+        mark = got.patches.length;
+        hook.moveActor(actorId, 0.5, -1);
+        const move1 = await until(() => got.patches.slice(mark).find((p) => p.type === 'actor_move' && p.actorId === actorId), 3000);
+        check(move1?.position?.x === 0.5 && move1?.position?.z === -1, `4. a local actor move reaches B as actor_move (${move1 ? `${move1.position.x}, ${move1.position.z}` : typesSince(mark)})`);
+
+        // --- 5. B to App: a targeted refresh ---
+        const uuid0 = hook.actorRootUuid(actorId);
+        B.broadcastPatch({ type: 'actor_move', actorId, position: { x: 2, y: 0, z: -3 }, rotationY: 1 });
+        const moved = await until(() => {
+          const p = actorPos();
+          return p && p.x === 2 && p.z === -3 && p.rotationY === 1 ? p : null;
+        }, 3000);
+        check(!!moved, `5. B's actor_move moves the App's actor (${JSON.stringify(actorPos())})`);
+        check(uuid0 !== null && hook.actorRootUuid(actorId) === uuid0, '5. with a targeted refresh (same root object, no rebuild)');
+
+        // --- 6. Locks ---
+        const othersLock = () => c.status().locks.some((l) => l.entityId === actorId && !l.mine);
+        const n1 = B.requestLock(actorId, 'actor');
+        check(n1 > 0, `6. B asks for the actor's lock (n ${n1})`);
+        await until(othersLock, 3000);
+        const refused = c.requestLock('actor', actorId);
+        check(refused.ok === false && refused.holder === 'Peer B', `6. the App's request is refused while B holds it (${JSON.stringify(refused)})`);
+        B.releaseLock(actorId, 'actor', n1);
+        await until(() => !othersLock(), 3000);
+        const granted = c.requestLock('actor', actorId);
+        check(granted.ok === true, `6. granted once B lets go (${JSON.stringify(granted)})`);
+        const mine = await until(() => c.status().locks.some((l) => l.entityId === actorId && l.mine), 3000);
+        check(!!mine, '6. the relay confirms the App holds it');
+        const locksSeen = got.locks.length;
+        c.releaseLock('actor', actorId);
+        // B asks next: wait until the relay has taken the release (B hears it), so B's request cannot overtake it.
+        const releasedEv = await until(() => got.locks.slice(locksSeen).find((ev) => ev.op === 'released' && ev.entityId === actorId), 3000);
+        check(c.status().locks.length === 0 && !!releasedEv, `6. and released (B heard: ${releasedEv ? `${releasedEv.op} ${releasedEv.reason ?? ''}` : 'nothing'})`);
+
+        // --- 7. A refused edit converges (D31) ---
+        const n2 = B.requestLock(actorId, 'actor');
+        await until(othersLock, 3000);
+        check(othersLock(), `7. B holds the actor again (n ${n2})`);
+        mark = got.patches.length;
+        hook.moveActor(actorId, 1, -1);
+        const waiting = await until(() => c.status().waitingEdits === 1, 2000);
+        check(!!waiting, `7. the relay refuses the App's move: one waiting edit (${c.status().waitingEdits})`);
+        const note = c.status().notice ?? '';
+        check(note.includes('your other changes to it are sent when they let go'), `7. the App says so (${note})`);
+        const isResent = (p) => p.type === 'actor_move' && p.actorId === actorId && p.position?.x === 1 && p.position?.z === -1;
+        check(!got.patches.slice(mark).some(isResent), `7. nothing reached B meanwhile (${typesSince(mark)})`);
+        B.releaseLock(actorId, 'actor', n2);
+        const resent = await until(() => got.patches.slice(mark).find(isResent), 3000);
+        check(!!resent, `7. when B lets go, B gets the App's move (${typesSince(mark)})`);
+        await until(() => c.status().waitingEdits === 0, 2000);
+        check(c.status().waitingEdits === 0, `7. nothing waits any more (${c.status().waitingEdits})`);
+
+        // --- 8. Pings and presence ---
+        B.sendLaserPing({ x: 0, y: 0, z: -1 }, { label: 'here' });
+        const marker = await until(() => c.pingMarkers() === 1, 3000);
+        check(!!marker, `8. B's ping shows one marker in the App (${c.pingMarkers()})`);
+        const pinged = c.ping(0.5, 0, -1.5, 'there');
+        const ping = await until(() => got.pings.find((p) => p.label === 'there'), 3000);
+        check(pinged && !!ping, `8. the App's ping reaches B (${ping ? JSON.stringify(ping.hit) : 'none'})`);
+        B.sendPresence({ headPose: { position: { x: 0, y: 1.6, z: 1 }, rotation: { x: 0, y: 0, z: 0, w: 1 } } });
+        const avatar = await until(() => c.avatarCount() === 1, 3000);
+        check(!!avatar, `8. B's head pose shows one avatar (${c.avatarCount()})`);
+
+        // --- 9. B leaves ---
+        B.disconnect();
+        const gone = await until(() => c.status().peers.length === 0 && c.avatarCount() === 0, 3000);
+        check(!!gone, `9. B left: ${c.status().peers.length} peers, ${c.avatarCount()} avatars`);
+
+        // --- 10. The App leaves ---
+        c.leave();
+        const left = c.status();
+        check(left.state === 'disconnected', `10. the App left (${left.state}, ${left.modeLabel})`);
+
+        out.textContent = `COLLAB-LAN-SMOKE ${failed ? 'FAIL' : 'PASS'}\n${lines.join('\n')}`;
+        if (failed) out.style.color = '#f66';
+      } catch (e) {
+        out.textContent = `COLLAB-LAN-SMOKE ERROR ${e.message}\n${lines.join('\n')}`;
+        out.style.color = '#f66';
+        console.error(e);
+      } finally {
+        for (const s of sessions) {
+          try {
+            s.disconnect();
+          } catch {
+            // already closed
+          }
+        }
+        try {
+          if (c && c.status().state !== 'disconnected') c.leave();
+        } catch {
+          // nothing to leave
+        }
+      }
+    </script>
+  </body>
+</html>

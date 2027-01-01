@@ -10,7 +10,8 @@
 //   - Grid layout and search filtering
 // ---------------------------------------------------------------------------
 
-import type { Vec3 } from './model.ts';
+import type { Vec3 } from './types/primitives.ts';
+import { APPLE_BOXES, PLATFORMS, STEPS, type KitPiece } from './setKit.ts';
 
 export type PropSourceType = 'builtin' | 'custom_url' | 'indexeddb' | 'procedural';
 
@@ -19,6 +20,7 @@ export type PropCategory =
   | 'grip_camera'
   | 'architecture'
   | 'practical_light'
+  | 'outdoor'
   | 'set_dressing'
   | 'virtual_production'
   | 'custom';
@@ -45,6 +47,8 @@ export interface PropDefinition {
   iconSymbol?: string;
   /** Optional custom model URL or remote asset link. */
   sourceUrl?: string;
+  /** People and things stand on its top: platforms, apple boxes, road and sidewalk. */
+  standOn?: boolean;
 }
 
 export interface PropData {
@@ -85,6 +89,67 @@ export interface PropAABB {
 
 // --- Built-in Stock Catalog -------------------------------------------------
 
+/**
+ * Kit pieces that are props (setKit.ts): apple boxes, platforms and steps, at
+ * their exact sizes. Flats are walls, not props.
+ */
+function kitPropDefinition(piece: KitPiece): PropDefinition {
+  const apple = piece.kind === 'apple_box';
+  return {
+    id: piece.id,
+    name: piece.label,
+    category: apple ? 'grip_camera' : 'architecture',
+    sourceType: 'builtin',
+    dimensions: { width: piece.widthM, height: piece.heightM, depth: piece.depthM },
+    defaultColorHex: apple ? '#b45309' : piece.kind === 'steps' ? '#a1a1aa' : '#71717a',
+    description: `${piece.label}. Set kit piece at its exact size.`,
+    tags: apple
+      ? ['apple box', 'grip', 'wood', piece.id.replace('apple_box_', '')]
+      : piece.kind === 'steps'
+        ? ['steps', 'stairs', 'set kit', 'platform']
+        : ['platform', 'deck', 'riser', 'set kit'],
+    iconSymbol: apple ? '📦' : piece.kind === 'steps' ? '🪜' : '🟫',
+    standOn: piece.kind !== 'steps',
+  };
+}
+
+/** What stands outdoors (outdoorShapes.ts): [id, name, width, height, depth, color, icon, description, tags]. */
+const OUTDOOR_PROPS: readonly PropDefinition[] = (
+  [
+    ['compact_car', 'Compact Car', 2.14, 1.6, 4.35, '#2f5a78', '🚗', 'A small SUV, with room inside for a driver and passengers.', 'car,vehicle,suv,drive,street'],
+    ['bicycle', 'Bicycle', 0.58, 1.02, 1.75, '#2f6f73', '🚲', 'A city bicycle, standing.', 'bike,vehicle,street'],
+    ['street_tree', 'Street Tree', 3.32, 5.56, 3.26, '#5f7f38', '🌳', 'A broad-leaved tree, its lowest leaves well over a head.', 'tree,plant,park,garden'],
+    ['shrub', 'Shrub', 1.1, 0.98, 1, '#55743a', '🌿', 'A round garden bush.', 'bush,plant,garden,park'],
+    ['hedge', 'Hedge', 2, 1.2, 0.6, '#4a6b35', '🌲', 'A trimmed hedge; pieces stand end to end.', 'bush,plant,garden,fence'],
+    ['planter', 'Planter Box', 1.04, 0.94, 0.44, '#7b5b3d', '🪴', 'A wooden planter with greenery.', 'plant,garden,terrace,cafe'],
+    ['street_lamp', 'Street Lamp', 0.64, 3.95, 0.39, '#2c3b37', '🏮', 'A post with a lantern.', 'lamp,light,lantern,street,park,practical'],
+    ['park_bench', 'Park Bench', 1.6, 0.85, 0.61, '#8a5f3a', '🪑', 'A slatted bench for three.', 'bench,seating,park,street'],
+    ['trash_can', 'Trash Can', 0.46, 0.96, 0.46, '#33473c', '🗑️', 'A park trash can with a lid.', 'litter bin,garbage,street,park'],
+    ['fire_hydrant', 'Fire Hydrant', 0.39, 0.75, 0.35, '#b8322a', '🧯', 'A street hydrant.', 'street,sidewalk'],
+    ['traffic_cone', 'Traffic Cone', 0.37, 0.72, 0.37, '#e2571e', '🚧', 'A road cone with reflecting bands.', 'cone,road,street,safety'],
+    ['bus_shelter', 'Bus Shelter', 3.1, 2.42, 1.5, '#3a4148', '🚏', 'A glazed bus stop with a bench and a lit poster.', 'bus stop,street,shelter'],
+    ['picket_fence', 'Picket Fence', 2, 1.05, 0.11, '#e8e6df', '🏡', 'A garden fence; pieces stand end to end.', 'fence,garden,suburb'],
+    ['picnic_table', 'Picnic Table', 1.8, 0.75, 1.5, '#94683f', '🧺', 'A wooden table with a bench on either side.', 'table,seating,park,garden'],
+    ['cafe_table', 'Cafe Table', 0.7, 0.74, 0.7, '#d8d4c8', '☕', 'A small round table on one foot.', 'table,terrace,bistro,restaurant'],
+    ['cafe_chair', 'Cafe Chair', 0.42, 0.87, 0.48, '#9a6b3f', '🪑', 'A folding bistro chair.', 'chair,seating,terrace,bistro,restaurant'],
+    ['road', 'Road', 6, 0.014, 6.6, '#505256', '🛣️', 'Two lanes running left to right; pieces lie end to end.', 'street,asphalt,ground,lanes'],
+    ['sidewalk', 'Sidewalk', 6, 0.13, 2, '#a3a099', '🧱', 'Slabs with a curb in front, for people to stand on; pieces lie end to end.', 'pavement,curb,kerb,street,ground'],
+  ] as const
+).map(([id, name, width, height, depth, defaultColorHex, iconSymbol, description, tags]) => ({
+  id,
+  name,
+  category: 'outdoor',
+  sourceType: 'builtin',
+  dimensions: { width, height, depth },
+  defaultColorHex,
+  description,
+  tags: ['outdoor', 'exterior', ...tags.split(',')],
+  iconSymbol,
+  ...(id === 'road' || id === 'sidewalk' ? { standOn: true } : {}),
+}));
+
+const KIT_PROPS: readonly PropDefinition[] = [...APPLE_BOXES, ...PLATFORMS, ...STEPS].map(kitPropDefinition);
+
 export const BUILTIN_PROPS: readonly PropDefinition[] = [
   {
     id: 'directors_chair',
@@ -97,39 +162,7 @@ export const BUILTIN_PROPS: readonly PropDefinition[] = [
     tags: ['chair', 'seating', 'director', 'furniture', 'wood'],
     iconSymbol: '🪑',
   },
-  {
-    id: 'apple_box_full',
-    name: 'Apple Box (Full)',
-    category: 'grip_camera',
-    sourceType: 'builtin',
-    dimensions: { width: 0.3, height: 0.2, depth: 0.5 },
-    defaultColorHex: '#b45309',
-    description: 'Standard 8x12x20 inch wooden full apple box for camera and actor staging.',
-    tags: ['apple box', 'grip', 'wood', 'support', 'staging'],
-    iconSymbol: '📦',
-  },
-  {
-    id: 'apple_box_half',
-    name: 'Apple Box (Half)',
-    category: 'grip_camera',
-    sourceType: 'builtin',
-    dimensions: { width: 0.3, height: 0.1, depth: 0.5 },
-    defaultColorHex: '#92400e',
-    description: 'Standard 4x12x20 inch wooden half apple box.',
-    tags: ['apple box', 'grip', 'wood', 'half'],
-    iconSymbol: '📦',
-  },
-  {
-    id: 'apple_box_quarter',
-    name: 'Apple Box (Quarter)',
-    category: 'grip_camera',
-    sourceType: 'builtin',
-    dimensions: { width: 0.3, height: 0.05, depth: 0.5 },
-    defaultColorHex: '#78350f',
-    description: 'Standard 2x12x20 inch wooden quarter apple box (pancake).',
-    tags: ['apple box', 'grip', 'wood', 'quarter', 'pancake'],
-    iconSymbol: '📦',
-  },
+  // Apple boxes at exact sizes come from the set kit (KIT_PROPS, appended below).
   {
     id: 'c_stand_with_arm',
     name: 'C-Stand with Grip Arm',
@@ -273,6 +306,8 @@ export const BUILTIN_PROPS: readonly PropDefinition[] = [
     tags: ['green screen', 'chroma', 'vfx', 'virtual production', 'grip'],
     iconSymbol: '🟩',
   },
+  ...OUTDOOR_PROPS,
+  ...KIT_PROPS,
 ] as const;
 
 // --- Category Display Metadata ----------------------------------------------
@@ -282,15 +317,21 @@ export const PROP_CATEGORIES: Record<PropCategory, { label: string; icon: string
   grip_camera: { label: 'Grip & Camera Support', icon: '📦', order: 2 },
   architecture: { label: 'Architecture & Flats', icon: '🚪', order: 3 },
   practical_light: { label: 'Practical Lighting', icon: '💡', order: 4 },
-  set_dressing: { label: 'Set Dressing & Props', icon: '🎬', order: 5 },
-  virtual_production: { label: 'Virtual Production / VFX', icon: '🟩', order: 6 },
-  custom: { label: 'Custom Uploads', icon: '📁', order: 7 },
+  outdoor: { label: 'Outdoors & Street', icon: '🌳', order: 5 },
+  set_dressing: { label: 'Set Dressing & Props', icon: '🎬', order: 6 },
+  virtual_production: { label: 'Virtual Production / VFX', icon: '🟩', order: 7 },
+  custom: { label: 'Custom Uploads', icon: '📁', order: 8 },
 };
 
 // --- Lookup & Factory Functions ---------------------------------------------
 
 export function getBuiltinPropDefinition(assetId: string): PropDefinition | undefined {
   return BUILTIN_PROPS.find((p) => p.id === assetId);
+}
+
+/** Whether a prop is a lamp in the picture: a floor lamp, a street lamp. */
+export function isPracticalLight(prop: Pick<PropData, 'assetId' | 'category'>): boolean {
+  return prop.category === 'practical_light' || !!getBuiltinPropDefinition(prop.assetId)?.tags.includes('practical');
 }
 
 export function findPropDefinition(assetId: string, customCatalog: readonly PropDefinition[] = []): PropDefinition | undefined {
@@ -606,7 +647,62 @@ export function searchProps(
   });
 }
 
-export function formatDimensions(d: PropDimensions): string {
-  const formatM = (v: number) => (v < 1.0 ? `${Math.round(v * 100)}cm` : `${v.toFixed(2)}m`);
-  return `${formatM(d.width)} × ${formatM(d.height)} × ${formatM(d.depth)}`;
+// --- Radial Scale and Nudge (P2.6) -----------------------------------------
+
+/** One Scale press multiplies by this (Scale + then Scale - returns exactly). */
+export const PROP_SCALE_STEP = 1.1;
+/** Scale stays within these factors of the catalog size. */
+export const PROP_SCALE_MIN = 0.1;
+export const PROP_SCALE_MAX = 10;
+
+/**
+ * The prop's scale after `steps` Scale presses (+1 bigger, -1 smaller), every
+ * axis by the same factor, clamped so no axis leaves [MIN, MAX]. Written into
+ * `out` and returned.
+ */
+export function stepPropScaleInto(scale: Vec3, steps: number, out: Vec3): Vec3 {
+  let f = Math.pow(PROP_SCALE_STEP, steps);
+  const largest = Math.max(scale.x, scale.y, scale.z);
+  const smallest = Math.min(scale.x, scale.y, scale.z);
+  if (largest * f > PROP_SCALE_MAX) f = PROP_SCALE_MAX / largest;
+  if (smallest * f < PROP_SCALE_MIN) f = PROP_SCALE_MIN / smallest;
+  out.x = scale.x * f;
+  out.y = scale.y * f;
+  out.z = scale.z * f;
+  return out;
 }
+
+/** One Nudge step: 1 in with feet and inches, 1 cm in metric. */
+export function propNudgeStepM(unit: 'imperial' | 'metric'): number {
+  return unit === 'imperial' ? 0.0254 : 0.01;
+}
+
+/**
+ * The floor-plane move for one stick push while nudging a prop: stick right
+ * moves it to the viewer's right, stick forward (stepY -1, the WebXR sign) away
+ * from the viewer, one `stepM` each. The viewer's heading is squared to the
+ * nearest room axis first, so repeated nudges stay on the grid. `viewerYawRad`
+ * is the content-space heading of the view direction (0 = looking down -Z).
+ * Writes x and z into `out` (no allocation).
+ */
+export function propNudgeDeltaInto(
+  stepX: number,
+  stepY: number,
+  viewerYawRad: number,
+  stepM: number,
+  out: { x: number; z: number },
+): { x: number; z: number } {
+  const q = Math.round(viewerYawRad / (Math.PI / 2));
+  // Squared heading: 0 = -Z, 1 = -X, 2 = +Z, 3 = +X (yaw grows counter-clockwise).
+  const k = ((q % 4) + 4) % 4;
+  const fx = k === 1 ? -1 : k === 3 ? 1 : 0;
+  const fz = k === 0 ? -1 : k === 2 ? 1 : 0;
+  // Right of forward (f) is (-fz, fx) on the x,z floor plane.
+  const rx = -fz;
+  const rz = fx;
+  const forward = -stepY;
+  out.x = (rx * stepX + fx * forward) * stepM;
+  out.z = (rz * stepX + fz * forward) * stepM;
+  return out;
+}
+

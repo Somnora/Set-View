@@ -1,8 +1,8 @@
 <!doctype html>
 <!-- Browser smoke test for the scan storage path (IndexedDB structured-clone
-     of typed arrays + codec round trip). Serve via `npm run dev`, then open
+     of typed arrays + codec round trip). Serve via `npx vite --config vite.http.config.ts`, then open
 
-       https://localhost:5173/test/scan-store.html
+       http://localhost:5174/test/scan-store.html
 
      in a NORMAL browser tab (dev machine or headset) and read the verdict:
        SCAN-STORE PASS  — IndexedDB round trip + codec verified
@@ -10,7 +10,10 @@
                           (codec still verified). Headless Chrome on macOS
                           lands here: its IndexedDB never completes an open,
                           which is exactly what the ScanStore watchdog covers.
-       SCAN-STORE FAIL  — real regression; message says where. -->
+       SCAN-STORE FAIL  — real regression; message says where.
+     Serve: npm run smoke:headless -- scan-store --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/scan-store.html -->
 <html>
   <head><meta charset="utf-8" /><title>scan-store smoke</title></head>
   <body>

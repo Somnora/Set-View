@@ -9,15 +9,17 @@
 // direction is (sin θ, cos θ) in (X, Z).
 // ---------------------------------------------------------------------------
 
-import {
-  sensorFormat,
-  vecDistance,
-  type CameraSetupData,
-  type Quat,
-  type SceneData,
+import type {
+  CameraSetupData,
+  LightData,
+  Quat,
+  SceneData,
 } from './model.ts';
-import { depthOfFieldFor, hFovDeg, hFovRad } from './lens.ts';
+import type { WallData } from './architecture.ts';
+import { getBuiltinPropDefinition, type PropData } from './props.ts';
+import { cameraFormat, depthOfFieldFor, hFovDeg, hFovRad } from './lens.ts';
 import { poseFor } from './pose.ts';
+import { subjectDistance } from './cameraSubject.ts';
 import { moveStats } from './timeline.ts';
 
 export interface PlanBounds {
@@ -27,7 +29,7 @@ export interface PlanBounds {
   maxZ: number;
 }
 
-/** X/Z extent over all actors (+ their keyframes) and cameras, in meters. */
+/** X/Z extent of everything on the plan (actors and cameras with their marks, lights, props, walls), in meters. */
 export function planBounds(scene: SceneData): PlanBounds {
   let minX = Infinity;
   let maxX = -Infinity;
@@ -43,7 +45,16 @@ export function planBounds(scene: SceneData): PlanBounds {
     add(a.position.x, a.position.z);
     for (const k of a.keyframes) add(k.position.x, k.position.z);
   }
-  for (const c of scene.cameras) add(c.position.x, c.position.z);
+  for (const c of scene.cameras) {
+    add(c.position.x, c.position.z);
+    for (const k of c.keyframes ?? []) add(k.position.x, k.position.z);
+  }
+  for (const l of scene.lights ?? []) add(l.position[0], l.position[2]);
+  for (const p of scene.props ?? []) for (const c of planPropFootprint(p).corners) add(c.x, c.z);
+  for (const w of scene.architecture?.walls ?? []) {
+    add(w.start.x, w.start.z);
+    add(w.end.x, w.end.z);
+  }
   if (minX === Infinity) return { minX: -1, maxX: 1, minZ: -1, maxZ: 1 }; // empty scene
   return { minX, maxX, minZ, maxZ };
 }
@@ -90,23 +101,146 @@ export function cameraYaw(q: Quat): number {
 
 /** Half-angle (radians) of a camera's horizontal FOV wedge. */
 export function cameraHalfFovRad(cam: CameraSetupData): number {
-  return hFovRad(cam.lensFocalLength, sensorFormat(cam.formatId)) / 2;
+  return hFovRad(cam.lensFocalLength, cameraFormat(cam)) / 2;
+}
+
+/** A camera's field-of-view wedge in page pixels, ready for SVG or a 2D canvas. */
+export interface PlanWedge {
+  apex: { x: number; y: number };
+  left: { x: number; y: number };
+  right: { x: number; y: number };
+  reachPx: number;
+  /** Canvas arc() start/end angles and direction, from `left` round to `right` through the optical axis. */
+  startAngle: number;
+  endAngle: number;
+  anticlockwise: boolean;
+  /** Closed SVG path: apex, left edge, arc through the optical axis, back. */
+  svgPath: string;
+}
+
+/**
+ * The FOV wedge of `cam` on `layout`. The arc's direction is worked out from
+ * which side of the left edge the optical axis lies on. Both renderers used to
+ * hard-code it the wrong way round: the SVG arc bulged back toward the camera
+ * (sweep flag 1 picks the other circle through the two points) and the canvas
+ * arc swept the complement, drawing a disc with a notch where the shot is.
+ */
+export function cameraWedgePx(cam: CameraSetupData, scene: SceneData, layout: PlanLayout): PlanWedge {
+  const apex = layout.toPx(cam.position.x, cam.position.z);
+  const yaw = cameraYaw(cam.rotation);
+  const half = cameraHalfFovRad(cam);
+  const dist = subjectDistance(cam, scene.actors);
+  const reachPx = (dist !== null ? Math.max(dist, 1) : 3) * layout.scale;
+  const at = (a: number) => {
+    const q = layout.toPx(cam.position.x + Math.sin(a), cam.position.z + Math.cos(a));
+    const dx = q.x - apex.x;
+    const dy = q.y - apex.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: dx / len, y: dy / len };
+  };
+  const l = at(yaw - half);
+  const f = at(yaw);
+  const r = at(yaw + half);
+  // Page y grows downward, so a positive cross product is a clockwise turn,
+  // which is the direction canvas arc() takes when anticlockwise is false and
+  // SVG takes with sweep flag 1.
+  const clockwise = l.x * f.y - l.y * f.x > 0;
+  const left = { x: apex.x + l.x * reachPx, y: apex.y + l.y * reachPx };
+  const right = { x: apex.x + r.x * reachPx, y: apex.y + r.y * reachPx };
+  const largeArc = 2 * half > Math.PI ? 1 : 0;
+  const n = (v: number) => v.toFixed(1);
+  return {
+    apex,
+    left,
+    right,
+    reachPx,
+    startAngle: Math.atan2(l.y, l.x),
+    endAngle: Math.atan2(r.y, r.x),
+    anticlockwise: !clockwise,
+    svgPath: `M ${n(apex.x)} ${n(apex.y)} L ${n(left.x)} ${n(left.y)} A ${n(reachPx)} ${n(reachPx)} 0 ${largeArc} ${clockwise ? 1 : 0} ${n(right.x)} ${n(right.y)} Z`,
+  };
+}
+
+// --- set geometry on the plan ------------------------------------------------
+
+export interface PlanSegment {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+}
+
+/**
+ * A wall cut at hand height, as a plan shows it: the solid runs of its
+ * baseline, and the door and window openings (offsetAlongWallM is the
+ * opening's edge nearest the wall start, as architectureRenderer.ts builds it).
+ */
+export function planWallRuns(wall: WallData): { solid: PlanSegment[]; doors: PlanSegment[]; windows: PlanSegment[] } {
+  const dx = wall.end.x - wall.start.x;
+  const dz = wall.end.z - wall.start.z;
+  const length = Math.hypot(dx, dz);
+  const empty = { solid: [], doors: [], windows: [] };
+  if (!(length > 1e-6)) return empty;
+  const ux = dx / length;
+  const uz = dz / length;
+  const seg = (a: number, b: number): PlanSegment => ({
+    x0: wall.start.x + ux * a,
+    z0: wall.start.z + uz * a,
+    x1: wall.start.x + ux * b,
+    z1: wall.start.z + uz * b,
+  });
+  const span = (o: { offsetAlongWallM: number; widthM: number }): [number, number] | null => {
+    const a = Math.max(0, Math.min(length, Number(o.offsetAlongWallM) || 0));
+    const b = Math.max(0, Math.min(length, a + Math.max(0, Number(o.widthM) || 0)));
+    return b - a > 1e-6 ? [a, b] : null;
+  };
+  const doors = (wall.doors ?? []).map(span).filter((v): v is [number, number] => v !== null);
+  const windows = (wall.windows ?? []).map(span).filter((v): v is [number, number] => v !== null);
+  const cuts = [...doors, ...windows].sort((p, q) => p[0] - q[0]);
+  const solid: PlanSegment[] = [];
+  let cursor = 0;
+  for (const [a, b] of cuts) {
+    if (a > cursor + 1e-6) solid.push(seg(cursor, a));
+    cursor = Math.max(cursor, b);
+  }
+  if (length > cursor + 1e-6) solid.push(seg(cursor, length));
+  return { solid, doors: doors.map(([a, b]) => seg(a, b)), windows: windows.map(([a, b]) => seg(a, b)) };
+}
+
+/** Footprint corners (and the middle of its front edge) of a prop on the plan, from its catalog size and scale. */
+export function planPropFootprint(prop: PropData): { corners: { x: number; z: number }[]; front: { x: number; z: number } } {
+  const dims = getBuiltinPropDefinition(prop.assetId)?.dimensions ?? { width: 0.5, height: 0.5, depth: 0.5 };
+  const hw = (dims.width * Math.abs(prop.scale?.x ?? 1)) / 2;
+  const hd = (dims.depth * Math.abs(prop.scale?.z ?? 1)) / 2;
+  const t = prop.rotationY || 0;
+  // Heading t about +Y: local +X -> (cos t, -sin t), local +Z -> (sin t, cos t).
+  const X = { x: Math.cos(t), z: -Math.sin(t) };
+  const Z = { x: Math.sin(t), z: Math.cos(t) };
+  const at = (sx: number, sz: number) => ({
+    x: prop.position.x + X.x * hw * sx + Z.x * hd * sz,
+    z: prop.position.z + X.z * hw * sx + Z.z * hd * sz,
+  });
+  return { corners: [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)], front: at(0, 1) };
+}
+
+/**
+ * Where a light points on the plan: the horizontal part of its aim (lights
+ * shine down local -Z, turned by Euler(rotationX, rotationY, 0, 'YXZ'), as
+ * volumetrics.ts draws them). `horizontal` is 0 for a light aimed straight
+ * up or down.
+ */
+export function planLightAim(light: LightData): { x: number; z: number; horizontal: number } {
+  const c = Math.cos(light.rotationX || 0);
+  const x = -c * Math.sin(light.rotationY || 0);
+  const z = -c * Math.cos(light.rotationY || 0);
+  const horizontal = Math.hypot(x, z);
+  return horizontal > 1e-6 ? { x: x / horizontal, z: z / horizontal, horizontal } : { x: 0, z: 0, horizontal: 0 };
 }
 
 // --- shot list --------------------------------------------------------------
 
 function fmtM(v: number): string {
   return v === Infinity ? '∞' : `${v.toFixed(v < 10 ? 1 : 0)}m`;
-}
-
-/** Distance (m) from a camera to the nearest actor, or null if no actors. */
-export function nearestActorDistance(cam: CameraSetupData, scene: SceneData): number | null {
-  let best: number | null = null;
-  for (const a of scene.actors) {
-    const d = vecDistance(cam.position, a.position);
-    if (best === null || d < best) best = d;
-  }
-  return best;
 }
 
 /**
@@ -128,9 +262,9 @@ export function buildShotList(scene: SceneData, header = ''): string {
     lines.push('| Cam | Lens | Format | Aspect | Stop | AoV H | Height | Subject | DOF |');
     lines.push('|-----|------|--------|--------|------|-------|--------|---------|-----|');
     for (const c of scene.cameras) {
-      const fmt = sensorFormat(c.formatId);
+      const fmt = cameraFormat(c);
       const h = hFovDeg(c.lensFocalLength, fmt).toFixed(1);
-      const dist = nearestActorDistance(c, scene);
+      const dist = subjectDistance(c, scene.actors);
       const dof = dist !== null ? depthOfFieldFor(c, dist) : null;
       lines.push(
         `| ${c.name} | ${Math.round(c.lensFocalLength)}mm | ${fmt.short} | ${c.aspect} | T${c.tStop} | ${h}° | ${c.position.y.toFixed(2)}m | ${dist !== null ? fmtM(dist) : '—'} | ${dof ? `${fmtM(dof.nearM)}–${fmtM(dof.farM)}` : '—'} |`,
@@ -169,3 +303,16 @@ export function buildShotList(scene: SceneData, header = ''): string {
   lines.push('');
   return lines.join('\n');
 }
+
+// --- Video Village layout -------------------------------------------------------
+// Moved to villageLayout.ts (kept out of the startup bundle with plan.ts);
+// re-exported here for the exporters and older imports.
+export {
+  autoVillageLayoutMode,
+  calculateLetterboxRect,
+  computeVillageLayout,
+  type VideoVillageLayout,
+  type VideoVillageLayoutMode,
+  type VideoVillageSlot,
+  type ViewportRect,
+} from './villageLayout.ts';

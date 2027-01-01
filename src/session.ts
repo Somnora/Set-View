@@ -5,8 +5,10 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import { makeLabel, type Label } from './ui.ts';
+import { makeLabel, type Label } from './ui/spatialPrimitives.ts';
 import type { PlaceArm } from './wheel.ts';
+import { AnchorRetryPolicy } from './anchorRetry.ts';
+import { requestArSession, type ArSessionRequest } from './xrEntry.ts';
 import {
   roomCaptureRefusal,
   scanCapability,
@@ -14,30 +16,12 @@ import {
   type ScanCapability,
 } from './scan.ts';
 
-export interface SupportReport {
-  secureContext: boolean;
-  hasXR: boolean;
-  immersiveAR: boolean;
-  messages: string[];
-}
+// Support checks and the request itself are in the entry bundle (xrEntry.ts);
+// SessionManager loads with the XR runtime and adopts the granted session.
+export { checkSupport, type SupportReport } from './xrEntry.ts';
 
-export async function checkSupport(): Promise<SupportReport> {
-  const messages: string[] = [];
-  const secureContext = window.isSecureContext;
-  if (!secureContext) messages.push('Page is not a secure context — WebXR needs HTTPS (or localhost).');
-  const hasXR = 'xr' in navigator && !!navigator.xr;
-  if (!hasXR) messages.push('navigator.xr is missing — this browser has no WebXR support.');
-  let immersiveAR = false;
-  if (hasXR) {
-    try {
-      immersiveAR = (await navigator.xr!.isSessionSupported('immersive-ar')) === true;
-    } catch (e) {
-      messages.push(`isSessionSupported threw: ${(e as Error).message}`);
-    }
-    if (!immersiveAR) messages.push("'immersive-ar' sessions are not supported on this device/browser.");
-  }
-  return { secureContext, hasXR, immersiveAR, messages };
-}
+/** What the actor, prop and camera managers need from the session: anchors. */
+export type AnchorSource = Pick<SessionManager, 'createAnchor' | 'anchorPosition'>;
 
 export interface XRFeatureFlags {
   hitTest: boolean;
@@ -53,8 +37,12 @@ export interface XRFeatureFlags {
 export interface HitInfo {
   /** Hit point in world (base reference) space. */
   point: THREE.Vector3;
-  /** Which input produced it. */
-  source: 'controller' | 'viewer';
+  /**
+   * Which input produced it: a real hit-test ('controller', 'viewer'), or the
+   * surface query's answer (P3.5, controllers/surfaceQuery.ts): the scan, a
+   * scene wall, or the y = 0 floor. lastHit is only ever a real hit.
+   */
+  source: 'controller' | 'viewer' | 'scan' | 'wall' | 'floor';
 }
 
 type LogFn = (msg: string) => void;
@@ -94,9 +82,24 @@ export class SessionManager {
   private renderer: THREE.WebGLRenderer;
   private viewerHitSource: XRHitTestSource | null = null;
   private controllerHitSources = new Map<XRInputSource, XRHitTestSource>();
+  /**
+   * Hit-test source requests in flight, by input source, with the token of
+   * the request that may still win. A controller that disconnects (or a
+   * session that ends) drops its entry, so a late resolve is cancelled
+   * instead of being registered for a dead source.
+   */
+  private pendingHitSources = new Map<XRInputSource, number>();
+  private hitRequestToken = 0;
+  /** Bumped on every start and end: async work from an older session is stale. */
+  private generation = 0;
+  /** A start() is in flight (requestSession through hit-test setup). */
+  private starting = false;
   private log: LogFn;
-  private anchorsBroken = false;
+  /** Transient anchor failures back off; only unfixable ones turn anchoring off. */
+  readonly anchorPolicy = new AnchorRetryPolicy();
   readonly hitPoint = new THREE.Vector3();
+  /** The one HitInfo lastHit ever points at, rewritten per hit (no per-frame literal). */
+  private readonly hitInfo: HitInfo = { point: this.hitPoint, source: 'viewer' };
   private ringMesh!: THREE.Mesh;
   private dotMesh!: THREE.Mesh;
   private reticleLabel: Label | null = null;
@@ -109,21 +112,45 @@ export class SessionManager {
     this.reticle.visible = false;
   }
 
+  /** True while start() is between its first call and its outcome. */
+  get isStarting(): boolean {
+    return this.starting;
+  }
+
+  /**
+   * Requests a session and adopts it (tests, and any caller already holding
+   * the click's user activation). The app requests in xrEntry.ts first and
+   * calls adopt() once the XR runtime has loaded.
+   */
   async start(overlayRoot: HTMLElement, onEnd: () => void): Promise<void> {
-    const init: XRSessionInit = {
-      requiredFeatures: ['hit-test'],
-      optionalFeatures: [
-        'anchors',
-        'hand-tracking',
-        'dom-overlay',
-        'local-floor',
-        'mesh-detection',
-        // Android XR exposes planes but not meshes; Scan Room falls back to them.
-        'plane-detection',
-      ],
-      domOverlay: { root: overlayRoot },
-    };
-    const session = await navigator.xr!.requestSession('immersive-ar', init);
+    // A double click (or Enter AR from two places) must not request a second
+    // immersive session while the first is still being set up or is live.
+    if (this.starting) throw new Error('an XR session is already starting');
+    if (this.session) throw new Error('an XR session is already running');
+    this.starting = true;
+    try {
+      await this.adoptGuarded(await requestArSession(overlayRoot), onEnd);
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  /** Takes over a session requested by xrEntry.requestArSession: features, renderer binding, hit-test sources. */
+  async adopt(request: ArSessionRequest, onEnd: () => void): Promise<void> {
+    if (this.starting) throw new Error('an XR session is already starting');
+    if (this.session) throw new Error('an XR session is already running');
+    this.starting = true;
+    try {
+      await this.adoptGuarded(request, onEnd);
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  private async adoptGuarded(request: ArSessionRequest, onEnd: () => void): Promise<void> {
+    const session = request.session;
+    if (request.ended) throw new Error('the XR session ended while it was starting');
+    this.generation++;
     this.session = session;
     // The full 'end' handler is attached only after the awaits below. A session
     // that ends during them, or a setSession that throws, must not leave
@@ -151,10 +178,10 @@ export class SessionManager {
     }
 
     session.addEventListener('end', () => {
-      this.viewerHitSource = null;
-      this.controllerHitSources.clear();
+      this.releaseHitSources();
       this.session = null;
       this.reticle.visible = false;
+      this.lastHit = null;
       onEnd();
     });
 
@@ -167,12 +194,33 @@ export class SessionManager {
     );
   }
 
+  /**
+   * Cancels every hit-test source (viewer and per-controller) and invalidates
+   * in-flight requests. Cancelling on an already-ended session can throw
+   * InvalidStateError; that is fine, the source is dead either way.
+   */
+  private releaseHitSources(): void {
+    this.generation++;
+    const cancel = (hts: XRHitTestSource | null) => {
+      try {
+        hts?.cancel();
+      } catch {
+        /* session already ended: nothing left to cancel */
+      }
+    };
+    cancel(this.viewerHitSource);
+    this.viewerHitSource = null;
+    for (const hts of this.controllerHitSources.values()) cancel(hts);
+    this.controllerHitSources.clear();
+    this.pendingHitSources.clear();
+  }
+
   /** Undoes a start() that failed after requestSession, so no stale session stays set. */
   private abandonStart(session: XRSession, ended: boolean): void {
     if (this.session === session) this.session = null;
-    this.viewerHitSource = null;
-    this.controllerHitSources.clear();
+    this.releaseHitSources();
     this.reticle.visible = false;
+    this.lastHit = null;
     if (!ended) {
       try {
         void session.end().catch(() => {});
@@ -184,12 +232,10 @@ export class SessionManager {
 
   /** The part of start() after requestSession: features, renderer binding, hit-test sources. */
   private async startSession(session: XRSession): Promise<void> {
-    // Fresh session: clear a stuck anchor-failure latch from a prior session.
-    // features.anchors is set optimistically below; without this reset, one
-    // transient createAnchor failure would disable anchoring for the lifetime
-    // of this SessionManager (it's reused across sessions), silently killing
-    // drift resistance on every later session until a page reload.
-    this.anchorsBroken = false;
+    // Fresh session: forget a prior session's anchor failures and backoff.
+    // features.anchors is set optimistically below; the policy (anchorRetry.ts)
+    // backs off transient failures instead of latching anchoring off.
+    this.anchorPolicy.reset();
     this.roomCaptureUsed = false;
     this.roomCaptureUnsupported = false;
 
@@ -231,22 +277,39 @@ export class SessionManager {
     });
 
     // Gaze fallback hit-test source.
+    const gen = this.generation;
     try {
       const viewerSpace = await session.requestReferenceSpace('viewer');
-      this.viewerHitSource = (await session.requestHitTestSource?.({ space: viewerSpace })) ?? null;
+      const hts = (await session.requestHitTestSource?.({ space: viewerSpace })) ?? null;
+      if (gen !== this.generation || this.session !== session) {
+        // Ended (or restarted) while we waited: do not keep a dead source.
+        try {
+          hts?.cancel();
+        } catch {
+          /* already dead */
+        }
+      } else {
+        this.viewerHitSource = hts;
+      }
     } catch {
       this.log('viewer hit-test source unavailable');
     }
 
     // Per-controller hit-test sources, created/torn down as inputs change.
     session.addEventListener('inputsourceschange', (ev: XRInputSourcesChangeEvent) => {
-      for (const src of ev.added) this.addControllerHitSource(src);
+      for (const src of ev.added) void this.addControllerHitSource(src);
       for (const src of ev.removed) {
-        this.controllerHitSources.get(src)?.cancel();
+        // A request still in flight for this source must not land later.
+        this.pendingHitSources.delete(src);
+        try {
+          this.controllerHitSources.get(src)?.cancel();
+        } catch {
+          /* already dead */
+        }
         this.controllerHitSources.delete(src);
       }
     });
-    for (const src of Array.from(session.inputSources)) this.addControllerHitSource(src);
+    for (const src of Array.from(session.inputSources)) void this.addControllerHitSource(src);
   }
 
   /** Whether Scan Room can run in this session, and from which sources. */
@@ -292,14 +355,48 @@ export class SessionManager {
     }
   }
 
-  private async addControllerHitSource(src: XRInputSource): Promise<void> {
-    if (!this.session || !src.targetRaySpace || this.controllerHitSources.has(src)) return;
+  /**
+   * Requests a hit-test source for one controller. Deduplicated per input
+   * source (a second call while one is in flight is a no-op), and the result
+   * is cancelled instead of registered when the controller disconnected, the
+   * session ended or a new session started while the request was pending.
+   */
+  async addControllerHitSource(src: XRInputSource): Promise<void> {
+    const session = this.session;
+    if (!session || !src.targetRaySpace) return;
+    if (this.controllerHitSources.has(src) || this.pendingHitSources.has(src)) return;
+    const gen = this.generation;
+    const token = ++this.hitRequestToken;
+    this.pendingHitSources.set(src, token);
+    let hts: XRHitTestSource | undefined;
     try {
-      const hts = await this.session.requestHitTestSource?.({ space: src.targetRaySpace });
-      if (hts) this.controllerHitSources.set(src, hts);
+      hts = await session.requestHitTestSource?.({ space: src.targetRaySpace });
     } catch {
       /* transient input or unsupported — gaze fallback covers it */
     }
+    const stillWanted =
+      gen === this.generation && this.session === session && this.pendingHitSources.get(src) === token;
+    if (this.pendingHitSources.get(src) === token) this.pendingHitSources.delete(src);
+    if (!hts) return;
+    if (!stillWanted) {
+      try {
+        hts.cancel();
+      } catch {
+        /* already dead */
+      }
+      return;
+    }
+    this.controllerHitSources.set(src, hts);
+  }
+
+  /** Hit-test requests still awaiting the platform (tests). */
+  get pendingHitSourceCount(): number {
+    return this.pendingHitSources.size;
+  }
+
+  /** Live per-controller hit-test sources (tests). */
+  get controllerHitSourceCount(): number {
+    return this.controllerHitSources.size;
   }
 
   /**
@@ -339,21 +436,34 @@ export class SessionManager {
     source: XRHitTestSource,
     kind: HitInfo['source'],
   ): boolean {
-    const results = frame.getHitTestResults(source);
-    if (!results.length) return false;
-    const pose = results[0].getPose(refSpace);
+    // A source the platform has invalidated (its controller just vanished,
+    // or a reference-space reset) throws here. That must cost this frame's
+    // hit and nothing more: an exception escaping into loop() would stop
+    // rendering entirely.
+    let pose: XRPose | undefined;
+    try {
+      const results = frame.getHitTestResults(source);
+      if (!results.length) return false;
+      pose = results[0].getPose(refSpace);
+    } catch {
+      return false;
+    }
     if (!pose) return false;
     const p = pose.transform.position;
     this.hitPoint.set(p.x, p.y, p.z);
-    this.lastHit = { point: this.hitPoint, source: kind };
+    this.hitInfo.source = kind;
+    this.lastHit = this.hitInfo;
     return true;
   }
 
-  /** Positions the reticle at the last hit (flat on the floor) with mode-specific visuals. */
-  updateReticle(visible: boolean, mode: PlaceArm = 'none'): void {
-    if (visible && this.lastHit) {
+  /**
+   * Positions the reticle (flat on the floor) with mode-specific visuals: at
+   * `at`, the surface an armed tool will use, or else the last real hit.
+   */
+  updateReticle(visible: boolean, mode: PlaceArm = 'none', at: HitInfo | null = this.lastHit): void {
+    if (visible && at) {
       this.reticle.visible = true;
-      this.reticle.position.copy(this.lastHit.point);
+      this.reticle.position.copy(at.point);
       this.reticle.position.y += 0.005;
 
       if (this.currentReticleMode !== mode) {
@@ -411,22 +521,31 @@ export class SessionManager {
    * always keep the plain world-space transform as fallback.
    */
   async createAnchor(frame: XRFrame, position: THREE.Vector3): Promise<XRAnchor | null> {
-    if (!this.features.anchors || this.anchorsBroken || !this.session) return null;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!this.features.anchors || !this.session || !this.anchorPolicy.canAttempt(now)) return null;
     const refSpace = this.renderer.xr.getReferenceSpace();
     const createAnchor = (frame as XRFrame & {
       createAnchor?: (pose: XRRigidTransform, space: XRSpace) => Promise<XRAnchor>;
     }).createAnchor;
-    if (!refSpace || !createAnchor) {
-      this.anchorsBroken = true;
+    if (!createAnchor) {
+      this.anchorPolicy.disable();
       this.log('anchors: frame.createAnchor missing — using world-space fallback');
       return null;
     }
+    if (!refSpace) return null; // no reference space yet: try again on a later frame
     try {
       const pose = new XRRigidTransform({ x: position.x, y: position.y, z: position.z });
-      return await createAnchor.call(frame, pose, refSpace);
+      const anchor = await createAnchor.call(frame, pose, refSpace);
+      this.anchorPolicy.recordSuccess();
+      return anchor;
     } catch (e) {
-      this.anchorsBroken = true;
-      this.log(`anchors failed (${(e as Error).message}) — using world-space fallback`);
+      const outcome = this.anchorPolicy.recordFailure(e, now);
+      const why = `${(e as Error)?.name ?? 'Error'}: ${(e as Error)?.message ?? e}`;
+      this.log(
+        outcome === 'permanent'
+          ? `anchors unavailable (${why}) — using world-space fallback for this session`
+          : `anchor failed (${why}) — world-space fallback, retrying in ${Math.round(outcome / 1000)} s`,
+      );
       return null;
     }
   }

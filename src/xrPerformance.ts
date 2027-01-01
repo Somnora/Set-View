@@ -23,40 +23,6 @@ import {
 import type { GaussianSplatRenderer } from './gaussianRenderer.ts';
 import type { VolumetricManager } from './volumetrics.ts';
 
-/** Zero-allocation reusable object pool for high-frequency render loops. */
-export class StaticObjectPool<T> {
-  private readonly items: T[];
-  private head = 0;
-
-  constructor(factory: () => T, size: number = 32) {
-    this.items = Array.from({ length: Math.max(4, size) }, factory);
-  }
-
-  /**
-   * Acquires the next pre-allocated object from the ring pool.
-   * Eliminates garbage collection pressure in animation and physics updates.
-   */
-  public acquire(): T {
-    const item = this.items[this.head];
-    this.head = (this.head + 1) % this.items.length;
-    return item;
-  }
-
-  /** Returns total pool capacity. */
-  public get size(): number {
-    return this.items.length;
-  }
-}
-
-/** Pre-allocated static object pools available application-wide. */
-export const MemorySentinel = {
-  vec3: new StaticObjectPool<THREE.Vector3>(() => new THREE.Vector3(), 64),
-  quat: new StaticObjectPool<THREE.Quaternion>(() => new THREE.Quaternion(), 32),
-  mat4: new StaticObjectPool<THREE.Matrix4>(() => new THREE.Matrix4(), 16),
-  raycaster: new StaticObjectPool<THREE.Raycaster>(() => new THREE.Raycaster(), 8),
-  color: new StaticObjectPool<THREE.Color>(() => new THREE.Color(), 16),
-  box3: new StaticObjectPool<THREE.Box3>(() => new THREE.Box3(), 8),
-};
 
 /**
  * Foveation ladder, coarse to fine. Index 0 is maximum foveation, which is the
@@ -141,9 +107,6 @@ export class XRPerformanceGovernor {
   private currentVolumetricSteps: number = 32;
   /** Reused every frame; endFrame() mutates it in place to stay allocation-free. */
   private readonly latestMetrics: FrameMetrics;
-
-  // Static Object Pools reference for easy access
-  public static readonly Pools = MemorySentinel;
 
   constructor(initialConfig?: Partial<GovernorConfig>) {
     this.config = createGovernorConfig(initialConfig);

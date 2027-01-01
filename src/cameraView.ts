@@ -12,11 +12,7 @@
 
 import * as THREE from 'three';
 import {
-  addCameraKeyframe,
   aspectValue,
-  check180LineOfAction,
-  computeFocusDistance,
-  computeVillageLayout,
   createCameraSetup,
   cycleTStop,
   DEFAULT_FORMAT_ID,
@@ -24,16 +20,18 @@ import {
   nextFormatId,
   sensorFormat,
   stepFocal,
-  vecDistance,
   type AspectName,
   type CameraSetupData,
   type FocalLength,
+  type Quat,
   type SceneData,
   type SensorFormat,
-  type VideoVillageLayoutMode,
+  type Vec3,
 } from './model.ts';
+import { check180LineOfAction } from './continuityCore.ts';
+import { computeVillageLayout, type VideoVillageLayoutMode } from './villageLayout.ts';
 import {
-  classifyShotSize,
+  cameraFormat,
   depthOfFieldFor,
   dFovDeg,
   findCamerasInFrustums,
@@ -41,21 +39,28 @@ import {
   hFovDeg,
   vFovDeg,
 } from './lens.ts';
-import { classifyCameraMove } from './timeline.ts';
+import { focusInto, framingOf, sittersOf, type Sitter } from './cameraSubject.ts';
+import { cameraNow, classifyCameraMove, focusOnWay, type CameraPlace } from './cameraMove.ts';
 import { secondsToSmpte } from './timecode.ts';
 import { TakeLibrary, type TakeRecord } from './dailies.ts';
 import { DofPass } from './dof.ts';
-import type { SessionManager } from './session.ts';
-import { disposeTree, makeLabel, type Label } from './ui.ts';
-import { CameraGripVisualizer } from './cameraGripRenderer.ts';
+import type { AnchorSource } from './session.ts';
+import { disposeTree, makeLabel, type Label } from './ui/spatialPrimitives.ts';
+import type { CameraGripVisualizer } from './cameraGripRenderer.ts';
+import { STAGE_BACKGROUND, StageFloor } from './stageFloor.ts';
 
 /** Formats a distance in meters as e.g. '3.4m' or '∞'. */
 function m(v: number): string {
   return v === Infinity ? '∞' : `${v.toFixed(v < 10 ? 1 : 0)}m`;
 }
 
+/** The lens in a file name: 35mm, or 42.7mm in the middle of a zoom. */
+function lensText(cam: CameraSetupData): string {
+  return `${Math.round(cam.lensFocalLength * 10) / 10}mm`;
+}
+
 export function cameraGizmoLabelText(data: CameraSetupData): string {
-  const fmt = sensorFormat(data.formatId);
+  const fmt = cameraFormat(data);
   const tStr = `T${data.tStop.toFixed(1).replace(/\.0$/, '')}`;
   return `${data.name} · ${fmt.short} ${Math.round(data.lensFocalLength)}mm ${tStr}`;
 }
@@ -64,33 +69,65 @@ export function cameraGizmoLabelText(data: CameraSetupData): string {
 const _scratchAnchor = new THREE.Vector3();
 const _ws = new THREE.Vector3();
 const _wp = new THREE.Vector3();
+const _wq = new THREE.Quaternion();
+const _held = new THREE.Matrix4();
 
 const FRAME_LINE_DIST = 1.4; // meters from the eye
+/** A camera's name floats this far above the point it films from: over its monitor. */
+const LABEL_ABOVE_M = 0.26;
 const MONITOR_IMG_W = 0.6; // meters
 const RT_BASE_W = 1024;
+
+/** A still from capture(), encoded (blob null when the browser could not). */
+export interface CapturedStill {
+  blob: Blob | null;
+  filename: string;
+  sceneName: string;
+  cameraName: string;
+  focalLengthMm: number;
+}
 
 export interface CamObject {
   data: CameraSetupData;
   root: THREE.Group;
+  /** The camera itself: a plain box until CameraSystem.prepare has what it looks like. */
+  body: THREE.Mesh;
   label: Label;
   frustum: THREE.LineSegments;
   anchor: XRAnchor | null;
   /** Bumped by each reanchor; a createAnchor resolving for an older one is stale. */
   anchorGen?: number;
-  currentFocusDistanceM?: number;
+  /** Where its planned move has it, while playback does; null at rest. KeyframeSystem's. */
+  move: CameraPlace | null;
+  /** The camera as it is now; shotNow brings it up to date. */
+  now: CameraSetupData;
+  /** How far away it focuses, eased; 0 before the first frame. */
+  focusM: number;
+  /** When a message on its label gives way to its name again; 0 without one. */
+  flashUntil: number;
 }
 
 export class CameraSystem {
   /** All camera gizmos; child of contentRoot. */
   readonly gizmoGroup = new THREE.Group();
-  /** Physical camera grip rigs (tripods, cranes, dollies, drones); child of contentRoot. */
-  readonly gripVisualizer = new CameraGripVisualizer();
+  /**
+   * Physical camera grip rigs (tripods, cranes, dollies, drones). The
+   * visualizer and its rig physics load the first time a camera has a rig
+   * (most scenes have none); until then this is null. Its container goes under
+   * gripRoot, a child of contentRoot.
+   */
+  gripVisualizer: CameraGripVisualizer | null = null;
+  private gripLoad: Promise<void> | null = null;
+  /** Holds the rig models. A planning aid like the gizmos: Camera View, photos and takes hide it. */
+  readonly gripRoot = new THREE.Group();
   /** Floating director's monitor; child of the scene root (world space). */
   readonly monitor = new THREE.Group();
   /** Frame-line overlay; child of the user camera. */
   readonly frameLines = new THREE.Group();
-  /** Grid floor visible ONLY inside the virtual-camera render. */
-  readonly monitorGrid: THREE.Object3D;
+  /** Under the set in this camera's pictures; the wearer never sees it. */
+  private readonly floor = new StageFloor(0.06);
+  /** How high the floor lies (stageFloorM); set by the app. */
+  floorM: () => number | null = () => 0;
 
   activeId: string | null = null;
   eyesMode = false;
@@ -105,11 +142,18 @@ export class CameraSystem {
   /** Video Village multi-camera split monitoring layout mode. */
   villageMode: VideoVillageLayoutMode = 'single';
   onChange: () => void = () => {};
+  /** The actors as they stand right now (ActorManager.sitters). Set by the app; without it, as the scene has them at rest. */
+  cast: (() => readonly Sitter[]) | null = null;
 
   private scene: SceneData;
-  private session: SessionManager;
+  private session: AnchorSource;
   private contentRoot: THREE.Group;
   private objects = new Map<string, CamObject>();
+  /** What every camera is a copy of, once it is loaded (prepare). */
+  private body: THREE.Mesh | null = null;
+  private bodyLoad: Promise<void> | null = null;
+  /** Cached list() view; null after any add / remove. */
+  private listCache: CamObject[] | null = null;
   private rtCamera: THREE.PerspectiveCamera;
   private rt: THREE.WebGLRenderTarget | null = null;
   /** Blurred output of the DOF pass; feeds the monitor when dofEnabled. */
@@ -121,15 +165,23 @@ export class CameraSystem {
   private frameRect = new THREE.Group();
   private frameLabel: Label;
   private frameLabelFlashUntil = 0;
+  /** When the readout was last drawn for a camera on the move. */
+  private infoAt = 0;
+  private readonly wanted = new Float64Array(1);
   private readonly visRestore: [THREE.Object3D, boolean][] = [];
   private readonly prevColor = new THREE.Color();
+  /** Viewport / scissor saved around the Video Village pass (restored exactly). */
+  private readonly prevViewport = new THREE.Vector4();
+  private readonly prevScissor = new THREE.Vector4();
 
   private takeLibrary: TakeLibrary | null = null;
+  /** A captured still is encoded (blob null: the browser could not encode it). */
+  onStill: (still: CapturedStill) => void = () => {};
   private dailiesVideo: HTMLVideoElement | null = null;
   private dailiesTexture: THREE.VideoTexture | null = null;
   private isDailiesReview = false;
 
-  constructor(scene: SceneData, session: SessionManager, contentRoot: THREE.Group) {
+  constructor(scene: SceneData, session: AnchorSource, contentRoot: THREE.Group) {
     this.scene = scene;
     this.session = session;
     this.contentRoot = contentRoot;
@@ -137,12 +189,10 @@ export class CameraSystem {
     this.rtCamera = new THREE.PerspectiveCamera(40, 2.39, 0.05, 100);
     contentRoot.add(this.rtCamera);
     contentRoot.add(this.gizmoGroup);
-    contentRoot.add(this.gripVisualizer.container);
+    contentRoot.add(this.gripRoot);
 
-    this.monitorGrid = new THREE.GridHelper(24, 24, 0x46536b, 0x272e3d);
-    this.monitorGrid.position.y = 0.002;
-    this.monitorGrid.visible = false;
-    contentRoot.add(this.monitorGrid);
+    this.floor.visible = false;
+    contentRoot.add(this.floor);
 
     // Monitor: dark housing + image plane + info strip.
     const housing = new THREE.Mesh(
@@ -173,23 +223,62 @@ export class CameraSystem {
 
   // --- scene lifecycle -------------------------------------------------------
 
+  /** Loads the grip visualizer (the first camera with a rig), then draws every rig. */
+  private ensureGripVisualizer(): void {
+    if (this.gripVisualizer || this.gripLoad) return;
+    this.gripLoad = import('./cameraGripRenderer.ts').then(
+      ({ CameraGripVisualizer }) => {
+        const v = new CameraGripVisualizer(this.gizmoGroup);
+        this.gripRoot.add(v.container);
+        this.gripVisualizer = v;
+        v.updateAll(this.list());
+      },
+      () => {
+        this.gripLoad = null; // try again with the next rig
+      },
+    );
+  }
+
+  /** Rigs go where their cameras are now: every frame, in AR and in the desktop preview. */
+  updateRigs(timeMs = 0): void {
+    this.gripVisualizer?.updateAll(this.list(), timeMs);
+  }
+
+  /** Resolves once a pending grip visualizer load has finished (tests, smokes). */
+  whenGripReady(): Promise<void> {
+    return this.gripLoad ?? Promise.resolve();
+  }
+
   setScene(scene: SceneData): void {
     this.scene = scene;
-    for (const obj of this.objects.values()) {
-      obj.anchor?.delete?.();
-      this.gizmoGroup.remove(obj.root);
-      disposeTree(obj.root);
-    }
+    for (const obj of this.objects.values()) this.takeDown(obj);
     this.objects.clear();
+    this.listCache = null;
     this.activeId = null;
     for (const c of scene.cameras) this.buildGizmo(c);
-    this.gripVisualizer.updateAll(scene.cameras, 0, 0);
+    if (this.gripVisualizer) this.updateRigs();
+    else if (scene.cameras.some((c) => c.gripRig)) this.ensureGripVisualizer();
     if (scene.cameras.length) this.setActive(scene.cameras[scene.cameras.length - 1].id);
     this.refreshMonitorInfo();
   }
 
   all(): CamObject[] {
     return Array.from(this.objects.values());
+  }
+
+  /**
+   * The same objects as all(), as a cached read-only array rebuilt only when
+   * one is added or removed. For per-frame loops: all() copies the map into a
+   * fresh array on every call. Do not hold it across frames or mutate it.
+   */
+  list(): readonly CamObject[] {
+    if (!this.listCache) this.listCache = Array.from(this.objects.values());
+    return this.listCache;
+  }
+
+  /** How many objects there are (no array copy). */
+  get count(): number {
+    return this.objects.size;
   }
 
   get(id: string): CamObject | undefined {
@@ -203,8 +292,9 @@ export class CameraSystem {
   /**
    * Commits a camera at the given WORLD pose (head or reticle flow). The
    * pose is converted into content space so it stays glued to the scene.
+   * `focalMm` is the lens; without it, the frame lines' or the active camera's.
    */
-  placeAtPose(worldPos: THREE.Vector3, worldQuat: THREE.Quaternion): CamObject {
+  placeAtPose(worldPos: THREE.Vector3, worldQuat: THREE.Quaternion, focalMm?: FocalLength): CamObject {
     this.contentRoot.updateMatrixWorld();
     const inv = this.contentRoot.matrixWorld.clone().invert();
     const local = new THREE.Matrix4()
@@ -213,7 +303,7 @@ export class CameraSystem {
     const p = new THREE.Vector3();
     const q = new THREE.Quaternion();
     local.decompose(p, q, new THREE.Vector3());
-    const focal = this.eyesMode ? this.eyesFocal : (this.active?.data.lensFocalLength ?? 35);
+    const focal = focalMm ?? (this.eyesMode ? this.eyesFocal : (this.active?.data.lensFocalLength ?? 35));
     const data = createCameraSetup(
       this.scene,
       { x: p.x, y: p.y, z: p.z },
@@ -239,11 +329,10 @@ export class CameraSystem {
   remove(id: string): void {
     const obj = this.objects.get(id);
     if (!obj) return;
-    obj.anchor?.delete?.();
-    this.gizmoGroup.remove(obj.root);
-    disposeTree(obj.root);
+    this.takeDown(obj);
     this.objects.delete(id);
-    this.gripVisualizer.removeCameraRig(id);
+    this.listCache = null;
+    this.gripVisualizer?.removeCameraRig(id);
     this.scene.cameras = this.scene.cameras.filter((c) => c.id !== id);
     if (this.activeId === id) {
       // Promote the next camera via setActive (not a bare activeId assignment)
@@ -301,8 +390,8 @@ export class CameraSystem {
     obj.root.quaternion.set(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w);
     obj.label.setText(cameraGizmoLabelText(obj.data));
     this.rebuildFrustum(obj);
-    this.gripVisualizer.syncCameraRig(d);
-    this.gripVisualizer.updateAll(this.scene.cameras, 0, 0);
+    if (this.gripVisualizer) this.updateRigs();
+    else if (d.gripRig) this.ensureGripVisualizer();
     if (this.activeId === id) {
       this.refreshRT();
       this.refreshMonitorInfo();
@@ -314,11 +403,60 @@ export class CameraSystem {
   stepActiveFocal(dir: 1 | -1): void {
     const obj = this.active;
     if (!obj) return;
-    obj.data.lensFocalLength = stepFocal(obj.data.lensFocalLength, dir);
+    // From the lens on show; paused in a zoom, the step then shows until the move goes on.
+    obj.data.lensFocalLength = stepFocal(this.shotNow(obj).lensFocalLength, dir);
+    if (obj.move) obj.move.view.lensFocalLength = obj.data.lensFocalLength;
     this.rebuildFrustum(obj);
     obj.label.setText(cameraGizmoLabelText(obj.data));
     this.refreshMonitorInfo();
     this.onChange();
+  }
+
+  // --- the camera as it is now ---------------------------------------------------
+
+  /**
+   * The camera as it is at this moment: where its model is (on its planned
+   * move, in somebody's hand, or where it stands) and on the lens it has
+   * there. All that shows, films, streams or reads out a camera asks here; the
+   * saved setup is `obj.data`. The same object on every call.
+   */
+  shotNow(obj: CamObject): CameraSetupData {
+    const { now, root } = obj;
+    let p: Vec3 = root.position;
+    let q: Quat = root.quaternion;
+    if (this.inHand(obj)) {
+      root.updateWorldMatrix(true, false);
+      _held.copy(this.contentRoot.matrixWorld).invert().multiply(root.matrixWorld).decompose(_wp, _wq, _ws);
+      p = _wp;
+      q = _wq;
+    }
+    now.position.x = p.x;
+    now.position.y = p.y;
+    now.position.z = p.z;
+    now.rotation.x = q.x;
+    now.rotation.y = q.y;
+    now.rotation.z = q.z;
+    now.rotation.w = q.w;
+    now.lensFocalLength = obj.move ? obj.move.view.lensFocalLength : obj.data.lensFocalLength;
+    return now;
+  }
+
+  inHand(obj: CamObject): boolean {
+    return obj.root.parent !== this.gizmoGroup;
+  }
+
+  /** How far away the camera focuses now, meters; eased while the frame loop runs. */
+  focusNow(obj: CamObject): number {
+    if (obj.focusM > 0) return obj.focusM;
+    this.wantFocus(obj);
+    return this.wanted[0];
+  }
+
+  /** What it should focus on now, into wanted[0]. */
+  private wantFocus(obj: CamObject): void {
+    const now = this.shotNow(obj);
+    if (obj.move) focusOnWay(this.wanted, obj.move, now, this.sitters());
+    else focusInto(this.wanted, now, this.sitters());
   }
 
   stepEyesFocal(dir: 1 | -1): void {
@@ -376,57 +514,24 @@ export class CameraSystem {
   }
 
   setDofEnabled(on: boolean): void {
+    if (this.dofEnabled === on) return;
     this.dofEnabled = on;
+    // The depth texture and the blurred-output target exist only while DOF is
+    // on (refreshRT); drop the feed so the next frame rebuilds it to match.
+    // Off, that is a full-size colour target and a depth texture less on the GPU.
+    this.rt?.dispose();
+    this.rt = null;
+    this.rtDof?.dispose();
+    this.rtDof = null;
+    this.monitorImageMat.map = null; // reattached by the next renderMonitor
+    this.monitorImageMat.color.set(0x111318);
+    this.monitorImageMat.needsUpdate = true;
   }
 
   setEyesMode(on: boolean): void {
     this.eyesMode = on;
     this.frameLines.visible = on;
     if (on) this.rebuildFrameLines();
-  }
-
-  /** Captures the active or specified camera pose and optical settings as a keyframe. */
-  addKeyframe(id?: string): boolean {
-    const targetId = id ?? this.activeId;
-    if (!targetId) return false;
-    const obj = this.objects.get(targetId);
-    if (!obj) return false;
-    const ok = addCameraKeyframe(
-      obj.data,
-      obj.data.position,
-      obj.data.rotation,
-      obj.data.lensFocalLength,
-      obj.data.focusDistanceM,
-      obj.data.focusTargetActorId,
-      1.0,
-    );
-    if (ok) {
-      this.refreshMonitorInfo();
-      this.onChange();
-    }
-    return ok;
-  }
-
-  /** Clears all keyframe marks for a camera. */
-  clearKeyframes(id?: string): void {
-    const targetId = id ?? this.activeId;
-    if (!targetId) return;
-    const obj = this.objects.get(targetId);
-    if (!obj) return;
-    obj.data.keyframes = [];
-    this.refreshMonitorInfo();
-    this.onChange();
-  }
-
-  /** Sets or clears dynamic look-at target actor for camera motion tracking. */
-  setLookAtTarget(targetActorId?: string, cameraId?: string): void {
-    const targetCamId = cameraId ?? this.activeId;
-    if (!targetCamId) return;
-    const obj = this.objects.get(targetCamId);
-    if (!obj) return;
-    obj.data.lookAtTargetActorId = targetActorId;
-    this.refreshMonitorInfo();
-    this.onChange();
   }
 
   // --- Dailies Take Review ---------------------------------------------------
@@ -478,11 +583,18 @@ export class CameraSystem {
     if (this.dailiesVideo) {
       this.dailiesVideo.pause();
     }
+    // The VideoTexture holds a GPU texture re-uploaded from the video; free it
+    // now rather than at the next enterDailies (or never).
+    if (this.dailiesTexture) {
+      if (this.monitorImageMat.map === this.dailiesTexture) this.monitorImageMat.map = null;
+      this.dailiesTexture.dispose();
+      this.dailiesTexture = null;
+    }
     if (this.rt) {
       this.monitorImageMat.map = this.rt.texture;
       this.monitorImageMat.color.set(0xffffff);
-      this.monitorImageMat.needsUpdate = true;
     }
+    this.monitorImageMat.needsUpdate = true;
     this.refreshMonitorInfo();
   }
 
@@ -632,23 +744,32 @@ export class CameraSystem {
       }
     }
 
-    // Smooth rack focus animation across cameras
-    let focusAnimating = false;
-    for (const o of this.objects.values()) {
-      const targetFocus = computeFocusDistance(o.data, this.scene.actors);
-      if (o.currentFocusDistanceM === undefined) {
-        o.currentFocusDistanceM = targetFocus;
+    // Focus follows smoothly: quicker on a planned move, which is smooth itself.
+    let changing = false;
+    const cams = this.list();
+    for (let i = 0; i < cams.length; i++) {
+      const o = cams[i];
+      this.wantFocus(o);
+      const wanted = this.wanted[0];
+      if (o.focusM === 0) {
+        o.focusM = wanted;
       } else if (dt > 0) {
-        const diff = targetFocus - o.currentFocusDistanceM;
-        if (Math.abs(diff) > 1e-4) {
-          o.currentFocusDistanceM += diff * (1 - Math.exp(-10 * dt));
-          if (this.activeId === o.data.id) focusAnimating = true;
-        } else {
-          o.currentFocusDistanceM = targetFocus;
-        }
+        const diff = wanted - o.focusM;
+        const far = Math.abs(diff) > 1e-4;
+        o.focusM = far ? o.focusM + diff * (1 - Math.exp((o.move ? -40 : -10) * dt)) : wanted;
+        if (this.activeId === o.data.id && (far || o.move || this.inHand(o))) changing = true;
+      }
+      // The view lines open and close with a zoom.
+      const zoom = o.data.lensFocalLength / o.now.lensFocalLength;
+      if (o.frustum.scale.x !== zoom) o.frustum.scale.set(zoom, zoom, 1);
+      if (o.flashUntil && time > o.flashUntil) {
+        o.flashUntil = 0;
+        o.label.setText(cameraGizmoLabelText(o.data), {});
       }
     }
-    if (focusAnimating) {
+    // The readout is drawn text: a few times a second is enough, and only while it is on show.
+    if (changing && this.monitor.visible && time - this.infoAt > 250) {
+      this.infoAt = time;
       this.refreshMonitorInfo();
     }
 
@@ -666,11 +787,17 @@ export class CameraSystem {
       const d = o.root.getWorldPosition(_wp).distanceTo(headPos);
       o.root.visible = d > threshold;
     }
-    this.gripVisualizer.updateAll(this.scene.cameras, dt, time / 1000);
+    this.updateRigs(time);
     if (this.frameLabelFlashUntil && time > this.frameLabelFlashUntil) {
       this.frameLabelFlashUntil = 0;
       this.rebuildFrameLines();
     }
+  }
+
+  /** Shows a message on the camera's label for a moment, as actors do ("Mark 3 ✓"). */
+  flashLabel(obj: CamObject, msg: string): void {
+    obj.label.setText(msg, { fontPx: 44, bg: 'rgba(46, 91, 215, 0.95)' });
+    obj.flashUntil = performance.now() + 900;
   }
 
   flashFrameLabel(msg: string): void {
@@ -732,12 +859,12 @@ export class CameraSystem {
   recordingBaseName(sceneName: string): string | null {
     const obj = this.active;
     if (!obj) return null;
-    return `${slug(sceneName)}-${slug(obj.data.name)}-${obj.data.lensFocalLength}mm-${timestamp(new Date())}`;
+    return `${slug(sceneName)}-${slug(obj.data.name)}-${lensText(this.shotNow(obj))}-${timestamp(new Date())}`;
   }
 
   /**
    * Runs the depth-of-field pass for `obj` from `src` (color+depth) into `out`.
-   * Returns false (leaving `out` untouched) when there's no subject to focus on.
+   * Returns false (leaving `out` untouched) without a depth texture.
    */
   private runDof(
     renderer: THREE.WebGLRenderer,
@@ -745,14 +872,13 @@ export class CameraSystem {
     src: THREE.WebGLRenderTarget,
     out: THREE.WebGLRenderTarget,
   ): boolean {
-    const focus = obj.currentFocusDistanceM ?? computeFocusDistance(obj.data, this.scene.actors);
     if (!src.depthTexture) return false;
     if (!this.dofPass) this.dofPass = new DofPass();
     this.dofPass.render(renderer, src.texture, src.depthTexture, out, {
-      focusDistM: focus,
-      focalMm: obj.data.lensFocalLength,
+      focusDistM: this.focusNow(obj),
+      focalMm: this.shotNow(obj).lensFocalLength,
       fNumber: obj.data.tStop,
-      gateWidthMm: sensorFormat(obj.data.formatId).gateWidthMm,
+      frameWidthMm: cameraFormat(obj.data).frameWidthMm,
       near: this.rtCamera.near,
       far: this.rtCamera.far,
       maxCoCPx: out.width * 0.03, // cap blur at ~3% of frame width
@@ -762,7 +888,8 @@ export class CameraSystem {
 
   /**
    * Captures the active camera's frame at 1920 px wide with a burned-in
-   * slate and triggers a PNG download. Returns the filename or null.
+   * slate. Returns its filename, or null without an active camera; the PNG
+   * follows through onStill once it is encoded.
    */
   capture(
     renderer: THREE.WebGLRenderer,
@@ -805,13 +932,14 @@ export class CameraSystem {
     ctx.putImageData(img, 0, 0);
 
     const stamp = new Date();
-    const fmt = sensorFormat(obj.data.formatId);
-    const hd = hFovDeg(obj.data.lensFocalLength, fmt);
-    const dist = this.nearestActorDistance(obj.data);
-    const dof = dist !== null ? depthOfFieldFor(obj.data, dist) : null;
+    const now = this.shotNow(obj);
+    const fmt = cameraFormat(now);
+    const hd = hFovDeg(now.lensFocalLength, fmt);
+    const focus = this.focusNow(obj);
+    const dof = depthOfFieldFor(now, focus);
     const optics =
-      `${Math.round(obj.data.lensFocalLength)}mm ${fmt.short} · T${obj.data.tStop} · ${obj.data.aspect} · H${hd.toFixed(1)}°` +
-      (dof ? ` · focus ${m(dist!)} · DOF ${m(dof.nearM)}–${m(dof.farM)}` : '');
+      `${Math.round(now.lensFocalLength)}mm ${fmt.short} · T${now.tStop} · ${now.aspect} · H${hd.toFixed(1)}°` +
+      ` · focus ${m(focus)} · DOF ${m(dof.nearM)}–${m(dof.farM)}`;
     const slate = `${sceneName}  ·  ${obj.data.name}  ·  ${optics}  ·  ${stamp.toLocaleString()}`;
     const barH = 56;
     ctx.fillStyle = 'rgba(0,0,0,0.72)';
@@ -821,51 +949,39 @@ export class CameraSystem {
     ctx.textBaseline = 'middle';
     ctx.fillText(slate, 24, h - barH / 2);
 
-    const filename = `${slug(sceneName)}-${slug(obj.data.name)}-${obj.data.lensFocalLength}mm-${timestamp(stamp)}.png`;
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    }, 'image/png');
+    const filename = `${slug(sceneName)}-${slug(obj.data.name)}-${lensText(now)}-${timestamp(stamp)}.png`;
+    const cameraName = obj.data.name;
+    const focalLengthMm = now.lensFocalLength;
+    canvas.toBlob((blob) => this.onStill({ blob, filename, sceneName, cameraName, focalLengthMm }), 'image/png');
     return filename;
   }
 
   // --- internals -----------------------------------------------------------------
 
   private poseRtCamera(obj: CamObject): void {
-    const d = obj.data;
+    const d = this.shotNow(obj);
     this.rtCamera.position.set(d.position.x, d.position.y, d.position.z);
     this.rtCamera.quaternion.set(d.rotation.x, d.rotation.y, d.rotation.z, d.rotation.w);
-    this.rtCamera.fov = vFovDeg(d.lensFocalLength, d.aspect, sensorFormat(d.formatId));
+    this.rtCamera.fov = vFovDeg(d.lensFocalLength, d.aspect, cameraFormat(d));
     this.rtCamera.aspect = aspectValue(d.aspect);
     this.rtCamera.updateProjectionMatrix();
   }
 
-  /** Distance (m) from a camera to the nearest actor's feet, or null. */
-  private nearestActorDistance(cam: CameraSetupData): number | null {
-    let best: number | null = null;
-    for (const a of this.scene.actors) {
-      const d = vecDistance(cam.position, a.position);
-      if (best === null || d < best) best = d;
-    }
-    return best;
+  private sitters(): readonly Sitter[] {
+    return this.cast ? this.cast() : sittersOf(this.scene.actors);
   }
 
   /**
    * Full cinematographer readout for a camera: lens, format, aspect, angle of
    * view, shot scale classification, guardrail telemetry, and depth of field.
    */
-  private cameraReadout(cam: CameraSetupData): string {
-    const fmt = sensorFormat(cam.formatId);
+  private cameraReadout(obj: CamObject): string {
+    const cam = this.shotNow(obj);
+    const fmt = cameraFormat(cam);
     const h = hFovDeg(cam.lensFocalLength, fmt);
     const dia = dFovDeg(cam.lensFocalLength, cam.aspect, fmt);
-    const activeObj = this.objects.get(cam.id);
-    const focusDist = activeObj?.currentFocusDistanceM ?? computeFocusDistance(cam, this.scene.actors);
-    const framing = classifyShotSize(cam.lensFocalLength, cam.aspect, cam.formatId, focusDist);
+    const focusDist = this.focusNow(obj);
+    const framing = framingOf(cam, this.sitters());
     let s = `${cam.name} · ${Math.round(cam.lensFocalLength)}mm ${fmt.short} · ${cam.aspect} · T${cam.tStop} · [${framing.shotSize}]`;
     s += `\nAoV H${h.toFixed(1)}° Ø${dia.toFixed(1)}°`;
     const dof = depthOfFieldFor(cam, focusDist);
@@ -878,12 +994,12 @@ export class CameraSystem {
     s += ` · focus ${m(focusDist)}${targetTag}\nDOF ${m(dof.nearM)}–${m(dof.farM)} · frame ${fw.toFixed(1)}m wide`;
 
     if (cam.keyframes && cam.keyframes.length >= 2) {
-      const move = classifyCameraMove(cam.keyframes);
+      const move = classifyCameraMove(cam);
       s += `\nMove: [${move.moveType.toUpperCase()}] · ${cam.keyframes.length} marks · ${move.totalDistanceM.toFixed(1)}m · ${move.durationS.toFixed(1)}s`;
     }
     if (cam.lookAtTargetActorId) {
       const targetActor = this.scene.actors.find((a) => a.id === cam.lookAtTargetActorId);
-      if (targetActor) s += `\nTarget Lock: 🎯 ${targetActor.name}`;
+      if (targetActor) s += `\nFollows ${targetActor.name}`;
     }
 
     if (this.scene.actors.length >= 2) {
@@ -915,17 +1031,17 @@ export class CameraSystem {
 
     try {
       for (const o of hidden) o.visible = false;
-      this.monitorGrid.visible = true;
+      this.floor.place(this.floorM());
       renderer.xr.enabled = false;
       renderer.setRenderTarget(rt);
-      renderer.setClearColor(0x101318, 1);
+      renderer.setClearColor(STAGE_BACKGROUND, 1);
       renderer.clear();
       renderer.render(scene3, this.rtCamera);
     } finally {
       renderer.setRenderTarget(prevTarget);
       renderer.setClearColor(this.prevColor, prevAlpha);
       renderer.xr.enabled = xrWas;
-      this.monitorGrid.visible = false;
+      this.floor.visible = false;
       for (const [o, v] of this.visRestore) o.visible = v;
       this.visRestore.length = 0;
     }
@@ -948,13 +1064,17 @@ export class CameraSystem {
     renderer.getClearColor(this.prevColor);
     const prevAlpha = renderer.getClearAlpha();
     const prevScissorTest = renderer.getScissorTest();
+    // Restored exactly afterwards: forcing them to the RT's full size left the
+    // NEXT pass (the preview canvas, a later camera pass) with the wrong rect.
+    renderer.getViewport(this.prevViewport);
+    renderer.getScissor(this.prevScissor);
 
     const rtW = rt.width;
     const rtH = rt.height;
 
     try {
       for (const o of hidden) o.visible = false;
-      this.monitorGrid.visible = true;
+      this.floor.place(this.floorM());
       renderer.xr.enabled = false;
       renderer.setRenderTarget(rt);
       renderer.setClearColor(0x0a0d14, 1);
@@ -976,13 +1096,13 @@ export class CameraSystem {
         renderer.render(scene3, this.rtCamera);
       }
     } finally {
-      renderer.setScissorTest(prevScissorTest);
-      renderer.setViewport(0, 0, rtW, rtH);
-      renderer.setScissor(0, 0, rtW, rtH);
       renderer.setRenderTarget(prevTarget);
+      renderer.setScissorTest(prevScissorTest);
+      renderer.setViewport(this.prevViewport);
+      renderer.setScissor(this.prevScissor);
       renderer.setClearColor(this.prevColor, prevAlpha);
       renderer.xr.enabled = xrWas;
-      this.monitorGrid.visible = false;
+      this.floor.visible = false;
       for (const [o, v] of this.visRestore) o.visible = v;
       this.visRestore.length = 0;
     }
@@ -998,13 +1118,17 @@ export class CameraSystem {
     if (this.rt && this.rt.width === w && this.rt.height === h) return;
     this.rt?.dispose();
     this.rtDof?.dispose();
+    this.rtDof = null;
     this.rt = new THREE.WebGLRenderTarget(w, h);
     this.rt.texture.colorSpace = THREE.SRGBColorSpace;
-    // Depth texture so the DOF pass can read per-pixel distance.
-    this.rt.depthTexture = new THREE.DepthTexture(w, h);
-    // Blurred-output target for the DOF pass (color only, same size/space).
-    this.rtDof = new THREE.WebGLRenderTarget(w, h);
-    this.rtDof.texture.colorSpace = THREE.SRGBColorSpace;
+    // Only while DOF is on (setDofEnabled rebuilds on a toggle): a depth
+    // texture so the DOF pass can read per-pixel distance, and the blurred
+    // output target (color only, same size/space).
+    if (this.dofEnabled) {
+      this.rt.depthTexture = new THREE.DepthTexture(w, h);
+      this.rtDof = new THREE.WebGLRenderTarget(w, h);
+      this.rtDof.texture.colorSpace = THREE.SRGBColorSpace;
+    }
     this.monitorImageMat.map = null; // reattached on next renderMonitor
     this.monitorImageMat.color.set(0x111318);
     // Resize the image plane to the new aspect (letterbox inside housing).
@@ -1027,9 +1151,10 @@ export class CameraSystem {
     }
     if (this.villageMode !== 'single' && this.scene.cameras.length > 1) {
       const modeLabel = this.villageMode.toUpperCase();
-      const camSummaries = this.scene.cameras.map((c) => {
-        const focus = computeFocusDistance(c, this.scene.actors);
-        const shot = classifyShotSize(c.lensFocalLength, c.aspect, c.formatId, focus);
+      const sitters = this.sitters();
+      const camSummaries = this.list().map((o) => {
+        const c = this.shotNow(o);
+        const shot = framingOf(c, sitters);
         const activeMarker = c.id === this.activeId ? '▶ ' : '';
         return `${activeMarker}${c.name} (${Math.round(c.lensFocalLength)}mm ${shot.shotSize})`;
       }).join(' · ');
@@ -1038,26 +1163,48 @@ export class CameraSystem {
     }
     const obj = this.active;
     this.monitorInfo.setText(
-      obj ? this.cameraReadout(obj.data) : 'NO CAMERA — turn on Frame Lines, walk, press A',
+      obj ? this.cameraReadout(obj) : 'NO CAMERA — turn on Frame Lines, walk, press A',
       { fontPx: 28, mono: true },
     );
+  }
+
+  /**
+   * Fetches what a camera looks like (gearShapes.ts is not part of the page's
+   * first load); those that are there already change to it. AR asks for it at
+   * once: it must not need the network later.
+   */
+  prepare(): Promise<void> {
+    this.bodyLoad ??= Promise.all([import('./gearShapes.ts'), import('./shapeMesh.ts')]).then(
+      ([{ CAMERA_BOXES, cameraShape }, { pickBoxes, ShapeModel }]) => {
+        const body = new ShapeModel(cameraShape(), undefined, pickBoxes(CAMERA_BOXES));
+        for (const o of this.objects.values()) {
+          o.body.removeFromParent();
+          disposeTree(o.body);
+          o.root.add((o.body = body.clone()));
+        }
+        this.body = body;
+      },
+      (err) => {
+        this.bodyLoad = null; // the next camera asks again
+        throw err;
+      },
+    );
+    return this.bodyLoad;
+  }
+
+  /** Takes a camera's gizmo out of the scene and frees it; what every camera is drawn with stays. */
+  private takeDown(obj: CamObject): void {
+    obj.anchor?.delete?.();
+    this.gizmoGroup.remove(obj.root);
+    if (this.body) obj.body.removeFromParent();
+    disposeTree(obj.root);
   }
 
   private buildGizmo(data: CameraSetupData): CamObject {
     const root = new THREE.Group();
     root.userData.cameraId = data.id;
-    const bodyMat = new THREE.MeshLambertMaterial({ color: 0x2b303c, flatShading: true });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.08), bodyMat);
-    const lens = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.028, 0.028, 0.07, 12).rotateX(Math.PI / 2),
-      new THREE.MeshLambertMaterial({ color: 0x11141a, flatShading: true }),
-    );
-    lens.position.z = -0.075; // cameras look down -Z
-    const accent = new THREE.Mesh(
-      new THREE.BoxGeometry(0.145, 0.012, 0.085),
-      new THREE.MeshBasicMaterial({ color: 0x66ccff }),
-    );
-    accent.position.y = 0.052;
+    if (!this.body) void this.prepare().catch(() => {});
+    const body = this.body?.clone() ?? new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.15, 0.19), new THREE.MeshLambertMaterial({ color: 0x4b535e }));
 
     const frustum = new THREE.LineSegments(
       new THREE.BufferGeometry(),
@@ -1065,15 +1212,16 @@ export class CameraSystem {
     );
 
     const label = makeLabel(cameraGizmoLabelText(data), 0.055);
-    label.sprite.position.y = 0.16;
+    label.sprite.position.y = LABEL_ABOVE_M;
 
-    root.add(body, lens, accent, frustum, label.sprite);
+    root.add(body, frustum, label.sprite);
     root.position.set(data.position.x, data.position.y, data.position.z);
     root.quaternion.set(data.rotation.x, data.rotation.y, data.rotation.z, data.rotation.w);
     this.gizmoGroup.add(root);
 
-    const obj: CamObject = { data, root, label, frustum, anchor: null };
+    const obj: CamObject = { data, root, body, label, frustum, anchor: null, move: null, now: cameraNow(data), focusM: 0, flashUntil: 0 };
     this.objects.set(data.id, obj);
+    this.listCache = null;
     this.rebuildFrustum(obj);
     return obj;
   }
@@ -1085,7 +1233,7 @@ export class CameraSystem {
       obj.data.lensFocalLength,
       obj.data.aspect,
       depth,
-      sensorFormat(obj.data.formatId),
+      cameraFormat(obj.data),
     );
     const hw = width / 2;
     const hh = height / 2;
@@ -1107,7 +1255,7 @@ export class CameraSystem {
   private rebuildFrameLines(): void {
     disposeTree(this.frameRect); // focal steps rebuild this — free GPU buffers
     this.frameRect.clear();
-    const fmt = sensorFormat(this.currentFormat);
+    const fmt = cameraFormat({ formatId: this.currentFormat, aspect: this.currentAspect });
     const { width, height } = frameSizeAtDistance(this.eyesFocal, this.currentAspect, FRAME_LINE_DIST, fmt);
     const hw = width / 2;
     const hh = height / 2;

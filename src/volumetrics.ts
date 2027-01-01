@@ -4,32 +4,18 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import { type AtmosphereConfig } from './atmosphere.ts';
-import { type LightData } from './model.ts';
+import type { AtmosphereConfig } from './atmosphere.ts';
+import type { LightData } from './model.ts';
+import { kelvinToRgb255, type Rgb } from './color.ts';
+import { FloatUniform } from './uniforms.ts';
 
-/**
- * Converts color temperature in Kelvin (1000K to 40000K) to a normalized RGB color.
- * Uses the Planckian locus approximation algorithm.
- */
-export function kelvinToRgb(kelvin: number): THREE.Color {
-  const temp = Math.max(1000, Math.min(40000, kelvin)) / 100;
-  let r: number, g: number, b: number;
+const _kelvin: Rgb = { r: 0, g: 0, b: 0 };
+const NO_LIGHTS: readonly LightData[] = [];
 
-  if (temp <= 66) {
-    r = 255;
-    g = Math.max(0, Math.min(255, 99.4708025861 * Math.log(temp) - 161.1195681661));
-    if (temp <= 19) {
-      b = 0;
-    } else {
-      b = Math.max(0, Math.min(255, 138.5177312231 * Math.log(temp - 10) - 305.0447927307));
-    }
-  } else {
-    r = Math.max(0, Math.min(255, 329.698727446 * Math.pow(temp - 60, -0.1332047592)));
-    g = Math.max(0, Math.min(255, 288.1221695283 * Math.pow(temp - 60, -0.0755148492)));
-    b = 255;
-  }
-
-  return new THREE.Color(r / 255, g / 255, b / 255);
+/** Blackbody color of a temperature (color.ts) as a three.js color, written into `out`. */
+export function kelvinToColor(kelvin: number, out: THREE.Color): THREE.Color {
+  kelvinToRgb255(kelvin, _kelvin);
+  return out.setRGB(_kelvin.r / 255, _kelvin.g / 255, _kelvin.b / 255);
 }
 
 const BEAM_VERT = /* glsl */ `
@@ -125,14 +111,14 @@ export function createLightBeamMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(0xffffff) },
-      uDensity: { value: 0.2 },
-      uScattering: { value: 0.5 },
-      uBeamIntensity: { value: 1.0 },
-      uLightIntensity: { value: 1.0 },
-      uHeightFalloff: { value: 0.3 },
-      uConeAngleRad: { value: (45 * Math.PI) / 180 },
-      uConeLength: { value: 14.0 },
-      uTime: { value: 0.0 },
+      uDensity: new FloatUniform(0.2),
+      uScattering: new FloatUniform(0.5),
+      uBeamIntensity: new FloatUniform(1.0),
+      uLightIntensity: new FloatUniform(1.0),
+      uHeightFalloff: new FloatUniform(0.3),
+      uConeAngleRad: new FloatUniform((45 * Math.PI) / 180),
+      uConeLength: new FloatUniform(14.0),
+      uTime: new FloatUniform(0.0),
     },
     vertexShader: BEAM_VERT,
     fragmentShader: BEAM_FRAG,
@@ -222,9 +208,9 @@ export function createDustMotesMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(0xd8e2ec) },
-      uDensity: { value: 0.2 },
-      uHeightFalloff: { value: 0.3 },
-      uTime: { value: 0.0 },
+      uDensity: new FloatUniform(0.2),
+      uHeightFalloff: new FloatUniform(0.3),
+      uTime: new FloatUniform(0.0),
       uCameraPos: { value: new THREE.Vector3(0, 1.6, 0) },
       uBoundsMin: { value: new THREE.Vector3(-7, -1, -7) },
       uBoundsMax: { value: new THREE.Vector3(7, 4, 7) },
@@ -262,20 +248,28 @@ export class VolumetricManager {
 
   private conePool = new Map<string, ConeEntry>();
   private accumulatedTime = 0;
-  private currentConfig: AtmosphereConfig | null = null;
+  /** False hides the light beams (the desktop preview's Lights toggle); fog and motes are unaffected. */
+  private beamsShown = true;
 
   // Reused objects to eliminate per-frame allocations
   private tempColor = new THREE.Color();
   private tempTint = new THREE.Color();
+  /** The tint tempTint was read from. */
+  private tintHex = '';
   private tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private tempQuat = new THREE.Quaternion();
   private tempCamPos = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
+  /**
+   * `beamsParent` is where the light beams hang (contentRoot in the app, so
+   * they follow the set's transform like the lights' own positions); the fog
+   * and dust motes stay on the scene. Defaults to this manager's own group.
+   */
+  constructor(scene: THREE.Scene, beamsParent?: THREE.Object3D) {
     this.scene = scene;
     this.group.name = 'VolumetricManagerRoot';
     this.beamsGroup.name = 'VolumetricLightBeams';
-    this.group.add(this.beamsGroup);
+    (beamsParent ?? this.group).add(this.beamsGroup);
     this.scene.add(this.group);
 
     this.initDustMotes();
@@ -318,29 +312,35 @@ export class VolumetricManager {
     this.group.add(this.motesMesh);
   }
 
-  /**
-   * Updates the volumetric simulation state for the active frame.
-   */
+  /** Shows or hides the light beams until changed again (they are hidden anyway while the atmosphere is off). */
+  setBeamsShown(on: boolean): void {
+    this.beamsShown = on;
+    if (!on) this.beamsGroup.visible = false;
+  }
+
+  /** Brings fog, beams and dust in line with the scene: every frame, while there is any haze. Allocates nothing. */
   update(
-    atmosphere: AtmosphereConfig,
-    lights: LightData[] = [],
+    atmosphere: AtmosphereConfig | undefined,
+    lights: readonly LightData[] = NO_LIGHTS,
     camera?: THREE.Camera,
-    deltaSeconds: number = 0.016,
+    deltaSeconds = 0,
   ): void {
-    this.currentConfig = atmosphere;
     this.accumulatedTime += Math.min(deltaSeconds, 0.1);
 
-    if (!atmosphere.enabled || atmosphere.density <= 0) {
+    if (!atmosphere?.enabled || atmosphere.density <= 0) {
       this.beamsGroup.visible = false;
       if (this.motesMesh) this.motesMesh.visible = false;
       if (this.scene.fog) this.scene.fog = null;
       return;
     }
 
-    this.beamsGroup.visible = true;
+    this.beamsGroup.visible = this.beamsShown;
 
     // 1. Height-attenuated scene fog integration
-    this.tempTint.set(atmosphere.tintHex);
+    if (atmosphere.tintHex !== this.tintHex) {
+      this.tintHex = atmosphere.tintHex;
+      this.tempTint.set(atmosphere.tintHex);
+    }
     const fogDensity = atmosphere.density * 0.032;
     if (!this.scene.fog || !(this.scene.fog instanceof THREE.FogExp2)) {
       this.scene.fog = new THREE.FogExp2(this.tempTint.getHex(), fogDensity);
@@ -373,22 +373,24 @@ export class VolumetricManager {
     }
 
     // 4. Analytical light beam cones for spot lights
-    const spotLights = lights.filter((l) => l.type === 'spot' && l.intensity > 0);
-    const activeLightIds = new Set<string>();
-
-    for (const light of spotLights) {
-      activeLightIds.add(light.id);
+    let beams = 0;
+    for (let i = 0; i < lights.length; i++) {
+      const light = lights[i];
+      if (light.type !== 'spot' || !(light.intensity > 0)) continue;
       this.updateLightBeam(light, atmosphere);
+      beams++;
     }
+    // More beams than lights: one was removed, switched off or made another kind of light.
+    if (this.conePool.size > beams) this.dropBeams(lights);
+  }
 
-    // Clean up inactive light cones
-    for (const [id, entry] of this.conePool.entries()) {
-      if (!activeLightIds.has(id)) {
-        this.beamsGroup.remove(entry.mesh);
-        entry.geometry.dispose();
-        entry.material.dispose();
-        this.conePool.delete(id);
-      }
+  private dropBeams(lights: readonly LightData[]): void {
+    for (const [id, entry] of this.conePool) {
+      if (lights.some((l) => l.id === id && l.type === 'spot' && l.intensity > 0)) continue;
+      this.beamsGroup.remove(entry.mesh);
+      entry.geometry.dispose();
+      entry.material.dispose();
+      this.conePool.delete(id);
     }
   }
 
@@ -431,8 +433,7 @@ export class VolumetricManager {
     entry.mesh.quaternion.copy(this.tempQuat);
 
     // Compute composite color from Kelvin temperature and atmospheric tint
-    const kelvinColor = kelvinToRgb(light.colorKelvin);
-    this.tempColor.copy(kelvinColor).multiply(this.tempTint);
+    kelvinToColor(light.colorKelvin, this.tempColor).multiply(this.tempTint);
 
     // Update material uniforms
     const u = entry.material.uniforms;
@@ -445,21 +446,6 @@ export class VolumetricManager {
     u.uConeAngleRad.value = (coneAngle * Math.PI) / 180;
     u.uConeLength.value = beamLength;
     u.uTime.value = this.accumulatedTime;
-  }
-
-  /**
-   * Advances the internal simulation time and refreshes shader uniforms.
-   */
-  tick(
-    deltaSeconds: number,
-    atmosphere?: AtmosphereConfig,
-    lights: LightData[] = [],
-    camera?: THREE.Camera,
-  ): void {
-    const config = atmosphere ?? this.currentConfig;
-    if (config) {
-      this.update(config, lights, camera, deltaSeconds);
-    }
   }
 
   get activeConeCount(): number {

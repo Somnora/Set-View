@@ -7,25 +7,91 @@
 import * as THREE from 'three';
 import {
   calculateBenchmarkSummary,
-  createDefaultVRThresholds,
   createMockXRSessionState,
   createSyntheticVRScenario,
-  createVRProfilerConfig,
   generatePerformanceReportCsv,
   generatePerformanceReportHtml,
   interpolateSyntheticScenarioFrame,
-  normalizeVRProfilerConfig,
   type FrameTelemetrySample,
   type MockXRSessionState,
   type SyntheticVRScenario,
   type VRBenchmarkReport,
-  type VRProfilerConfig,
 } from './webxrProfilerEngine.ts';
+import {
+  createDefaultVRThresholds,
+  createVRProfilerConfig,
+  normalizeVRProfilerConfig,
+  type VRProfilerConfig,
+} from './profilerConfig.ts';
+
+function blankSample(): FrameTelemetrySample {
+  return {
+    frameIndex: 0,
+    timestampMs: 0,
+    frameTimeMs: 0,
+    cpuLogicTimeMs: 0,
+    gpuRenderTimeMs: 0,
+    drawCallCount: 0,
+    triangleCount: 0,
+    shaderProgramSwitches: 0,
+    textureMemoryBytes: 0,
+    geometryMemoryBytes: 0,
+    heapAllocatedBytes: 0,
+    gcEventDetected: false,
+    instantFps: 0,
+  };
+}
+
+/** 10 seconds rolling window at 72 fps. */
+export const PROFILER_HISTORY_CAPACITY = 720;
+
+/**
+ * Fixed-capacity ring of telemetry samples. Every slot object is allocated
+ * once, up front; recording a frame overwrites the oldest slot in place. The
+ * old history was an array that grew with a fresh object per frame and,
+ * once full, paid Array.shift() (an O(n) move of 720 entries) every frame.
+ */
+export class TelemetryRing {
+  readonly capacity: number;
+  private readonly slots: FrameTelemetrySample[];
+  private head = 0; // next slot to write
+  private size = 0;
+
+  constructor(capacity = PROFILER_HISTORY_CAPACITY) {
+    this.capacity = Math.max(1, Math.floor(capacity));
+    this.slots = new Array<FrameTelemetrySample>(this.capacity);
+    for (let i = 0; i < this.capacity; i++) this.slots[i] = blankSample();
+  }
+
+  get length(): number {
+    return this.size;
+  }
+
+  /** The slot the next sample will be written into (overwrites the oldest once full). */
+  nextSlot(): FrameTelemetrySample {
+    const slot = this.slots[this.head];
+    this.head = (this.head + 1) % this.capacity;
+    if (this.size < this.capacity) this.size++;
+    return slot;
+  }
+
+  /** Chronological copy, oldest first. Allocates: for exports and reports, never per frame. */
+  toArray(): FrameTelemetrySample[] {
+    const out: FrameTelemetrySample[] = new Array(this.size);
+    const start = (this.head - this.size + this.capacity) % this.capacity;
+    for (let i = 0; i < this.size; i++) out[i] = { ...this.slots[(start + i) % this.capacity] };
+    return out;
+  }
+
+  clear(): void {
+    this.head = 0;
+    this.size = 0;
+  }
+}
 
 export class WebXRProfilerRuntime {
   private config: VRProfilerConfig;
-  private readonly telemetryHistory: FrameTelemetrySample[] = [];
-  private readonly maxHistoryCapacity: number = 720; // 10 seconds rolling window at 72fps
+  private readonly telemetryHistory = new TelemetryRing(PROFILER_HISTORY_CAPACITY);
 
   private frameIndex: number = 0;
   private frameStartTimestampMs: number = 0;
@@ -92,6 +158,13 @@ export class WebXRProfilerRuntime {
   /**
    * Concludes the frame, measures GPU/CPU duration and Three.js renderer stats,
    * evaluates Quest 3 thresholds, updates the rolling history, and steps the automated test harness.
+   *
+   * Call it WITHOUT `nowMs` from a render loop: it then stamps performance.now(),
+   * so cpuLogicTimeMs is the real begin-to-end span. Passing the frame's start
+   * timestamp (as main.ts used to) made every CPU span 0 (clamped to 0.01 ms).
+   *
+   * The returned sample is a ring slot, reused PROFILER_HISTORY_CAPACITY frames
+   * later: copy it to keep it.
    */
   public endFrame(
     renderer?: THREE.WebGLRenderer,
@@ -143,33 +216,29 @@ export class WebXRProfilerRuntime {
     const instantFps = frameTimeMs > 0.001 ? Math.min(240, 1000 / frameTimeMs) : this.config.targetFps;
     const gpuRenderTimeMs = Math.max(0.01, frameTimeMs - cpuLogicTimeMs);
 
-    const sample: FrameTelemetrySample = {
-      frameIndex: this.frameIndex,
-      timestampMs: endTimestamp,
-      frameTimeMs: Math.round(frameTimeMs * 1000) / 1000,
-      cpuLogicTimeMs: Math.round(cpuLogicTimeMs * 1000) / 1000,
-      gpuRenderTimeMs: Math.round(gpuRenderTimeMs * 1000) / 1000,
-      drawCallCount,
-      triangleCount,
-      shaderProgramSwitches,
-      textureMemoryBytes,
-      geometryMemoryBytes,
-      heapAllocatedBytes: heapDeltaBytes,
-      gcEventDetected,
-      instantFps: Math.round(instantFps * 10) / 10,
-    };
+    // Written in place into the ring's oldest slot: no per-frame object.
+    const sample = this.telemetryHistory.nextSlot();
+    sample.frameIndex = this.frameIndex;
+    sample.timestampMs = endTimestamp;
+    sample.frameTimeMs = Math.round(frameTimeMs * 1000) / 1000;
+    sample.cpuLogicTimeMs = Math.round(cpuLogicTimeMs * 1000) / 1000;
+    sample.gpuRenderTimeMs = Math.round(gpuRenderTimeMs * 1000) / 1000;
+    sample.drawCallCount = drawCallCount;
+    sample.triangleCount = triangleCount;
+    sample.shaderProgramSwitches = shaderProgramSwitches;
+    sample.textureMemoryBytes = textureMemoryBytes;
+    sample.geometryMemoryBytes = geometryMemoryBytes;
+    sample.heapAllocatedBytes = heapDeltaBytes;
+    sample.gcEventDetected = gcEventDetected;
+    sample.instantFps = Math.round(instantFps * 10) / 10;
 
     this.latestSample = sample;
 
-    // Rolling history
-    if (this.telemetryHistory.length >= this.maxHistoryCapacity) {
-      this.telemetryHistory.shift();
-    }
-    this.telemetryHistory.push(sample);
-
     // Step automated test harness if running
     if (this.isBenchmarking && this.benchmarkScenario) {
-      this.benchmarkSamples.push(sample);
+      // A benchmark keeps every sample of its run, so it takes a copy: the
+      // ring slot is overwritten PROFILER_HISTORY_CAPACITY frames from now.
+      this.benchmarkSamples.push({ ...sample });
       const deltaSec = frameTimeMs / 1000;
       this.benchmarkTimeElapsedSec += deltaSec;
 
@@ -254,8 +323,14 @@ export class WebXRProfilerRuntime {
     return this.latestSample;
   }
 
+  /** Chronological copy of the rolling history (allocates; not for per-frame use). */
   public getTelemetryHistory(): FrameTelemetrySample[] {
-    return this.telemetryHistory;
+    return this.telemetryHistory.toArray();
+  }
+
+  /** Samples currently held in the rolling window. */
+  public getTelemetryHistoryLength(): number {
+    return this.telemetryHistory.length;
   }
 
   /**
@@ -265,16 +340,15 @@ export class WebXRProfilerRuntime {
    * cannot end up pairing a real summary with an unrelated sample set.
    */
   public getReportSamples(): FrameTelemetrySample[] {
-    return this.benchmarkSamples.length > 0 ? this.benchmarkSamples : this.telemetryHistory;
+    return this.benchmarkSamples.length > 0 ? this.benchmarkSamples : this.telemetryHistory.toArray();
   }
 
   public exportCurrentCsv(): string {
-    const samples = this.benchmarkSamples.length > 0 ? this.benchmarkSamples : this.telemetryHistory;
-    return generatePerformanceReportCsv(samples);
+    return generatePerformanceReportCsv(this.getReportSamples());
   }
 
   public exportCurrentHtml(sceneName = 'Production Scene'): string {
-    const samples = this.benchmarkSamples.length > 0 ? this.benchmarkSamples : this.telemetryHistory;
+    const samples = this.getReportSamples();
     const report = calculateBenchmarkSummary(samples, this.config.thresholds);
     return generatePerformanceReportHtml(report, samples, sceneName);
   }

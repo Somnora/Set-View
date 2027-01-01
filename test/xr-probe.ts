@@ -108,6 +108,7 @@ const notesEl = el<HTMLTextAreaElement>('notes');
 const summaryTable = el<HTMLTableElement>('summary');
 const downloadBtn = el<HTMLButtonElement>('download');
 const copyBtn = el<HTMLButtonElement>('copy');
+const sendBtn = el<HTMLButtonElement>('send');
 const showBtn = el<HTMLButtonElement>('show');
 const resetBtn = el<HTMLButtonElement>('reset');
 const jsonOut = el<HTMLTextAreaElement>('json');
@@ -1102,6 +1103,30 @@ downloadBtn.addEventListener('click', () => {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
   log(`download started: ${name}`);
+});
+// Send to computer: post the report to the dev server's LAN drop box (drop/ on the computer running
+// `npm run dev` or `npm run dev:lan`), so a headset's report reaches the computer without a cable.
+// A download on a Quest stays in the headset's Downloads folder.
+sendBtn.addEventListener('click', () => {
+  report.notes = notesEl.value;
+  save();
+  const name = reportFileName(report.device, new Date());
+  const body = JSON.stringify(report, null, 2);
+  sendBtn.disabled = true;
+  const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
+  fetch(`${base}drop/upload?name=${encodeURIComponent(name)}`, { method: 'POST', body })
+    .then(async (r) => {
+      if (r.ok) {
+        log(`sent to the computer's drop box: ${name} (${body.length} characters)`);
+        return;
+      }
+      const detail = await r.text().catch(() => '');
+      log(`send to computer failed: HTTP ${r.status} ${detail}; use Download JSON or Copy JSON`);
+    })
+    .catch((e: unknown) => log(`send to computer failed: ${errorText(e)} (no dev server drop box here?); use Download JSON`))
+    .finally(() => {
+      sendBtn.disabled = false;
+    });
 });
 copyBtn.addEventListener('click', () => {
   report.notes = notesEl.value;

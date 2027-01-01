@@ -1,39 +1,68 @@
 // ---------------------------------------------------------------------------
 // Hardware & Network Runtime Streamer for DMX512 / Art-Net / sACN
 //
-// Manages real-time 16-universe DMX buffers, 25-44Hz streaming loop,
-// bidirectional synchronization with SetView scene lights, console blackouts,
-// fixture highlights, cue playback, and WebSocket / UDP proxy bridge integration.
+// Keeps 16 universe buffers, runs the 1-60 Hz output loop, syncs with scene
+// lights, and does console blackouts, fixture highlights and cue playback.
+//
+// A browser cannot send UDP. Output reaches fixtures only through the local
+// dev bridge (scripts/bridge.mjs, `npm run bridge`): the page sends each
+// encoded Art-Net or sACN packet over a WebSocket, and the bridge sends it as
+// UDP to the target node. Without the bridge the streamer says 'simulating':
+// the buffers and the studio's faders work, and nothing leaves the browser.
+// (It used to report 'streaming' and count packets as sent in that case.)
 // ---------------------------------------------------------------------------
 
 import {
-  type DmxBridgeConfig,
-  type DmxCue,
-  createDmxBridgeConfig,
   encodeArtDmxPacket,
   encodeSacnPacket,
   findFixtureProfile,
   mapDmxChannelsToLight,
   mapLightToDmxChannels,
-  normalizeDmxBridgeConfig,
 } from './dmxEngine.ts';
+import { type DmxBridgeConfig, type DmxCue, createDmxBridgeConfig, normalizeDmxBridgeConfig } from './dmxConfig.ts';
 import type { LightData, SceneData } from './model.ts';
+import { bridgeEndpoint, bridgePortNote, DEFAULT_BRIDGE_ORIGIN, isValidTargetHost, mixedContentBlocked } from './bridgeUrl.ts';
 
-export type DmxConnectionState = 'disconnected' | 'connecting' | 'connected' | 'streaming' | 'error';
+/**
+ * disconnected: output off. connecting: opening the bridge socket.
+ * streaming: the bridge socket is open and packets are going out.
+ * simulating: output on, but no bridge: computed locally, nothing is sent.
+ * error: the target cannot be used (an invalid address, a blocked URL).
+ * connected is kept for older callers; this streamer never reports it.
+ */
+export type DmxConnectionState = 'disconnected' | 'connecting' | 'connected' | 'streaming' | 'simulating' | 'error';
 
 export interface DmxStreamerDiagnostics {
   state: DmxConnectionState;
+  /** Output loop rate; 0 when output is off. */
   fps: number;
+  /** Packets handed to the bridge socket (never counted while simulating). */
   packetsSent: number;
   packetsReceived: number;
   bytesSent: number;
   activeUniverses: number;
   lastStreamTime: number;
   lastErrorMessage?: string;
+  /** The bridge endpoint in use, for the studio's status line. */
+  bridgeUrl?: string;
 }
 
 export type DmxUniverseUpdateListener = (universe: number, channels: Uint8Array) => void;
 export type DmxDiagnosticsListener = (diagnostics: DmxStreamerDiagnostics) => void;
+
+export interface DmxStreamerOptions {
+  /** The bridge origin (default ws://127.0.0.1:8765). */
+  bridgeUrl?: string;
+  /** Tests pass a fake; defaults to the global WebSocket. */
+  socketFactory?: ((url: string) => WebSocket) | null;
+  /** The page's protocol, for the mixed-content check (default: location.protocol). */
+  pageProtocol?: string;
+}
+
+/** Skip a frame rather than queue it when the socket has this much unsent. */
+const MAX_BUFFERED_BYTES = 64 * 1024;
+const RECONNECT_MIN_MS = 2000;
+const RECONNECT_MAX_MS = 30_000;
 
 export class DmxStreamer {
   private config: DmxBridgeConfig;
@@ -50,12 +79,26 @@ export class DmxStreamer {
   private framesSinceLastCalc = 0;
   private currentFps = 0;
   private lastErrorMessage?: string;
+  private bridgeUrl: string;
+  private endpoint: string | undefined;
+  private readonly socketFactory: ((url: string) => WebSocket) | null;
+  private readonly pageProtocol: string | undefined;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectDelayMs = RECONNECT_MIN_MS;
 
   private universeListeners: Set<DmxUniverseUpdateListener> = new Set();
   private diagnosticsListeners: Set<DmxDiagnosticsListener> = new Set();
 
-  constructor(initialConfig?: Partial<DmxBridgeConfig>) {
+  constructor(initialConfig?: Partial<DmxBridgeConfig>, options: DmxStreamerOptions = {}) {
     this.config = createDmxBridgeConfig(initialConfig);
+    this.bridgeUrl = options.bridgeUrl ?? DEFAULT_BRIDGE_ORIGIN;
+    this.socketFactory =
+      options.socketFactory !== undefined
+        ? options.socketFactory
+        : typeof WebSocket === 'undefined'
+          ? null
+          : (url) => new WebSocket(url);
+    this.pageProtocol = options.pageProtocol ?? (typeof location !== 'undefined' ? location.protocol : undefined);
     // 16 universes (0-15), 512 channels each
     this.universeBuffers = Array.from({ length: 16 }, () => new Uint8Array(512));
     if (this.config.enabled) {
@@ -68,18 +111,33 @@ export class DmxStreamer {
   }
 
   public setConfig(newConfig: Partial<DmxBridgeConfig>): void {
-    const wasEnabled = this.config.enabled;
+    const prev = this.config;
     this.config = normalizeDmxBridgeConfig({ ...this.config, ...newConfig });
 
-    if (this.config.enabled && !wasEnabled) {
+    if (this.config.enabled && !prev.enabled) {
       this.start();
-    } else if (!this.config.enabled && wasEnabled) {
+    } else if (!this.config.enabled && prev.enabled) {
       this.stop();
-    } else if (this.config.enabled && this.timerId) {
-      // Restart loop if refresh rate changed
-      this.restartTimer();
+    } else if (this.config.enabled) {
+      if (this.timerId) this.restartTimer(); // the refresh rate may have changed
+      // A new destination needs a new bridge socket: the old one kept sending
+      // to the address the studio had when output was switched on.
+      if (
+        this.config.targetIp !== prev.targetIp ||
+        this.config.targetPort !== prev.targetPort ||
+        this.config.protocol !== prev.protocol
+      ) {
+        this.reconnectDelayMs = RECONNECT_MIN_MS;
+        this.connectNetworkSocket();
+      }
     }
     this.notifyDiagnostics();
+  }
+
+  /** Points the streamer at another bridge (reconnects when output is on). */
+  public setBridgeUrl(url: string): void {
+    this.bridgeUrl = url;
+    if (this.config.enabled) this.connectNetworkSocket();
   }
 
   public getUniverseData(universe: number): Uint8Array {
@@ -106,9 +164,9 @@ export class DmxStreamer {
 
   public start(): void {
     if (this.timerId) return;
-    this.connectionState = 'streaming';
     this.lastFpsCalcTime = Date.now();
     this.framesSinceLastCalc = 0;
+    this.reconnectDelayMs = RECONNECT_MIN_MS;
     this.restartTimer();
     this.connectNetworkSocket();
     this.notifyDiagnostics();
@@ -119,6 +177,7 @@ export class DmxStreamer {
       clearInterval(this.timerId);
       this.timerId = null;
     }
+    this.cancelReconnect();
     this.disconnectNetworkSocket();
     this.connectionState = 'disconnected';
     this.currentFps = 0;
@@ -133,68 +192,111 @@ export class DmxStreamer {
     this.timerId = setInterval(() => this.streamTick(), intervalMs);
   }
 
-  private connectNetworkSocket(): void {
-    if (typeof WebSocket === 'undefined') return;
-    if (this.socket) {
-      try {
-        this.socket.close();
-      } catch {
-        // ignore
-      }
-      this.socket = null;
-    }
+  private setState(state: DmxConnectionState, error?: string): void {
+    this.connectionState = state;
+    if (error !== undefined) this.lastErrorMessage = error;
+    this.notifyDiagnostics();
+  }
 
-    // Connect to local DMX/UDP proxy bridge if enabled
-    const protocol = location?.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = this.config.targetIp === '127.0.0.1' || this.config.targetIp === 'localhost' ? '127.0.0.1' : this.config.targetIp;
-    const wsUrl = `${protocol}//${host}:${this.config.targetPort}/dmx`;
-
-    try {
-      this.connectionState = 'connecting';
-      this.socket = new WebSocket(wsUrl);
-      this.socket.binaryType = 'arraybuffer';
-
-      this.socket.onopen = () => {
-        this.connectionState = 'streaming';
-        this.notifyDiagnostics();
-      };
-
-      this.socket.onmessage = (event) => {
-        this.packetsReceived++;
-        if (event.data instanceof ArrayBuffer) {
-          this.handleInboundPacket(new Uint8Array(event.data));
-        }
-      };
-
-      this.socket.onerror = () => {
-        // Soft fallback to offline simulation mode
-        this.connectionState = 'streaming';
-        this.lastErrorMessage = 'Offline simulation mode (no proxy bridge)';
-        this.notifyDiagnostics();
-      };
-
-      this.socket.onclose = () => {
-        if (this.config.enabled) {
-          this.connectionState = 'streaming';
-        } else {
-          this.connectionState = 'disconnected';
-        }
-        this.notifyDiagnostics();
-      };
-    } catch (e) {
-      this.connectionState = 'streaming';
-      this.lastErrorMessage = e instanceof Error ? e.message : String(e);
+  private cancelReconnect(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
   }
 
+  private scheduleReconnect(): void {
+    this.cancelReconnect();
+    if (!this.config.enabled) return;
+    const delay = this.reconnectDelayMs;
+    this.reconnectDelayMs = Math.min(RECONNECT_MAX_MS, this.reconnectDelayMs * 2);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.config.enabled) this.connectNetworkSocket();
+    }, delay);
+  }
+
+  /** Opens the bridge socket for the current target, replacing any open one. */
+  private connectNetworkSocket(): void {
+    this.cancelReconnect();
+    this.disconnectNetworkSocket();
+    if (!isValidTargetHost(this.config.targetIp)) {
+      this.setState('error', `"${this.config.targetIp}" is not an IP address or host name`);
+      return;
+    }
+    const endpoint = bridgeEndpoint(this.bridgeUrl, '/dmx', {
+      host: this.config.targetIp,
+      port: this.config.targetPort,
+      protocol: this.config.protocol,
+    });
+    if (!endpoint.ok) {
+      this.setState('error', `Bridge URL: ${endpoint.error}`);
+      return;
+    }
+    this.endpoint = endpoint.url;
+    if (mixedContentBlocked(this.pageProtocol, endpoint.url)) {
+      this.setState('error', `This page is HTTPS, so the browser blocks ws:// to ${new URL(endpoint.url).host}. Run the bridge on this computer (127.0.0.1) or serve it over wss://.`);
+      return;
+    }
+    if (!this.socketFactory) {
+      this.setState('simulating', 'No WebSocket in this browser: simulating, nothing is sent');
+      return;
+    }
+
+    let socket: WebSocket;
+    try {
+      socket = this.socketFactory(endpoint.url);
+    } catch (e) {
+      this.setState('simulating', `Bridge unreachable (${e instanceof Error ? e.message : String(e)}): simulating, nothing is sent`);
+      this.scheduleReconnect();
+      return;
+    }
+    this.socket = socket;
+    socket.binaryType = 'arraybuffer';
+    this.setState('connecting');
+
+    socket.onopen = () => {
+      if (this.socket !== socket) return;
+      this.reconnectDelayMs = RECONNECT_MIN_MS;
+      this.lastErrorMessage = undefined;
+      this.setState('streaming');
+    };
+    socket.onmessage = (event) => {
+      if (this.socket !== socket) return;
+      this.packetsReceived++;
+      if (event.data instanceof ArrayBuffer) {
+        this.handleInboundPacket(new Uint8Array(event.data));
+      }
+    };
+    // Never 'streaming' here: without the bridge nothing reaches a fixture.
+    socket.onerror = () => {
+      if (this.socket !== socket) return;
+      this.lastErrorMessage =
+        'No bridge at ' + this.bridgeUrl + ' (run npm run bridge): simulating, nothing is sent.' +
+        bridgePortNote(this.config.protocol === 'sacn' ? 'sacn' : 'artnet', this.config.targetPort);
+    };
+    socket.onclose = () => {
+      if (this.socket !== socket) return;
+      this.socket = null;
+      if (!this.config.enabled) {
+        this.setState('disconnected');
+        return;
+      }
+      this.setState('simulating', this.lastErrorMessage ?? 'Bridge closed the connection: simulating, nothing is sent');
+      this.scheduleReconnect();
+    };
+  }
+
   private disconnectNetworkSocket(): void {
-    if (this.socket) {
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
       try {
-        this.socket.close();
+        socket.close();
       } catch {
         // ignore
       }
-      this.socket = null;
     }
   }
 
@@ -233,6 +335,10 @@ export class DmxStreamer {
   }
 
   private transmitUniverse(universe: number, channels: Uint8Array): void {
+    // Only an open bridge socket counts: a packet that goes nowhere is not "sent".
+    const socket = this.socket;
+    if (!socket || socket.readyState !== 1 /* WebSocket.OPEN */) return;
+    if (socket.bufferedAmount > MAX_BUFFERED_BYTES) return; // the bridge is behind: drop, do not queue
     let packet: Uint8Array;
     if (this.config.protocol === 'sacn') {
       packet = encodeSacnPacket(
@@ -251,15 +357,14 @@ export class DmxStreamer {
       );
     }
 
-    this.packetsSent++;
-    this.bytesSent += packet.byteLength;
-
-    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-      try {
-        this.socket.send(packet.buffer);
-      } catch (err) {
-        this.lastErrorMessage = err instanceof Error ? err.message : String(err);
-      }
+    try {
+      // The view itself, not packet.buffer: an encoder that returns a slice of
+      // a larger buffer would otherwise send the whole buffer.
+      socket.send(packet);
+      this.packetsSent++;
+      this.bytesSent += packet.byteLength;
+    } catch (err) {
+      this.lastErrorMessage = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -384,6 +489,7 @@ export class DmxStreamer {
       activeUniverses,
       lastStreamTime: this.lastStreamTime,
       lastErrorMessage: this.lastErrorMessage,
+      bridgeUrl: this.endpoint ?? this.bridgeUrl,
     };
 
     for (const listener of this.diagnosticsListeners) {
@@ -406,6 +512,7 @@ export class DmxStreamer {
       activeUniverses,
       lastStreamTime: this.lastStreamTime,
       lastErrorMessage: this.lastErrorMessage,
+      bridgeUrl: this.endpoint ?? this.bridgeUrl,
     };
   }
 }

@@ -1,0 +1,298 @@
+<!doctype html>
+<!-- The AR tools in the real app with no headset (no XR session, no
+     controllers): the wheel is pressed by sector id, as a trigger on it would
+     be, and a light is placed at a floor point, as the trigger on the ring
+     would place it (devHooks.ts arTools).
+       1. Lights (P4.5): Place: Light, then the Lights ring's sectors (Kelvin,
+          dim, cone, type, duplicate, delete). Each press changes the light,
+          sends its patch, and is one undo step: undoing them one by one walks
+          back to the scene as it was.
+       2. Convert room (P3.3), Dress > Build: a planes-only room capture is on
+          show; the first press puts up a 4-wall ghost and the sector reads
+          Apply 4 walls; the second builds them (one architecture_update) and
+          one undo takes them out. Arming Walls drops a pending ghost.
+       3. Set blockout (P4.7), Dress > Build > Blockout: a blockout made as
+          the studio makes it (offline grammar) puts Blockout on the Build
+          ring; Show C, Accept: its walls and props are built in one step, and
+          one undo takes them out.
+       4. Remove plan (P3), Dress > Plan: with a floor plan on the scene the
+          Plan ring has five sectors ending in Remove plan; pressing it takes
+          the plan off, sends one floor_plan_update { plan: null }, and one
+          undo brings the plan back.
+       5. Light aim (P3), Block: a grip hold on a placed light with the right
+          stick full right for 0.5 s (the arTools aimLight hook drives
+          beginLightAim, aimHeldLight and endLightAim; the squeeze handlers
+          and heldStickFrame are covered by test/unit/xrWiring.test.ts) turns
+          it pi/4 clockwise seen from above, sends one light_update, and one
+          undo restores the old aim.
+       6. B during a light aim hold (P3 fix), Block, with the seeded camera
+          active: B outside a hold sets a camera mark (one undo step); B
+          pressed through the real input wiring halfway through a hold sets
+          no mark and says to let go first, the hold still sends exactly one
+          light_update, and one undo restores the aim from before the hold.
+       7. Ping without a room (P2), Block > Edit: the Edit ring has eight
+          sectors ending in Ping; pressing it with no live room says a ping
+          needs one (the debug lines tools.status() reads) and sends nothing.
+     Serve: npm run smoke:headless -- ar-tools (starts vite.http.config.ts) -->
+<html>
+  <head><meta charset="utf-8" /><title>AR tools smoke</title></head>
+  <body>
+    <div id="landing"></div>
+    <div id="overlay" hidden></div>
+    <pre id="out" style="position:fixed;top:4px;right:8px;z-index:100000;color:#9f6;background:#000c;max-width:60vw;white-space:pre-wrap;font-size:11px">running…</pre>
+    <script type="module">
+      import { createCameraSetup, createScene } from '../src/model.ts';
+      import { planeLabel, transformPositions, triangulatePolygon } from '../src/scan.ts';
+
+      const out = document.getElementById('out');
+      const lines = [];
+      let failed = false;
+      const check = (cond, msg) => {
+        lines.push(`${cond ? 'ok  ' : 'FAIL'} ${msg}`);
+        if (!cond) failed = true;
+      };
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, ms = 4000) => {
+        const end = performance.now() + ms;
+        for (;;) {
+          const v = fn();
+          if (v || performance.now() > end) return v;
+          await sleep(50);
+        }
+      };
+
+      /** A plane piece as scanner.ts builds one: a rectangle in plane space, posed, ear-clipped. */
+      const planePiece = (center, X, n, hx, hz, raw) => {
+        const Z = [X[1] * n[2] - X[2] * n[1], X[2] * n[0] - X[0] * n[2], X[0] * n[1] - X[1] * n[0]];
+        const m = [X[0], X[1], X[2], 0, n[0], n[1], n[2], 0, Z[0], Z[1], Z[2], 0, center[0], center[1], center[2], 1];
+        const positions = new Float32Array(12);
+        const xz = new Float32Array(8);
+        [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].forEach(([x, z], i) => { positions[i * 3] = x; positions[i * 3 + 2] = z; xz[i * 2] = x; xz[i * 2 + 1] = z; });
+        transformPositions(positions, m);
+        return { label: planeLabel(raw), positions, indices: triangulatePolygon(xz) };
+      };
+
+      try {
+        // A fresh scene of our own, restored afterwards.
+        const saved = {};
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('setview.')) saved[k] = localStorage.getItem(k);
+        }
+        const base = createScene('ar tools smoke');
+        // One camera (active after the load): B in Block sets a camera mark on it (section 6).
+        createCameraSetup(base, { x: 0, y: 1.6, z: 2 }, { x: 0, y: 0, z: 0, w: 1 }, 35, '16:9');
+        const scene = JSON.parse(JSON.stringify(base));
+        localStorage.setItem('setview.scene.' + scene.id, JSON.stringify(scene));
+        localStorage.setItem('setview.currentScene', scene.id);
+        localStorage.setItem('setview.sceneIndex', JSON.stringify([{ id: scene.id, name: scene.name, updatedAt: Date.now(), actors: 0, cameras: 1 }]));
+        addEventListener('pagehide', () => {
+          for (const k of Object.keys(localStorage)) if (k.startsWith('setview.') && !(k in saved)) localStorage.removeItem(k);
+          for (const [k, v] of Object.entries(saved)) localStorage.setItem(k, v);
+        });
+
+        await import('../src/main.ts');
+        const hook = await waitFor(() => window.__setviewTest, 6000);
+        check(!!hook, 'dev test hook installed');
+        const tools = await hook.arTools();
+        const sentSince = (n) => hook.sentPatches().slice(n).map((p) => JSON.parse(p).type);
+
+        // --- 1. Lights ---
+        tools.setMode('block');
+        const n0 = hook.sceneLights().length;
+        let sent = hook.sentPatches().length;
+        tools.placeLightAt(0.5, 0, -2);
+        check(hook.sceneLights().length === n0 + 1, `Place: Light adds a light (${n0} -> ${hook.sceneLights().length})`);
+        check(sentSince(sent).includes('light_add'), `light_add sent (${sentSince(sent)})`);
+        await waitFor(() => hook.loadedLayers().includes('lightRig'));
+        check(hook.loadedLayers().includes('lightRig'), 'the fixture layer loaded with the first light');
+        tools.openRing('light');
+        const ringIds = tools.ring().map((s) => s.id);
+        check(['light-kelvin', 'light-dim', 'light-bright', 'light-cone-narrow', 'light-cone-wide', 'light-type', 'light-dup', 'light-delete'].every((id) => ringIds.includes(id)), `Lights ring: ${ringIds.join(' ')}`);
+        const states = [JSON.stringify(hook.sceneLights())];
+        const press = (id, what, ok) => {
+          const before = hook.sceneLights();
+          sent = hook.sentPatches().length;
+          tools.press(id);
+          const after = hook.sceneLights();
+          check(ok(before, after), `${id}: ${what}`);
+          check(sentSince(sent).length > 0, `${id} sent ${sentSince(sent).join(', ') || 'nothing'}`);
+          states.push(JSON.stringify(after));
+        };
+        const last = (ls) => ls[ls.length - 1];
+        press('light-kelvin', 'the next Kelvin preset', (b, a) => last(a).kelvin !== last(b).kelvin);
+        press('light-dim', 'half a stop down', (b, a) => last(a).intensity < last(b).intensity);
+        press('light-cone-wide', 'a wider cone', (b, a) => last(a).cone > last(b).cone);
+        press('light-type', 'the next type', (b, a) => last(a).type !== last(b).type);
+        press('light-dup', 'a copy', (b, a) => a.length === b.length + 1);
+        press('light-delete', 'deleted', (b, a) => a.length === b.length - 1);
+        // One undo per press, back to before the light was placed.
+        let undoneAll = true;
+        for (let i = states.length - 2; i >= 0; i--) {
+          hook.undo();
+          if (JSON.stringify(hook.sceneLights()) !== states[i]) {
+            undoneAll = false;
+            check(false, `undo ${states.length - 1 - i} did not restore step ${i}`);
+            break;
+          }
+        }
+        check(undoneAll, 'each Lights press was one undo step');
+        hook.undo();
+        check(hook.sceneLights().length === n0, `one more undo removes the placed light (${hook.sceneLights().length})`);
+
+        // --- 2. Convert room (Dress > Build) ---
+        tools.setMode('dress');
+        const hw = 3, hd = 2.5, h = 2.8;
+        hook.injectScan({
+          version: 1, id: `scan-ar-tools-${Date.now()}`, capturedAt: Date.now(),
+          meshes: [
+            planePiece([0, 0, 0], [1, 0, 0], [0, 1, 0], hw, hd, 'FLOOR'),
+            planePiece([0, h, 0], [1, 0, 0], [0, -1, 0], hw, hd, 'CEILING'),
+            planePiece([0, h / 2, -hd], [1, 0, 0], [0, 0, 1], hw, h / 2, 'WALL_FACE'),
+            planePiece([hw, h / 2, 0], [0, 0, 1], [-1, 0, 0], hd, h / 2, 'WALL_FACE'),
+            planePiece([0, h / 2, hd], [-1, 0, 0], [0, 0, -1], hw, h / 2, 'WALL_FACE'),
+            planePiece([-hw, h / 2, 0], [0, 0, -1], [1, 0, 0], hd, h / 2, 'WALL_FACE'),
+            planePiece([hw - 0.01, 1.025, 0], [0, 0, 1], [-1, 0, 0], 0.45, 1.025, 'DOOR_FRAME'),
+          ],
+        });
+        tools.openRing('build');
+        let lastSector = tools.ring().at(-1);
+        check(lastSector?.id === 'build-convert' && lastSector.label === 'Convert\nroom', `Build ring ends in Convert room (${JSON.stringify(lastSector)})`);
+        tools.press('build-convert');
+        await waitFor(() => tools.convertGhostWalls() === 4);
+        check(tools.convertGhostWalls() === 4, `a 4-wall ghost (${tools.convertGhostWalls()})`);
+        await waitFor(() => tools.ring().at(-1)?.label === 'Apply\n4 walls');
+        check(tools.ring().at(-1)?.label === 'Apply\n4 walls', `the sector reads Apply 4 walls (${JSON.stringify(tools.ring().at(-1)?.label)})`);
+        const w0 = hook.sceneWallCount();
+        sent = hook.sentPatches().length;
+        tools.press('build-convert');
+        check(hook.sceneWallCount() === w0 + 4, `Apply builds 4 walls (${w0} -> ${hook.sceneWallCount()})`);
+        check(sentSince(sent).includes('architecture_update'), `architecture_update sent (${sentSince(sent)})`);
+        check(tools.convertGhostWalls() === 0, 'the ghost is gone');
+        hook.undo();
+        check(hook.sceneWallCount() === w0, `one undo takes the converted walls out (${hook.sceneWallCount()})`);
+        // A pending ghost is dropped by arming another build tool.
+        tools.openRing('build');
+        tools.press('build-convert');
+        await waitFor(() => tools.convertGhostWalls() === 4);
+        tools.press('build-walls');
+        check(tools.convertGhostWalls() === 0, 'arming Walls drops a pending Convert room ghost');
+        tools.press('build-walls'); // disarm
+
+        // --- 3. Set blockout (Dress > Build > Blockout) ---
+        const count = await hook.blockout('three-wall office 14 by 12, 10 ft walls, door stage left, window upstage, desk and two chairs');
+        check(count === 3, `3 blockout candidates (${count})`);
+        tools.openRing('build');
+        lastSector = tools.ring().at(-1);
+        check(lastSector?.id === 'sub-blockout' && lastSector.label === 'Blockout ▸\nA of 3', `Build ring offers the blockout (${JSON.stringify(lastSector)})`);
+        tools.press('sub-blockout');
+        check(tools.ring().map((s) => s.id).join() === 'blockout-0,blockout-1,blockout-2,blockout-accept,blockout-discard', `Blockout ring: ${tools.ring().map((s) => s.label.replace('\n', ' ')).join(' | ')}`);
+        tools.press('blockout-2');
+        check(tools.ring()[2].label === 'Show C ●', `Show C picks C (${tools.ring()[2].label})`);
+        const ghost = await waitFor(() => (hook.blockoutGhost().walls ? hook.blockoutGhost() : null));
+        check(ghost?.walls === 3 && ghost?.props === 3, `ghost of C: ${JSON.stringify(ghost)}`);
+        const w1 = hook.sceneWallCount();
+        const p1 = hook.renderedPropCount();
+        sent = hook.sentPatches().length;
+        tools.press('blockout-accept');
+        check(hook.sceneWallCount() === w1 + 3, `Accept builds C's 3 walls (${w1} -> ${hook.sceneWallCount()})`);
+        const propsIn = await waitFor(() => hook.renderedPropCount() === p1 + 3);
+        check(!!propsIn, `and its 3 props (${p1} -> ${hook.renderedPropCount()})`);
+        const types = sentSince(sent);
+        check(types[0] === 'architecture_update' && types.filter((t) => t === 'prop_add').length === 3, `patches: ${types.join(', ')}`);
+        check(hook.blockoutGhost().walls === 0, 'the ghost is gone');
+        check(tools.ring().at(-1)?.id === 'build-convert', 'the wheel is back on the Build ring, Blockout gone');
+        hook.undo();
+        check(hook.sceneWallCount() === w1, `one undo takes the blockout walls out (${hook.sceneWallCount()})`);
+        const propsOut = await waitFor(() => hook.renderedPropCount() === p1);
+        check(!!propsOut, `and its props (${hook.renderedPropCount()})`);
+
+        // --- 4. Remove plan (Dress > Plan) ---
+        tools.setMode('dress');
+        hook.setFloorPlan({
+          blobId: 'blob-smoke-plan', format: 'png', name: 'smoke plan', widthPx: 1000, heightPx: 800, metersPerPixel: 0.01,
+          position: { x: 0, y: 0, z: 0 }, rotationY: 0, opacity: 0.6, calibrated: false,
+        });
+        check(hook.sceneSnapshot().floorPlan?.blobId === 'blob-smoke-plan', 'a floor plan on the scene');
+        tools.openRing('plan');
+        const planIds = tools.ring().map((s) => s.id);
+        check(planIds.length === 5 && planIds.at(-1) === 'plan-remove', `Plan ring: ${planIds.join(' ')}`);
+        check(tools.ring().at(-1)?.label === 'Remove\nplan', `its last sector reads Remove plan (${JSON.stringify(tools.ring().at(-1)?.label)})`);
+        sent = hook.sentPatches().length;
+        tools.press('plan-remove');
+        check(!('floorPlan' in hook.sceneSnapshot()), 'Remove plan takes the plan off the scene');
+        const planPatches = hook.sentPatches().slice(sent).map((p) => JSON.parse(p));
+        check(planPatches.length === 1 && planPatches[0].type === 'floor_plan_update' && planPatches[0].plan === null, `one floor_plan_update with plan null (${JSON.stringify(planPatches)})`);
+        hook.undo();
+        check(hook.sceneSnapshot().floorPlan?.blobId === 'blob-smoke-plan', 'one undo brings the plan back');
+
+        // --- 5. Light aim (Block): grip hold + right stick ---
+        tools.setMode('block');
+        tools.placeLightAt(0.5, 0, -2);
+        const aimed = hook.sceneLights().at(-1);
+        const aim0 = aimed ? tools.lightAim(aimed.id) : null;
+        check(!!aim0, `a light to aim (${aimed?.id})`);
+        if (aimed && aim0) {
+          sent = hook.sentPatches().length;
+          const held = tools.aimLight(aimed.id, 1, 0, 0.5);
+          const aim1 = tools.lightAim(aimed.id);
+          // rotationY wraps to (-pi, pi]: compare the turn, not the raw values.
+          const turn = (((aim0.rotationY - aim1.rotationY) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
+          check(held, 'the hold starts on the light');
+          check(Math.abs(turn - Math.PI / 4) < 1e-6, `stick right for 0.5 s turns it ${turn.toFixed(4)} rad clockwise (want ${(Math.PI / 4).toFixed(4)})`);
+          check(aim1.rotationX === aim0.rotationX, `no tilt without stick Y (${aim0.rotationX} -> ${aim1.rotationX})`);
+          const aimPatches = sentSince(sent);
+          check(aimPatches.length === 1 && aimPatches[0] === 'light_update', `exactly one light_update (${aimPatches.join(', ') || 'nothing'})`);
+          hook.undo();
+          const aim2 = tools.lightAim(aimed.id);
+          check(aim2?.rotationY === aim0.rotationY && aim2?.rotationX === aim0.rotationX, `one undo restores the old aim (${aim2?.rotationY} vs ${aim0.rotationY})`);
+          check(tools.aimLight('no-such-light', 1, 0, 0.5) === false, 'no hold on a light that is not in the scene');
+
+          // --- 6. B mid-hold: no Mark, no undo step of its own ---
+          const marks = () => tools.cameraMarks()[0] ?? 0;
+          const m0 = marks();
+          tools.pressButton('right', 'b');
+          check(marks() === m0 + 1, `B outside a hold sets a camera mark (${m0} -> ${marks()})`);
+          hook.undo();
+          check(marks() === m0, `one undo takes that mark back (${marks()})`);
+          const start = tools.lightAim(aimed.id);
+          sent = hook.sentPatches().length;
+          let midMarks = -1;
+          let midNote = null;
+          const heldB = tools.aimLight(aimed.id, 1, 0, 0.5, () => {
+            tools.pressButton('right', 'b');
+            midMarks = marks();
+            midNote = tools.statusNote();
+          });
+          check(heldB, 'a hold with B pressed halfway through');
+          check(midMarks === m0, `B mid-hold sets no mark (${m0} -> ${midMarks})`);
+          check(midNote === 'Let go of the light first: the grip is aiming it.', `B mid-hold says to let go first (${midNote})`);
+          const bPatches = sentSince(sent);
+          check(bPatches.length === 1 && bPatches[0] === 'light_update', `still exactly one light_update (${bPatches.join(', ') || 'nothing'})`);
+          hook.undo();
+          const back = tools.lightAim(aimed.id);
+          check(back?.rotationY === start?.rotationY && back?.rotationX === start?.rotationX, `one undo restores the aim from before the hold (${back?.rotationY} vs ${start?.rotationY})`);
+          check(marks() === m0, `no mark left behind (${marks()})`);
+        }
+
+        // --- 7. Ping without a room (P2): Edit > Ping needs a live room, sends nothing ---
+        tools.setMode('block');
+        tools.openRing('edit');
+        const editIds = tools.ring().map((s) => s.id);
+        check(editIds.length === 8 && editIds.at(-1) === 'ping', `Edit ring ends in Ping (${editIds.join(' ')})`);
+        sent = hook.sentPatches().length;
+        tools.press('ping');
+        const pingLines = tools.status();
+        check(pingLines.some((l) => l.includes('live room')), `Ping without a room says it needs a live room (${pingLines.join(' | ')})`);
+        check(hook.sentPatches().length === sent, `and sends nothing (${sentSince(sent).join(', ') || 'nothing'})`);
+
+        out.textContent = `AR-TOOLS-SMOKE ${failed ? 'FAIL' : 'PASS'}\n${lines.join('\n')}`;
+        if (failed) out.style.color = '#f66';
+      } catch (e) {
+        out.textContent = `AR-TOOLS-SMOKE ERROR ${e.message}\n${lines.join('\n')}`;
+        out.style.color = '#f66';
+        console.error(e);
+      }
+    </script>
+  </body>
+</html>

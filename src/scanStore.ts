@@ -49,6 +49,14 @@ export class ScanStore {
    * any saved scene points at it.
    */
   private writtenThisSession = new Set<string>();
+  /**
+   * Tombstones: ids deleted while the database was not open. Without them a
+   * scan deleted during a slow open came back once the open finished. They are
+   * applied in the first write after the open, and hidden from reads until then.
+   */
+  private pendingDeletes = new Set<string>();
+  /** clearAllScans ran while the database was not open. */
+  private pendingClear = false;
 
   private readonly conn: IdbConnection;
 
@@ -80,28 +88,50 @@ export class ScanStore {
     return this.conn.whenOpen();
   }
 
-  /** Writes the scans held in memory once the database opens (late or reopened). */
+  /**
+   * Once the database opens (late or reopened): applies the deletes made while
+   * it was closed, then writes the scans held in memory. One transaction, so the
+   * deletes land before any read the page makes next.
+   */
   private saveHeld(db: IDBDatabase): void {
     const held = [...this.memory.values()];
-    if (held.length === 0) return;
+    const deletes = [...this.pendingDeletes];
+    const clear = this.pendingClear;
+    if (held.length === 0 && deletes.length === 0 && !clear) return;
     let reported = false; // a failed request fires both onerror and onabort
     const failed = () => {
       if (reported) return;
       reported = true;
-      this.onError('storage opened, but saving the scans held in memory failed (storage full?); Export the scene to keep them');
+      if (held.length > 0) this.onError('storage opened, but saving the scans held in memory failed (storage full?); Export the scene to keep them');
+      else console.warn('[setview] applying scan deletes after a late storage open failed; retried on the next open');
     };
     try {
       const tx = db.transaction(STORE, 'readwrite');
       const store = tx.objectStore(STORE);
+      if (clear) store.clear();
+      for (const id of deletes) store.delete(id);
       for (const scan of held) store.put(scan, scan.id);
       tx.oncomplete = () => {
+        if (clear) this.pendingClear = false;
+        for (const id of deletes) this.pendingDeletes.delete(id);
         for (const scan of held) if (this.memory.get(scan.id) === scan) this.memory.delete(scan.id);
         const n = held.length;
-        this.onNotice(`storage opened: ${n === 1 ? 'the scan' : `${n} scans`} held in memory ${n === 1 ? 'is' : 'are'} now saved on this device`);
+        if (n > 0) this.onNotice(`storage opened: ${n === 1 ? 'the scan' : `${n} scans`} held in memory ${n === 1 ? 'is' : 'are'} now saved on this device`);
       };
       tx.onerror = tx.onabort = failed;
     } catch {
       failed();
+    }
+  }
+
+  /** Remembers a delete to apply when the database opens; nothing to do when there is none. */
+  private tombstone(id: string | null): void {
+    if (this.conn.state === 'unavailable') return;
+    if (id === null) {
+      this.pendingClear = true;
+      this.pendingDeletes.clear();
+    } else {
+      this.pendingDeletes.add(id);
     }
   }
 
@@ -113,6 +143,7 @@ export class ScanStore {
     // blob lands in IndexedDB or in the memory fallback under this same id.
     this.sizeCache.set(scan.id, estimateScanSizeBytes(scan));
     this.writtenThisSession.add(scan.id);
+    this.pendingDeletes.delete(scan.id); // a put after a delete wins, as it would in IndexedDB
     const db = await this.open();
     if (!db) {
       this.memory.set(scan.id, scan);
@@ -124,19 +155,25 @@ export class ScanStore {
       return false;
     }
     return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).put(scan, scan.id);
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = tx.onabort = () => {
-          this.memory.set(scan.id, scan);
-          this.onError('scan save failed (kept in memory); Export the scene to keep it');
-          resolve(false);
-        };
-      } catch {
+      let settled = false; // a failed request fires both onerror and onabort: report once
+      const fail = () => {
+        if (settled) return;
+        settled = true;
         this.memory.set(scan.id, scan);
         this.onError('scan save failed (kept in memory); Export the scene to keep it');
         resolve(false);
+      };
+      try {
+        const tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).put(scan, scan.id);
+        tx.oncomplete = () => {
+          if (settled) return;
+          settled = true;
+          resolve(true);
+        };
+        tx.onerror = tx.onabort = fail;
+      } catch {
+        fail();
       }
     });
   }
@@ -145,13 +182,16 @@ export class ScanStore {
   async getScan(id: string): Promise<LocationScan | null> {
     const mem = this.memory.get(id);
     if (mem) return mem;
+    if (this.pendingDeletes.has(id) || this.pendingClear) return null;
     const db = await this.open();
     if (!db) return null;
     return new Promise((resolve) => {
       try {
-        const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(id);
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).get(id);
         req.onsuccess = () => resolve(isLocationScan(req.result) ? req.result : null);
         req.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
       } catch {
         resolve(null);
       }
@@ -161,8 +201,12 @@ export class ScanStore {
   /** Deletes a scan from both persistent storage and memory cache. */
   async deleteScan(id: string): Promise<void> {
     this.memory.delete(id);
+    this.sizeCache.delete(id);
     const db = await this.open();
-    if (!db) return;
+    if (!db) {
+      this.tombstone(id);
+      return;
+    }
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE, 'readwrite');
@@ -180,15 +224,20 @@ export class ScanStore {
     const db = await this.open();
     if (!db) return [...ids];
     return new Promise((resolve) => {
+      const done = () => resolve([...ids]);
       try {
-        const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAllKeys();
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).getAllKeys();
         req.onsuccess = () => {
-          for (const k of req.result) if (typeof k === 'string') ids.add(k);
-          resolve([...ids]);
+          if (!this.pendingClear) {
+            for (const k of req.result) if (typeof k === 'string' && !this.pendingDeletes.has(k)) ids.add(k);
+          }
+          done();
         };
-        req.onerror = () => resolve([...ids]);
+        req.onerror = done;
+        tx.onabort = done;
       } catch {
-        resolve([...ids]);
+        done();
       }
     });
   }
@@ -237,8 +286,12 @@ export class ScanStore {
   /** Clears all scans in both storage and memory cache. */
   async clearAllScans(): Promise<void> {
     this.memory.clear();
+    this.sizeCache.clear();
     const db = await this.open();
-    if (!db) return;
+    if (!db) {
+      this.tombstone(null);
+      return;
+    }
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE, 'readwrite');

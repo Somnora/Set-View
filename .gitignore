@@ -8,4 +8,6 @@ __pycache__/
 # LAN drop box uploads (npm run dev only)
 drop/
 *.pyc
+# Failure logs from npm run verify:unreal (test/unreal-headless.py)
+unreal-*.log
 

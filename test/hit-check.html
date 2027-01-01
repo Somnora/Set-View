@@ -6,7 +6,10 @@
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --window-size=1000,800 \
          --virtual-time-budget=8000 --dump-dom \
-         https://localhost:5175/test/hit-check.html -->
+         http://localhost:5174/test/hit-check.html
+     Serve: npm run smoke:headless -- hit-check --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/hit-check.html -->
 <html>
   <head><meta charset="utf-8" /><title>hit check</title></head>
   <body>

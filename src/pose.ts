@@ -12,10 +12,13 @@
 //   - per-joint rotations (hip/knee/shoulder), mirrored L/R, plus an optional
 //     outward leg splay for cross-legged.
 //
-// Angle signs follow three.js: a positive rotation.x on a downward-hanging
-// pivot swings it toward -Z (forward). Values here are a considered first pass;
-// like WRIST_POS and FRAME_LINE_DIST they are visually tuned on-headset (the
-// tests assert structure/finiteness, not aesthetics).
+// These are the numbers of the plain figure; bodyRot and bodyLift also place
+// the figures of the exporters and the Unreal importer. People play a captured
+// movement for each stance instead (STANCE_MOVES in movement.ts).
+//
+// Angle signs: an actor faces +Z, and a positive limb angle swings the limb
+// forward, that way (a knee bends with a negative one). L and R are the
+// actor's own left and right.
 // ---------------------------------------------------------------------------
 
 export type StanceId =
@@ -25,6 +28,8 @@ export type StanceId =
   | 'seated-chair'
   | 'seated-lounge'
   | 'seated-cross'
+  | 'seated-driving'
+  | 'seated-car'
   | 'seated_arms_thighs'
   | 'seated_leaning_table'
   | 'standing_point'
@@ -46,21 +51,21 @@ export interface PoseTargets {
   bodyRot: { x: number; y: number; z: number };
   /** Vertical offset of the body group, meters (negative lowers the hips). */
   bodyLift: number;
-  /** Hip pivot rotation.x; + swings the thigh forward (-Z). Mirrored L/R. */
+  /** Hip angle; + swings the thigh forward. Mirrored L/R. */
   hip: number;
-  /** Knee pivot rotation.x; bends the shin relative to the thigh. */
+  /** Knee angle; - bends the shin back relative to the thigh. */
   knee: number;
   /** Spine rotation.x; tilts torso forward/back relative to hips. */
   spine: number;
-  /** Shoulder pivot rotation.x; + swings the arms forward. Default fallback. */
+  /** Shoulder angle; + swings the arms forward. Default fallback. */
   shoulder: number;
-  /** Right shoulder pivot rotation.x. */
+  /** Right shoulder angle. */
   shoulderR: number;
-  /** Left shoulder pivot rotation.x. */
+  /** Left shoulder angle. */
   shoulderL: number;
-  /** Right elbow pivot rotation.x; bends lower arm. */
+  /** Right elbow angle; + bends the forearm up and forward. */
   elbowR: number;
-  /** Left elbow pivot rotation.x; bends lower arm. */
+  /** Left elbow angle; + bends the forearm up and forward. */
   elbowL: number;
   /** Outward leg splay (leg pivot rotation.z), mirrored L/R. 0 for most poses. */
   legSplay: number;
@@ -265,6 +270,39 @@ export const STANCES: readonly PoseTargets[] = [
     elbowL: 0,
     legSplay: 0.5,
   },
+  // In a car the floor under the heels is nearer to the seat than a chair's: the origin is on that floor.
+  {
+    id: 'seated-driving',
+    name: 'In a car (driving)',
+    short: 'Drive',
+    bodyRot: { x: 0, y: 0, z: 0 },
+    bodyLift: -0.432,
+    hip: 1.4,
+    knee: -0.85,
+    spine: -0.25,
+    shoulder: 1.15,
+    shoulderR: 1.15,
+    shoulderL: 1.15,
+    elbowR: 0.35,
+    elbowL: 0.35,
+    legSplay: 0.08,
+  },
+  {
+    id: 'seated-car',
+    name: 'In a car (passenger)',
+    short: 'Ride',
+    bodyRot: { x: 0, y: 0, z: 0 },
+    bodyLift: -0.432,
+    hip: 1.4,
+    knee: -0.85,
+    spine: -0.25,
+    shoulder: 0.6,
+    shoulderR: 0.6,
+    shoulderL: 0.6,
+    elbowR: 0.35,
+    elbowL: 0.35,
+    legSplay: 0.08,
+  },
   {
     id: 'lying-up',
     name: 'Lying flat (face up)',
@@ -298,10 +336,11 @@ export const STANCES: readonly PoseTargets[] = [
     legSplay: 0.05,
   },
   {
+    // On the side, the head to the left of someone looking at the actor, the face where the actor's heading points.
     id: 'lying-left',
-    name: 'Lying on side (facing left)',
+    name: 'Lying on side (head left)',
     short: 'Side L',
-    bodyRot: { x: -HALF_PI, y: 0, z: HALF_PI },
+    bodyRot: { x: 0, y: 0, z: HALF_PI },
     bodyLift: 0,
     hip: 0.15,
     knee: -0.25,
@@ -315,9 +354,9 @@ export const STANCES: readonly PoseTargets[] = [
   },
   {
     id: 'lying-right',
-    name: 'Lying on side (facing right)',
+    name: 'Lying on side (head right)',
     short: 'Side R',
-    bodyRot: { x: -HALF_PI, y: 0, z: -HALF_PI },
+    bodyRot: { x: 0, y: 0, z: -HALF_PI },
     bodyLift: 0,
     hip: 0.15,
     knee: -0.25,
@@ -339,8 +378,17 @@ export function isStanceId(id: unknown): id is StanceId {
 }
 
 /** Pose targets for a stance id, falling back to standing for anything unknown. */
+/** Stances by id, built once: poseFor runs every frame for held stances and must not allocate. */
+const STANCE_BY_ID: ReadonlyMap<string, PoseTargets> = new Map(STANCES.map((p) => [p.id, p]));
+
+/** Whether a stance has the whole body down flat. */
+export function isLying(stance: StanceId | string | undefined): boolean {
+  const { x, z } = poseFor(stance).bodyRot;
+  return Math.abs(x) > 1 || Math.abs(z) > 1;
+}
+
 export function poseFor(id: string | undefined): PoseTargets {
-  return STANCES.find((p) => p.id === id) ?? STANCES[0];
+  return (id !== undefined ? STANCE_BY_ID.get(id) : undefined) ?? STANCES[0];
 }
 
 /**

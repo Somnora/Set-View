@@ -1,38 +1,28 @@
 // ---------------------------------------------------------------------------
 // Keyframe capture, ghost-footprint/path visuals, 3D dolly rails, and playback.
-// Pure timeline math lives in timeline.ts; this file drives the visuals.
+// The maths is pure and elsewhere: timeline.ts for actors, cameraMove.ts for
+// cameras. Playback moves models only; it never writes to the scene.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
 import type { ActorData, CameraSetupData, SceneData } from './model.ts';
+import type { Vec3 } from './types/primitives.ts';
 import {
   addCameraKeyframe,
   addKeyframe,
-  DEFAULT_DOLLY_SPEED_MS,
   MAX_CAMERA_KEYFRAMES,
   MAX_KEYFRAMES,
+  vecDistance,
 } from './model.ts';
-import {
-  buildCameraTimeline,
-  buildTimeline,
-  generateDollyRail,
-  lerpAngle,
-  sampleCameraTimeline,
-  sampleTimeline,
-  type CameraTimeline,
-  type Timeline,
-} from './timeline.ts';
+import { framingOf } from './cameraSubject.ts';
+import type { ShotFramingTelemetry } from './lens.ts';
+import { cameraAt, cameraPlace, cameraTimeline, pathPoints, planCamera, type CameraPlan } from './cameraMove.ts';
+import { actorOnPath, actorPlace, buildTimeline, type Timeline } from './timeline.ts';
 import { poseFor } from './pose.ts';
-import {
-  advanceTransport,
-  cyclePlaybackRate,
-  secondsToSmpte,
-  stepTransportFrames,
-  type TransportState,
-} from './timecode.ts';
+import { advanceTransport, createTransportState, cyclePlaybackRate, secondsToSmpte, stepTransportFrames } from './timecode.ts';
 import type { ActorManager, ActorObject } from './actors.ts';
 import type { CameraSystem, CamObject } from './cameraView.ts';
-import { disposeTree, makeLabel } from './ui.ts';
+import { disposeTree, makeLabel } from './ui/spatialPrimitives.ts';
 import { globalSpatialSoundEngine } from './soundEngine.ts';
 import {
   CUE_TYPE_COLORS,
@@ -43,27 +33,22 @@ export class KeyframeSystem {
   /** Footprints, actor paths, and 3D camera dolly rails; child of contentRoot. */
   readonly vizGroup = new THREE.Group();
 
-  playing = false;
-  /** Playhead in seconds. */
-  t = 0;
-  duration = 0;
-  playbackRate = 1.0;
-  loopInS: number | null = null;
-  loopOutS: number | null = null;
-  isLooping = false;
+  /** The playhead; the accessors below are how the rest of the app sees it. */
+  private transport = createTransportState();
 
   private scene: SceneData;
   private actors: ActorManager;
   private cams: CameraSystem | null = null;
   private actorTimelines = new Map<string, Timeline>();
-  private cameraTimelines = new Map<string, CameraTimeline>();
+  /** The cameras that move or follow somebody. */
+  private cameraPlans = new Map<string, CameraPlan>();
+  private readonly place = actorPlace();
   private vizPerActor = new Map<string, THREE.Group>();
   private vizPerCamera = new Map<string, THREE.Group>();
   private vizAudioCues = new THREE.Group();
 
   /** True once playback poses have been applied (until stop()). */
   private posesApplied = false;
-  private smoothedRotY = new Map<string, number>();
   onChange: () => void = () => {};
 
   constructor(scene: SceneData, actors: ActorManager, cams: CameraSystem | null = null) {
@@ -93,7 +78,6 @@ export class KeyframeSystem {
     }
     this.vizPerCamera.clear();
     this.actorTimelines.clear();
-    this.cameraTimelines.clear();
 
     for (const a of scene.actors) this.rebuildForActor(a);
     for (const c of scene.cameras) this.rebuildForCamera(c);
@@ -157,20 +141,11 @@ export class KeyframeSystem {
 
   // --- Camera Keyframe & Dolly Rail Capture ----------------------------------
 
-  /**
-   * Stores the camera's current pose, focal length, and focus distance as a keyframe mark.
-   */
+  /** Stores the camera as it is now (place, lens and focus) as its next mark. */
   captureCamera(camObj: CamObject): 'ok' | 'full' {
-    const ok = addCameraKeyframe(
-      camObj.data,
-      camObj.data.position,
-      camObj.data.rotation,
-      camObj.data.lensFocalLength,
-      camObj.data.focusDistanceM,
-      camObj.data.focusTargetActorId,
-      1.0,
-    );
-    if (!ok) return 'full';
+    const { data } = camObj;
+    const now = this.cams?.shotNow(camObj) ?? data;
+    if (!addCameraKeyframe(data, now.position, now.rotation, now.lensFocalLength, data.focusDistanceM, data.focusTargetActorId)) return 'full';
     this.rebuildForCamera(camObj.data);
     this.recomputeDuration();
     this.onChange();
@@ -207,12 +182,32 @@ export class KeyframeSystem {
       disposeTree(g);
       this.vizPerCamera.delete(cameraId);
     }
-    this.cameraTimelines.delete(cameraId);
     this.recomputeDuration();
     if (this.posesApplied && this.duration <= 0) this.stop();
   }
 
   // --- Playback Controls -----------------------------------------------------
+
+  get playing(): boolean {
+    return this.transport.isPlaying;
+  }
+
+  /** Playhead in seconds. */
+  get t(): number {
+    return this.transport.currentTimeS;
+  }
+
+  get duration(): number {
+    return this.transport.durationS;
+  }
+
+  get playbackRate(): number {
+    return this.transport.playbackRate;
+  }
+
+  get isLooping(): boolean {
+    return this.transport.isLooping;
+  }
 
   get smpteTimecode(): string {
     return secondsToSmpte(this.t, 24).formatted;
@@ -223,14 +218,15 @@ export class KeyframeSystem {
   }
 
   play(): void {
-    if (this.duration <= 0) return;
-    if (this.t >= this.duration && this.playbackRate > 0) this.t = 0;
-    if (this.t <= 0 && this.playbackRate < 0) this.t = this.duration;
-    this.playing = true;
+    const s = this.transport;
+    if (s.durationS <= 0) return;
+    if (s.currentTimeS >= s.durationS && s.playbackRate > 0) s.currentTimeS = 0;
+    if (s.currentTimeS <= 0 && s.playbackRate < 0) s.currentTimeS = s.durationS;
+    s.isPlaying = true;
   }
 
   pause(): void {
-    this.playing = false;
+    this.transport.isPlaying = false;
   }
 
   togglePlay(): boolean {
@@ -245,59 +241,44 @@ export class KeyframeSystem {
   /** Steps playhead by delta frames (24fps SMPTE). */
   stepFrames(deltaFrames: number, fps = 24): void {
     if (this.duration <= 0) return;
-    const st: TransportState = {
-      currentTimeS: this.t,
-      durationS: this.duration,
-      isPlaying: this.playing,
-      playbackRate: this.playbackRate,
-      loopInS: this.loopInS,
-      loopOutS: this.loopOutS,
-      isLooping: this.isLooping,
-    };
-    const nextSt = stepTransportFrames(st, deltaFrames, fps);
-    this.t = nextSt.currentTimeS;
-    this.playing = false;
-    this.applyPoses(0);
+    this.transport = stepTransportFrames(this.transport, deltaFrames, fps);
+    this.applyPoses();
   }
 
-  setInPoint(timeS?: number): void {
-    const mark = timeS !== undefined ? timeS : this.t;
-    this.loopInS = Math.max(0, Math.min(this.duration, mark));
-    if (this.loopOutS !== null && this.loopOutS < this.loopInS) {
-      this.loopOutS = null;
-    }
-    this.isLooping = this.loopOutS !== null;
+  setInPoint(timeS = this.t): void {
+    const s = this.transport;
+    s.loopInS = Math.max(0, Math.min(s.durationS, timeS));
+    if (s.loopOutS !== null && s.loopOutS < s.loopInS) s.loopOutS = null;
+    s.isLooping = s.loopOutS !== null;
   }
 
-  setOutPoint(timeS?: number): void {
-    const mark = timeS !== undefined ? timeS : this.t;
-    this.loopOutS = Math.max(0, Math.min(this.duration, mark));
-    if (this.loopInS !== null && this.loopInS > this.loopOutS) {
-      this.loopInS = null;
-    }
-    this.isLooping = this.loopInS !== null;
+  setOutPoint(timeS = this.t): void {
+    const s = this.transport;
+    s.loopOutS = Math.max(0, Math.min(s.durationS, timeS));
+    if (s.loopInS !== null && s.loopInS > s.loopOutS) s.loopInS = null;
+    s.isLooping = s.loopInS !== null;
   }
 
   clearLoop(): void {
-    this.loopInS = null;
-    this.loopOutS = null;
-    this.isLooping = false;
+    this.transport.loopInS = null;
+    this.transport.loopOutS = null;
+    this.transport.isLooping = false;
   }
 
-  toggleLoop(enable?: boolean): boolean {
-    this.isLooping = enable !== undefined ? enable : !this.isLooping;
-    return this.isLooping;
+  toggleLoop(enable = !this.isLooping): boolean {
+    this.transport.isLooping = enable;
+    return enable;
   }
 
   cycleRate(reverse = false): number {
-    this.playbackRate = cyclePlaybackRate(this.playbackRate, reverse);
+    this.transport.playbackRate = cyclePlaybackRate(this.playbackRate, reverse);
     return this.playbackRate;
   }
 
-  /** Stops playback and returns actors and cameras to their rest positions. */
+  /** Stops playback; actors and cameras go back to where the scene has them. */
   stop(): void {
-    this.playing = false;
-    this.t = 0;
+    this.transport.isPlaying = false;
+    this.transport.currentTimeS = 0;
     globalSpatialSoundEngine.stopAll();
     if (this.posesApplied) {
       // Restore actors
@@ -308,22 +289,13 @@ export class KeyframeSystem {
         }
       }
       // Restore cameras
-      if (this.cams) {
-        for (const cam of this.cams.all()) {
-          const kfs = cam.data.keyframes;
-          if (kfs && kfs.length > 0) {
-            const firstKf = kfs[0];
-            cam.root.position.set(firstKf.position.x, firstKf.position.y, firstKf.position.z);
-            cam.root.quaternion.set(firstKf.rotation.x, firstKf.rotation.y, firstKf.rotation.z, firstKf.rotation.w);
-            cam.data.lensFocalLength = firstKf.lensFocalLength;
-            cam.currentFocusDistanceM = firstKf.focusDistanceM;
-            this.cams.refreshCamera(cam.data.id);
-          }
-        }
+      for (const cam of this.cams?.all() ?? []) {
+        if (!cam.move) continue;
+        cam.move = null;
+        this.cams!.refreshCamera(cam.data.id);
       }
       this.posesApplied = false;
     }
-    this.smoothedRotY.clear();
   }
 
   get isPlaying(): boolean {
@@ -333,10 +305,9 @@ export class KeyframeSystem {
   /** Scrubs the playhead to a normalized position (pauses playback). */
   scrubTo(u: number): void {
     if (this.duration <= 0) return;
-    this.playing = false;
-    const clamped = Math.max(0, Math.min(1, u));
-    this.t = clamped * this.duration;
-    this.applyPoses(0);
+    this.transport.isPlaying = false;
+    this.transport.currentTimeS = Math.max(0, Math.min(1, u)) * this.duration;
+    this.applyPoses();
     this.syncAudio();
   }
 
@@ -353,134 +324,98 @@ export class KeyframeSystem {
     return this.posesApplied || this.playing;
   }
 
-  /** Advance and pose actors and cameras. Call once per frame. */
+  /** Advance and pose actors and cameras. Call once per frame; allocates nothing without audio cues. */
   tick(dt: number): void {
-    if (this.playing) {
-      const st: TransportState = {
-        currentTimeS: this.t,
-        durationS: this.duration,
-        isPlaying: this.playing,
-        playbackRate: this.playbackRate,
-        loopInS: this.loopInS,
-        loopOutS: this.loopOutS,
-        isLooping: this.isLooping,
-      };
-      const nextSt = advanceTransport(st, dt);
-      this.t = nextSt.currentTimeS;
-      this.playing = nextSt.isPlaying;
-      this.applyPoses(dt);
-      this.syncAudio();
-    }
+    if (!this.transport.isPlaying) return;
+    advanceTransport(this.transport, dt);
+    this.applyPoses();
+    this.syncAudio();
   }
+
+  /** Cue source positions handed to the sound engine each tick (see syncAudio). */
+  private readonly audioActorPos = new Map<string, Vec3>();
+  private readonly audioCamPos = new Map<string, Vec3>();
 
   private syncAudio(): void {
     if (!this.scene.audioCues || this.scene.audioCues.length === 0) {
       globalSpatialSoundEngine.stopAll();
       return;
     }
-    const actorPosMap = new Map<string, { x: number; y: number; z: number }>();
-    for (const a of this.actors.all()) {
-      actorPosMap.set(a.data.id, {
-        x: a.root.position.x,
-        y: a.root.position.y,
-        z: a.root.position.z,
-      });
-    }
-    const camPosMap = new Map<string, { x: number; y: number; z: number }>();
-    if (this.cams) {
-      for (const c of this.cams.all()) {
-        camPosMap.set(c.data.id, {
-          x: c.root.position.x,
-          y: c.root.position.y,
-          z: c.root.position.z,
-        });
-      }
-    }
+    // The live root positions themselves (Vector3 is a Vec3), in maps kept
+    // across ticks: no objects are built per frame during playback.
+    this.audioActorPos.clear();
+    for (const a of this.actors.all()) this.audioActorPos.set(a.data.id, a.root.position);
+    this.audioCamPos.clear();
+    if (this.cams) for (const c of this.cams.all()) this.audioCamPos.set(c.data.id, c.root.position);
     globalSpatialSoundEngine.syncTimeline(
       this.scene.audioCues,
       this.t,
       this.playing,
       this.playbackRate,
-      actorPosMap,
-      camPosMap,
+      this.audioActorPos,
+      this.audioCamPos,
     );
   }
 
-  private applyPoses(dt: number): void {
-    this.posesApplied = true;
-
-    // 1. Pose Actors
-    for (const obj of this.actors.all()) {
-      const kfs = obj.data.keyframes;
-      if (kfs.length === 0) continue;
-      const tl = this.actorTimelines.get(obj.data.id) ?? buildTimeline(kfs, this.scene.walkSpeed);
-      const s = sampleTimeline(kfs, tl, this.t);
-      if (!s) continue;
-      obj.overridden = true;
-      // Damp facing so heading changes at marks don't snap.
-      const prev = this.smoothedRotY.get(obj.data.id) ?? s.rotationY;
-      const rotY = dt > 0 ? lerpAngle(prev, s.rotationY, Math.min(1, dt * 8)) : s.rotationY;
-      this.smoothedRotY.set(obj.data.id, rotY);
-      obj.root.position.set(s.position.x, s.position.y, s.position.z);
-      obj.root.rotation.y = rotY;
-      this.actors.setWalk(obj, s.moving && this.playing, Math.max(s.speed, 0.6), dt, s.stance);
+  private applyPoses(): void {
+    if (!this.posesApplied) {
+      this.recomputeDuration(); // people may stand elsewhere, or be somebody else, since the last time
+      this.posesApplied = true;
     }
+    this.poseActors();
+    this.poseCameras();
+  }
 
-    // 2. Pose Cameras
-    if (this.cams) {
-      for (const cam of this.cams.all()) {
-        const kfs = cam.data.keyframes;
-        if (!kfs || kfs.length < 2) continue;
-        const camTl = this.cameraTimelines.get(cam.data.id) ?? buildCameraTimeline(kfs, DEFAULT_DOLLY_SPEED_MS);
+  // Two functions: in one, V8 stops inlining halfway, and every turn of an actor leaves a boxed number behind.
+  private poseActors(): void {
+    const s = this.place;
+    s.t = this.transport.currentTimeS;
+    const cast = this.actors.list();
+    for (let i = 0; i < cast.length; i++) {
+      const obj = cast[i];
+      const tl = this.actorTimelines.get(obj.data.id);
+      if (!tl || !actorOnPath(obj.data.keyframes, tl, s)) continue;
+      obj.overridden = true;
+      obj.root.position.copy(s.position);
+      obj.root.rotation.y = s.rotationY;
+      // Paused or scrubbed in the middle of a move, the actor is caught in mid-stride.
+      this.actors.setWalk(obj, s);
+    }
+  }
 
-        // Resolve look-at target position if dynamic actor lock is enabled
-        let lookAtTargetPos: { x: number; y: number; z: number } | undefined;
-        if (cam.data.lookAtTargetActorId) {
-          const targetActorObj = this.actors.get(cam.data.lookAtTargetActorId);
-          if (targetActorObj) {
-            lookAtTargetPos = {
-              x: targetActorObj.root.position.x,
-              y: targetActorObj.root.position.y + 1.4, // chest/face height
-              z: targetActorObj.root.position.z,
-            };
-          }
-        }
-
-        const s = sampleCameraTimeline(kfs, camTl, this.t, lookAtTargetPos);
-        if (!s) continue;
-
-        cam.root.position.set(s.position.x, s.position.y, s.position.z);
-        cam.root.quaternion.set(s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w);
-        cam.data.lensFocalLength = s.lensFocalLength;
-        cam.currentFocusDistanceM = s.focusDistanceM;
-      }
+  /** Not a camera in somebody's hand: it goes where the hand does. */
+  private poseCameras(): void {
+    if (!this.cams) return;
+    const cams = this.cams.list();
+    for (let i = 0; i < cams.length; i++) {
+      const cam = cams[i];
+      const plan = this.cameraPlans.get(cam.data.id);
+      if (!plan || this.cams.inHand(cam)) continue;
+      if (cam.move?.plan !== plan) cam.move = cameraPlace(plan);
+      const place = cam.move;
+      place.t = place.castT = this.transport.currentTimeS;
+      cameraAt(place);
+      cam.root.position.copy(place.view.position);
+      cam.root.quaternion.copy(place.view.rotation);
     }
   }
 
   private recomputeDuration(): void {
-    this.duration = 0;
-    // Actor timelines
+    let end = 0;
     for (const a of this.scene.actors) {
       const tl = buildTimeline(a.keyframes, this.scene.walkSpeed);
       this.actorTimelines.set(a.id, tl);
-      this.duration = Math.max(this.duration, tl.duration);
+      end = Math.max(end, tl.duration);
     }
-    // Camera timelines
+    this.cameraPlans.clear();
     for (const c of this.scene.cameras) {
-      if (c.keyframes && c.keyframes.length >= 2) {
-        const tl = buildCameraTimeline(c.keyframes, DEFAULT_DOLLY_SPEED_MS);
-        this.cameraTimelines.set(c.id, tl);
-        this.duration = Math.max(this.duration, tl.duration);
-      } else {
-        this.cameraTimelines.delete(c.id);
-      }
+      const plan = planCamera(c, this.scene.actors, this.scene.walkSpeed);
+      if (!plan) continue;
+      this.cameraPlans.set(c.id, plan);
+      end = Math.max(end, plan.timeline?.duration ?? 0);
     }
-    // Audio cue timelines
-    if (this.scene.audioCues) {
-      for (const cue of this.scene.audioCues) {
-        this.duration = Math.max(this.duration, cue.timestampS + cue.durationS);
-      }
-    }
+    for (const cue of this.scene.audioCues ?? []) end = Math.max(end, cue.timestampS + cue.durationS);
+    this.transport.durationS = end;
   }
 
   /** Rebuilds 3D in-VR audio cue visualization emitters. */
@@ -534,11 +469,9 @@ export class KeyframeSystem {
 
   /** Re-derive timings after the scene's move pace changes. */
   setWalkSpeed(): void {
-    const wasPlaying = this.playing;
     const u = this.normalizedT;
     this.recomputeDuration();
-    this.t = u * this.duration; // keep the playhead's relative position
-    this.playing = wasPlaying;
+    this.transport.currentTimeS = u * this.duration; // keep the playhead's relative position
   }
 
   // --- Visuals: Actor Footprints & Camera Dolly Rails -----------------------
@@ -596,34 +529,25 @@ export class KeyframeSystem {
     this.vizPerActor.set(data.id, g);
   }
 
-  /**
-   * 3D Dolly Rail Gizmo + Keyframe Mark Diamonds & Optics Badges for one camera.
-   */
+  /** One camera's marks, each with its number and lens, and from the second on the path between them. */
   rebuildForCamera(data: CameraSetupData): void {
     const old = this.vizPerCamera.get(data.id);
     if (old) {
       this.vizGroup.remove(old);
       disposeTree(old);
+      this.vizPerCamera.delete(data.id);
     }
-    const kfs = data.keyframes;
-    if (!kfs || kfs.length < 2) return;
+    const kfs = data.keyframes ?? [];
+    if (kfs.length === 0) return;
 
     const g = new THREE.Group();
     const railColor = new THREE.Color(0x38bdf8); // Sky blue dolly track
+    const timeline = cameraTimeline(data);
+    if (timeline) {
+      const splineGeo = new THREE.BufferGeometry().setFromPoints(pathPoints(timeline, 16).map((p) => new THREE.Vector3(p.x, p.y, p.z)));
+      g.add(new THREE.Line(splineGeo, new THREE.LineBasicMaterial({ color: railColor, transparent: true, opacity: 0.9 })));
+    }
 
-    // 1. Generate smooth 3D Catmull-Rom spline trajectory
-    const railData = generateDollyRail(kfs, 16);
-    const pts = railData.points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
-    const splineGeo = new THREE.BufferGeometry().setFromPoints(pts);
-    const splineMat = new THREE.LineBasicMaterial({
-      color: railColor,
-      transparent: true,
-      opacity: 0.9,
-    });
-    const splineLine = new THREE.Line(splineGeo, splineMat);
-    g.add(splineLine);
-
-    // 2. Mark badges and orientation cones at each keyframe
     kfs.forEach((kf, i) => {
       const marker = new THREE.Group();
       marker.position.set(kf.position.x, kf.position.y, kf.position.z);
@@ -640,7 +564,9 @@ export class KeyframeSystem {
         fontPx: 32,
         bg: 'rgba(15,23,42,0.85)',
       });
-      markLabel.sprite.position.y = 0.12;
+      // Under the mark, clear of the camera's own label; marks on the same spot in a column.
+      const above = kfs.slice(0, i).filter((k) => vecDistance(k.position, kf.position) < 0.15).length;
+      markLabel.sprite.position.y = -0.1 - 0.055 * above;
 
       marker.add(diamond, markLabel.sprite);
       g.add(marker);
@@ -648,6 +574,17 @@ export class KeyframeSystem {
 
     this.vizGroup.add(g);
     this.vizPerCamera.set(data.id, g);
+  }
+
+  /** The camera as it is now: on its move, or where it stands (CameraSystem.shotNow). */
+  shotNow(cam: CameraSetupData): CameraSetupData {
+    const obj = this.cams?.get(cam.id);
+    return obj ? this.cams!.shotNow(obj) : cam;
+  }
+
+  /** The shot size it has now, on whoever it is about, wherever they are. */
+  framingNow(cam: CameraSetupData): ShotFramingTelemetry {
+    return framingOf(this.shotNow(cam), this.actors.sitters());
   }
 
   keyframeCount(actorId: string): number {

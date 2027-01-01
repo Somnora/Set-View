@@ -34,7 +34,7 @@ export function locomotionAmount(
 ): MoveAmount {
   let ax = stickX;
   let ay = stickY;
-  const mag = Math.hypot(ax, ay);
+  const mag = Math.sqrt(ax * ax + ay * ay); // not Math.hypot: V8 allocates its result (per frame)
   if (mag < deadzone) return { forward: 0, right: 0 };
   if (mag > 1) {
     ax /= mag;

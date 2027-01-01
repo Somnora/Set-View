@@ -8,7 +8,7 @@
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --enable-logging=stderr --v=0 \
          --virtual-time-budget=20000 --dump-dom \
-         https://localhost:5173/test/record-smoke.html | grep -o "RECORD-SMOKE [A-Z]*"
+         http://localhost:5174/test/record-smoke.html | grep -o "RECORD-SMOKE [A-Z]*"
 
      PASS = a take was encoded and finalized; FAIL prints the reason; a dump
      still saying "running…" means the encoder never fired onstop (hang).
@@ -16,7 +16,10 @@
      real time, so (a) each frame is followed by a real GPU readback to give
      the encoder wall time, (b) the wait for onstop is a plain await — a
      virtual-timer watchdog would fire before the real event — and (c) an
-     empty take gets one retry (an encoder-timing race, not a code path). -->
+     empty take gets one retry (an encoder-timing race, not a code path).
+     Serve: npm run smoke:headless -- record --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/record-smoke.html -->
 <html>
   <head><meta charset="utf-8" /><title>video recorder smoke</title></head>
   <body>

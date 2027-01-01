@@ -36,7 +36,7 @@ public class SetView : ModuleRules
 			PrivateDependencyModuleNames.AddRange(new string[] {
 				"UnrealEd",
 				"EditorScriptingUtilities",
-				"LevelSequenceEditor"
+				"SequencerScripting"
 			});
 		}
 	}

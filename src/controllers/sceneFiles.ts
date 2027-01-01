@@ -1,0 +1,271 @@
+/**
+ * Scene files and storage from the landing page: export, import (scene files
+ * and locations), the LAN drop box, storage notices and persistence requests,
+ * the one-time Gemini key migration, and the landing's scene toggles.
+ */
+import type { App } from '../main.ts';
+import type { UnitChoice, UpAxisChoice } from '../locationImport.ts';
+import type { SceneData, ScanSourceFile } from '../model.ts';
+import { looksLikePackage } from '../packageSniff.ts';
+import { migrateEmbeddedGeminiKey } from '../geminiKeyMigration.ts';
+
+/** Send to computer (P3): loaded on first use. */
+const loadLandingActions = () => import('./landingActions.ts');
+
+/** Adds a PNG or JPEG floor plan to a scene (P4.6). */
+export function importFloorPlanFile(app: App, sceneId: string, file: Blob, fileName: string): void {
+  void import('./pictureFiles.ts')
+    .then((m) => m.importFloorPlanFile(app, sceneId, file, fileName))
+    .catch((e: unknown) => app.reportDataIssue(`the floor plan could not be added: ${(e as Error)?.message ?? e}`, 'plan'));
+}
+
+/** Downloads a scene as a .setviewpkg (roadmap P4.1), and says what it had to leave out. */
+export function exportScenePackage(app: App, id: string): void {
+  void loadLandingActions()
+    .then((m) => m.savePackage(app, id))
+    .catch((e: unknown) => app.reportDataIssue(`package export failed: ${(e as Error)?.message ?? e}`, 'export'));
+}
+
+/**
+ * Opens a picked or dropped scene file: a .setviewpkg (told by its first
+ * bytes, not its name) or a .setview.json.
+ */
+export async function importSceneFile(app: App, file: File): Promise<void> {
+  let head = new Uint8Array();
+  try {
+    head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  } catch {
+    // The JSON path reports an unreadable file.
+  }
+  if (looksLikePackage(head)) {
+    await importPackageFile(app, file);
+    return;
+  }
+  const res = await app.persistence.importScene(file);
+  if (!res.ok) {
+    app.reportDataIssue(`import failed: ${res.message}`, 'import');
+    return;
+  }
+  openImported(app, res.scene, res.saved);
+  if (res.heavy) app.requestPersistentStorage();
+}
+
+async function importPackageFile(app: App, file: File): Promise<void> {
+  const res = await app.persistence.importPackage(file, {
+    fileName: file.name,
+    choose: (existing) => app.landing.askPackageConflict(existing.name, file.name),
+  });
+  if (!res.ok) {
+    if (res.reason !== 'cancelled') app.reportDataIssue(`import failed: ${res.message}`, 'import');
+    return;
+  }
+  openImported(app, res.scene, res.saved);
+  const name = res.scene.name;
+  if (res.missing.length > 0) {
+    app.landing.showBanner(`"${name}" opened without: ${res.missing.join('; ')}.`, 'warn', 'import');
+  } else {
+    app.landing.showBanner(
+      res.mode === 'update' ? `Updated "${name}" from the package.` : res.mode === 'copy' ? `Imported a copy: "${name}".` : `Imported "${name}" with its files.`,
+      'info',
+      'import',
+    );
+  }
+  if (res.heavy) app.requestPersistentStorage();
+}
+
+/** Opens an imported scene; one that did not fit in storage gets a banner with Export. */
+function openImported(app: App, scene: SceneData, saved: boolean): void {
+  app.loadScene(scene);
+  if (!saved) {
+    // The scene also gets a "Not saved" row with its own Export button.
+    const id = scene.id;
+    app.reportDataIssue(
+      `"${scene.name}" is open but could not be saved (storage full), so it will be gone after a reload. Export it now, or delete scenes you no longer need.`,
+      'import',
+      { label: 'Export', run: () => app.exportSceneFile(id) },
+    );
+  }
+}
+
+/**
+ * Downloads a scene as .setview.json. The live scene is passed so Export hands out
+ * what is in memory, not an older localStorage copy (or nothing) after a failed save.
+ */
+export function exportSceneFile(app: App, id: string): void {
+  void app.persistence.exportScene(id, app.sceneData).then((ok) => {
+    if (!ok) {
+      app.reportDataIssue('export failed: this scene is no longer in storage', 'export');
+      return;
+    }
+    const scene = id === app.sceneData.id ? app.sceneData : app.persistence.loadScene(id);
+    if (scene?.scan?.source) {
+      app.landing.showBanner(
+        'The exported scene carries the location geometry but not its photo textures: the original file stays on this device, so Photo mode is unavailable where the export is opened. Package carries the original file too.',
+        'info',
+        'export-photo',
+      );
+    }
+  });
+}
+
+/**
+ * Surfaces a save, storage or import problem wherever the user is looking: the
+ * debug log (console and drift board), the 3D wrist status, and a landing banner
+ * on the 2D page. Banners sharing a key replace each other (default: the text).
+ */
+/** Good news after a data warning (storage opened late and saved what it held). */
+export function reportStorageNotice(app: App, message: string): void {
+  app.debug.log(message);
+  app.wrist?.setStatus(message);
+  app.landing.showBanner(message, 'info');
+}
+
+export function reportDataIssue(app: App, message: string, key?: string, action?: { label: string; run: () => void }): void {
+  app.debug.log(message);
+  app.wrist?.setStatus(message);
+  app.landing.showBanner(message, 'error', key, action);
+}
+
+/**
+ * Imports a phone scan or any mesh file as a scene's location (roadmap P1.2).
+ * Runs on the 2D page. The file is identified by its bytes, converted to a
+ * LocationScan (geometry), and attached to the scene it was opened for, which
+ * need not be the current one (review R4). A textured original is kept in
+ * the blob store for Photo mode. Results and refusals show as banners.
+ */
+export async function importLocationFile(app: App, sceneId: string, file: { name: string; arrayBuffer(): Promise<ArrayBuffer> }, opts: { upAxis?: UpAxisChoice; unit?: UnitChoice } = {}): Promise<boolean> {
+  const key = 'location-import';
+  const name = file.name || 'file';
+  let bytes: ArrayBuffer | null = null;
+  try {
+    bytes = await file.arrayBuffer();
+  } catch (e) {
+    console.warn('[setview] location read failed', e);
+  }
+  if (!bytes || bytes.byteLength === 0) {
+    app.reportDataIssue(
+      `Could not read "${name}": the browser returned no data (it blocked the read, or the file is empty).`,
+      key,
+    );
+    return false;
+  }
+  app.landing.showBanner(`Importing "${name}" as the location...`, 'info', key);
+  const importer = await import('../locationImport.ts').catch(() => null);
+  if (!importer) {
+    app.reportDataIssue(`"${name}" was not imported: the importer did not load. Check the connection and try again.`, key);
+    return false;
+  }
+  const res = await importer.importLocationBytes(bytes, { fileName: name, upAxis: opts.upAxis, unit: opts.unit, renderer: app.renderer });
+  if (!res.ok) {
+    app.reportDataIssue(`"${name}" was not imported. ${res.message}`, key);
+    return false;
+  }
+  let source: ScanSourceFile | null = null;
+  if (res.textured) {
+    const blob = await app.persistence.blobs.putBlob({ data: bytes, format: res.kind, name });
+    source = {
+      blobId: blob.id,
+      format: res.kind,
+      fileName: name,
+      ...(res.app !== 'unknown' ? { app: res.app } : {}),
+      transform: res.built.sourceTransform,
+      textured: true,
+    };
+  }
+  // A textured import opens in Photo; a plain mesh in Ghost (the default).
+  const attached = await app.persistence.attachImportedScan(
+    sceneId,
+    res.built.scan,
+    source,
+    () => app.sceneData,
+    source ? 'photo' : undefined,
+  );
+  if (!attached) {
+    app.reportDataIssue(`"${name}" was read, but its scene no longer exists.`, key);
+    return false;
+  }
+  if (attached.scene === app.sceneData) {
+    app.locationSync.sync();
+    app.history.record(app.sceneData);
+    app.contentVersion++;
+  }
+  app.refreshLanding();
+  const s = res.built.stats;
+  // The room size is the quickest check that the units were read right.
+  const size = attached.scene.scan ? `, ${app.roomSize(attached.scene.scan)}` : '';
+  const lines = [
+    `Imported "${name}" as the location: ${s.triangles < 1000 ? s.triangles : `${Math.round(s.triangles / 1000)}k`} triangles in ${s.meshes} mesh${s.meshes === 1 ? '' : 'es'}${size}.`,
+    ...res.notes,
+  ];
+  if (!attached.scanSaved) {
+    lines.push(
+      app.persistence.scans.storageState === 'waiting'
+        ? 'Storage is slow to open: the geometry is held in memory and saved when it opens.'
+        : 'The geometry could not be saved to storage and is lost on reload.',
+    );
+  }
+  app.debug.log(lines.join(' '));
+  app.landing.showBanner(lines.join(' '), res.budget.level === 'warn' || !attached.scanSaved ? 'warn' : 'info', key);
+  if (bytes.byteLength > 5 * 1024 * 1024) app.requestPersistentStorage();
+  return true;
+}
+
+/**
+ * Posts a scene to the LAN drop box (its .setview.json, or a .setviewpkg when
+ * it holds files the JSON cannot carry): landingActions.ts, loaded on first use.
+ */
+export function sendSceneToComputer(app: App, sceneId: string): Promise<boolean> {
+  return loadLandingActions().then(
+    (m) => m.sendSceneToComputer(app, sceneId),
+    (e: unknown) => {
+      app.reportDataIssue(`Could not send the scene to the computer: ${(e as Error)?.message ?? e}`, 'drop');
+      return false;
+    },
+  );
+}
+
+/** On the first heavy import, asks once for persistent storage and says what the browser decided. */
+export function requestPersistentStorage(app: App): void {
+  void app.persistence.requestPersistentStorage().then((outcome) => {
+    if (outcome === 'granted') {
+      app.debug.log('storage: persistent');
+      app.landing.showBanner(
+        'Browser storage is now persistent: SetView scenes, scans and props will not be cleared to free space.',
+        'info',
+        'persist',
+      );
+    } else if (outcome === 'denied') {
+      const m =
+        'The browser did not make storage persistent, so it may clear SetView data when space runs low. Export scenes you need to keep.';
+      app.debug.log(m);
+      app.landing.showBanner(m, 'warn', 'persist');
+    } else if (outcome === 'unsupported') {
+      app.debug.log('storage: persistence request unavailable in this browser');
+    }
+    if (outcome !== 'already-asked') app.refreshLanding();
+  });
+}
+
+/**
+ * Older builds kept the Gemini API key inside each scene's set-dressing
+ * config, so it was autosaved, exported and sent to collab peers. It is now a
+ * per-device setting and normalizeScene drops it from scenes. Runs once per
+ * device, before the first scene loads: moves the key from the most recently
+ * edited scene that has one into the device setting, then rewrites every
+ * stored scene without it, so no scene in storage still holds the key.
+ */
+export function migrateGeminiKeyOnce(app: App): void {
+  let store: Storage | null = null;
+  try {
+    store = window.localStorage;
+  } catch {
+    return; // storage blocked: nothing stored to move, nowhere to put it
+  }
+  // Mirrors SCENE_PREFIX in persistence.ts. If that ever changes this finds
+  // nothing and the user re-enters the key once (the Set Dressing modal says so).
+  const prefix = 'setview.scene.';
+  const sceneKeys = app.persistence.listScenes().map((e) => prefix + e.id); // most recently updated first
+  if (migrateEmbeddedGeminiKey(store, sceneKeys)) {
+    app.debug.log('Gemini API key moved from scene data to a per-device setting');
+  }
+}

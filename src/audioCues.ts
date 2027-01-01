@@ -4,8 +4,9 @@
 // attenuation parameters, and DAW cue sheet / stem manifests.
 // ---------------------------------------------------------------------------
 
-import type { Vec3 } from './model.ts';
+import type { Vec3 } from './types/primitives.ts';
 import { secondsToSmpte } from './timecode.ts';
+import { escapeCsvField } from './escape.ts';
 
 export type AudioCueType = 'dialogue' | 'foley' | 'sfx' | 'ambience' | 'director_note';
 
@@ -52,6 +53,8 @@ export interface AudioCueData {
   synthTone?: SynthToneConfig;
   /** Optional audio clip data URL or asset path. */
   audioUrl?: string;
+  /** Blob-store id of a recorded take (Audio Cues Studio). Plays instead of the synth once decoded. */
+  audioBlobId?: string;
   /** Text transcript or dialogue line content. */
   transcript?: string;
   /** Color badge hex code for visual timeline track display. */
@@ -104,6 +107,7 @@ export function createAudioCue(data: {
   coneOuterGain?: number;
   synthTone?: SynthToneConfig;
   audioUrl?: string;
+  audioBlobId?: string;
   transcript?: string;
   color?: string;
 }): AudioCueData {
@@ -136,6 +140,7 @@ export function createAudioCue(data: {
     coneOuterGain: Math.max(0, Math.min(1, data.coneOuterGain ?? 0.0)),
     synthTone: data.synthTone ?? DEFAULT_SYNTH_PRESETS[type],
     audioUrl: data.audioUrl,
+    audioBlobId: data.audioBlobId,
     transcript: data.transcript,
     color: data.color ?? CUE_TYPE_COLORS[type],
   };
@@ -207,6 +212,8 @@ export function normalizeAudioCue(
     coneOuterGain: Math.max(0, Math.min(1, isFinite(cue.coneOuterGain ?? 0) ? (cue.coneOuterGain ?? 0) : 0.0)),
     synthTone: cue.synthTone ?? DEFAULT_SYNTH_PRESETS[type],
     audioUrl: cue.audioUrl,
+    // Rebuilt from a fixed list: a field left out here is dropped on every load, undo and peer snapshot.
+    audioBlobId: typeof cue.audioBlobId === 'string' && cue.audioBlobId ? cue.audioBlobId : undefined,
     transcript: cue.transcript,
     color: cue.color || CUE_TYPE_COLORS[type],
   };
@@ -350,15 +357,16 @@ export function generateDawStemManifest(
     track.cueCount = track.cues.length;
   }
 
-  // Generate standard CSV EDL
+  // Standard CSV EDL (RFC 4180): the text fields (track, cue name, transcript) are always quoted and
+  // formula-neutralized, since a scene or cue name can hold a comma, a quote or a leading '='; the
+  // generated columns stay raw, so '-1.9 dB' is not prefixed.
+  const q = { alwaysQuote: true };
   let csv = 'Track,Cue Name,Type,SMPTE In,SMPTE Out,Start (s),Duration (s),Volume,Spatial,Transcript\n';
   for (const t of types) {
     const track = tracksMap.get(t);
     if (!track) continue;
     for (const c of track.cues) {
-      const cleanName = `"${c.name.replace(/"/g, '""')}"`;
-      const cleanTranscript = c.transcript ? `"${c.transcript.replace(/"/g, '""')}"` : '""';
-      csv += `${track.trackName},${cleanName},${track.trackType},${c.smpteIn},${c.smpteOut},${c.startS.toFixed(2)},${c.durationS.toFixed(2)},${c.volumeDb},${c.spatial},${cleanTranscript}\n`;
+      csv += `${escapeCsvField(track.trackName, q)},${escapeCsvField(c.name, q)},${track.trackType},${c.smpteIn},${c.smpteOut},${c.startS.toFixed(2)},${c.durationS.toFixed(2)},${c.volumeDb},${c.spatial},${escapeCsvField(c.transcript ?? '', q)}\n`;
     }
   }
 

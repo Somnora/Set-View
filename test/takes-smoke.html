@@ -1,0 +1,140 @@
+<!doctype html>
+<!-- Takes and stills kept on the device, in a real browser's IndexedDB (a
+     throwaway database; the app's own data is not touched). A short real video
+     and a PNG are stored; a second store (the page reloaded) lists them; the
+     2D page's panel plays the video, shows the photo, asks for a download with
+     the same bytes, and deletes. Then a page (an iframe: this file with ?die)
+     is torn down while a take rolls, and what it had stored comes back; the
+     report of the headset session it was writing does too.
+     Serve: npm run smoke:headless -- takes --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/takes-smoke.html -->
+<html>
+  <head><meta charset="utf-8" /><title>takes smoke</title><link rel="stylesheet" href="/src/style.css" /></head>
+  <body style="overflow: auto">
+    <pre id="out">running…</pre>
+    <div id="panel" class="drop-panel takes-panel" style="max-width: 760px"></div>
+    <script type="module">
+      import { TakeStore } from '../src/takeStore.ts';
+      import { renderTakes } from '../src/ui/takesPanel.ts';
+      import { SessionLog, SessionMeter } from '../src/sessionReport.ts';
+      import { SessionStore } from '../src/sessionStore.ts';
+      import { renderSessions } from '../src/ui/sessionsPanel.ts';
+
+      const out = document.getElementById('out'), panel = document.getElementById('panel'), lines = [];
+      const check = (ok, msg) => { lines.push(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); return ok; };
+      const waitFor = async (fn, ms = 8000) => { for (const end = Date.now() + ms; ; ) { const v = fn(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 30)); } };
+      const DB = 'setview_takes-smoke';
+      const factory = { open: (_name, version) => indexedDB.open(DB, version) };
+      const SESSIONS = 'setview_sessions-smoke', sessionFactory = { open: (_name, version) => indexedDB.open(SESSIONS, version) };
+      if (new URLSearchParams(location.search).has('die')) {
+        // The page that dies: it records into the store until its parent removes it.
+        const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 134 }), ctx = canvas.getContext('2d');
+        const media = new MediaRecorder(canvas.captureStream(24)), store = new TakeStore({ indexedDB: factory });
+        const roll = store.roll({ name: 'cut.webm', sceneName: 'Kitchen', cameraName: 'CAM A', focalLengthMm: 35, hasAudio: false });
+        media.ondataavailable = (e) => roll.add(e.data);
+        media.start(500);
+        let i = 0;
+        setInterval(() => { ctx.fillStyle = `hsl(${i++ * 9} 80% 50%)`; ctx.fillRect(0, 0, 320, 134); }, 40);
+        const sessions = new SessionStore({ indexedDB: sessionFactory }), meter = new SessionMeter(performance.now());
+        const log = new SessionLog({ startedAt: Date.now(), build: 'smoke', device: 'this browser', graphics: '', displayHz: 60, granted: [], scene: '"Kitchen": empty' }, meter);
+        setInterval(() => { meter.began = performance.now(); meter.frame(); }, 16);
+        setInterval(() => { log.line(`> press ${i}`, i / 25); void sessions.put(log.snapshot(i / 25, false)); }, 100);
+        await new Promise(() => {});
+      }
+      const drop = () => Promise.all([DB, SESSIONS].map((name) => new Promise((r) => { const q = indexedDB.deleteDatabase(name); q.onsuccess = q.onerror = q.onblocked = () => r(); })));
+      try {
+        await drop();
+        const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 134 }), ctx = canvas.getContext('2d');
+        const media = new MediaRecorder(canvas.captureStream(24)), chunks = [];
+        media.ondataavailable = (e) => chunks.push(e.data);
+        const ended = new Promise((r) => (media.onstop = r));
+        media.start();
+        for (let i = 0; i < 40; i++) { ctx.fillStyle = `hsl(${i * 9} 80% 50%)`; ctx.fillRect(0, 0, 320, 134); await new Promise((r) => setTimeout(r, 30)); }
+        media.stop();
+        await ended;
+        const video = new Blob(chunks, { type: media.mimeType }), png = await new Promise((r) => canvas.toBlob(r));
+        const shot = { sceneName: 'Kitchen', cameraName: 'CAM A', focalLengthMm: 35 };
+        const store = new TakeStore({ indexedDB: factory });
+        const a = await store.put({ ...shot, kind: 'take', data: video, name: 'kitchen.webm', durationS: 1.2, hasAudio: false });
+        await new Promise((r) => setTimeout(r, 5));
+        const b = await store.put({ ...shot, kind: 'still', data: png, name: 'kitchen.png' });
+        check(a.saved && b.saved, `both saved (${video.size} and ${png.size} bytes)`);
+
+        const later = new TakeStore({ indexedDB: factory });
+        const host = { list: () => later.list(), get: (id) => later.get(id), remove: (id) => later.deleteShot(id), sendToComputer: async () => true };
+        later.onChange = () => void renderTakes(panel, host);
+        await renderTakes(panel, host);
+        const rows = () => [...panel.querySelectorAll('.take-row')], btn = (r, t) => [...r.querySelectorAll('button')].find((x) => x.textContent === t);
+        check(rows().length === 2 && !panel.hidden && !panel.querySelector('.take-unsaved'), `after a reload the page lists ${rows().map((r) => r.querySelector('.drop-name').textContent).join(' | ')}`);
+        check(rows().every((r) => getComputedStyle(btn(r, 'Send to computer')).display === 'none'), 'Send to computer is hidden without a drop box');
+        btn(rows()[0], 'View').click();
+        const img = await waitFor(() => { const i = rows()[0].querySelector('img'); return i?.naturalWidth ? i : null; });
+        check(img?.naturalWidth === 320, `View shows the photo (${img?.naturalWidth} px)`);
+        btn(rows()[1], '▶ Play').click();
+        const v = await waitFor(() => { const x = rows()[1].querySelector('video'); return x?.videoWidth ? x : null; });
+        check(v?.videoWidth === 320 && v.controls, `Play plays the take (${v?.videoWidth} px)`);
+        v.muted = true; // a script's click is no user gesture, so Chrome blocks the sound (the press on the page is one)
+        await v.play();
+        check(await waitFor(() => v.currentTime > 0.1), 'and it runs');
+        const box = v.getBoundingClientRect(), wide = panel.getBoundingClientRect();
+        check(box.width > 200 && box.right <= wide.right, `inside the panel (${Math.round(box.width)} of ${Math.round(wide.width)} px)`);
+
+        let asked = null;
+        const click = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () { asked = { name: this.download, bytes: fetch(this.href).then((r) => r.arrayBuffer()) }; };
+        btn(rows()[1], 'Save').click();
+        await waitFor(() => asked);
+        HTMLAnchorElement.prototype.click = click;
+        check(asked?.name === 'kitchen.webm' && (await asked.bytes).byteLength === video.size, `Save asks for ${asked?.name} with every byte`);
+        window.confirm = () => false;
+        btn(rows()[1], 'Delete').click();
+        await new Promise((r) => setTimeout(r, 200));
+        check(rows().length === 2, 'Delete asks first');
+        window.confirm = () => true;
+        btn(rows()[1], 'Delete').click();
+        await waitFor(() => rows().length === 1);
+        check(rows().length === 1 && (await new TakeStore({ indexedDB: factory }).list()).length === 1, 'and then it is gone from storage too');
+        btn(rows()[0], 'Delete').click();
+        check(await waitFor(() => panel.hidden), 'an empty list hides itself');
+
+        const frame = document.body.appendChild(Object.assign(document.createElement('iframe'), { src: '?die' }));
+        await new Promise((r) => setTimeout(r, 1500));
+        const other = new TakeStore({ indexedDB: factory });
+        await other.list();
+        await new Promise((r) => setTimeout(r, 2000));
+        check((await other.list()).length === 0, 'a take rolling in another page is left alone');
+        frame.remove();
+        await new Promise((r) => setTimeout(r, 300));
+        const next = new TakeStore({ indexedDB: factory }), notices = [];
+        next.onNotice = (m) => notices.push(m);
+        await next.list();
+        await waitFor(() => notices.length);
+        const [cut] = await next.list();
+        check(cut?.cut && cut.durationS > 1.5 && /recovered/.test(notices[0]), `that page gone mid-take, its take is recovered (${cut?.durationS?.toFixed(1)} s, ${cut?.size} bytes)`);
+        const film = Object.assign(document.createElement('video'), { muted: true, src: URL.createObjectURL((await next.get(cut.id)).data) });
+        film.play().catch(() => {});
+        check(await waitFor(() => film.currentTime > 0.5), `and it plays (${film.videoWidth} px, ${film.currentTime.toFixed(1)} s in)`);
+
+        const box2 = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'drop-panel sessions-panel', hidden: true }));
+        const sent = [], store2 = new SessionStore({ indexedDB: sessionFactory });
+        await renderSessions(box2, async (f) => !!sent.push({ name: f.name, text: await f.data.text() }), store2);
+        const [kept] = await store2.list(), row = box2.querySelector('.session-row'), last = kept?.session.lines.at(-1);
+        check(kept?.stored && !kept.session.ended && kept.session.seconds > 1.5 && /> press \d+$/.test(last), `its headset session is there too, up to ${kept?.session.seconds.toFixed(1)} s ("${last}")`);
+        check(/cut short/.test(row?.textContent) && !box2.hidden, 'marked cut short');
+        btn(row, 'View').click();
+        await waitFor(() => row.querySelector('.session-text'));
+        check(row.querySelector('.session-text')?.textContent.includes('> press'), 'View reads it');
+        btn(row, 'Send to computer').click();
+        await waitFor(() => sent.length);
+        check(/^setview-session-\d{8}-\d{4}\.txt$/.test(sent[0]?.name) && sent[0].text.startsWith('SetView headset session'), `Send to computer sends ${sent[0]?.name}`);
+        btn(row, 'Delete').click();
+        check((await waitFor(() => box2.hidden)) && (await new SessionStore({ indexedDB: sessionFactory }).list()).length === 0, 'Delete removes it, and the empty list hides itself');
+      } catch (e) {
+        check(false, e?.stack ?? String(e));
+      }
+      await drop();
+      out.textContent = `TAKES-SMOKE ${lines.some((l) => l.startsWith('FAIL')) ? 'FAIL' : 'PASS'}\n${lines.join('\n')}`;
+    </script>
+  </body>
+</html>

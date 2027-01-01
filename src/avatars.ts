@@ -6,11 +6,47 @@
 //   - Floating billboard nameplates with role badges and speaking waveforms
 //   - Left and right controller/hand gizmos with pinch/pointing states
 //   - Spatial laser pointer beams and surface target rings
+//   - Pooled laser-ping markers (ring + beacon, 6 at most, each shown 4 s)
 //   - Zero-allocation render loop (updates transforms and visibility in place)
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
 import { COLLAB_ROLES, type PeerPresence, type CollabRole } from './collab.ts';
+import { PING_MARKER_MS } from './collabProtocol.ts';
+import { sharedLambert } from './sharedMaterials.ts';
+
+interface PoseLike {
+  position?: { x?: unknown; y?: unknown; z?: unknown } | null;
+  rotation?: { x?: unknown; y?: unknown; z?: unknown; w?: unknown } | null;
+}
+type FinitePose = { position: { x: number; y: number; z: number }; rotation: { x: number; y: number; z: number; w: number } };
+
+/**
+ * A pose a peer sent, with every component finite. Presence frames are
+ * partial and come from another page: a frame without headPose (the answer
+ * to a join carries only name and role) threw on `.position` every update.
+ */
+function finitePose(p: unknown): p is FinitePose {
+  const pose = p as PoseLike | null | undefined;
+  const pos = pose?.position;
+  const rot = pose?.rotation;
+  return (
+    !!pos &&
+    !!rot &&
+    Number.isFinite(pos.x) &&
+    Number.isFinite(pos.y) &&
+    Number.isFinite(pos.z) &&
+    Number.isFinite(rot.x) &&
+    Number.isFinite(rot.y) &&
+    Number.isFinite(rot.z) &&
+    Number.isFinite(rot.w)
+  );
+}
+
+function finitePoint(p: unknown): p is { x: number; y: number; z: number } {
+  const v = p as { x?: unknown; y?: unknown; z?: unknown } | null | undefined;
+  return !!v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
 
 /** Visual representation of a single remote peer in the 3D scene. */
 export class RemotePeerAvatar {
@@ -22,7 +58,12 @@ export class RemotePeerAvatar {
   // Headset geometry & materials
   private visorMesh: THREE.Mesh;
   private headMesh: THREE.Mesh;
-  private roleMaterial: THREE.MeshStandardMaterial;
+  /** Cached flat Lambert for the peer's role colour (shared; swapped, never mutated). */
+  private roleMaterial: THREE.MeshLambertMaterial;
+  private visorMat: THREE.MeshBasicMaterial;
+  private stripMat: THREE.MeshBasicMaterial;
+  private readonly stripGeo: THREE.BoxGeometry;
+  private spriteMat: THREE.SpriteMaterial;
 
   // Billboard nameplate canvas
   private labelSprite: THREE.Sprite;
@@ -52,11 +93,8 @@ export class RemotePeerAvatar {
     this.currentColor = initialColor;
 
     // Build Headset
-    this.roleMaterial = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(initialColor),
-      roughness: 0.35,
-      metalness: 0.1,
-    });
+    // Flat Lambert per the Quest 3 budget (CLAUDE.md), cached per colour.
+    this.roleMaterial = sharedLambert({ color: initialColor, flatShading: true });
 
     const headGeo = new THREE.BoxGeometry(0.18, 0.12, 0.14);
     this.headMesh = new THREE.Mesh(headGeo, this.roleMaterial);
@@ -65,13 +103,16 @@ export class RemotePeerAvatar {
 
     const visorGeo = new THREE.BoxGeometry(0.16, 0.06, 0.04);
     const visorMat = new THREE.MeshBasicMaterial({ color: 0x05070a });
+    this.visorMat = visorMat;
     this.visorMesh = new THREE.Mesh(visorGeo, visorMat);
     this.visorMesh.position.set(0, 0, -0.09);
     this.headGroup.add(this.visorMesh);
 
     // Glowing visor accent strip
     const stripGeo = new THREE.BoxGeometry(0.14, 0.012, 0.01);
+    this.stripGeo = stripGeo;
     const stripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(initialColor) });
+    this.stripMat = stripMat;
     const stripMesh = new THREE.Mesh(stripGeo, stripMat);
     stripMesh.position.set(0, 0, -0.111);
     this.headGroup.add(stripMesh);
@@ -89,6 +130,7 @@ export class RemotePeerAvatar {
       transparent: true,
       depthTest: false,
     });
+    this.spriteMat = spriteMat;
     this.labelSprite = new THREE.Sprite(spriteMat);
     this.labelSprite.position.set(0, 0.22, 0);
     this.labelSprite.scale.set(0.6, 0.15, 1);
@@ -139,21 +181,15 @@ export class RemotePeerAvatar {
 
   /** Updates avatar transform, hands, laser, and speaking indicators. Zero allocations. */
   update(presence: PeerPresence): void {
-    // 1. Update Head Transform
-    this.headGroup.position.set(
-      presence.headPose.position.x,
-      presence.headPose.position.y,
-      presence.headPose.position.z,
-    );
-    this.headGroup.quaternion.set(
-      presence.headPose.rotation.x,
-      presence.headPose.rotation.y,
-      presence.headPose.rotation.z,
-      presence.headPose.rotation.w,
-    );
+    // 1. Update Head Transform (kept where it was when this frame has no usable pose)
+    const head = presence.headPose;
+    if (finitePose(head)) {
+      this.headGroup.position.set(head.position.x, head.position.y, head.position.z);
+      this.headGroup.quaternion.set(head.rotation.x, head.rotation.y, head.rotation.z, head.rotation.w);
+    }
 
     // 2. Update Left Hand
-    if (presence.handLeft) {
+    if (finitePose(presence.handLeft)) {
       this.leftHandGroup.visible = true;
       this.leftHandGroup.position.set(
         presence.handLeft.position.x,
@@ -171,7 +207,7 @@ export class RemotePeerAvatar {
     }
 
     // 3. Update Right Hand
-    if (presence.handRight) {
+    if (finitePose(presence.handRight)) {
       this.rightHandGroup.visible = true;
       this.rightHandGroup.position.set(
         presence.handRight.position.x,
@@ -189,7 +225,7 @@ export class RemotePeerAvatar {
     }
 
     // 4. Update Laser Pointer
-    if (presence.pointerRay && presence.pointerRay.hitPoint) {
+    if (presence.pointerRay && finitePoint(presence.pointerRay.origin) && finitePoint(presence.pointerRay.hitPoint)) {
       this.laserLine.visible = true;
       this.laserReticle.visible = true;
 
@@ -215,20 +251,27 @@ export class RemotePeerAvatar {
     }
 
     // 5. Update Color / Role changes
-    if (presence.color !== this.currentColor || presence.role !== this.currentRole) {
-      this.currentColor = presence.color;
+    const color = typeof presence.color === 'string' && presence.color ? presence.color : this.currentColor;
+    if (color !== this.currentColor || presence.role !== this.currentRole) {
+      this.currentColor = color;
       this.currentRole = presence.role;
-      this.roleMaterial.color.set(this.currentColor);
+      // The role material is a shared cached Lambert: swap it, never recolour it.
+      this.roleMaterial = sharedLambert({ color: this.currentColor, flatShading: true });
+      this.headMesh.material = this.roleMaterial;
+      this.leftHandMesh.material = this.roleMaterial;
+      this.rightHandMesh.material = this.roleMaterial;
+      this.stripMat.color.set(this.currentColor);
       this.redrawLabel(presence);
     }
 
     // 6. Update Speaking / Audio waveform
-    const speakingChanged = presence.isSpeaking !== this.wasSpeaking;
-    const volDelta = Math.abs(presence.audioVolume - this.lastRenderedLevel);
-    if (presence.name !== this.currentName || speakingChanged || (presence.isSpeaking && volDelta > 0.1)) {
-      this.currentName = presence.name;
-      this.wasSpeaking = presence.isSpeaking;
-      this.lastRenderedLevel = presence.audioVolume;
+    const speakingChanged = !!presence.isSpeaking !== this.wasSpeaking;
+    const volDelta = Math.abs((Number(presence.audioVolume) || 0) - this.lastRenderedLevel);
+    const name = typeof presence.name === 'string' ? presence.name : '';
+    if (name !== this.currentName || speakingChanged || (presence.isSpeaking && volDelta > 0.1)) {
+      this.currentName = name;
+      this.wasSpeaking = !!presence.isSpeaking;
+      this.lastRenderedLevel = Number(presence.audioVolume) || 0;
       this.redrawLabel(presence);
     }
   }
@@ -247,13 +290,13 @@ export class RemotePeerAvatar {
     ctx.fill();
 
     // Role Accent Border
-    ctx.strokeStyle = presence.color || '#3b82f6';
+    ctx.strokeStyle = this.currentColor || '#3b82f6';
     ctx.lineWidth = presence.isSpeaking ? 6 : 3;
     ctx.stroke();
 
     // Role Badge Pill
     const meta = COLLAB_ROLES[presence.role] ?? COLLAB_ROLES.director;
-    ctx.fillStyle = presence.color || '#3b82f6';
+    ctx.fillStyle = this.currentColor || '#3b82f6';
     ctx.beginPath();
     ctx.roundRect(36, 36, 92, 56, 12);
     ctx.fill();
@@ -268,7 +311,7 @@ export class RemotePeerAvatar {
     ctx.fillStyle = '#f8fafc';
     ctx.font = 'bold 34px sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(presence.name.slice(0, 16), 146, 64);
+    ctx.fillText((typeof presence.name === 'string' ? presence.name : 'Anonymous').slice(0, 16), 146, 64);
 
     // Speaking soundwave animation bars
     if (presence.isSpeaking) {
@@ -286,7 +329,11 @@ export class RemotePeerAvatar {
   dispose(): void {
     this.headMesh.geometry.dispose();
     this.visorMesh.geometry.dispose();
-    this.roleMaterial.dispose();
+    // roleMaterial is shared (sharedLambert): other peers may be using it.
+    this.visorMat.dispose();
+    this.stripGeo.dispose();
+    this.stripMat.dispose();
+    this.spriteMat.dispose();
     this.labelTexture.dispose();
     this.laserLine.geometry.dispose();
     (this.laserLine.material as THREE.Material).dispose();
@@ -297,13 +344,137 @@ export class RemotePeerAvatar {
   }
 }
 
+/** How many ping markers exist at most; a seventh ping reuses the oldest. */
+const PING_POOL_SIZE = 6;
+
+/** One pooled laser-ping marker: a flat ring with a 1.2 m beacon line, drawn over everything. */
+interface PingMarker {
+  readonly group: THREE.Group;
+  readonly material: THREE.MeshBasicMaterial;
+  timer: unknown;
+  shownSeq: number;
+}
+
+/** The timers the ping markers hide themselves with (tests pass fakes). */
+export interface AvatarTimers {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const defaultTimers: AvatarTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
+
 /** Manages multiple remote peer avatars in the Three.js scene. */
 export class CollabAvatarManager {
   readonly group = new THREE.Group();
   private avatars = new Map<string, RemotePeerAvatar>();
+  private readonly timers: AvatarTimers;
+  /** Built on the first showPing (pure three: safe in Node). */
+  private pings: PingMarker[] | null = null;
+  private pingRing: THREE.RingGeometry | null = null;
+  private pingBeacon: THREE.CylinderGeometry | null = null;
+  private pingSeq = 0;
+
+  constructor(timers: AvatarTimers = defaultTimers) {
+    this.timers = timers;
+    this.group.name = 'CollabAvatarManager';
+  }
+
+  /** True once this peer has an avatar (created only after it sent a real head pose). */
+  has(peerId: string): boolean {
+    return this.avatars.has(peerId);
+  }
+
+  /**
+   * Shows a marker at a content-space point for PING_MARKER_MS: ring + 1.2 m beacon line, MeshBasicMaterial in
+   * `color`, depthTest off, renderOrder 10. Pool of 6, oldest reused; geometry shared; one material per pooled marker,
+   * recoloured on reuse; hides itself with a setTimeout.
+   */
+  showPing(hit: { x: number; y: number; z: number }, color: string): void {
+    if (!finitePoint(hit)) return;
+    const pool = this.ensurePingPool();
+    let m = pool[0];
+    for (const x of pool) {
+      if (!x.group.visible) {
+        m = x;
+        break;
+      }
+      if (x.shownSeq < m.shownSeq) m = x;
+    }
+    if (m.timer !== null) this.timers.clearTimeout(m.timer);
+    m.material.color.set(typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#ffffff');
+    m.group.position.set(hit.x, hit.y, hit.z);
+    m.group.visible = true;
+    m.shownSeq = ++this.pingSeq;
+    const marker = m;
+    marker.timer = this.timers.setTimeout(() => {
+      marker.timer = null;
+      marker.group.visible = false;
+    }, PING_MARKER_MS);
+  }
+
+  /** How many ping markers are showing now. */
+  get visiblePingCount(): number {
+    let n = 0;
+    if (this.pings) for (const m of this.pings) if (m.group.visible) n++;
+    return n;
+  }
+
+  private ensurePingPool(): PingMarker[] {
+    if (this.pings) return this.pings;
+    this.pingRing = new THREE.RingGeometry(0.12, 0.17, 32);
+    this.pingBeacon = new THREE.CylinderGeometry(0.008, 0.008, 1.2, 6);
+    const pool: PingMarker[] = [];
+    for (let i = 0; i < PING_POOL_SIZE; i++) {
+      const material = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.9, side: THREE.DoubleSide });
+      const group = new THREE.Group();
+      group.name = 'CollabPing';
+      const ring = new THREE.Mesh(this.pingRing, material);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.005;
+      ring.renderOrder = 10;
+      const beacon = new THREE.Mesh(this.pingBeacon, material);
+      beacon.position.y = 0.6;
+      beacon.renderOrder = 10;
+      group.add(ring, beacon);
+      group.visible = false;
+      this.group.add(group);
+      pool.push({ group, material, timer: null, shownSeq: 0 });
+    }
+    this.pings = pool;
+    return pool;
+  }
+
+  private hidePings(): void {
+    if (!this.pings) return;
+    for (const m of this.pings) {
+      if (m.timer !== null) this.timers.clearTimeout(m.timer);
+      m.timer = null;
+      m.group.visible = false;
+    }
+  }
+
+  /** Frees the ping marker pool (avatars are removed by clear()). */
+  dispose(): void {
+    this.clear();
+    if (this.pings) {
+      for (const m of this.pings) {
+        this.group.remove(m.group);
+        m.material.dispose();
+      }
+      this.pings = null;
+    }
+    this.pingRing?.dispose();
+    this.pingBeacon?.dispose();
+    this.pingRing = null;
+    this.pingBeacon = null;
+  }
 
   /** Updates or creates avatar for a remote peer. */
   updatePeer(presence: PeerPresence): void {
+    if (!presence || typeof presence.id !== 'string' || !presence.id) return;
     let avatar = this.avatars.get(presence.id);
     if (!avatar) {
       avatar = new RemotePeerAvatar(presence.id, presence.role, presence.color);
@@ -323,13 +494,14 @@ export class CollabAvatarManager {
     }
   }
 
-  /** Removes all avatars on session reset. */
+  /** Removes all avatars on session reset, and hides the ping markers (their timers cleared). */
   clear(): void {
     for (const avatar of this.avatars.values()) {
       this.group.remove(avatar.group);
       avatar.dispose();
     }
     this.avatars.clear();
+    this.hidePings();
   }
 
   get count(): number {

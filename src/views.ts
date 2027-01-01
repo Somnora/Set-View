@@ -19,6 +19,8 @@ export class ViewManager {
 
   /** Non-zero while teleported/glided away from true AR registration. */
   readonly teleportOffset = new THREE.Vector3();
+  /** Metres glided since the frame loop last read and cleared it (the comfort vignette's input). */
+  readonly stickTravel = { glideM: 0 };
   /** Content yaw (radians) accumulated by snap-turn; 0 at true registration. */
   private viewYaw = 0;
   /**
@@ -189,6 +191,7 @@ export class ViewManager {
    */
   glide(dx: number, dz: number): void {
     if (this.mode !== 'full') return;
+    this.stickTravel.glideM += Math.sqrt(dx * dx + dz * dz);
     this.teleportOffset.x -= dx;
     this.teleportOffset.z -= dz;
     this.applyFullTransform();

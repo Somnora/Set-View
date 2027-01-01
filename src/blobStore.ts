@@ -14,7 +14,7 @@
 // once it opens (idbOpen.ts).
 // ---------------------------------------------------------------------------
 
-import { IdbConnection, type IdbState, type StoreOptions } from './idbOpen.ts';
+import { IdbConnection, randomStoreId, type IdbState, type StoreOptions } from './idbOpen.ts';
 
 const DB_NAME = 'setview_blobs';
 const DB_VERSION = 1;
@@ -33,8 +33,9 @@ export interface BlobRecord {
 
 export type BlobMeta = Omit<BlobRecord, 'data'>;
 
+/** A fresh original-file id: `blob-<uuid>` (six random characters used to be all there was). */
 export function newBlobId(): string {
-  return `blob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  return randomStoreId('blob');
 }
 
 function isBlobRecord(v: unknown): v is BlobRecord {
@@ -74,6 +75,8 @@ export class BlobStore {
    * saved scene points at it (seen in the headed import smoke).
    */
   private writtenThisSession = new Set<string>();
+  /** Ids deleted while the database was not open; see ScanStore.pendingDeletes. */
+  private pendingDeletes = new Set<string>();
 
   private readonly conn: IdbConnection;
 
@@ -106,21 +109,25 @@ export class BlobStore {
   /** Writes the originals held in memory once the database opens (late or reopened). */
   private saveHeld(db: IDBDatabase): void {
     const held = [...this.memory.values()];
-    if (held.length === 0) return;
+    const deletes = [...this.pendingDeletes];
+    if (held.length === 0 && deletes.length === 0) return;
     let reported = false; // a failed request fires both onerror and onabort
     const failed = () => {
       if (reported) return;
       reported = true;
-      this.onError('storage opened, but saving the original files held in memory failed (storage full?); they are lost on reload');
+      if (held.length > 0) this.onError('storage opened, but saving the original files held in memory failed (storage full?); they are lost on reload');
+      else console.warn('[setview] applying original-file deletes after a late storage open failed; retried on the next open');
     };
     try {
       const tx = db.transaction(STORE, 'readwrite');
       const store = tx.objectStore(STORE);
+      for (const id of deletes) store.delete(id);
       for (const rec of held) store.put(rec);
       tx.oncomplete = () => {
+        for (const id of deletes) this.pendingDeletes.delete(id);
         for (const rec of held) if (this.memory.get(rec.id) === rec) this.memory.delete(rec.id);
         const n = held.length;
-        this.onNotice(`storage opened: ${n === 1 ? 'the original file' : `${n} original files`} held in memory ${n === 1 ? 'is' : 'are'} now saved on this device`);
+        if (n > 0) this.onNotice(`storage opened: ${n === 1 ? 'the original file' : `${n} original files`} held in memory ${n === 1 ? 'is' : 'are'} now saved on this device`);
       };
       tx.onerror = tx.onabort = failed;
     } catch {
@@ -149,6 +156,7 @@ export class BlobStore {
       createdAt: Date.now(),
     };
     this.writtenThisSession.add(rec.id);
+    this.pendingDeletes.delete(rec.id);
     const db = await this.open();
     if (!db) {
       this.memory.set(rec.id, rec);
@@ -160,7 +168,10 @@ export class BlobStore {
       return { id: rec.id, saved: false };
     }
     return new Promise((resolve) => {
+      let settled = false; // a failed request fires both onerror and onabort: report once
       const fail = () => {
+        if (settled) return;
+        settled = true;
         this.memory.set(rec.id, rec);
         this.onError('saving the original file failed (storage full?); it is kept in memory until reload');
         resolve({ id: rec.id, saved: false });
@@ -168,7 +179,11 @@ export class BlobStore {
       try {
         const tx = db.transaction(STORE, 'readwrite');
         tx.objectStore(STORE).put(rec);
-        tx.oncomplete = () => resolve({ id: rec.id, saved: true });
+        tx.oncomplete = () => {
+          if (settled) return;
+          settled = true;
+          resolve({ id: rec.id, saved: true });
+        };
         tx.onerror = tx.onabort = fail;
       } catch {
         fail();
@@ -180,13 +195,16 @@ export class BlobStore {
   async getBlob(id: string): Promise<BlobRecord | null> {
     const mem = this.memory.get(id);
     if (mem) return mem;
+    if (this.pendingDeletes.has(id)) return null;
     const db = await this.open();
     if (!db) return null;
     return new Promise((resolve) => {
       try {
-        const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(id);
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).get(id);
         req.onsuccess = () => resolve(isBlobRecord(req.result) ? req.result : null);
         req.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
       } catch {
         resolve(null);
       }
@@ -212,7 +230,10 @@ export class BlobStore {
   async deleteBlob(id: string): Promise<void> {
     this.memory.delete(id);
     const db = await this.open();
-    if (!db) return;
+    if (!db) {
+      if (this.conn.state !== 'unavailable') this.pendingDeletes.add(id);
+      return;
+    }
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE, 'readwrite');
@@ -234,18 +255,21 @@ export class BlobStore {
     const db = await this.open();
     if (!db) return [...out.values()];
     return new Promise((resolve) => {
+      const done = () => resolve([...out.values()]);
       try {
-        const req = db.transaction(STORE, 'readonly').objectStore(STORE).openCursor();
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).openCursor();
         req.onsuccess = () => {
           const cur = req.result;
           if (!cur) {
-            resolve([...out.values()]);
+            done();
             return;
           }
-          if (isBlobRecord(cur.value)) out.set(cur.value.id, metaOf(cur.value));
+          if (isBlobRecord(cur.value) && !this.pendingDeletes.has(cur.value.id)) out.set(cur.value.id, metaOf(cur.value));
           cur.continue();
         };
-        req.onerror = () => resolve([...out.values()]);
+        req.onerror = done;
+        tx.onabort = done;
       } catch {
         resolve([...out.values()]);
       }

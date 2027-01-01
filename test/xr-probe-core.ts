@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Pure helpers for the XR capability probe (test/xr-probe.html, roadmap P0.0).
 // No DOM, no three, no WebXR globals: everything here runs in plain Node so
-// test/domain.test.ts covers it. Test-only: nothing in src/ imports this file,
+// test/unit/probe.test.ts covers it. Test-only: nothing in src/ imports this file,
 // and it imports nothing from src/.
 //
 // The report shape defined here is the on-disk format of the JSON files in

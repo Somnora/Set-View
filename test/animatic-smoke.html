@@ -1,0 +1,243 @@
+<!doctype html>
+<!-- Animatic smoke: the real app makes videos of a real set in the Dailies Studio, and the browser then plays them back.
+     Every frame has to be in the file once and at its own time (the picture shown at a frame's time is compared with all
+     that were drawn), sounds have to be where the scene has them, and the open set has to be as it was. Then what each
+     camera sees, in the storyboards and the Shot Book, and the studio itself: render, download, cancel, and a render
+     that fails.
+
+       npm run smoke:headless -- animatic
+
+     Without an H.264 encoder (Chromium without Google's codecs) the app records the video while it plays, and only
+     lengths are checked. What is drawn, and the MP4 file itself: dailies.test.ts and mp4.test.ts. -->
+<html>
+  <head>
+    <meta charset="utf-8" /><title>animatic smoke</title>
+    <link rel="stylesheet" href="../src/style.css" />
+  </head>
+  <body>
+    <div id="landing"></div>
+    <div id="overlay" hidden></div>
+    <pre id="out" style="position: fixed; z-index: 999; left: 8px; top: 8px; color: #9f6; font-size: 11px">running…</pre>
+    <script type="module">
+      import * as THREE from 'three';
+      import { addKeyframe, createActor, createCameraSetup, createScene } from '../src/model.ts';
+      import { createWallData } from '../src/architecture.ts';
+      import { createAudioCue } from '../src/audioCues.ts';
+
+      const out = document.getElementById('out');
+      const lines = [];
+      let ok = true;
+      const check = (good, what) => {
+        ok = ok && !!good;
+        lines.push(`${good ? 'ok  ' : 'FAIL'} ${what}`);
+        out.textContent = lines.join('\n');
+      };
+      const until = async (f, ms = 8000) => {
+        for (const end = performance.now() + ms; performance.now() < end; ) {
+          const v = f();
+          if (v) return v;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return f();
+      };
+      const event = (target, name) =>
+        new Promise((done, fail) => {
+          target.addEventListener(name, done, { once: true });
+          target.addEventListener('error', () => fail(new Error(`no ${name}: ${target.error?.message}`)), { once: true });
+        });
+
+      const [W, H, FPS, SECONDS, BEEP_S] = [640, 360, 24, 2.5, 1.5];
+      const pad = document.createElement('canvas');
+      [pad.width, pad.height] = [W, H];
+      const padCtx = pad.getContext('2d', { willReadFrequently: true });
+      const pixels = (picture) => {
+        padCtx.drawImage(picture, 0, 0, W, H);
+        return padCtx.getImageData(0, 0, W, H).data;
+      };
+      const apart = (a, b) => {
+        let n = 0;
+        for (let i = 0; i < a.length; i += 4) n += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+        return n / ((a.length / 4) * 3);
+      };
+      async function play(url) {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.preload = 'auto';
+        const ready = event(video, 'loadeddata');
+        video.src = url;
+        await ready;
+        if (!Number.isFinite(video.duration)) {
+          // A recorded WebM has no length written in it: going to its end finds it.
+          const found = event(video, 'durationchange');
+          video.currentTime = 1e6;
+          await found;
+        }
+        return video;
+      }
+
+      try {
+        const saved = {};
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k?.startsWith('setview.')) saved[k] = localStorage.getItem(k);
+        }
+        addEventListener('pagehide', () => {
+          for (const k of Object.keys(localStorage)) if (k.startsWith('setview.')) localStorage.removeItem(k);
+          for (const [k, v] of Object.entries(saved)) localStorage.setItem(k, v);
+        });
+        const level = { x: 0, y: 0, z: 0, w: 1 };
+        const scene = createScene('Animatic smoke');
+        const walker = createActor(scene, { x: -1.2, y: 0, z: 0 }, Math.PI / 2);
+        addKeyframe(walker, { x: -1.2, y: 0, z: 0 }, Math.PI / 2);
+        addKeyframe(walker, { x: 1.5, y: 0, z: 0 }, Math.PI / 2);
+        createCameraSetup(scene, { x: 0, y: 1.3, z: 4 }, level, 35, '16:9');
+        createCameraSetup(scene, { x: 0.8, y: 1.5, z: 3 }, level, 50, '2.39:1');
+        scene.walls = [createWallData({ position: { x: 0, y: 0, z: -2 }, widthM: 6, heightM: 3 })];
+        scene.audioCues = [createAudioCue({ name: 'beep', type: 'sfx', timestampS: BEEP_S, durationS: 0.4, volume: 1 })];
+        localStorage.setItem('setview.scene.' + scene.id, JSON.stringify(scene));
+        localStorage.setItem('setview.currentScene', scene.id);
+        localStorage.setItem('setview.sceneIndex', JSON.stringify([{ id: scene.id, name: scene.name, updatedAt: Date.now(), actors: 1, cameras: 2 }]));
+
+        await import('../src/main.ts');
+        const app = (await until(() => window.__setviewTest)).app();
+        check(app.sceneData.id === scene.id && app.sceneData.actors.length === 1, 'the app opened the scene');
+        const [{ renderAnimatic }, { animaticSet }] = await Promise.all([import('../src/animaticVideoRenderer.ts'), import('../src/controllers/filmSet.ts')]);
+        await app.actors.whenPeopleReady();
+        /** What the open set looks like, for before and after. */
+        const state = () => {
+          const lines = [];
+          app.scene3.traverse((o) => lines.push(`${o.name || o.type} ${o.visible} ${o.position.toArray().map((v) => v.toFixed(3))}`));
+          return `${lines.join('\n')}\n${app.scene3.background?.getHexString?.()} ${app.scene3.fog}`;
+        };
+        const before = state();
+
+        // --- 1. Every frame, once, where it belongs ---
+        const h264 = !!(await globalThis.VideoEncoder?.isConfigSupported({ codec: 'avc1.64001e', width: W, height: H, framerate: FPS, bitrate: 4e6, avc: { format: 'avc' } }).catch(() => null))?.supported;
+        const drawn = [];
+        const options = { fps: FPS, durationOverrideS: SECONDS, resolution: { width: W, height: H }, layout: 'single_cut', format: 'mp4', qualityMbps: 8 };
+        const t0 = performance.now();
+        const mp4 = await renderAnimatic({ scene: app.sceneData, set: animaticSet(app), options, onProgress: (n, total, eta, picture) => (drawn[n - 1] = pixels(picture).slice()) });
+        const took = (performance.now() - t0) / 1000;
+        check(drawn.length === FPS * SECONDS && drawn.every(Boolean), `${drawn.length} frames drawn in ${took.toFixed(1)} s`);
+        check(apart(drawn[2], drawn[20]) > 0.3 && apart(drawn[28], drawn[32]) > 4, `the walker walks (${apart(drawn[2], drawn[20]).toFixed(1)}), then the other camera (${apart(drawn[28], drawn[32]).toFixed(1)})`);
+        const film = await play(mp4.url);
+        check(film.videoWidth === W && film.videoHeight === H, `${mp4.filename}: ${mp4.blob.type}, ${mp4.blob.size} bytes, ${film.videoWidth}x${film.videoHeight}`);
+        if (h264) {
+          check(mp4.blob.type === 'video/mp4' && Math.abs(film.duration - SECONDS) < 0.001, `it lasts ${film.duration.toFixed(3)} s`);
+          for (const n of [0, 7, 29, 30, 44, 59]) {
+            const there = event(film, 'seeked');
+            film.currentTime = (n + 0.5) / FPS;
+            await there;
+            const shown = pixels(film);
+            const off = drawn.map((d) => apart(d, shown));
+            const nearest = off.indexOf(Math.min(...off));
+            check(nearest === n && off[n] < 4, `frame ${n} is frame ${nearest} of what was drawn (off by ${off[n].toFixed(2)} of 255)`);
+          }
+          const sound = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(await mp4.blob.arrayBuffer());
+          const heard = sound.getChannelData(0);
+          const from = (s) => heard.findIndex((v, i) => i >= s * 48000 && Math.abs(v) > 0.03) / 48000;
+          check(from(0) >= 0 && from(0) < 0.005, `the clap is on the first frame (${(from(0) * 1000).toFixed(1)} ms)`);
+          check(Math.abs(from(0.5) - BEEP_S) < 0.02, `the cue at ${BEEP_S} s is heard at ${from(0.5).toFixed(3)} s`);
+        } else {
+          check(Math.abs(film.duration - SECONDS) < 0.3, `no H.264 encoder here: recorded while it plays, ${film.duration.toFixed(2)} s`);
+        }
+        check(state() === before, 'the open set is as it was');
+
+        // --- 2. Recorded while it plays, which every browser can do ---
+        const webm = await renderAnimatic({ scene: app.sceneData, set: animaticSet(app), options: { ...options, durationOverrideS: 1, format: 'webm' } });
+        const recorded = await play(webm.url);
+        check(/webm/.test(webm.blob.type) && Math.abs(recorded.duration - 1) < 0.25, `${webm.filename}: ${webm.blob.type}, lasts ${recorded.duration.toFixed(2)} of 1 s`);
+
+        // --- 3. What each camera sees, for the storyboards and the Shot Book ---
+        const { shotStills } = await import('../src/controllers/filmSet.ts');
+        const stills = await shotStills(app, app.sceneData.id);
+        const load = async (url) => {
+          const picture = new Image();
+          picture.src = url;
+          await picture.decode();
+          return picture;
+        };
+        const [wide, narrow] = app.sceneData.cameras.map((c) => stills.get(c.id));
+        const pictures = await Promise.all([wide.first, wide.last ?? wide.first, narrow.first].map(load));
+        check(pictures.map((p) => `${p.naturalWidth}x${p.naturalHeight}`).join() === '960x540,960x540,960x402', `one picture a camera, in its own shape: ${pictures.map((p) => `${p.naturalWidth}x${p.naturalHeight}`)}`);
+        const [start, end, other] = pictures.map((p) => pixels(p).slice());
+        check(wide.last && apart(start, end) > 2, `the walker's shot has its end, too (${apart(start, end).toFixed(1)})`);
+        check(apart(start, other) > 4, `the other camera sees something else (${apart(start, other).toFixed(1)})`);
+        const plain = [];
+        await renderAnimatic({ scene: app.sceneData, set: animaticSet(app), options: { ...options, durationOverrideS: 0.2, bitc: { enabled: false, showWatermark: false, showSceneShotTake: false, showCameraLensData: false } }, onProgress: (n, total, eta, picture) => (plain[n - 1] = pixels(picture).slice()) });
+        check(apart(start, plain[0]) < 4, `it is the first frame of the animatic (off by ${apart(start, plain[0]).toFixed(2)} of 255)`);
+        check(state() === before, 'the open set is as it was');
+        check((await shotStills(app, 'no such scene')).size === 0 && app.sceneData.id === scene.id, 'no pictures of a scene that is not there');
+
+        const files = [];
+        const { createObjectURL } = URL;
+        URL.createObjectURL = (blob) => (files.push(blob), createObjectURL.call(URL, blob));
+        const saves = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (!this.download) saves.call(this);
+        };
+        app.openAiAnalysis();
+        const boards = await until(() => document.querySelector('#ai-storyboard-panels'));
+        check(/Drawing what each camera sees/.test(document.querySelector('#ai-stills-note').textContent), 'the storyboard page says that it is drawing');
+        await until(() => !boards.classList.contains('ai-drawing'));
+        check([...boards.querySelectorAll('.ai-storyboard-panel')].map((p) => p.querySelectorAll('img').length).join() === '2,1', 'then its frames are the pictures');
+        const save = async (id) => {
+          const had = files.length;
+          document.querySelector(id).click();
+          return (await until(() => files[had]))?.text();
+        };
+        const sheet = new DOMParser().parseFromString(await save('#ai-export-svg-btn'), 'image/svg+xml');
+        check(!sheet.querySelector('parsererror') && sheet.querySelectorAll('image').length === 3, 'the SVG sheet opens, with its 3 pictures');
+        const page = new DOMParser().parseFromString(await save('#ai-export-html-btn'), 'text/html');
+        check(page.querySelectorAll('.storyboard-card img').length === 3, 'and so does the HTML sheet');
+        document.querySelector('.ai-modal-close').click();
+        document.querySelectorAll('details').forEach((d) => (d.open = true));
+        const bookButton = await until(() => document.querySelector('[data-key="open.📖 Shot Book"]'));
+        const had = files.length;
+        bookButton?.click();
+        const book = new DOMParser().parseFromString((await (await until(() => files[had]))?.text()) ?? '', 'text/html');
+        const said = [...document.querySelectorAll('.banner-text')].map((b) => b.textContent);
+        check(book.querySelectorAll('.card img').length === 3 && !said.some((t) => /Shot Book/.test(t)), `the Shot Book has them on its cards (${book.querySelectorAll('.card img').length} pictures; ${said.join(' / ') || 'no message left'})`);
+        URL.createObjectURL = createObjectURL;
+        HTMLAnchorElement.prototype.click = saves;
+
+        // --- 4. The studio ---
+        const downloads = [];
+        const { click } = HTMLAnchorElement.prototype;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) downloads.push(this.download);
+          else click.call(this);
+        };
+        app.openDailiesStudio();
+        const dialog = await until(() => document.querySelector('.dailies-modal-dialog'));
+        const el = (id) => dialog.querySelector(`#dailies-${id}`);
+        const length = el('duration-override');
+        length.value = '1';
+        length.dispatchEvent(new Event('change'));
+        el('start-render-btn').click();
+        const screen = await until(() => dialog.querySelector('#dailies-preview-container canvas'));
+        const seen = await until(() => screen.width !== 300 && screen.getContext('2d').getImageData(screen.width / 2, screen.height / 2, 1, 1).data[3] === 255);
+        check(seen, 'the picture is shown while it is made');
+        const video = await until(() => dialog.querySelector('video'), 20000);
+        check(video && downloads.length === 1, `then the video, and it downloads (${downloads})`);
+        el('start-render-btn').click();
+        await until(() => /^Frame [3-9]/.test(el('progress-text')?.textContent ?? ''));
+        el('cancel-render-btn').click();
+        const note = await until(() => dialog.querySelector('#dailies-preview-container [role=status]'));
+        check(note && !/No video/.test(note.textContent) && downloads.length === 1, 'Cancel stops it, and is no failure');
+        check(state() === before, 'the open set is as it was');
+        app.props.whenReady = () => Promise.reject(new Error('a test of what is said'));
+        el('start-render-btn').click();
+        const why = await until(() => /No video: a test of what is said/.test(dialog.querySelector('#dailies-preview-container [role=status]')?.textContent ?? ''));
+        check(why, 'a render that fails says why');
+        delete app.props.whenReady;
+        dialog.querySelector('#dailies-close-btn').click();
+        check(!document.querySelector('.dailies-modal-dialog'), 'and it closes');
+      } catch (e) {
+        check(false, e?.stack ?? String(e));
+      }
+      lines.push(`ANIMATIC-SMOKE ${ok ? 'PASS' : 'FAIL'}`);
+      out.textContent = lines.join('\n');
+    </script>
+  </body>
+</html>

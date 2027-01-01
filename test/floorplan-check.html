@@ -7,7 +7,10 @@
        chrome --headless=new --disable-gpu --ignore-certificate-errors \
          --enable-unsafe-swiftshader --window-size=940,940 \
          --virtual-time-budget=6000 --screenshot=floorplan.png \
-         https://localhost:5173/test/floorplan-check.html -->
+         http://localhost:5174/test/floorplan-check.html
+     Serve: npm run smoke:headless -- floorplan-check --headed (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/floorplan-check.html -->
 <html>
   <head><meta charset="utf-8" /><title>floorplan stance check</title></head>
   <body style="margin:0;background:#000">

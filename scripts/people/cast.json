@@ -1,0 +1,30 @@
+{
+  "source": {
+    "name": "Microsoft Rocketbox Avatar Library",
+    "repo": "microsoft/Microsoft-Rocketbox",
+    "commit": "0943055db6ec570bcef9f2c8b41c9e5467c808f9",
+    "licence": "MIT, Copyright (c) 2020 Microsoft"
+  },
+  "people": [
+    { "id": "m-jacket", "label": "Grey jacket", "avatar": "Male_Adult_07" },
+    { "id": "w-suit", "label": "Dark suit", "avatar": "Business_Female_01" },
+    { "id": "m-denim", "label": "Denim jacket", "avatar": "Male_Adult_12" },
+    { "id": "w-cardigan", "label": "Cardigan", "avatar": "Female_Adult_09" },
+    { "id": "m-tweed", "label": "Tweed jacket", "avatar": "Male_Adult_03" },
+    { "id": "w-knit", "label": "Knit dress", "avatar": "Female_Adult_11" },
+    { "id": "m-hood", "label": "Hooded jacket", "avatar": "Male_Adult_04" },
+    { "id": "w-green", "label": "Green top", "avatar": "Female_Adult_17" },
+    { "id": "m-tee", "label": "Dark T-shirt", "avatar": "Male_Adult_09" },
+    { "id": "w-blazer", "label": "Red blazer", "avatar": "Business_Female_02" },
+    { "id": "m-plaid", "label": "Plaid shirt", "avatar": "Delivery_Male_01" },
+    { "id": "w-leather", "label": "Leather jacket", "avatar": "Female_Adult_04" },
+    { "id": "m-suit", "label": "Suit and tie", "avatar": "Business_Male_03" },
+    { "id": "w-party", "label": "Patterned top", "avatar": "Female_Party_02" },
+    { "id": "w-scarf", "label": "Headscarf", "avatar": "Female_Adult_06" },
+    { "id": "m-police", "label": "Police officer", "avatar": "Police_Male_03" },
+    { "id": "w-doctor", "label": "Doctor", "avatar": "Medical_Female_02" },
+    { "id": "m-fire", "label": "Firefighter", "avatar": "Fire_Male_06" },
+    { "id": "w-chef", "label": "Chef", "avatar": "Chef_Female_01" },
+    { "id": "m-army", "label": "Soldier", "avatar": "Military_Male_06" }
+  ]
+}

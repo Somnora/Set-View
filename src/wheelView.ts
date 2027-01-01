@@ -53,20 +53,20 @@ export class WheelPanel {
     this.draw();
   }
 
+  /** The ring on show (read-only; the headset-free smoke reads its sectors). */
+  get current(): Readonly<WheelMenu> {
+    return this.menu;
+  }
+
   /** Swaps the displayed menu (root or sub-wheel); redraws only on change. */
   setMenu(menu: WheelMenu): void {
     const a = this.menu;
-    if (
-      a.hub.id !== menu.hub.id ||
-      a.hub.label !== menu.hub.label ||
-      a.hub.sub !== menu.hub.sub ||
-      a.sectors.length !== menu.sectors.length ||
-      menu.sectors.some((s, i) => s.id !== a.sectors[i].id || s.label !== a.sectors[i].label)
-    ) {
-      this.menu = menu;
-      this.hover = null;
-      this.dirty = true;
-    }
+    const sameRing = a.hub.id === menu.hub.id && a.sectors.length === menu.sectors.length && menu.sectors.every((s, i) => s.id === a.sectors[i].id);
+    if (sameRing && a.hub.label === menu.hub.label && a.hub.sub === menu.hub.sub && menu.sectors.every((s, i) => s.label === a.sectors[i].label)) return;
+    this.menu = menu;
+    // New words on the same ring: a trigger pulled in this very frame still presses what the ray is on.
+    if (!sameRing) this.hover = null;
+    this.dirty = true;
   }
 
   /**

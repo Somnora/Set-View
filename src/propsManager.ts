@@ -3,16 +3,17 @@
 //
 // Bridges SceneData.props and Three.js scene graph:
 //   - Root group for all 3D props attached to contentRoot
-//   - Selection bounding box visuals, floor hit testing, and dragging
+//   - The box around the prop pointed at or selected, and its name
 //   - High-performance zero-allocation per-frame transform updates
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { PropData, SceneData, Vec3 } from './model.ts';
-import { calculatePropAABB, createPropData, duplicatePropData, getBuiltinPropDefinition } from './props.ts';
+import type { SceneData, Vec3 } from './model.ts';
+import type { PropData } from './props.ts';
+import { createPropData, duplicatePropData } from './props.ts';
 import { globalPropRenderer } from './propRenderer.ts';
-import type { SessionManager } from './session.ts';
-import { makeLabel, type Label } from './ui.ts';
+import type { AnchorSource } from './session.ts';
+import { makeLabel, type Label } from './ui/spatialPrimitives.ts';
 
 export interface PropObject {
   data: PropData;
@@ -20,16 +21,64 @@ export interface PropObject {
   contentGroup: THREE.Group;
   label: Label;
   selectionBox: THREE.LineSegments | null;
-  footprintRing: THREE.Mesh | null;
+  /** What the prop measures before its scale and turn. */
+  bounds: THREE.Box3;
+  /** Its shade on what it stands on. */
+  shade: THREE.Object3D | null;
+  /** Where it was when its shade was last looked at. */
+  stood: Float64Array;
   anchor: XRAnchor | null;
   overridden: boolean;
 }
 
+/** How far above a prop its name stands (meters). */
+const LABEL_GAP_M = 0.25;
+
+/**
+ * Holds a prop's name above it. It hangs under the prop's root, whose scale
+ * would stretch the text, so it takes that scale back out, whoever set it.
+ */
+class LabelStand extends THREE.Group {
+  /** The top of the unscaled prop. */
+  topM = 0.5;
+
+  override updateMatrixWorld(force?: boolean): void {
+    const s = this.parent!.scale;
+    this.scale.set(1 / (s.x || 1), 1 / (s.y || 1), 1 / (s.z || 1));
+    this.position.y = this.topM + LABEL_GAP_M / (s.y || 1);
+    super.updateMatrixWorld(force);
+  }
+}
+
+/** Holds every prop, and has the shade under them seen to before each picture. */
+class PropsGroup extends THREE.Group {
+  private readonly before: () => void;
+
+  constructor(before: () => void) {
+    super();
+    this.before = before;
+  }
+
+  override updateMatrixWorld(force?: boolean): void {
+    this.before();
+    super.updateMatrixWorld(force);
+  }
+}
+
+/** Props this close to the floor, or to the top of another, stand on it (meters). */
+const STANDS_M = 0.03;
+
 export class PropsManager {
-  readonly group = new THREE.Group();
+  readonly group: THREE.Group = new PropsGroup(() => this.updateShades());
+  /** The props whose shade was last looked at. */
+  private shadedList: readonly PropObject[] | null = null;
 
   private objects = new Map<string, PropObject>();
-  readonly session: SessionManager;
+
+  /** Cached list() view; null after any add / remove. */
+
+  private listCache: PropObject[] | null = null;
+  readonly session: AnchorSource;
   private scene: SceneData;
   private selectedId: string | null = null;
   /**
@@ -51,7 +100,7 @@ export class PropsManager {
    */
   onObjectsChanged?: () => void;
 
-  constructor(session: SessionManager, scene: SceneData) {
+  constructor(session: AnchorSource, scene: SceneData) {
     this.session = session;
     this.scene = scene;
     this.group.name = 'props_manager_root';
@@ -81,12 +130,28 @@ export class PropsManager {
       globalPropRenderer.disposeProp(obj.root);
     }
     this.objects.clear();
+    this.listCache = null;
     this.selectedId = null;
     if (had) this.onObjectsChanged?.();
   }
 
   all(): PropObject[] {
     return Array.from(this.objects.values());
+  }
+
+  /**
+   * The same objects as all(), as a cached read-only array rebuilt only when
+   * one is added or removed. For per-frame loops: all() copies the map into a
+   * fresh array on every call. Do not hold it across frames or mutate it.
+   */
+  list(): readonly PropObject[] {
+    if (!this.listCache) this.listCache = Array.from(this.objects.values());
+    return this.listCache;
+  }
+
+  /** How many objects there are (no array copy). */
+  get count(): number {
+    return this.objects.size;
   }
 
   get(id: string): PropObject | undefined {
@@ -140,6 +205,19 @@ export class PropsManager {
     return obj;
   }
 
+  /** Resolves once the models being loaded are there, or have failed to load. */
+  whenReady(): Promise<unknown> {
+    return Promise.allSettled(this.pending.values());
+  }
+
+  /** Builds the object of a prop already in the scene (a peer's prop_add): resolves the existing or in-flight build
+   *  when there is one, so a prop is never built twice. */
+  adopt(data: PropData): Promise<PropObject | null> {
+    const have = this.objects.get(data.id);
+    if (have) return Promise.resolve(have);
+    return this.pending.get(data.id) ?? this.buildLive(data);
+  }
+
   /** Starts a build and records it as the newest one for that prop id. */
   private build(data: PropData): Promise<PropObject | null> {
     const p = this.buildObject(data);
@@ -183,6 +261,7 @@ export class PropsManager {
     obj.root.removeFromParent();
     globalPropRenderer.disposeProp(obj.root);
     this.objects.delete(id);
+    this.listCache = null;
 
     if (this.scene.props) {
       const idx = this.scene.props.findIndex((p) => p.id === id);
@@ -203,8 +282,8 @@ export class PropsManager {
     if (updates.position) {
       obj.root.position.set(obj.data.position.x, obj.data.position.y, obj.data.position.z);
     }
-    if (updates.rotationY !== undefined) {
-      obj.root.rotation.y = obj.data.rotationY;
+    if (updates.rotationY !== undefined || updates.rotationX !== undefined || updates.rotationZ !== undefined) {
+      obj.root.rotation.set(obj.data.rotationX ?? 0, obj.data.rotationY, obj.data.rotationZ ?? 0, 'YXZ');
     }
     if (updates.scale) {
       obj.root.scale.set(obj.data.scale.x, obj.data.scale.y, obj.data.scale.z);
@@ -216,8 +295,7 @@ export class PropsManager {
 
   /**
    * The prop models themselves, for hover/select raycasting. Not the root: it
-   * also holds the label sprite, the floor ring and the hidden selection box,
-   * and three's Raycaster tests invisible lines with a 1 m threshold, so a ray
+   * also holds the label sprite and the hidden selection box, and three's Raycaster tests invisible lines with a 1 m threshold, so a ray
    * passing near a prop would "hit" it ahead of the furniture or actor it was
    * aimed at. A hit's parent walk still reaches the root's userData.propId.
    * A heavy uploaded model is picked by its invisible bounds box instead of
@@ -240,12 +318,46 @@ export class PropsManager {
     }
   }
 
+  /** Shows the shade of the props that stand on something, when any prop has moved, come or gone. Allocates nothing. */
+  private updateShades(): void {
+    const list = this.list();
+    let moved = list !== this.shadedList;
+    this.shadedList = list;
+    for (let i = 0; i < list.length; i++) {
+      const { root, stood } = list[i], { position: p, quaternion: q, scale: s } = root;
+      const held = root.parent === this.group ? 0 : 1;
+      if (stood[0] === p.x && stood[1] === p.y && stood[2] === p.z && stood[3] === q.x && stood[4] === q.y && stood[5] === q.z && stood[6] === q.w
+        && stood[7] === s.x && stood[8] === s.y && stood[9] === s.z && stood[10] === held) continue;
+      p.toArray(stood, 0);
+      q.toArray(stood, 3);
+      s.toArray(stood, 7);
+      stood[10] = held;
+      moved = true;
+    }
+    if (!moved) return;
+    for (let i = 0; i < list.length; i++) if (list[i].shade) list[i].shade!.visible = this.stands(list[i], list);
+  }
+
+  /** Whether a prop is upright on the floor or on top of another one, and in nobody's hand. */
+  private stands(obj: PropObject, list: readonly PropObject[]): boolean {
+    const { root } = obj, { position: p, quaternion: q } = root;
+    if (root.parent !== this.group || q.x * q.x + q.z * q.z > 0.0004) return false;
+    if (Math.abs(p.y) < STANDS_M) return true;
+    for (let i = 0; i < list.length; i++) {
+      const { root: under, bounds } = list[i];
+      if (under === root || under.parent !== this.group || Math.abs(under.position.y + bounds.max.y * under.scale.y - p.y) > STANDS_M) continue;
+      const c = Math.cos(under.rotation.y), s = Math.sin(under.rotation.y), dx = p.x - under.position.x, dz = p.z - under.position.z;
+      const x = (dx * c - dz * s) / under.scale.x, z = (dx * s + dz * c) / under.scale.z;
+      if (x >= bounds.min.x && x <= bounds.max.x && z >= bounds.min.z && z <= bounds.max.z) return true;
+    }
+    return false;
+  }
+
   /** Billboards/helpers that should be hidden during virtual camera capture. */
   overlayObjects(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     for (const obj of this.objects.values()) {
       if (obj.label?.sprite) out.push(obj.label.sprite);
-      if (obj.footprintRing) out.push(obj.footprintRing);
       if (obj.selectionBox) out.push(obj.selectionBox);
     }
     return out;
@@ -256,7 +368,9 @@ export class PropsManager {
     root.name = `prop_root_${data.id}`;
     root.userData.propId = data.id;
     root.position.set(data.position.x, data.position.y, data.position.z);
-    root.rotation.y = data.rotationY;
+    // The transform gizmo can tilt a prop (Euler YXZ, stored as rotationX/Z):
+    // rebuilding from heading alone dropped the tilt on every reload.
+    root.rotation.set(data.rotationX ?? 0, data.rotationY, data.rotationZ ?? 0, 'YXZ');
     root.scale.set(data.scale.x, data.scale.y, data.scale.z);
 
     const gen = this.generation;
@@ -268,29 +382,14 @@ export class PropsManager {
     }
     root.add(contentGroup);
 
-    // Compute dimensions for bounding box and label
-    const def = getBuiltinPropDefinition(data.assetId);
-    const aabb = calculatePropAABB(data, def);
-
-    // Bounding box selection visualizer
-    const selectionBox = globalPropRenderer.createSelectionGizmo(aabb.size, 0x38bdf8);
+    // Around what is really there: an upload is recorded as 1 m each way, and
+    // the root turns and scales this box with the prop.
+    const bounds = new THREE.Box3().setFromObject(contentGroup);
+    const selectionBox = globalPropRenderer.createSelectionGizmo(bounds, 0x38bdf8);
     // A helper, never a pick target (Line raycasts ignore visibility; see raycastTargets).
     selectionBox.raycast = () => {};
     selectionBox.visible = this.selectedId === data.id;
     root.add(selectionBox);
-
-    // Floor footprint ring
-    const footprintGeo = new THREE.RingGeometry(0.2, 0.24, 24);
-    const footprintMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.4,
-    });
-    const footprintRing = new THREE.Mesh(footprintGeo, footprintMat);
-    footprintRing.rotation.x = -Math.PI / 2;
-    footprintRing.position.y = 0.01;
-    root.add(footprintRing);
 
     // Floating text label
     const label = makeLabel(data.name, 0.055, {
@@ -298,8 +397,10 @@ export class PropsManager {
       bg: 'rgba(15, 23, 42, 0.85)',
       fg: '#e2e8f0',
     });
-    label.sprite.position.set(0, aabb.size.y + 0.25, 0);
-    root.add(label.sprite);
+    const labelStand = new LabelStand();
+    labelStand.topM = bounds.max.y;
+    labelStand.add(label.sprite);
+    root.add(labelStand);
 
     const obj: PropObject = {
       data,
@@ -307,12 +408,15 @@ export class PropsManager {
       contentGroup,
       label,
       selectionBox,
-      footprintRing,
+      bounds,
+      shade: contentGroup.getObjectByName('contact_shade') ?? null,
+      stood: new Float64Array(11).fill(NaN),
       anchor: null,
       overridden: false,
     };
 
     this.objects.set(data.id, obj);
+    this.listCache = null;
     this.group.add(root);
     this.onObjectsChanged?.();
     return obj;

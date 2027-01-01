@@ -17,6 +17,10 @@ import {
   ueRotatorToUeQuat,
   ueToSvLocation,
 } from './ueCoords.ts';
+import { type LiveLinkProtocolMode, isFiniteNum, VCAM_SMOOTHING_PRESETS, type VcamSmoothingPreset } from './livelinkConfig.ts';
+export { normalizeLiveLinkConfig, isLiveLinkProtocolMode, VCAM_SMOOTHING_PRESETS, createLiveLinkConfig, isLiveLinkConfig } from './livelinkConfig.ts';
+export type { LiveLinkProtocolMode, VcamSmoothingCoefficients, VcamSmoothingPreset, LiveLinkConfig, LiveLinkSubjectType } from './livelinkConfig.ts';
+
 
 export interface Vec3 {
   x: number;
@@ -31,9 +35,12 @@ export interface Quat {
   w: number;
 }
 
-export type LiveLinkSubjectType = 'camera' | 'transform' | 'light';
+export const LIVELINK_PROTOCOL_MODES: readonly LiveLinkProtocolMode[] = ['tcp_relay', 'udp_relay', 'websocket', 'osc'];
 
-export type LiveLinkProtocolMode = 'websocket' | 'udp_relay' | 'osc';
+/** Modes whose frames go through the local bridge rather than straight to serverUrl. */
+export function liveLinkUsesBridge(mode: LiveLinkProtocolMode): mode is 'tcp_relay' | 'udp_relay' {
+  return mode === 'tcp_relay' || mode === 'udp_relay';
+}
 
 export type LiveLinkConnectionState =
   | 'disconnected'
@@ -43,74 +50,6 @@ export type LiveLinkConnectionState =
   | 'streaming';
 
 export type TallyState = 'off' | 'preview' | 'program' | 'recording';
-
-export type VcamSmoothingPreset =
-  | 'off'
-  | 'handheld_subtle'
-  | 'steadicam'
-  | 'crane'
-  | 'tripod'
-  | 'custom';
-
-export interface VcamSmoothingCoefficients {
-  posWeight: number;
-  rotWeight: number;
-  description: string;
-}
-
-export const VCAM_SMOOTHING_PRESETS: Record<VcamSmoothingPreset, VcamSmoothingCoefficients> = {
-  off: {
-    posWeight: 0.0,
-    rotWeight: 0.0,
-    description: 'Raw tracker output with zero latency filtering',
-  },
-  handheld_subtle: {
-    posWeight: 0.15,
-    rotWeight: 0.2,
-    description: 'Subtle jitter reduction while maintaining organic handheld character',
-  },
-  steadicam: {
-    posWeight: 0.4,
-    rotWeight: 0.45,
-    description: 'Medium stabilization mimicking a Steadicam mechanical sled',
-  },
-  crane: {
-    posWeight: 0.65,
-    rotWeight: 0.7,
-    description: 'High inertia smoothing simulating a techno-crane or heavy jib arm',
-  },
-  tripod: {
-    posWeight: 0.85,
-    rotWeight: 0.9,
-    description: 'Aggressive dampening locking down position and rotational pan-tilt',
-  },
-  custom: {
-    posWeight: 0.25,
-    rotWeight: 0.3,
-    description: 'Custom user-specified smoothing coefficients',
-  },
-};
-
-export interface LiveLinkConfig {
-  enabled: boolean;
-  serverUrl: string;
-  port: number;
-  subjectName: string;
-  subjectType: LiveLinkSubjectType;
-  protocolMode: LiveLinkProtocolMode;
-  targetFps: number;
-  smoothingPreset: VcamSmoothingPreset;
-  smoothingPosWeight: number;
-  smoothingRotWeight: number;
-  autoReconnect: boolean;
-  reconnectIntervalMs: number;
-  timecodeSource: 'system' | 'smpte' | 'manual';
-  streamFocalLength: boolean;
-  streamAperture: boolean;
-  streamFocusDistance: boolean;
-  streamFilmback: boolean;
-  customMetadata?: Record<string, string | number | boolean>;
-}
 
 export interface LiveLinkCameraFrame {
   timestamp: number;
@@ -173,12 +112,6 @@ export interface UnrealCameraTransform {
 export interface SetViewCameraTransform {
   positionM: Vec3;
   rotationQuat: Quat;
-}
-
-// --- Helper Utilities --------------------------------------------------------
-
-function isFiniteNum(v: unknown): v is number {
-  return typeof v === 'number' && Number.isFinite(v);
 }
 
 function uid(): string {
@@ -245,59 +178,6 @@ export function quatSlerp(qa: Quat, qb: Quat, t: number): Quat {
   };
 }
 
-// --- Configuration Factories and Guards --------------------------------------
-
-export function createLiveLinkConfig(overrides?: Partial<LiveLinkConfig>): LiveLinkConfig {
-  const preset: VcamSmoothingPreset = overrides?.smoothingPreset ?? 'handheld_subtle';
-  const defaultWeights = VCAM_SMOOTHING_PRESETS[preset] ?? VCAM_SMOOTHING_PRESETS.handheld_subtle;
-
-  return {
-    enabled: overrides?.enabled ?? true,
-    serverUrl: overrides?.serverUrl ?? 'ws://127.0.0.1:8088',
-    port: overrides?.port ?? 8088,
-    subjectName: overrides?.subjectName ?? 'SetView_VCam',
-    subjectType: overrides?.subjectType ?? 'camera',
-    protocolMode: overrides?.protocolMode ?? 'websocket',
-    targetFps: overrides?.targetFps ?? 72,
-    smoothingPreset: preset,
-    smoothingPosWeight: overrides?.smoothingPosWeight ?? defaultWeights.posWeight,
-    smoothingRotWeight: overrides?.smoothingRotWeight ?? defaultWeights.rotWeight,
-    autoReconnect: overrides?.autoReconnect ?? true,
-    reconnectIntervalMs: overrides?.reconnectIntervalMs ?? 2000,
-    timecodeSource: overrides?.timecodeSource ?? 'system',
-    streamFocalLength: overrides?.streamFocalLength ?? true,
-    streamAperture: overrides?.streamAperture ?? true,
-    streamFocusDistance: overrides?.streamFocusDistance ?? true,
-    streamFilmback: overrides?.streamFilmback ?? true,
-    ...(overrides?.customMetadata ? { customMetadata: { ...overrides.customMetadata } } : {}),
-  };
-}
-
-export function isLiveLinkConfig(raw: unknown): raw is LiveLinkConfig {
-  if (!raw || typeof raw !== 'object') return false;
-  const c = raw as LiveLinkConfig;
-  return (
-    typeof c.enabled === 'boolean' &&
-    typeof c.serverUrl === 'string' &&
-    isFiniteNum(c.port) &&
-    typeof c.subjectName === 'string' &&
-    (c.subjectType === 'camera' || c.subjectType === 'transform' || c.subjectType === 'light') &&
-    (c.protocolMode === 'websocket' || c.protocolMode === 'udp_relay' || c.protocolMode === 'osc') &&
-    isFiniteNum(c.targetFps) &&
-    typeof c.smoothingPreset === 'string' &&
-    c.smoothingPreset in VCAM_SMOOTHING_PRESETS &&
-    isFiniteNum(c.smoothingPosWeight) &&
-    isFiniteNum(c.smoothingRotWeight) &&
-    typeof c.autoReconnect === 'boolean' &&
-    isFiniteNum(c.reconnectIntervalMs) &&
-    (c.timecodeSource === 'system' || c.timecodeSource === 'smpte' || c.timecodeSource === 'manual') &&
-    typeof c.streamFocalLength === 'boolean' &&
-    typeof c.streamAperture === 'boolean' &&
-    typeof c.streamFocusDistance === 'boolean' &&
-    typeof c.streamFilmback === 'boolean'
-  );
-}
-
 export function isLiveLinkCameraFrame(raw: unknown): raw is LiveLinkCameraFrame {
   if (!raw || typeof raw !== 'object') return false;
   const f = raw as LiveLinkCameraFrame;
@@ -325,48 +205,6 @@ export function isLiveLinkCameraFrame(raw: unknown): raw is LiveLinkCameraFrame 
     typeof f.isRecording === 'boolean' &&
     typeof f.tally === 'string'
   );
-}
-
-export function normalizeLiveLinkConfig(raw: unknown): LiveLinkConfig {
-  if (!raw || typeof raw !== 'object') return createLiveLinkConfig();
-  const c = raw as Partial<LiveLinkConfig>;
-
-  const preset: VcamSmoothingPreset =
-    c.smoothingPreset && c.smoothingPreset in VCAM_SMOOTHING_PRESETS
-      ? c.smoothingPreset
-      : 'handheld_subtle';
-  const defaultWeights = VCAM_SMOOTHING_PRESETS[preset];
-
-  const posWeight = isFiniteNum(c.smoothingPosWeight)
-    ? Math.max(0, Math.min(1, c.smoothingPosWeight))
-    : defaultWeights.posWeight;
-  const rotWeight = isFiniteNum(c.smoothingRotWeight)
-    ? Math.max(0, Math.min(1, c.smoothingRotWeight))
-    : defaultWeights.rotWeight;
-
-  return {
-    enabled: typeof c.enabled === 'boolean' ? c.enabled : true,
-    serverUrl: typeof c.serverUrl === 'string' && c.serverUrl.trim() ? c.serverUrl.trim() : 'ws://127.0.0.1:8088',
-    port: isFiniteNum(c.port) && c.port > 0 && c.port <= 65535 ? Math.round(c.port) : 8088,
-    subjectName: typeof c.subjectName === 'string' && c.subjectName.trim() ? c.subjectName.trim() : 'SetView_VCam',
-    subjectType: c.subjectType === 'transform' || c.subjectType === 'light' ? c.subjectType : 'camera',
-    protocolMode: c.protocolMode === 'udp_relay' || c.protocolMode === 'osc' ? c.protocolMode : 'websocket',
-    targetFps: isFiniteNum(c.targetFps) && c.targetFps >= 10 && c.targetFps <= 240 ? Math.round(c.targetFps) : 72,
-    smoothingPreset: preset,
-    smoothingPosWeight: posWeight,
-    smoothingRotWeight: rotWeight,
-    autoReconnect: typeof c.autoReconnect === 'boolean' ? c.autoReconnect : true,
-    reconnectIntervalMs:
-      isFiniteNum(c.reconnectIntervalMs) && c.reconnectIntervalMs >= 200 && c.reconnectIntervalMs <= 60000
-        ? Math.round(c.reconnectIntervalMs)
-        : 2000,
-    timecodeSource: c.timecodeSource === 'smpte' || c.timecodeSource === 'manual' ? c.timecodeSource : 'system',
-    streamFocalLength: typeof c.streamFocalLength === 'boolean' ? c.streamFocalLength : true,
-    streamAperture: typeof c.streamAperture === 'boolean' ? c.streamAperture : true,
-    streamFocusDistance: typeof c.streamFocusDistance === 'boolean' ? c.streamFocusDistance : true,
-    streamFilmback: typeof c.streamFilmback === 'boolean' ? c.streamFilmback : true,
-    ...(c.customMetadata && typeof c.customMetadata === 'object' ? { customMetadata: { ...c.customMetadata } } : {}),
-  };
 }
 
 // --- Coordinate Transformations ----------------------------------------------
@@ -562,234 +400,17 @@ export function createVcamCommand(type: VcamCommand['type'], payload?: unknown):
  * Generates a self-contained Unreal Engine 5 Python companion script.
  * Can be run directly in the UE5 Python Console or configured in Unreal Editor startup scripts.
  */
-export function generateUe5LiveLinkReceiverPythonScript(config?: LiveLinkConfig): string {
-  const cfg = config ? normalizeLiveLinkConfig(config) : createLiveLinkConfig();
-  const serverUrl = cfg.serverUrl;
-  const port = cfg.port;
-  const subjectName = cfg.subjectName;
-
-  return `# -*- coding: utf-8 -*-
-"""
-SetView LiveLink & Real-Time WebXR VCam Receiver Companion for Unreal Engine 5
-Generated by SetView LiveLink Engine
-
-Usage:
-  1. Open Unreal Engine 5.3, 5.4, or 5.5.
-  2. Open Output Log -> Python console (or Run Script).
-  3. Execute this script to establish real-time VCam synchronization.
-  4. Drives active CineCameraActor in Level Viewport and binds to Sequencer.
-"""
-
-import sys
-import json
-import time
-import socket
-import threading
-import queue
-
-try:
-    import unreal
-    IN_UNREAL = True
-except ImportError:
-    IN_UNREAL = False
-    print("[SetView LiveLink] Running in standalone Python mode (unreal module not found).")
-
-CONFIG = {
-    "server_url": "${serverUrl}",
-    "port": ${port},
-    "subject_name": "${subjectName}",
-    "auto_spawn_cine_camera": True,
-    "drive_viewport": True,
-    "bind_sequencer_recording": True,
-}
-
-class SetViewLiveLinkClient:
-    def __init__(self, config=None):
-        self.config = config or CONFIG
-        self.running = False
-        self.connected = False
-        self.thread = None
-        self.message_queue = queue.Queue(maxsize=120)
-        self.last_frame = None
-        self.cine_camera_actor = None
-        self.cine_camera_component = None
-        self.tick_handle = None
-        self.is_recording = False
-        self.current_take = 1
-
-    def start(self):
-        if self.running:
-            print("[SetView LiveLink] Client is already running.")
-            return
-
-        self.running = True
-        self.thread = threading.Thread(target=self._network_worker, name="SetViewLiveLinkWorker", daemon=True)
-        self.thread.start()
-
-        if IN_UNREAL:
-            self._setup_unreal_camera()
-            self.tick_handle = unreal.register_python_post_tick_callback(self._on_unreal_tick)
-            unreal.log(f"[SetView LiveLink] Receiver started for subject '{self.config['subject_name']}'.")
-        else:
-            print(f"[SetView LiveLink] Receiver started for subject '{self.config['subject_name']}'.")
-
-    def stop(self):
-        self.running = False
-        if IN_UNREAL and self.tick_handle:
-            try:
-                unreal.unregister_python_post_tick_callback(self.tick_handle)
-            except Exception as e:
-                unreal.log_warning(f"[SetView LiveLink] Error unregistering tick callback: {e}")
-            self.tick_handle = None
-
-        if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=1.0)
-        print("[SetView LiveLink] Client stopped.")
-
-    def _setup_unreal_camera(self):
-        if not IN_UNREAL:
-            return
-
-        actor_name = self.config["subject_name"]
-        editor_subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-        all_actors = editor_subsystem.get_all_level_actors()
-
-        for a in all_actors:
-            if a.get_actor_label() == actor_name and isinstance(a, unreal.CineCameraActor):
-                self.cine_camera_actor = a
-                self.cine_camera_component = a.get_cine_camera_component()
-                unreal.log(f"[SetView LiveLink] Bound to existing CineCameraActor: {actor_name}")
-                return
-
-        if self.config["auto_spawn_cine_camera"]:
-            spawn_loc = unreal.Vector(0, 0, 160)
-            spawn_rot = unreal.Rotator(0, 0, 0)
-            self.cine_camera_actor = editor_subsystem.spawn_actor_from_class(
-                unreal.CineCameraActor,
-                spawn_loc,
-                spawn_rot
-            )
-            if self.cine_camera_actor:
-                self.cine_camera_actor.set_actor_label(actor_name)
-                self.cine_camera_component = self.cine_camera_actor.get_cine_camera_component()
-                unreal.log(f"[SetView LiveLink] Spawned new CineCameraActor: {actor_name}")
-
-    def _network_worker(self):
-        host = self.config["server_url"].replace("ws://", "").replace("http://", "").split(":")[0]
-        port = int(self.config["port"])
-
-        while self.running:
-            try:
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(3.0)
-                sock.connect((host, port))
-                self.connected = True
-                print(f"[SetView LiveLink] Connected to {host}:{port}")
-
-                buffer = ""
-                while self.running:
-                    try:
-                        data = sock.recv(4096)
-                        if not data:
-                            break
-                        buffer += data.decode("utf-8", errors="ignore")
-                        lines = buffer.split("\\n")
-                        buffer = lines.pop()
-
-                        for line in lines:
-                            line = line.strip()
-                            if not line:
-                                continue
-                            try:
-                                packet = json.loads(line)
-                                if self.message_queue.full():
-                                    try:
-                                        self.message_queue.get_nowait()
-                                    except queue.Empty:
-                                        pass
-                                self.message_queue.put_nowait(packet)
-                            except json.JSONDecodeError:
-                                pass
-                    except socket.timeout:
-                        continue
-                    except Exception as e:
-                        print(f"[SetView LiveLink] Socket read error: {e}")
-                        break
-
-                sock.close()
-                self.connected = False
-            except Exception as e:
-                self.connected = False
-                time.sleep(2.0)
-
-    def _on_unreal_tick(self, delta_seconds):
-        if not IN_UNREAL:
-            return
-
-        latest_packet = None
-        while not self.message_queue.empty():
-            try:
-                latest_packet = self.message_queue.get_nowait()
-            except queue.Empty:
-                break
-
-        if not latest_packet:
-            return
-
-        self.last_frame = latest_packet
-        self._apply_frame_to_unreal(latest_packet)
-
-    def _apply_frame_to_unreal(self, packet):
-        if not IN_UNREAL or not self.cine_camera_actor or not self.cine_camera_component:
-            return
-
-        transform_data = packet.get("transform", {}).get("unreal", {})
-        loc = transform_data.get("location", {})
-        rot = transform_data.get("rotation", {})
-
-        if loc and rot:
-            ue_loc = unreal.Vector(float(loc.get("x", 0)), float(loc.get("y", 0)), float(loc.get("z", 0)))
-            ue_rot = unreal.Rotator(float(rot.get("pitch", 0)), float(rot.get("yaw", 0)), float(rot.get("roll", 0)))
-            self.cine_camera_actor.set_actor_location_and_rotation(ue_loc, ue_rot, False, False)
-
-        cam_data = packet.get("camera", {})
-        if "focalLengthMm" in cam_data:
-            self.cine_camera_component.set_editor_property("current_focal_length", float(cam_data["focalLengthMm"]))
-        if "apertureTStop" in cam_data:
-            self.cine_camera_component.set_editor_property("current_aperture", float(cam_data["apertureTStop"]))
-        if "focusDistanceCm" in cam_data:
-            focus_settings = self.cine_camera_component.get_editor_property("focus_settings")
-            focus_settings.set_editor_property("manual_focus_distance", float(cam_data["focusDistanceCm"]))
-            self.cine_camera_component.set_editor_property("focus_settings", focus_settings)
-
-        status_data = packet.get("status", {})
-        rec_state = status_data.get("isRecording", False)
-        if rec_state != self.is_recording:
-            self.is_recording = rec_state
-            tally = status_data.get("tally", "off")
-            if self.is_recording:
-                unreal.log(f"[SetView LiveLink] TALLY RECORDING: Take {self.current_take} START")
-            else:
-                unreal.log(f"[SetView LiveLink] TALLY RECORDING: Take {self.current_take} STOP")
-                self.current_take += 1
-
-_global_livelink_instance = None
-
-def run():
-    global _global_livelink_instance
-    if _global_livelink_instance:
-        _global_livelink_instance.stop()
-    _global_livelink_instance = SetViewLiveLinkClient()
-    _global_livelink_instance.start()
-    return _global_livelink_instance
-
-def stop():
-    global _global_livelink_instance
-    if _global_livelink_instance:
-        _global_livelink_instance.stop()
-        _global_livelink_instance = None
-
-if __name__ == "__main__":
-    client = run()
-`;
+/**
+ * The host part of the LiveLink panel's address ("ws://10.0.0.5:8088",
+ * "10.0.0.5", "[::1]:8088", "unreal-box/path"), or '' when there is none.
+ */
+export function liveLinkConfiguredHost(serverUrl: string): string {
+  const raw = String(serverUrl ?? '').trim();
+  if (!raw) return '';
+  try {
+    const host = new URL(raw.includes('://') ? raw : `tcp://${raw}`).hostname;
+    return host.replace(/^\[|\]$/g, '');
+  } catch {
+    return '';
+  }
 }

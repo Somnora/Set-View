@@ -1,98 +1,251 @@
 <!doctype html>
-<!-- Headless smoke for the desktop blocking editor: seeds a scene into
-     localStorage, boots the real app (main.ts), opens the prep panel, and
-     drives the mark editor through the actual DOM — add, edit position,
-     set stance, reorder, delete — asserting the persisted scene after each
-     step. Run:
-
-       chrome --headless=new --disable-gpu --ignore-certificate-errors \
-         --enable-unsafe-swiftshader --virtual-time-budget=9000 --dump-dom \
-         https://localhost:5173/test/marks-editor-smoke.html | grep -o "MARKS-SMOKE [A-Z]*"
--->
+<!-- Headless smoke for a scene's panel on the 2D page: seeds scenes into
+     localStorage, boots the real app (main.ts) and works the panel through the
+     actual DOM, asserting the persisted scene after each step: marks (add, edit,
+     stance, reorder, delete), actors, cameras and lights (add, change, delete,
+     undo), another scene than the open one, lengths in feet, the focus while the
+     list is drawn again, and scenes that are damaged in storage.
+     Run: npm run smoke:headless -- marks-editor (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/marks-editor-smoke.html -->
 <html>
-  <head><meta charset="utf-8" /><title>blocking editor smoke</title></head>
+  <head><meta charset="utf-8" /><title>scene panel smoke</title></head>
   <body>
     <div id="landing"></div>
     <div id="overlay" hidden></div>
     <pre id="out" style="position:fixed;top:4px;right:8px;z-index:99;color:#9f6">running…</pre>
     <script type="module">
-      import { addKeyframe, createActor, createScene } from '../src/model.ts';
+      import { addKeyframe, createActor, createFloorPlanData, createScene } from '../src/model.ts';
+      import { createSceneFromTemplate } from '../src/templates.ts';
 
       const out = document.getElementById('out');
-      const fail = (m) => { out.textContent = `MARKS-SMOKE FAIL: ${m}`; out.style.color = '#f66'; };
+      const sleep = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+      const until = async (f, ms = 6000) => {
+        for (let i = 0; i < ms / 40 && !f(); i++) await sleep(40);
+        return f();
+      };
+      const check = (ok, what) => {
+        if (!ok) throw new Error(what);
+      };
+      const before = Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('setview.')).map((k) => [k, localStorage[k]]));
+      const wipe = () => Object.keys(localStorage).filter((k) => k.startsWith('setview.')).forEach((k) => localStorage.removeItem(k));
+      const asked = [];
+      window.confirm = (text) => {
+        asked.push(text);
+        return true;
+      };
       try {
         // Seed BEFORE the app module loads (persistence reads at construction).
-        localStorage.clear();
+        wipe();
+        localStorage.setItem('setview.units', 'metric');
         const scene = createScene('marks smoke');
         const actor = createActor(scene, { x: 0, y: 0, z: 0 }, 0);
         addKeyframe(actor, { x: 0, y: 0, z: 0 }, 0, 'standing');
-        localStorage.setItem('setview.scene.' + scene.id, JSON.stringify(scene));
+        const other = createSceneFromTemplate('three-wall-interview', 'the other');
+        other.floorPlan = createFloorPlanData({ blobId: 'plan-1', format: 'png', name: 'ground floor.png', widthPx: 800, heightPx: 600 });
+        const damaged = JSON.parse(JSON.stringify(createSceneFromTemplate('four-wall-room', 'damaged')));
+        damaged.lights[0].intensity = 'bright';
+        const all = [scene, other, damaged];
+        for (const s of all) localStorage.setItem('setview.scene.' + s.id, JSON.stringify(s));
+        localStorage.setItem('setview.scene.lost', '{"id":"lost","actors":[{');
         localStorage.setItem('setview.currentScene', scene.id);
         localStorage.setItem(
           'setview.sceneIndex',
-          JSON.stringify([
-            { id: scene.id, name: scene.name, updatedAt: Date.now(), actors: 1, cameras: 0 },
-          ]),
+          JSON.stringify([...all, { id: 'lost', name: 'lost' }].map((s, i) => ({ id: s.id, name: s.name, updatedAt: Date.now() - i, actors: 1, cameras: 0 }))),
         );
 
         await import('../src/main.ts');
-        await new Promise((r) => setTimeout(r, 300));
+        const stored = (id) => JSON.parse(localStorage.getItem('setview.scene.' + id));
+        const row = (name) => Array.from(document.querySelectorAll('#landing .scene')).find((r) => r.querySelector('.load b')?.textContent === name);
+        const open = async (name) => {
+          check(await until(() => row(name)?.querySelector('details.prep')), `no row for ${name}`);
+          row(name).querySelector('details.prep').open = true;
+          return until(() => row(name).querySelector('.prep-grid, .prep-body .cam-edit'));
+        };
+        /** The field or button with this data-key; ids are left out of it: 'camera.lens' is the first camera's. */
+        const field = (name, key, nth = 0) =>
+          Array.from(row(name).querySelectorAll('[data-key]')).filter((e) => e.dataset.key.replace(/^(actor|camera|light)\.[^.]+\./, '$1.') === key)[nth];
+        const press = async (e, what) => {
+          check(e && !e.disabled, `${what}: nothing to press`);
+          e.click();
+          await sleep();
+        };
+        const enter = async (name, key, value, nth = 0) => {
+          const e = field(name, key, nth);
+          check(e, `no field ${key}`);
+          e.value = value;
+          e.dispatchEvent(new Event('change', { bubbles: true }));
+          await sleep();
+        };
+        const banner = (re) => Array.from(document.querySelectorAll('.banners > *')).find((b) => re.test(b.textContent));
 
-        const readBack = () => JSON.parse(localStorage.getItem('setview.scene.' + scene.id));
-        const $ = (sel) => document.querySelector(sel);
-        const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+        // --- marks -------------------------------------------------------------------
+        const A = 'marks smoke';
+        check(await open(A), 'no prep panel rendered');
+        const $$ = (sel) => Array.from(row(A).querySelectorAll(sel));
+        check($$('.marks').length, 'marks editor missing from actor row');
+        const marks = () => stored(scene.id).actors[0].keyframes;
 
-        // Open the prep panel and find the marks editor.
-        const det = $('#landing details.prep');
-        if (!det) throw new Error('no prep panel rendered');
-        det.open = true;
-        if (!$('#landing .marks')) throw new Error('marks editor missing from actor row');
-
-        // 1. Add a mark (button lives in the .mark-foot row).
-        const addBtn = $$('#landing .mark-foot button').find((b) => b.textContent === '+ Mark');
-        if (!addBtn) throw new Error('+ Mark button missing');
-        addBtn.click();
-        await new Promise((r) => setTimeout(r, 50));
-        let a = readBack().actors[0];
-        if (a.keyframes.length !== 2) throw new Error(`add: expected 2 marks, got ${a.keyframes.length}`);
-        if (Math.abs(a.keyframes[1].position.x - 0.6) > 1e-6) throw new Error('add: not a step past the last mark');
-
-        // 2. Edit mark 2's Z (second number input on its row: X, Z, Facing).
-        const rowInputs = $$('#landing .mark-row')[1].querySelectorAll('input');
+        await press($$('.mark-foot button').find((b) => b.textContent === '+ Mark'), '+ Mark');
+        check(marks().length === 2, `add: expected 2 marks, got ${marks().length}`);
+        check(Math.abs(marks()[1].position.x - 0.6) < 1e-6, 'add: not a step past the last mark');
+        const rowInputs = $$('.mark-row')[1].querySelectorAll('input'); // X, Z, Facing
         rowInputs[1].value = '3.5';
         rowInputs[1].dispatchEvent(new Event('change'));
-        await new Promise((r) => setTimeout(r, 50));
-        a = readBack().actors[0];
-        if (Math.abs(a.keyframes[1].position.z - 3.5) > 1e-6) throw new Error('update z did not persist');
-
-        // 3. Set mark 2's stance to seated via its dropdown.
-        const sel = $$('#landing .mark-row')[1].querySelector('select');
+        await sleep();
+        check(Math.abs(marks()[1].position.z - 3.5) < 1e-6, 'update z did not persist');
+        const sel = $$('.mark-row')[1].querySelector('select');
         sel.value = 'seated-chair';
         sel.dispatchEvent(new Event('change'));
-        await new Promise((r) => setTimeout(r, 50));
-        a = readBack().actors[0];
-        if (a.keyframes[1].stance !== 'seated-chair') throw new Error('stance did not persist');
-        if (!det.open && !$('#landing details.prep[open]')) throw new Error('prep panel collapsed on edit');
+        await sleep();
+        check(marks()[1].stance === 'seated-chair', 'stance did not persist');
+        check(row(A).querySelector('details.prep[open]'), 'prep panel collapsed on edit');
+        await press($$('.mark-row')[1].querySelector('button'), 'move earlier');
+        check(marks()[0].stance === 'seated-chair', 'reorder did not swap marks');
+        await press(Array.from($$('.mark-row')[0].querySelectorAll('button')).find((b) => b.textContent === '✕'), 'delete mark');
+        check(marks().length === 1 && marks()[0].stance !== 'seated-chair', 'delete removed the wrong mark');
 
-        // 4. Reorder: move mark 2 up.
-        const up = $$('#landing .mark-row')[1].querySelectorAll('button')[0];
-        if (up.textContent !== '↑') throw new Error('unexpected button layout');
-        up.click();
-        await new Promise((r) => setTimeout(r, 50));
-        a = readBack().actors[0];
-        if (a.keyframes[0].stance !== 'seated-chair') throw new Error('reorder did not swap marks');
+        // --- actors, cameras and lights of the open scene ----------------------------
+        const parts = (id = scene.id) => {
+          const s = stored(id);
+          return [s.actors.length, s.cameras.length, s.lights.length].join();
+        };
+        check(parts() === '1,0,0', `starts with ${parts()}`);
+        for (const kind of ['actor', 'camera', 'light']) await press(field(A, `add.${kind}`), `add ${kind}`);
+        check(parts() === '2,1,1', `one of each added: ${parts()}`);
+        check(row(A).querySelector('.light-edit.just-added'), 'the new row is lit up');
+        await enter(A, 'light.kelvin', '4300');
+        await enter(A, 'light.level', '2.5');
+        await enter(A, 'light.type', 'area');
+        await enter(A, 'light.name', 'Window');
+        await enter(A, 'light.y', '2.8');
+        const light = () => stored(scene.id).lights[0];
+        const lit = () => [light().colorKelvin, light().intensity, light().type, light().name, light().position[1]].join();
+        check(lit() === '4300,2.5,area,Window,2.8', `light fields: ${lit()}`);
+        await enter(A, 'camera.lens', '85');
+        await enter(A, 'camera.y', '95 cm');
+        await enter(A, 'camera.format', 'fullframe');
+        const cam = () => stored(scene.id).cameras[0];
+        check([cam().lensFocalLength, cam().position.y, cam().formatId].join() === '85,0.95,fullframe', `camera fields: ${JSON.stringify(cam())}`);
+        const looked = JSON.stringify(cam().rotation);
+        await enter(A, 'camera.aim', scene.actors[0].id);
+        check(JSON.stringify(cam().rotation) !== looked, 'Aim at turns the camera');
+        check(field(A, 'camera.aim').value === '', 'Aim at is done at once, not a setting');
+        await enter(A, 'camera.stop', 'wide open');
+        check(cam().tStop === 2.8 && field(A, 'camera.stop').value === '2.8', 'what is not a number is not taken');
 
-        // 5. Delete the first mark.
-        const del = Array.from($$('#landing .mark-row')[0].querySelectorAll('button')).find((b) => b.textContent === '✕');
-        del.click();
-        await new Promise((r) => setTimeout(r, 50));
-        a = readBack().actors[0];
-        if (a.keyframes.length !== 1 || a.keyframes[0].stance === 'seated-chair')
-          throw new Error('delete removed the wrong mark');
+        // --- delete, the Undo beside the message, and the steps at the top -----------
+        await press(field(A, 'actor.delete', 1), 'delete the second actor');
+        check(parts() === '1,1,1' && banner(/deleted from "marks smoke"/), `deleted, and said so: ${parts()}`);
+        await press(Array.from(banner(/deleted from/).querySelectorAll('button')).find((b) => b.textContent === 'Undo'), 'Undo in the message');
+        check(parts() === '2,1,1' && !banner(/deleted from/), `the actor is back and the message gone: ${parts()}`);
+        await press(field(A, 'undo'), 'undo');
+        await press(field(A, 'undo'), 'undo');
+        await press(field(A, 'redo'), 'redo');
+        check(cam().formatId === 'fullframe' && JSON.stringify(cam().rotation) === looked, 'two steps back, one forward');
+
+        // --- the scene's own things: what is taken out can be brought back ---------------
+        const undoIn = (re) => Array.from(banner(re)?.querySelectorAll('button') ?? []).find((b) => b.textContent === 'Undo');
+        const led = () => stored(scene.id).icvfx.enabled;
+        const was = led();
+        await press(field(A, 'led.toggle'), 'LED volume');
+        check(led() === !was, 'the LED volume switches');
+        await press(field(A, 'undo'), 'undo the LED volume');
+        check(led() === was, 'and back');
+        await press(field(A, 'scan.test'), '+ Add Test Room Scan');
+        check(await until(() => field(A, 'scan-files.remove')), 'a scan is there');
+        await press(field(A, 'scan-files.remove'), 'Remove scan');
+        check(stored(scene.id).scan === null, 'Remove scan');
+        await press(undoIn(/Location scan removed from "marks smoke"/), 'Undo beside the message');
+        check(stored(scene.id).scan?.triangles > 0 && field(A, 'scan-files.remove'), 'the scan is back');
+
+        // --- the focus, while the list is drawn again ----------------------------------
+        const typeAndLeave = (key, value, next) => {
+          const e = field(A, key);
+          e.focus();
+          e.value = value;
+          // Chrome tells of the change while the focus is on its way: the body has it.
+          e.addEventListener('blur', () => e.dispatchEvent(new Event('change', { bubbles: true })), { once: true, capture: true });
+          next.focus();
+        };
+        typeAndLeave('camera.lens', '35', field(A, 'camera.stop'));
+        await sleep();
+        check(cam().lensFocalLength === 35, 'the value left with Tab is taken');
+        check(document.activeElement === field(A, 'camera.stop'), `the next field has the focus, not ${document.activeElement?.dataset?.key ?? document.activeElement?.tagName}`);
+        const add = field(A, 'camera.marks.add');
+        add.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+        typeAndLeave('camera.lens', '40', add);
+        await sleep();
+        check(add.isConnected, 'a button is not taken away while it is pressed');
+        add.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }));
+        add.click();
+        await sleep();
+        check(cam().lensFocalLength === 40 && cam().keyframes.length === 1, 'the field and the press both count');
+        const half = field(A, 'camera.name');
+        half.focus();
+        half.value = 'CAM on the d';
+        window.__setviewTest.app().refreshLanding();
+        await sleep();
+        check(field(A, 'camera.name') === half && half.value === 'CAM on the d', 'half a word is not wiped');
+        half.blur();
+        await sleep();
+
+        // --- lengths as this device shows them -------------------------------------------
+        const units = Array.from(document.querySelectorAll('#landing button')).find((b) => /^Units/.test(b.textContent));
+        check(field(A, 'actor.height').value.endsWith(' m'), `metric: ${field(A, 'actor.height').value}`);
+        units.click();
+        await sleep();
+        check(/ ft /.test(field(A, 'actor.height').value), `feet: ${field(A, 'actor.height').value}`);
+        await enter(A, 'actor.height', `6'2"`);
+        check(Math.abs(stored(scene.id).actors[0].heightM - 1.8796) < 1e-3, `6'2" is ${stored(scene.id).actors[0].heightM} m`);
+
+        // --- another scene than the open one ---------------------------------------------
+        const B = 'the other';
+        await open(B);
+        const mine = () => JSON.stringify({ ...stored(scene.id), updatedAt: 0 }); // the delayed save of the last edit may still come
+        const wasMine = mine();
+        const had = parts(other.id);
+        await enter(B, 'light.kelvin', '6500');
+        await press(field(B, 'light.delete', 1), 'delete a light of the other scene');
+        check(stored(other.id).lights[0].colorKelvin === 6500 && parts(other.id) !== had, 'changed in storage');
+        await press(field(B, 'plan.remove'), 'Remove plan');
+        check(!stored(other.id).floorPlan, 'the plan is off');
+        await press(undoIn(/Floor plan "ground floor.png" removed from "the other"/), 'Undo beside the message');
+        check(stored(other.id).floorPlan?.name === 'ground floor.png', 'the plan is back');
+        await press(field(B, 'undo'), 'undo in the other scene');
+        check(parts(other.id) === had && stored(other.id).lights[0].colorKelvin === 6500, 'one step back');
+        check(mine() === wasMine, 'the open scene is untouched');
+        check(document.querySelector('#landing .scene.current .load b').textContent === A, 'and still open');
+
+        // --- damaged in storage -----------------------------------------------------------
+        await open('damaged');
+        check(await until(() => banner(/"damaged" was damaged in storage\. Left out, because it cannot be read: 1 light\./)), 'says what is missing');
+        check(row('damaged').querySelectorAll('.light-edit').length === damaged.lights.length - 1, 'the rest is there');
+        await enter('damaged', 'camera.lens', '28');
+        check(stored(damaged.id).cameras[0].lensFocalLength === 28, 'and can be changed');
+        check(JSON.parse(localStorage.getItem('setview.damaged.' + damaged.id)).lights[0].intensity === 'bright', 'the original is kept');
+        await press(field('damaged', 'steps.damaged-drop'), 'throw the original away');
+        check(localStorage.getItem('setview.damaged.' + damaged.id) === null, 'until it is thrown away');
+        await open('lost');
+        check(/"lost" cannot be opened: what is stored of it is damaged/.test(row('lost').querySelector('.prep-body').textContent), 'a lost one says so');
+        row('lost').querySelector('.load').click();
+        await sleep();
+        check(document.querySelector('#landing .scene.current .load b').textContent === A && banner(/"lost" cannot be opened/), 'and is not opened');
+
+        // --- a whole scene goes only when asked ---------------------------------------------
+        asked.length = 0;
+        await press(field('lost', 'Del'), 'delete a scene');
+        check(asked.length === 1 && /Delete "lost" from this device/.test(asked[0]), `asked: ${asked}`);
+        check(!row('lost') && localStorage.getItem('setview.scene.lost') === null, 'gone');
 
         out.textContent = 'MARKS-SMOKE PASS';
       } catch (e) {
-        fail(e.message);
+        out.textContent = `MARKS-SMOKE FAIL: ${e.message}`;
+        out.style.color = '#f66';
+        console.error(e);
+      } finally {
+        wipe();
+        for (const [k, v] of Object.entries(before)) localStorage.setItem(k, v);
       }
     </script>
   </body>

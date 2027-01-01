@@ -17,7 +17,10 @@
      With --screenshot instead of --dump-dom, the top of the page shows the
      last frame of the in-AR panel. This proves the probe's own code paths
      only. It says nothing about any headset: that is what the probe is for.
-     It clears the probe's saved report in this browser profile. -->
+     It clears the probe's saved report in this browser profile.
+     Serve: npm run smoke:headless -- xr-probe (starts vite.http.config.ts),
+     or npx vite --config vite.http.config.ts and open
+     http://localhost:5174/test/xr-probe-smoke.html -->
 <html>
   <head>
     <meta charset="utf-8" />

@@ -1,15 +1,16 @@
 // ---------------------------------------------------------------------------
-// SetView Automated Dailies & Multi-Camera Animatic Engine
+// The animatic (Dailies Studio): one video that cuts through a scene's
+// cameras. Its plan (which camera films when), its settings, where each view
+// and each burned-in line goes on the picture, and what the slate says.
 //
-// Pure domain module for generating multi-camera animatic sequence plans,
-// SMPTE drop-frame / non-drop-frame timecodes, 4-up quad split viewport math,
-// and burned-in timecode (BITC) slate metadata.
-//
-// Architecture rule: ZERO Three.js or DOM imports. 100% pure Node.js compatible.
+// Pure: no three.js, no DOM. animaticVideoRenderer.ts draws it.
 // ---------------------------------------------------------------------------
 
-import type { AudioCueData, CameraSetupData, SceneData } from './model.ts';
-import { buildCameraTimeline, moveStats } from './timeline.ts';
+import { framesToTimecode, isDropFrameRate, timecodeToFrames } from './timecode.ts';
+import type { SceneData } from './model.ts';
+import type { AudioCueData } from './audioCues.ts';
+import { shotCameras, shotLengths } from './cameraMove.ts';
+import { cameraFormat } from './lens.ts';
 
 export type DailiesLayoutMode =
   | 'single_cut'
@@ -36,6 +37,10 @@ export interface AnimaticRenderOptions {
   bitc: BurnedInTimecodeConfig;
   format: 'mp4' | 'webm';
   audioEnabled: boolean;
+  /** The set's own lamps light it (setLight.ts), where one is on; else the even work light does. */
+  setLight: boolean;
+  /** What a camera is not focused on is soft, as at its T-stop (lensBlur.ts). */
+  depthOfField: boolean;
   qualityMbps: number;
   durationOverrideS?: number;
 }
@@ -67,19 +72,33 @@ export interface DailiesSlateData {
   cameraName: string;
   focalLengthMm: number;
   tStop: number;
+  /** The sensor, in short: "S35". */
+  format: string;
   smpteTimecode: string;
   elapsedS: number;
   frameIndex: number;
   watermark?: string;
 }
 
-export interface QuadSplitRect {
+/** Part of the picture, in pixels from its top left corner. */
+export interface PictureRect {
   x: number;
   y: number;
   width: number;
   height: number;
-  label: string;
-  cameraId?: string;
+}
+
+/** One view of an animatic: the camera on air, the scene's first or second camera, or the floor plan from above. */
+export interface AnimaticView extends PictureRect {
+  shows: 'cut' | 'camA' | 'camB' | 'plan';
+}
+
+/** One burned-in line and where it goes: top or bottom, left, center or right. */
+export interface BurnIn {
+  what: 'scene' | 'lens' | 'timecode' | 'watermark';
+  text: string;
+  top: boolean;
+  align: 'left' | 'center' | 'right';
 }
 
 export interface ResolutionPreset {
@@ -102,9 +121,6 @@ export const DEFAULT_DAILIES_FPS = 24;
 export const DEFAULT_START_TIMECODE = '01:00:00:00';
 export const DEFAULT_BITC_WATERMARK = 'SETVIEW DAILIES PREVIZ';
 
-function pad2(n: number): string {
-  return Math.floor(Math.max(0, n)).toString().padStart(2, '0');
-}
 
 /**
  * Creates default AnimaticRenderOptions with optional partial overrides. Pure.
@@ -114,8 +130,7 @@ export function createDailiesConfig(
 ): AnimaticRenderOptions {
   const fps = overrides?.fps ?? DEFAULT_DAILIES_FPS;
   const isDrop =
-    overrides?.bitc?.dropFrame ??
-    (Math.abs(fps - 29.97) < 0.05 || Math.abs(fps - 59.94) < 0.05);
+    overrides?.bitc?.dropFrame ?? isDropFrameRate(fps);
 
   const defaultBitc: BurnedInTimecodeConfig = {
     enabled: true,
@@ -142,6 +157,8 @@ export function createDailiesConfig(
     },
     format: overrides?.format ?? 'mp4',
     audioEnabled: overrides?.audioEnabled ?? true,
+    setLight: overrides?.setLight ?? true,
+    depthOfField: overrides?.depthOfField ?? true,
     qualityMbps: overrides?.qualityMbps ?? 8,
     durationOverrideS: overrides?.durationOverrideS,
   };
@@ -167,7 +184,7 @@ export function isDailiesConfig(raw: unknown): raw is AnimaticRenderOptions {
   const validPositions = ['bottom_center', 'bottom_left', 'top_right', 'top_center'];
   if (typeof bitc.position !== 'string' || !validPositions.includes(bitc.position)) return false;
   if (c.format !== 'mp4' && c.format !== 'webm') return false;
-  if (typeof c.audioEnabled !== 'boolean') return false;
+  if (typeof c.audioEnabled !== 'boolean' || typeof c.setLight !== 'boolean' || typeof c.depthOfField !== 'boolean') return false;
   if (typeof c.qualityMbps !== 'number' || !Number.isFinite(c.qualityMbps) || c.qualityMbps <= 0) return false;
   return true;
 }
@@ -181,11 +198,12 @@ export function normalizeDailiesConfig(raw: unknown): AnimaticRenderOptions {
   }
   const c = raw as Partial<AnimaticRenderOptions>;
   const rawRes = c.resolution;
+  // Even numbers: H.264 takes no others.
   const width = typeof rawRes?.width === 'number' && Number.isFinite(rawRes.width)
-    ? Math.max(320, Math.min(7680, Math.round(rawRes.width)))
+    ? Math.max(320, Math.min(7680, Math.round(rawRes.width / 2) * 2))
     : 1920;
   const height = typeof rawRes?.height === 'number' && Number.isFinite(rawRes.height)
-    ? Math.max(240, Math.min(4320, Math.round(rawRes.height)))
+    ? Math.max(240, Math.min(4320, Math.round(rawRes.height / 2) * 2))
     : 1080;
 
   const fps = typeof c.fps === 'number' && Number.isFinite(c.fps) && c.fps > 0
@@ -208,8 +226,7 @@ export function normalizeDailiesConfig(raw: unknown): AnimaticRenderOptions {
     ? (rawBitc?.position as BurnedInTimecodeConfig['position'])
     : 'bottom_center';
 
-  const isNtsc = Math.abs(fps - 29.97) < 0.05 || Math.abs(fps - 59.94) < 0.05;
-  const dropFrame = typeof rawBitc?.dropFrame === 'boolean' ? rawBitc.dropFrame : isNtsc;
+  const dropFrame = typeof rawBitc?.dropFrame === 'boolean' ? rawBitc.dropFrame : isDropFrameRate(fps);
 
   const bitc: BurnedInTimecodeConfig = {
     enabled: typeof rawBitc?.enabled === 'boolean' ? rawBitc.enabled : true,
@@ -231,6 +248,8 @@ export function normalizeDailiesConfig(raw: unknown): AnimaticRenderOptions {
 
   const format: 'mp4' | 'webm' = c.format === 'webm' ? 'webm' : 'mp4';
   const audioEnabled = typeof c.audioEnabled === 'boolean' ? c.audioEnabled : true;
+  const setLight = typeof c.setLight === 'boolean' ? c.setLight : true;
+  const depthOfField = typeof c.depthOfField === 'boolean' ? c.depthOfField : true;
   const qualityMbps = typeof c.qualityMbps === 'number' && Number.isFinite(c.qualityMbps)
     ? Math.max(1, Math.min(100, c.qualityMbps))
     : 8;
@@ -247,132 +266,11 @@ export function normalizeDailiesConfig(raw: unknown): AnimaticRenderOptions {
     bitc,
     format,
     audioEnabled,
+    setLight,
+    depthOfField,
     qualityMbps,
     durationOverrideS,
   };
-}
-
-/**
- * Formats a discrete frame index into a standard SMPTE timecode string (HH:MM:SS:FF or HH:MM:SS;FF).
- * Supports standard integer framerates (24, 25, 30, 48, 50, 60 fps) and drop-frame calculation
- * for 29.97 and 59.94 fps SMPTE 12M compliance. Pure.
- */
-export function formatSmpteTimecode(
-  frameIndex: number,
-  fps: number,
-  dropFrame = false,
-  startOffsetFrames = 0,
-): string {
-  const safeFps = Number.isFinite(fps) && fps > 0 ? fps : DEFAULT_DAILIES_FPS;
-  const totalFrames = Math.max(0, Math.floor(frameIndex + startOffsetFrames));
-  const roundedFps = Math.round(safeFps);
-
-  const is2997 = Math.abs(safeFps - 29.97) < 0.05 || (dropFrame && roundedFps === 30);
-  const is5994 = Math.abs(safeFps - 59.94) < 0.05 || (dropFrame && roundedFps === 60);
-
-  if (dropFrame && is2997) {
-    // 29.97 drop-frame: drops 2 frames at the start of each minute, except minutes 00, 10, 20, 30, 40, 50
-    const dropFrames = 2;
-    const framesPerMinute = 1800 - dropFrames; // 1798
-    const framesPer10Minutes = 17980 + dropFrames; // 17982
-
-    const d = Math.floor(totalFrames / framesPer10Minutes);
-    const m = totalFrames % framesPer10Minutes;
-
-    let adjustedFrames = totalFrames + 18 * d;
-    if (m > dropFrames) {
-      adjustedFrames += dropFrames * Math.floor((m - dropFrames) / framesPerMinute);
-    }
-
-    const ff = adjustedFrames % 30;
-    const ss = Math.floor(adjustedFrames / 30) % 60;
-    const mm = Math.floor(adjustedFrames / 1800) % 60;
-    const hh = Math.floor(adjustedFrames / 108000);
-
-    return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)};${pad2(ff)}`;
-  }
-
-  if (dropFrame && is5994) {
-    // 59.94 drop-frame: drops 4 frames at the start of each minute, except minutes 00, 10, 20, 30, 40, 50
-    const dropFrames = 4;
-    const framesPerMinute = 3600 - dropFrames; // 3596
-    const framesPer10Minutes = 35960 + dropFrames; // 35964
-
-    const d = Math.floor(totalFrames / framesPer10Minutes);
-    const m = totalFrames % framesPer10Minutes;
-
-    let adjustedFrames = totalFrames + 36 * d;
-    if (m > dropFrames) {
-      adjustedFrames += dropFrames * Math.floor((m - dropFrames) / framesPerMinute);
-    }
-
-    const ff = adjustedFrames % 60;
-    const ss = Math.floor(adjustedFrames / 60) % 60;
-    const mm = Math.floor(adjustedFrames / 3600) % 60;
-    const hh = Math.floor(adjustedFrames / 216000);
-
-    return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)};${pad2(ff)}`;
-  }
-
-  // Non-drop frame calculation
-  const ff = totalFrames % roundedFps;
-  const totalSeconds = Math.floor(totalFrames / roundedFps);
-  const ss = totalSeconds % 60;
-  const mm = Math.floor(totalSeconds / 60) % 60;
-  const hh = Math.floor(totalSeconds / 3600);
-  const sep = dropFrame ? ';' : ':';
-
-  return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}${sep}${pad2(ff)}`;
-}
-
-/**
- * Parses an SMPTE timecode string ("HH:MM:SS:FF" or "HH:MM:SS;FF" or "MM:SS:FF" or "SS:FF")
- * into total discrete frame count. Pure.
- */
-export function parseSmpteTimecode(tc: string, fps: number): number {
-  if (!tc || typeof tc !== 'string') return 0;
-  const clean = tc.trim();
-  const isDrop = clean.includes(';');
-  const parts = clean.split(/[:;]/).map((p) => parseInt(p, 10));
-  if (parts.some((n) => isNaN(n) || n < 0)) return 0;
-
-  const safeFps = Number.isFinite(fps) && fps > 0 ? fps : DEFAULT_DAILIES_FPS;
-  const roundedFps = Math.round(safeFps);
-
-  let hh = 0;
-  let mm = 0;
-  let ss = 0;
-  let ff = 0;
-
-  if (parts.length === 4) {
-    [hh, mm, ss, ff] = parts;
-  } else if (parts.length === 3) {
-    [mm, ss, ff] = parts;
-  } else if (parts.length === 2) {
-    [ss, ff] = parts;
-  } else if (parts.length === 1) {
-    ff = parts[0];
-  } else {
-    return 0;
-  }
-
-  const is2997 = isDrop || Math.abs(safeFps - 29.97) < 0.05;
-  const is5994 = isDrop && (Math.abs(safeFps - 59.94) < 0.05 || roundedFps === 60);
-
-  if (isDrop && is2997 && roundedFps === 30) {
-    const totalMinutes = hh * 60 + mm;
-    const dropAdjust = 2 * (totalMinutes - Math.floor(totalMinutes / 10));
-    return hh * 108000 + mm * 1800 + ss * 30 + ff - dropAdjust;
-  }
-
-  if (isDrop && is5994 && roundedFps === 60) {
-    const totalMinutes = hh * 60 + mm;
-    const dropAdjust = 4 * (totalMinutes - Math.floor(totalMinutes / 10));
-    return hh * 216000 + mm * 3600 + ss * 60 + ff - dropAdjust;
-  }
-
-  const clampedF = Math.min(roundedFps - 1, ff);
-  return hh * 3600 * roundedFps + mm * 60 * roundedFps + ss * roundedFps + clampedF;
 }
 
 /**
@@ -385,50 +283,8 @@ export function calculateAnimaticSequencePlan(
 ): AnimaticSequencePlan {
   const fps = options?.fps ?? DEFAULT_DAILIES_FPS;
   const layout = options?.layout ?? 'single_cut';
-
-  let maxActorDurationS = 0;
-  if (scene.actors && scene.actors.length > 0) {
-    for (const actor of scene.actors) {
-      if (actor.keyframes && actor.keyframes.length >= 2) {
-        const stats = moveStats(actor.keyframes, scene.walkSpeed);
-        if (stats.durationS > maxActorDurationS) {
-          maxActorDurationS = stats.durationS;
-        }
-      }
-    }
-  }
-
-  const cameras: CameraSetupData[] =
-    scene.cameras && scene.cameras.length > 0
-      ? scene.cameras
-      : [
-          {
-            id: 'cam-master-fallback',
-            name: 'CAM A',
-            position: { x: 0, y: 1.6, z: 3 },
-            rotation: { x: 0, y: 0, z: 0, w: 1 },
-            lensFocalLength: 35,
-            aspect: '2.39:1',
-            tStop: 2.8,
-            formatId: 'super35',
-          },
-        ];
-
-  const defaultDurationS = 4.0;
-  const rawDurations: number[] = [];
-
-  for (let i = 0; i < cameras.length; i++) {
-    const cam = cameras[i];
-    let shotDurS = defaultDurationS;
-
-    if (cam.keyframes && cam.keyframes.length >= 2) {
-      const tl = buildCameraTimeline(cam.keyframes);
-      shotDurS = Math.max(1.0, tl.duration);
-    } else if (maxActorDurationS > 0 && cameras.length === 1) {
-      shotDurS = maxActorDurationS;
-    }
-    rawDurations.push(shotDurS);
-  }
+  const cameras = shotCameras(scene);
+  const rawDurations = shotLengths(scene);
 
   const totalRawDurationS = rawDurations.reduce((acc, d) => acc + d, 0);
 
@@ -478,52 +334,73 @@ export function calculateAnimaticSequencePlan(
   };
 }
 
+/** The largest picture of `aspect` (width over height) in the middle of `box`, in whole pixels. */
+export function fitAspect(box: PictureRect, aspect: number): PictureRect {
+  const width = Math.min(box.width, Math.round(box.height * aspect));
+  const height = Math.min(box.height, Math.round(box.width / aspect));
+  return { x: box.x + Math.floor((box.width - width) / 2), y: box.y + Math.floor((box.height - height) / 2), width, height };
+}
+
+/** What an animatic of `width` x `height` shows, and where; later views lie on top of earlier ones. */
+export function animaticViews(layout: DailiesLayoutMode, width: number, height: number): AnimaticView[] {
+  const all: AnimaticView = { shows: 'cut', x: 0, y: 0, width, height };
+  if (layout === 'director_slate') {
+    // A strip above and below for the slate: it covers nothing of the frame.
+    const strip = Math.round(height * 0.08);
+    return [{ ...all, y: strip, height: height - 2 * strip }];
+  }
+  if (layout === 'picture_in_picture') {
+    const w = Math.round(width * 0.28);
+    const h = Math.round(height * 0.28);
+    return [all, { shows: 'plan', x: width - w - Math.round(width * 0.02), y: Math.round(height * 0.1), width: w, height: h }];
+  }
+  if (layout === 'quad_split') {
+    const w = Math.floor(width / 2);
+    const h = Math.floor(height / 2);
+    return [
+      { shows: 'cut', x: 0, y: 0, width: w, height: h },
+      { shows: 'camA', x: w, y: 0, width: width - w, height: h },
+      { shows: 'camB', x: 0, y: h, width: w, height: height - h },
+      { shows: 'plan', x: w, y: h, width: width - w, height: height - h },
+    ];
+  }
+  return [all];
+}
+
 /**
- * Calculates 4-up quad split viewport rectangles for offscreen rendering and composite display.
- * Pure.
+ * The burned-in lines, each in a place of its own: the timecode where the settings want it, the others where they
+ * usually are or, if it is there, in the next free place. A quad split names its cameras itself, at the top left of
+ * each quarter.
  */
-export function calculateQuadSplitViewports(
-  canvasWidth: number,
-  canvasHeight: number,
-): Record<'director' | 'camA' | 'camB' | 'topDown', QuadSplitRect> {
-  const safeW = Math.max(2, Math.floor(canvasWidth));
-  const safeH = Math.max(2, Math.floor(canvasHeight));
+export function burnIns(slate: DailiesSlateData, config: BurnedInTimecodeConfig, layout: DailiesLayoutMode): BurnIn[] {
+  if (!config.enabled) return [];
+  const quad = layout === 'quad_split';
+  const name = slate.sceneName.toUpperCase();
+  const lines: { what: BurnIn['what']; text: string; places: string[] }[] = [
+    { what: 'timecode', text: slate.smpteTimecode, places: [config.position] },
+  ];
+  if (config.showSceneShotTake) {
+    const text = `${/^SCENE\b/.test(name) ? name : `SCENE: ${name}`} · SHOT ${slate.shotNumber} · TAKE ${slate.takeNumber}`;
+    lines.push({ what: 'scene', text, places: quad ? ['bottom_left', 'bottom_right'] : ['top_left'] });
+  }
+  if (config.showCameraLensData && !quad) {
+    lines.push({ what: 'lens', text: `${slate.cameraName} · ${slateLens(slate)}`, places: ['bottom_left', 'bottom_right'] });
+  }
+  if (slate.watermark) {
+    lines.push({ what: 'watermark', text: slate.watermark, places: quad ? ['bottom_right', 'bottom_center'] : ['top_center', 'bottom_center'] });
+  }
+  const taken = new Set<string>();
+  return lines.map(({ what, text, places }) => {
+    const place = places.find((p) => !taken.has(p)) ?? places[0];
+    taken.add(place);
+    const [row, align] = place.split('_');
+    return { what, text, top: row === 'top', align: align as BurnIn['align'] };
+  });
+}
 
-  const halfW = Math.floor(safeW / 2);
-  const halfH = Math.floor(safeH / 2);
-  const remW = safeW - halfW;
-  const remH = safeH - halfH;
-
-  return {
-    director: {
-      x: 0,
-      y: 0,
-      width: halfW,
-      height: halfH,
-      label: 'PROGRAM / DIRECTOR CUT',
-    },
-    camA: {
-      x: halfW,
-      y: 0,
-      width: remW,
-      height: halfH,
-      label: 'CAMERA A',
-    },
-    camB: {
-      x: 0,
-      y: halfH,
-      width: halfW,
-      height: remH,
-      label: 'CAMERA B',
-    },
-    topDown: {
-      x: halfW,
-      y: halfH,
-      width: remW,
-      height: remH,
-      label: 'TOP-DOWN FLOORPLAN',
-    },
-  };
+/** The lens on the slate: "50mm · T2.8 · S35". */
+export function slateLens(slate: Pick<DailiesSlateData, 'focalLengthMm' | 'tStop' | 'format'>): string {
+  return `${Math.round(slate.focalLengthMm * 10) / 10}mm · T${slate.tStop.toFixed(1)}${slate.format ? ` · ${slate.format}` : ''}`;
 }
 
 /**
@@ -549,12 +426,14 @@ export function generateDailiesSlateData(
     }
   }
 
-  const startOffsetFrames = parseSmpteTimecode(config.startingTimecode, fps);
-  const smpteTimecode = formatSmpteTimecode(clampedFrame, fps, config.dropFrame, startOffsetFrames);
+  const startOffsetFrames = timecodeToFrames(config.startingTimecode, fps, config.dropFrame);
+  const smpteTimecode = framesToTimecode(clampedFrame + startOffsetFrames, fps, config.dropFrame);
 
   const watermark = config.showWatermark
     ? (config.watermarkText?.trim() || DEFAULT_BITC_WATERMARK)
     : undefined;
+
+  const camera = shotCameras(scene).find((c) => c.id === activeCut.cameraId);
 
   return {
     sceneName: scene.name || 'Scene 1',
@@ -563,6 +442,7 @@ export function generateDailiesSlateData(
     cameraName: activeCut.cameraName,
     focalLengthMm: activeCut.focalLengthMm,
     tStop: activeCut.tStop,
+    format: camera ? cameraFormat(camera).short : '',
     smpteTimecode,
     elapsedS,
     frameIndex: clampedFrame,

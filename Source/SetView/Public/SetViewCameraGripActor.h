@@ -21,7 +21,8 @@ class SETVIEW_API ASetViewCameraGripActor : public ACineCameraActor
 	GENERATED_BODY()
 
 public:
-	ASetViewCameraGripActor();
+	// ACineCameraActor has only the FObjectInitializer constructor.
+	explicit ASetViewCameraGripActor(const FObjectInitializer& ObjectInitializer);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SetView|Grip")
 	ESetViewGripRigType GripType = ESetViewGripRigType::Steadicam;
@@ -41,13 +42,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SetView|Grip")
 	FVector CranePivotLocation = FVector::ZeroVector;
 
+	/** Longest step one update integrates; a longer hitch is treated as this long. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SetView|Grip", meta = (ClampMin = "0.001"))
+	float MaxStepSeconds = 0.1f;
+
 	UFUNCTION(BlueprintCallable, Category = "SetView|Grip")
 	void UpdateGripTarget(const FVector& TargetLocation, const FRotator& TargetRotation, float DeltaTime);
 
+	/** Drops the filter state: the next update starts from where the actor is now. */
+	UFUNCTION(BlueprintCallable, Category = "SetView|Grip")
+	void ResetGripFilter();
+
 protected:
+	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaTime) override;
 
 private:
+	bool bFilterInitialized = false;
 	FVector CurrentVelocity = FVector::ZeroVector;
 	FVector CurrentFilteredLocation = FVector::ZeroVector;
 	FRotator CurrentFilteredRotation = FRotator::ZeroRotator;
